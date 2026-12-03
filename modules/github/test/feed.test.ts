@@ -388,3 +388,35 @@ test("a state from before the creation scans is no baseline: its cursors go, and
   const saved = JSON.parse(readFileSync(join(r.dir, "feed.json"), "utf8")).repos[R];
   assert.deepEqual([saved.cursors, saved.cursorTags, saved.top], [undefined, undefined, undefined]);
 });
+
+test("a PR closed, reopened and closed again between two polls: both closes are announced, the opening once", async () => {
+  const r = rig();
+  await r.feed.pass(R); // baseline: PR 1 open
+  await r.feed.watch();
+  // The first close is seen (the PR leaves the open list; one close event), so the feed records the number as closed.
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.prs = [];
+  r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:00:30Z" };
+  r.world.events = [{ id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" }];
+  await r.feed.pass(R);
+  await r.feed.send();
+  assert.equal(r.sent.filter((e) => e.kind === "pull_request.closed").length, 1, "the first close is announced");
+
+  // Reopened and closed again on the same head between polls: the open snapshot never sees it open, so only the events loop can
+  // tell the second close. It must not be skipped because the number was closed before.
+  r.sent.length = 0;
+  r.tick(30_000);
+  r.world.closed[1] = { ...pr(1, A), state: "closed", closed_at: "2026-11-24T12:05:00Z" };
+  r.world.events = [
+    { id: 3, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:05:00Z" },
+    { id: 2, event: "reopened", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:04:00Z" },
+    { id: 1, event: "closed", issue: { number: 1, pull_request: {} }, created_at: "2026-11-24T12:00:30Z" },
+  ];
+  await r.feed.pass(R);
+  await r.feed.send();
+  const closes = r.sent.filter((e) => e.kind === "pull_request.closed");
+  assert.equal(closes.length, 1, "the second close is announced");
+  assert.equal(closes[0].data.closed_at, "2026-11-24T12:05:00Z", "with the second close's own time");
+  assert.equal(r.sent.filter((e) => e.kind === "pull_request.opened").length, 0, "the PR was already announced open: no second opening");
+});

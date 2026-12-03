@@ -40,3 +40,16 @@ test("an issue's close is an issue.closed fact with its state_reason; a pull req
   assert.deepEqual(facts.map((f) => [f.subject, f.data]), [["issue:acme/app#2533", { ...fields, merged: false }]]);
   r.close();
 });
+
+test("a pull request closed, reopened and closed again records both closes: the fact is versioned by the close's time, not the head", async () => {
+  const r = rig();
+  const { flow, observe } = await r.mk();
+  const pr = { head: { sha: "f".repeat(40) }, state: "closed", closed_at: "2026-12-03T10:00:00Z" };
+  await observe({ id: "ev:10", kind: "pull_request.closed", resource: "acme/app", data: { number: 12, closed_at: "2026-12-03T10:00:00Z" } }, { pr });
+  // The same head closes a second time (reopened, no new commit): a new close, so the first must not swallow it.
+  await observe({ id: "ev:11", kind: "pull_request.closed", resource: "acme/app", data: { number: 12, closed_at: "2026-12-03T11:00:00Z" } }, { pr: { ...pr, closed_at: "2026-12-03T11:00:00Z" } });
+  await flow.flush();
+  const facts = r.posts.flatMap((b) => b.facts).filter((f) => f.type === "pr.closed" && f.subject === "pr:acme/app#12");
+  assert.deepEqual(facts.map((f) => new Date(f.at).toISOString()), ["2026-12-03T10:00:00.000Z", "2026-12-03T11:00:00.000Z"]);
+  r.close();
+});

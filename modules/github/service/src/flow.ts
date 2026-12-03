@@ -105,8 +105,12 @@ export function createFlow(d: FlowDeps) {
       emit({ type: "pr.opened", subject: prSubject(repo, n), version: PR_OPENED_VERSION, at, task, data: { repo: repo.toLowerCase(), number: n, head, branch, ...extra }, ...(source ? { source } : {}) }),
     pushed: (repo: string, n: number, head: string, before: string, forced: boolean, author: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
       emit({ type: "pr.pushed", subject: prSubject(repo, n), version: head, at, task, data: { head, before, forced, author }, ...(source ? { source } : {}) }),
+    // Versioned by the close's own time, not the head: a PR closed unmerged, reopened without a new commit and closed again is two
+    // closes, and keying both on the head would drop the second as a duplicate, so a wait armed in between saw nothing. The time is
+    // GitHub's to the second (the feed's snapshot and its issue-events scan agree on it), so one occurrence is one version however it
+    // was read (the same second, no milliseconds).
     closed: (repo: string, n: number, head: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
-      emit({ type: "pr.closed", subject: prSubject(repo, n), version: head, at, task, data: { merged: false }, ...(source ? { source } : {}) }),
+      emit({ type: "pr.closed", subject: prSubject(repo, n), version: String(at).replace(/\.\d{3}Z$/, "Z"), at: String(at).replace(/\.\d{3}Z$/, "Z"), task, data: { merged: false, head }, ...(source ? { source } : {}) }),
     checksStarted: (repo: string, n: number, head: string, at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>
       emit({ type: "pr.checks_started", subject: `${prSubject(repo, n)}@${head}`, version: `${head}:1`, at, task, data: { head }, ...(source ? { source } : {}) }),
     checksCompleted: (repo: string, n: number, head: string, failed: string[], at = now().toISOString(), task = taskOf(repo, n), source?: "backfill") =>

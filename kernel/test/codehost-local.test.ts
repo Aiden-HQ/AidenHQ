@@ -156,7 +156,10 @@ test("local-only: create a repo, publish a change request, merge it at its head 
   const bare2 = host.bare("local/hello");
   assert.equal(git(dir, "--git-dir", bare2, "rev-parse", "refs/changes/2/opened"), opened, "the recorded opening base is still the tip it opened against");
   assert.notEqual(git(dir, "--git-dir", bare2, "rev-parse", "refs/changes/2/base"), opened, "the merge base ref moved with the push");
-  assert.deepEqual(of("pr.closed").map((f) => [f.version, f.data.merged]), [[second, false]]);
+  // The close is versioned by when it happened, not the head: a second close on the same head (reopened, closed again) must record too.
+  const closedFacts = of("pr.closed");
+  assert.deepEqual(closedFacts.map((f) => [f.data.merged, f.data.head]), [[false, second]]);
+  assert.equal(closedFacts[0].version, closedFacts[0].at, "the close is versioned by when it happened, so a later close on the same head records too");
 
   // A change written before `opened` existed has no recorded opening base: its old `base` ref was rewritten on every push, so it is
   // never read as one, and the grader's fact says the base commit was not established instead of naming a later tip. Written by hand

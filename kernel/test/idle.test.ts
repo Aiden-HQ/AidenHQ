@@ -954,3 +954,114 @@ test("the owner moving a task with no recorded wait to todo records no resume", 
   w.idle.reopened("t2");
   assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type IN ('work.waiting', 'work.resumed')").get() as { n: number }).n, before, "nothing recorded for a task that was not waiting");
 });
+
+test("a repo named `deploy` is where the PR lives, not a wait on the deploy: its merge ends the wait", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR acme/deploy#12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/deploy#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/deploy#12 merged. You waited: the fix lands"]);
+});
+
+test("a numbered wait that names its repo is not woken by another repo's #N", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR #12 in acme/widgets merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.closed", "pr:other/repo#12", null, { merged: false }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "another repo's #12 is not the PR this wait named");
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
+});
+
+test("a reason that mentions the deploy does not override an on that names its own merge", async (t) => {
+  const w = world(t);
+  // The on names the terminal event; "review the deployment script" is background, not a wait on the deploy.
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "review the deployment script after merge", on: "PR acme/widgets#12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: review the deployment script after merge"]);
+});
+
+test("a bare #N whose repo is named only in the wait's reason is scoped to it", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "waiting for acme/widgets before running the tests", on: "PR #12 merges" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:other/repo#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "another repo's #12 is not the PR the wait's words name");
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: waiting for acme/widgets before running the tests"]);
+});
+
+test("a history_expired task with an admitted job is not woken before its job.queued fact", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  w.db.prepare("INSERT INTO jobs (id, task, agent, state, at) VALUES ('j1', 't1', ?, 'admitted', ?)").run(AGENT, w.now());
+  assert.deepEqual(await w.idle.sweep(), [], "a job is admitted and about to run: no idle wake starts a second one");
+  w.db.prepare("UPDATE jobs SET state = 'done' WHERE id = 'j1'").run();
+  assert.deepEqual(await w.idle.sweep(), ["t1"], "once its job is over, it is woken");
+});
+
+test("a commit sha that merged before the wait does not end it at its merge", async (t) => {
+  const w = world(t);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  w.tick(MIN);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "commit 0123456789ab merges" });
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the merge came before the wait: it keeps its time");
+});
+
+test("a history_expired task running a job is not woken: its state is read before its job facts", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  w.add("job.queued", "job:j-late", "t1");
+  w.add("job.started", "job:j-late", "t1");
+  assert.deepEqual(await w.idle.sweep(), [], "a job is running on it: no idle wake starts a second run");
+});
+
+test("a history_expired task whose idle wake dispatch has not claimed yet is not woken a second time", async (t) => {
+  const w = world(t);
+  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
+  w.tick(20 * MIN);
+  assert.deepEqual(await w.idle.sweep(), ["t1"]);
+  w.tick(20 * MIN);
+  assert.deepEqual(await w.idle.sweep(), [], "its wake is still open: a second row would never be taken");
+  assert.equal(w.wakes.claim("dispatch").length, 1);
+});
+
+test("a wait whose reason asks for the deploy keeps requiring it, even when its on names a PR", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "wait until the fix is deployed", on: "acme/product#12" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "merged but not deployed: the reason named the deploy");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 7 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 7). You waited: wait until the fix is deployed"]);
+});
+
+test("a numbered wait's repo survives the sentence's full stop", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "PR #12 in acme/widgets." });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
+});
