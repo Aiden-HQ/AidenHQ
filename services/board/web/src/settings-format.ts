@@ -4,6 +4,7 @@ import { hasBounds } from "@aidenhq/sdk/number-setting";
 import { describeCron } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format.js";
 import type { SettingChange, SettingRow } from "./types.js";
+import { plural } from "./format";
 
 /** A cron line in plain words, in the owner's clock format (describeCron). */
 export const cronText = (cron: string) => describeCron(cron, clockFormat());
@@ -21,7 +22,6 @@ export function yamlValue(v: unknown): string {
 }
 
 const MAX_LISTED = 3;
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const itemName = (x: unknown): string => {
   if (x && typeof x === "object") {
     const o = x as Record<string, unknown>;

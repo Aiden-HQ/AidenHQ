@@ -2,7 +2,7 @@
 // callback (one click, the tab says "Connected"), or to the loopback address the owner pastes back (a tunnel lands on it by
 // itself)? Connect, the setup instructions' {redirect_url} and the actual start all ask this, so they always agree.
 import { SIGNIN_LOOPBACK } from "./mcpauth.js";
-import { signinOrigin } from "./signin-host.js";
+import { signinOrigin } from "@aidenhq/sdk/vendor/signin-host";
 
 /**
  * What the vendor accepts as a redirect (a module's `redirect`):

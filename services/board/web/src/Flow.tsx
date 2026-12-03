@@ -4,6 +4,7 @@ import type { AuthorKind, FlowSummary, IdleItem, IdleList, Insights, JourneyInfo
 import { BarList, Columns, DotPlot, EMPTY, Legend, Lines, Sparkline, TipBody, TipLayer, day, logScale, series, tipProps, useTip, useWidth } from "./flow-charts";
 import { Banner, Dialog, EmptyState, Page, PageHeader, Section, Segmented, Select, StatBlock, Tabs } from "./ui";
 import { agoLabel } from "./util";
+import { usd } from "./format";
 import "./flow.css";
 
 // The Flow page (#/insight/flow/<tab>, docs/design/flow-insights.md §4): where time goes between an issue and its deploy. Tabs share one
@@ -27,7 +28,6 @@ export function dur(s: number | null | undefined): string {
   return two(Math.floor(h / 24), h % 24, "d", "h");
 }
 const pct = (x: number | null | undefined) => (x == null ? "—" : `${Math.round(x * 100)}%`);
-const usd = (n: number | null | undefined) => (n == null ? "—" : `$${n.toFixed(2)}`);
 const words = (reason: string) => reason.replace(/_/g, " ");
 const week = (w: string) => `Week of ${day(w)}`;
 

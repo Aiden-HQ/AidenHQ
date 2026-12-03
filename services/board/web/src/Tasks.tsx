@@ -14,7 +14,7 @@ import type { Assignee, Board, Bucket, Card, CommentView, Filters, IssueView, Mi
 import { Button, Kbd, Monogram, RowDrawer, DigestRow, buttonClass, safeHref } from "./ui";
 import type { DigestItem } from "./ui/DigestList";
 import { Icon, type IconName } from "./ui/icons";
-import { ago, agoLabel, clockOpts, dayDate, shortName, sourceDate, todayIn, when } from "./util";
+import { ago, agoLabel, clockOpts, dayDate, shortName, sourceDate, todayIn, when, useMedia } from "./util";
 import "./tasks.css";
 
 export interface TasksProps {
@@ -103,18 +103,6 @@ function blocksOf(p: TasksProps, open: Set<string>): Block[] {
     { id: "later", name: "Later", glyph: "later", edge: EDGE.later, count: of("later").length, groups: [{ items: of("later").map(tag("later", "later")) }] },
     ...(closed.length || p.moreDone ? [{ id: "done", name: "Done", glyph: "done" as const, edge: EDGE.done, count: closed.length, groups: [{ items: closed.map((card): Item => ({ card, glyph: "done", group: "done", mine: false })) }] }] : []),
   ];
-}
-
-/** A media query, live: the board's phone layout is CSS (tasks.css), and the keys must know which column is in view. */
-function useMedia(query: string) {
-  const [on, setOn] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const m = matchMedia(query);
-    const f = () => setOn(m.matches);
-    m.addEventListener("change", f);
-    return () => m.removeEventListener("change", f);
-  }, [query]);
-  return on;
 }
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString(undefined, clockOpts());

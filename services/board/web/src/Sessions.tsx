@@ -7,6 +7,7 @@ import type { ChatMessage, SessionRow, SessionState } from "./types";
 import { Banner, Button, Card, Dialog, EmptyState, Facts, Field, Input, LinkButton, Page, PageHeader, Section, Segmented, StatusDot, type StatusTone } from "./ui";
 import { agoLabel, clockOpts, stampOpts } from "./util";
 import { Icon } from "./ui/icons";
+import { usdShort as usd } from "./format";
 import "./sessions.css";
 
 // Sessions (#/tasks/sessions, #/tasks/sessions/<identifier>): long-lived coding harnesses on the always-on computer, each held by one task.
@@ -21,7 +22,6 @@ const STATE: Record<SessionState, { tone: StatusTone; word: string }> = {
   error: { tone: "failed", word: "Failed" },
 };
 const live = (s: SessionRow) => s.state === "starting" || s.state === "running" || s.state === "waiting";
-const usd = (n: number) => (n === 0 ? "$0" : n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 /** What it is doing, or why it is quiet, in one line. */
 function doing(s: SessionRow): string {
   if (s.state === "running") return s.last_activity?.text ?? "Working";
