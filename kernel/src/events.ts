@@ -34,7 +34,7 @@ export type RoutineReader = { key: string; agent: string; selector: Selector; li
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
 export type EventsConnection = Connection & { events?: { reads?: string[]; reconcile?: string } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; seen_at?: string; connections: string[]; replays: string[]; paused?: boolean; after: number; read_at: string; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; seen_at?: string; connections: string[]; replays: string[]; paused?: boolean; after: number; read_at: string; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
@@ -221,8 +221,17 @@ export function createEvents(o: {
     const cur = await store.call<ReaderRow | undefined>("reader.get", { reader: r.id });
     const { tail, pruned } = await store.call<{ tail: number; pruned: number }>("tail");
     if (!cur) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: r.sel.history ? pruned : tail, at: now() } }), reset: false };
-    // Retention passed the cursor (a reader paused or offline for days): the gap is recorded before it reads on.
-    if (cur.sel === r.hash && cur.acked < pruned) return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "retention", at: now() } }), reset: false };
+    // Retention passed the cursor (a reader paused or offline for days): the loss is recorded before it reads on. `read_at` is three
+    // states (events-store.ts): NULL is a row this code created that never acknowledged a page (a module feed it never read, like the
+    // design module's): nothing of its own to lose, the cursor moves past retention silently. 0 is a pre-upgrade row the migration
+    // could not classify: its existing `retention` note, if any, is kept (a real legacy loss is not dropped) but no new one is
+    // recorded (a false one an earlier pass wrote clears with the 24-hour tidy instead of re-filing forever). >0 read. A routine's
+    // selector is declared work, not an optional feed: its first run consumes the backlog, so a routine that never read and fell past
+    // retention did lose it and its gap is recorded (its `read` stays false; the detector tells it from a quiet module by `routine`).
+    if (cur.sel === r.hash && cur.acked < pruned) {
+      const lost = (cur.read_at !== null && cur.read_at !== 0) || r.routine !== undefined;
+      return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
+    }
     if (cur.sel === r.hash) return { row: cur, reset: false };
     log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
@@ -310,11 +319,11 @@ export function createEvents(o: {
     const p = await read(r, cur.acked, undefined, { events: 1, bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
     if (!p.rows.length) {
       // Nothing of its own: the cursor passes what it scanned (no range is open, so nothing is in flight).
-      if (p.next > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: p.next } });
+      if (p.next > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: p.next, read_at: now() } });
       return;
     }
     const from = p.rows[0]!.seq;
-    if (from - 1 > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: from - 1 } });
+    if (from - 1 > cur.acked) await store.call("reader.put", { reader: r.id, set: { acked: from - 1, read_at: now() } });
     const g = await store.call<RangeRow>("range.cut", { id: randomUUID(), reader: r.id, from, to: p.tail });
     await dispatch(r, g);
   }
@@ -500,10 +509,14 @@ export function createEvents(o: {
         return { events: [], next, gap: true, more: false, tail };
       }
       if (past) {
-        await store.call("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the retained start", at: now() } });
+        await store.call("reader.put", { reader: r.id, set: { acked: pruned, gap_at: now(), gap_why: "the cursor was past the log's tail (a legacy cursor); it was reset to the retained start", at: now(), read_at: now() } });
         after = pruned;
       } else {
-        await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : {}) } });
+        // The first read of a row this code created but never used clears a stale `retention` note (one an earlier poll left at the
+        // prune boundary; there is no evidence it lost anything). An upgraded row (0) keeps its note: it may be a real gap the upgrade
+        // cannot disprove. A real gap this read finds is the note in either case.
+        const stale = cur.read_at === null && !gap && cur.gap_why === "retention";
+        await store.call("reader.put", { reader: r.id, set: { acked: after, at: now(), read_at: now(), ...(gap ? { gap_at: now(), gap_why: "retention" } : stale ? { gap_at: null, gap_why: null } : {}) } });
       }
       if (typeof fence === "number" && Math.max(after, pruned) >= fence) await store.call("meta.set", { k: resetKey(r.id), v: null });
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
@@ -546,7 +559,7 @@ export function createEvents(o: {
           ...(seen !== undefined || (cur.gap_at && cur.gap_why !== "retention") ? { seen_at: iso(seen ?? cur.gap_at!) } : {}),
           // What it reads now, and which of those can replay a gap (POST /v1/events/reconcile).
           connections: conns, replays: conns.filter((c) => o.connections()[c]?.events?.reconcile), ...(st !== null ? { paused: st?.status !== "active" } : {}),
-          after: cur.acked, read_at: iso(cur.at), waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
+          after: cur.acked, read_at: iso(cur.at), read: cur.read_at !== null && cur.read_at !== 0, unknown: cur.read_at === 0, waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
           ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
         });
       }

@@ -138,7 +138,8 @@
 //                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
 //                              its acknowledged cursor. Caught up when `more` is false.
 //   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges,
-//                              the connections it reads and which can replay, a routine's `paused`, and
+//                              the connections it reads and which can replay, a routine's `paused`, `read` (whether it ever
+//                              acknowledged a page: a `retention` gap on one that hasn't lost nothing), and
 //                              `seen_at` (when a connection it reads last delivered an event; absent: certainly never).
 //   GET  /v1/events/range?after= and POST /v1/events/range/ack {through} (role kernel.events, serving a job's routine_events call
 //                              in flight) the job's routine's range page by page, and what it finished (events.ts range, ack)

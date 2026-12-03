@@ -452,11 +452,30 @@ const minAgo = (m) => new Date(NOW - m * 60_000).toISOString();
 
 test("feedLag flags a routine reader behind and a skipped range", () => {
   const old = minAgo(30);
-  assert.deepEqual(feedLag([{ reader: "routine:slack-triage", connection: "slack", waiting: 5, oldest: old, read_at: old, after: 1, skipped: 1 }], NOW).map((x) => x.key), ["routine:slack-triage", "routine:slack-triage:skipped:1"]);
-  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, after: 9, gap: { at: minAgo(60), why: "rows pruned past its cursor" } }], NOW).map((x) => x.key), ["module:ship:github:gap"]);
+  assert.deepEqual(feedLag([{ reader: "routine:slack-triage", connection: "slack", waiting: 5, oldest: old, read_at: old, read: true, after: 1, skipped: 1 }], NOW).map((x) => x.key), ["routine:slack-triage", "routine:slack-triage:skipped:1"]);
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, read: true, after: 9, gap: { at: minAgo(60), why: "rows pruned past its cursor" } }], NOW).map((x) => x.key), ["module:ship:github:gap"]);
   // A gap on a connection that never delivered (WhatsApp not linked) lost nothing: no finding.
-  assert.deepEqual(feedLag([{ reader: "routine:whatsapp-triage", connection: "whatsapp", waiting: 0, oldest: null, read_at: old, after: 0, gap: { at: minAgo(60), why: "retention" } }], NOW), []);
-  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, after: 9 }], NOW), []);
+  assert.deepEqual(feedLag([{ reader: "routine:whatsapp-triage", connection: "whatsapp", waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "retention" } }], NOW), []);
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, read: true, after: 9 }], NOW), []);
+});
+
+test("feedLag is silent for a never-read reader a retention pass reached, and still files for one that read then fell behind", () => {
+  const old = minAgo(30);
+  // The Steward's poll created the design module's rows and its service never read them; the connection delivered, so seen_at is set,
+  // and retention passed a cursor that never moved. Nothing was lost: no finding.
+  assert.deepEqual(feedLag([{ reader: "module:design:apps", connection: "apps", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "retention" } }], NOW), []);
+  // The same shape on a reader that acknowledged a page and then fell behind retention: its events are lost and it files.
+  assert.deepEqual(feedLag([{ reader: "module:design:github", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, read: true, after: 9, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:design:github:gap"]);
+  // A gap with another `why` keeps filing even on a never-read reader (a selector or grants change moved its cursor).
+  assert.deepEqual(feedLag([{ reader: "module:design:apps", connection: "apps", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "selector or grants changed" } }], NOW).map((x) => x.key), ["module:design:apps:gap"]);
+  // An upgraded row the migration could not classify (`unknown`) still files a retention gap: it may have read and lost events before
+  // the upgrade, so the never-read suppression does not apply to it.
+  assert.deepEqual(feedLag([{ reader: "module:ship:issues", connection: "github", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, unknown: true, after: 9, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:ship:issues:gap"]);
+  // A routine that never ran and fell past retention still files: its selector is declared work, so its first run would have consumed
+  // the backlog it lost. The engine marks it `routine`, not `module`, so the never-read suppression above does not apply.
+  assert.deepEqual(feedLag([{ reader: "routine:digest", routine: "digest", connection: "slack", seen_at: old, waiting: 0, oldest: null, read_at: old, read: false, after: 0, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["routine:digest:gap"]);
+  // Only the retention gap is excused: a read reader's waiting events and skips still file.
+  assert.deepEqual(feedLag([{ reader: "module:design:github", connection: "github", seen_at: old, waiting: 2, oldest: old, read_at: old, read: true, after: 9, skipped: 1, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:design:github", "module:design:github:skipped:1", "module:design:github:gap"]);
 });
 
 test("a failing slack row 61 minutes after its last good pass raises one source incident", () => {
