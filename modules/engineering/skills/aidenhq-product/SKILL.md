@@ -18,5 +18,7 @@ Read `docs/conventions-design.md` and `docs/conventions-safety-delivery.md` whol
 - **Neutral examples** in tests and docs (`acme`, `example.com`, documentation IP ranges).
 - **Shared code:** after editing `kernel/sdk/src/{caller,fence,source-store}.ts`, `kernel/sdk/src/vendor/` or the design
   system's theme, run `node scripts/sync-shared.ts`; a test fails on drift.
+- **An SDK change ships once:** test its consumers against the packed SDK before opening the `kernel/sdk` PR, as
+  `kernel/sdk/README.md` ("Releasing") says, so one release carries everything they need.
 - **Before pushing:** `node scripts/ci-local.ts` runs the suites CI runs for your diff (`--list` shows the selection). A ship fix
   round runs only the suites its own fix touches (the `ship` skill).

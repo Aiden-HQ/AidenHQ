@@ -136,6 +136,12 @@ export function firstError(logPath: string): string {
   const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
+/**
+ * The Docker client lost its daemon mid-run (dockerd restarted or went away): the run's exec is gone, not its work, so the run is
+ * `lost` and dispatch resumes it in its session. The Docker client's own lines, from their start: the engine's stdout is JSON, and
+ * its stderr would have to open a line with Docker's exact words.
+ */
+export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at |error during connect: )/;
 /** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
 const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 /** A memory limit in bytes as the owner reads it: whole gigabytes where it is one (12 GB), else one decimal. */
@@ -173,6 +179,8 @@ const STALE_SESSION = /no rollout found for thread id|No conversation found with
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
 /** `log`'s diagnostics where the engine says the session it resumed is gone (STALE_SESSION): true when one does. */
 export const staleSession = (log: string) => diagnostics(log).some((line) => STALE_SESSION.test(line));
+/** `log`'s diagnostics where the Docker client says its daemon went (DAEMON_LOST). */
+export const daemonLost = (log: string) => diagnostics(log).some((line) => DAEMON_LOST.test(line));
 /**
  * The last `bytes` of a job's log (its end carries the engine's own error), or "" when it can't be read. A window that starts
  * mid-line (inside a long record) begins at the next whole line: a fragment of JSON or of text the run read never reads as the
@@ -640,7 +648,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;
       // A hosted run whose Job went while it ran, or while no kernel followed it (follow.ts `.gone`): lost, which dispatch retries.
-      const state = cancelled ? "cancelled" : timedOut ? "timeout" : existsSync(`${logPath}.gone`) ? "lost" : exit ? "failed" : "done";
+      // So is a run whose exec lost the Docker daemon (a host or Docker restart): Docker says so, whatever the engine last said.
+      const gone = existsSync(`${logPath}.gone`) || (failed && daemonLost(logTail(logPath)));
+      const state = cancelled ? "cancelled" : timedOut ? "timeout" : gone ? "lost" : exit ? "failed" : "done";
       return { state, exit, lastMessage };
     };
     const tick = () => {

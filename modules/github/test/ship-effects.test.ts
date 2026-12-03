@@ -1100,7 +1100,22 @@ test("ship's decision from its list read: no PR or check read, the branch rules 
   const red = await merges.decision("acme-agents/widget", 3, H, view(status("FAILURE", "Not reviewed: the review failed past its retries. Comment \"aiden review\" to run it again")));
   assert.deepEqual([red.do, red.why, red.failing], ["fix_review", "code review: Not reviewed: the review failed past its retries. Comment \"aiden review\" to run it again", []]);
   assert.equal((await merges.decision("acme-agents/widget", 3, H, view(status("PENDING")))).do, "wait", "a green taken back while the commit is reviewed again");
+  // The mirror lags the answers: findings-red while code review lists none open waits a pass (no wake); the same red with findings open, and a failed review, still repair.
+  assert.deepEqual(await merges.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push"))).then((v) => [v.do, v.why]), ["wait", "waiting for code review's verdict on its head"], "findings red, none open: lag");
+  const open = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open", findings: "code review: 2 important findings open", findingsKey: "k1", hasFindings: true }), report: async () => {} });
+  assert.equal((await open.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push")))).do, "fix_review", "findings still open: wake");
+  // Findings mixed with another reason (a review that failed) have no findings text of their own but are still open: wake.
+  const mixed = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open; Not reviewed", hasFindings: true }), report: async () => {} });
+  assert.equal((await mixed.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push")))).do, "fix_review", "mixed reasons: wake");
   assert.deepEqual(calls.slice(0, 2), ["GET /repos/acme-agents/widget/rules/branches/main", "GET /repos/acme-agents/widget/branches/main/protection/required_status_checks"]);
+  // A sibling PR at the same commit having an open finding is that same red with nothing in code review's own findings map: it is current, and this PR's own member comments must still wake its engineer for the fix.
+  const memberPr = { reviewThreads: { nodes: [] }, comments: { nodes: [{ fullDatabaseId: 11, createdAt: "2026-01-02T00:00:00Z", body: "fix this", author: { __typename: "User", login: "maxsam4" }, authorAssociation: "MEMBER" }] } };
+  const siblingGh = async (method, path, body) => (path.includes("/rules/branches/") ? { status: 200, body: [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "build" }] } }] } : path === "/graphql" && String(body?.query).includes("reviewThreads(last") ? { status: 200, body: { data: { repository: { pullRequest: memberPr } } } } : { status: 404, body: {} });
+  const sibling = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh: siblingGh, fleetOrg: "acme-agents", reviewGate: async () => ({ pass: true }), report: async () => {}, flow: { isMember: (login, association) => association === "MEMBER" && login === "maxsam4" } });
+  assert.deepEqual(await sibling.decision("acme-agents/widget", 3, H, { ...view(status("FAILURE", "2 important findings open: fix and push")), comments: { since: "2026-01-01T00:00:00Z" } }).then((v) => [v.do, v.memberComments?.map((i) => i.id)]), ["fix_review", ["comment:11"]], "a sibling's finding red with this PR's own comments: the comments still wake its engineer");
+  // A sibling's finding beside this PR's own failed review: the status is red on a live reason, and the engineer is woken for the failed review even with no comment of its own to fix.
+  const failedSibling = createMerges({ dir: mkdtempSync(join(tmpdir(), "decision-")), gh, fleetOrg: "acme-agents", reviewGate: async () => ({ wait: "code review: 2 important findings open; Not reviewed", hasFindings: true, needsAction: true }), report: async () => {} });
+  assert.equal((await failedSibling.decision("acme-agents/widget", 3, H, view(status("FAILURE", "2 important findings open: fix and push")))).do, "fix_review", "a sibling's finding beside this PR's failed review: wake");
 });
 
 // The ordinary publish path (`github.push` / `github.pr`) leases its push on the branch's head, read under the branch lock: an
