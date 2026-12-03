@@ -51,7 +51,7 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim();
   };
   // A docs-only change, and a change to the agent-level `image:` line alone, select nothing.
@@ -107,7 +107,7 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     const lines = readFileSync(out, "utf8").trim().split("\n");
     const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
     return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
@@ -158,7 +158,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   const select = (step: () => string) => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim().split("\n")[0];
   };
   // A change to the starter's root `.dockerignore` (its named context's filter) scans its Dockerfile, once: never the ignore
