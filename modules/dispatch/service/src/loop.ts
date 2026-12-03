@@ -569,7 +569,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         // it, and a job that did is in the open list. A refusal that a recompile or a re-queue clears is retried that way, later each
         // time; any other refusal is final, and says so on the task before the row goes, so it is never a silent
         // `idle · orphaned`.
-        await handle(w, tick).then(() => refusals.ok(w.key)).catch(async (e: Error) => {
+        await handle(w, tick).then(() => (refusals.ok(w.key), noticed.delete(w.key))).catch(async (e: Error) => {
           if (!permanent(e)) return log("wake failed", { wake: w.key, err: e.message });
           // Kept until the drop is confirmed: a wake that comes back on its lease neither restarts the tries nor says its piece twice.
           const ms = refusals.fail(w.key, clears(e) && !stale(e));
