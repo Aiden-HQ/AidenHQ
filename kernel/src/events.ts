@@ -496,12 +496,11 @@ export function createEvents(o: {
     },
     /**
      * A reader asks a source to replay a gap (a look-back, or past retention): the kernel forwards `{ since, run }` to the
-     * connection's compiled `events.reconcile` (its own service, with its own key) and answers `{ run, posted, complete, tail }`:
-     * `tail` is the log's position after the replay, so the caller knows when its own cursor has read every replayed item. The
+     * connection's compiled `events.reconcile` (its own service, with its own key) and answers `{ run, posted, complete }`. The
      * source posts the replayed items with `replay: <run>` (stable ids), so every reader of the connection may see them again
      * once. Only a module whose subscription reads the connection may ask.
      */
-    async reconcile(module: string, connection: string, since: unknown): Promise<{ run: string; posted: number; complete: boolean; tail: number }> {
+    async reconcile(module: string, connection: string, since: unknown): Promise<{ run: string; posted: number; complete: boolean }> {
       if (!active) throw inactive();
       if (typeof since !== "string" || !Number.isFinite(Date.parse(since))) throw new EventsError(422, "since is an ISO instant");
       const reads = Object.keys(modSubs()[module] ?? {}).some((k) => moduleReader(module, k)?.grants.some((g) => g.connection === connection));
@@ -513,8 +512,7 @@ export function createEvents(o: {
       const j = (r.json ?? {}) as { posted?: unknown; complete?: unknown };
       if (r.status !== 200 || typeof j.posted !== "number") throw new EventsError(503, `${connection.slice(0, 100)}'s source answered ${r.status}`, RETRY_AFTER_S);
       log("events: a source replayed a gap", { module, connection, run, posted: j.posted, complete: j.complete === true });
-      const { tail } = await store.call<{ tail: number }>("tail");
-      return { run, posted: j.posted, complete: j.complete === true, tail };
+      return { run, posted: j.posted, complete: j.complete === true };
     },
     /** The event connections an agent may read (it holds one of each one's `reads` tools): where a module may route an item to it. */
     readable: (agent: string): string[] => evented().filter((c) => reads(agent, c)),

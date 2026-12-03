@@ -64,6 +64,7 @@ test("a deploy that met a running pass survives a restart, and a feed longer tha
   await tick();
   await passes.startPass("acme", "request");
   k.event("apps", "app.deployed", "acme"); k.event("apps", "app.deployed", "beta"); k.event("apps", "app.deployed", "beta"); k.event("github", "push", "acme/gamma");
+  k.event("apps", "app.deployed", "acme"); // a second deploy of acme on the same page: the same owed review, not another
   await tick();
   assert.deepEqual(k.filed.map((t) => t.source.split(":")[2]), ["acme", "gamma"], "acme's deploy met its running pass; gamma's push came behind it, past the first page");
   assert.deepEqual(store.owedApps(), ["acme"]);

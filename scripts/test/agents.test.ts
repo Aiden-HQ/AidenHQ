@@ -64,15 +64,6 @@ test("the triage and digest templates compile as event routines on a schedule, r
   }
 });
 
-test("Inbox Zero is a scheduled event routine: it reads the mail log since its acknowledged cursor", () => {
-  const dir = mkdtempSync(join(tmpdir(), "inst-"));
-  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "google", "inbox-zero"], settings: owner }));
-  const r = compile(product, dir).paperclip.routines["inbox-zero"];
-  assert.equal(r.event.connection, "google_workspace");
-  assert.ok(r.schedules.length && !r.live);
-  assert.ok(r.tools.paperclip_tasks.includes("routine_events"));
-});
-
 test("a local module has the official schema: only the control plane is the product's own", () => {
   // Ordinary keys compile as they would on an official module.
   const r = compile(product, withAgents({ x: { manifest: { settings: { x_mode: { title: "Mode", default: "a" } }, isolation: "trusted" }, yaml: { isolation: "trusted" } } }));

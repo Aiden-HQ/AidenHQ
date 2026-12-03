@@ -97,17 +97,21 @@ export function createScheduler(d: ScheduleDeps) {
 
   /** Each deploy event starts its app's pass once, by app and revision (the log's seq): one that met a running pass (it may have captured the old version) is stored as owed, so the cursor moves on and a restart still reviews it. */
   async function deployed(connection: string, events: FeedEvent[], kind: string, match: (a: App, resource: string) => boolean) {
+    const thisPage = new Map<string, boolean>(); // deploys of one app on one page are one review: they all predate the pass it starts
     for (const e of events) {
       if (e.kind !== kind) continue;
       for (const a of d.apps()) {
         if (a.schedule !== "after-deploy" || !match(a, e.resource.toLowerCase())) continue;
         const revision = `${connection}:${e.seq}`;
         if (d.store.deploy(a.name, revision)) continue;
+        if (thisPage.has(a.name)) { d.store.noteDeploy(a.name, revision, thisPage.get(a.name)!); continue; }
         const r = await d.passes.startPass(a.name, "deploy");
         log("deploy pass", { app: a.name, ...("refused" in r ? { refused: r.refused } : { run: r.run }) });
         // A transient failure keeps the feed's cursor: the next tick reads this deploy again.
         if ("retry" in r && r.retry) throw new Error(`${a.name}'s deploy pass wasn't started: ${r.refused}`);
-        d.store.noteDeploy(a.name, revision, "refused" in r && r.refused === "already running");
+        const owed = "refused" in r && r.refused === "already running";
+        thisPage.set(a.name, owed);
+        d.store.noteDeploy(a.name, revision, owed);
       }
     }
   }

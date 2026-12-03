@@ -1308,9 +1308,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
     if (r.uses == null) { if (r.web != null) fail(`routine ${key}: web comes from its recipe's web_search:, never the routine`); continue; }
-    // A crew agent only (Engineer/session powers go by profile, beyond any tool list).
+    // A crew agent only (Engineer/session powers go by profile, beyond any tool list), on a schedule (an event routine's batch reads need tools the recipe would have to declare).
     if ((paperclip.agents[r.agent].profile ?? "crew") !== "crew") fail(`routine ${key}: a recipe runs as a crew agent (${r.agent} is ${paperclip.agents[r.agent].profile})`);
-    if (r.event != null && !([r.uses.paperclip_tasks ?? []].flat()).includes("routine_events")) fail(`routine ${key}: a recipe on events lists paperclip_tasks: [routine_events] in uses, the one way its run reads them`);
+    if (r.event != null) fail(`routine ${key}: a recipe runs on a schedule, not on events`);
     r.tools = recipeTools(key, r.uses, r.agent, paperclip.agents[r.agent].enabled_tools ?? {}, paperclip.mcp_servers);
     delete r.uses;
   }

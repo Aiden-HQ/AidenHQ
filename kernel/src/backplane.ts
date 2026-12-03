@@ -133,7 +133,7 @@
 //                              reader is limited to it from its next page. GET /v1/events/sources?connection= the resources its
 //                              readers select ("*" for all).
 //   POST /v1/events/reconcile  (role kernel.events, a module whose subscription reads the connection) {connection, since}: the source
-//                              replays the gap through its compiled events.reconcile, posting with `replay: <run>` -> {run, posted, complete, tail}
+//                              replays the gap through its compiled events.reconcile, posting with `replay: <run>` -> {run, posted, complete}
 //   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
 //                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
 //                              its acknowledged cursor. Caught up when `more` is false.

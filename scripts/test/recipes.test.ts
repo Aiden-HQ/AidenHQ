@@ -57,8 +57,8 @@ test("a recipe that brings its own agent, names a tool its agent lacks, or has n
   assert.throws(() => compile(product(recipe({ uses: { tasks: ["t2"] } })), instance()), /uses tasks\.t2, which boss doesn't hold/);
   assert.throws(() => compile(product(recipe({ sample: undefined })), instance()), /official recipe shows a sample/);
   assert.throws(() => compile(product(recipe({ uses: { mail: "read" } })), instance()), /boss holds no mail tools/);
-  // A recipe on events declares the one tool its run reads them with.
-  assert.throws(() => compile(product(recipe({ routines: { digest: { title: "Digest", agent: "boss", description: "x", event: { connection: "tasks", resource: "r" } } } })), instance()), /a recipe on events lists paperclip_tasks: \[routine_events\]/);
+  // On a schedule only, as a crew agent.
+  assert.throws(() => compile(product(recipe({ routines: { digest: { title: "Digest", agent: "boss", description: "x", event: { connection: "tasks", resource: "r", filter: { kind: "x" } } } } })), instance()), /runs on a schedule, not on events/);
   // An optional connection the agent doesn't hold is dropped.
   assert.deepEqual(compile(product(recipe({ uses: { tasks: "read", "mail?": "read" } })), instance()).paperclip.routines.digest.tools, { tasks: ["t"] });
 });

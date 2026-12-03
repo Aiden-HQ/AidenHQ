@@ -600,7 +600,6 @@ test("reconcile is forwarded only for a granted connection, to its own service",
   try {
     const out = await r.events.reconcile("watcher", "slack", "2026-11-23T10:00:00Z");
     assert.deepEqual([out.posted, out.complete, asked.length, asked[0]!.module, asked[0]!.url, asked[0]!.body.since, asked[0]!.body.run], [3, true, 1, "slack", "http://slack-live:8090/reconcile", "2026-11-23T10:00:00.000Z", out.run]);
-    assert.equal(typeof out.tail, "number", "the answer carries the log's position after the replay");
     // A module that doesn't read the connection, and a connection without a reconcile URL, are refused before any call.
     assert.equal(await status(() => r.events.reconcile("ship", "slack", "2026-11-23T10:00:00Z")), 403);
     r.subs.ship!.github = { connection: "github", resource: "*" };
