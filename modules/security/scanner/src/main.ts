@@ -58,7 +58,8 @@ function registryApps(): { name: string; repo: string }[] {
 }
 
 const kernelUrl = env("AIDENHQ_KERNEL_URL", "http://10.231.0.1:3130").replace(/\/$/, "");
-const wake = scanDone({ path: join(env("EVENT_OUTBOX_DIR", "/cache"), "event-outbox.json"), post: kernelEvents(kernelUrl, file("SECURITY_SERVICE_KEY_FILE"), "security").post, log });
+// A manual `once` beside the daemon keeps its own outbox file: two processes never rewrite one.
+const wake = scanDone({ path: join(env("EVENT_OUTBOX_DIR", "/cache"), process.argv[2] === "once" ? "event-outbox-once.json" : "event-outbox.json"), post: kernelEvents(kernelUrl, file("SECURITY_SERVICE_KEY_FILE"), "security").post, log });
 let drain: ReturnType<typeof drainLoop> | undefined;
 let last: LastPass;
 

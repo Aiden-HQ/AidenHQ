@@ -18,5 +18,5 @@ export function serveStatus(o: { port: number; key: () => string; kernelUrl: str
     o.key,
     (req) => verifyCaller(req, jwks, "security"),
   );
-  return createServer((req, res) => void mcp(req, res).then((served) => served || res.writeHead(404).end()).catch(() => res.writeHead(500).end())).listen(o.port);
+  return createServer((req, res) => req.url === "/healthz" ? void res.writeHead(200).end() : void mcp(req, res).then((served) => served || res.writeHead(404).end()).catch(() => res.writeHead(500).end())).listen(o.port);
 }

@@ -1090,9 +1090,11 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
   requested: (app, id) => {
-    const held = requestOutbox.load();
-    if (!held.some((e) => e.id === `request:${id}`)) requestOutbox.save([...held, { connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }]);
-    requestDrain.kick();
+    try {
+      const held = requestOutbox.load();
+      if (!held.some((e) => e.id === `request:${id}`)) requestOutbox.save([...held, { connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }]);
+      requestDrain.kick();
+    } catch (e) { log("app request event not stored; the request is saved, its maintainer finds it on the next run", { app, id, err: String((e as Error).message).slice(0, 200) }); }
   },
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
