@@ -3,7 +3,7 @@ import { parse } from "yaml";
 import type { Config } from "../config.js";
 import type { Db } from "../db/db.js";
 import { tx } from "../db/db.js";
-import { decide, scoreCandidates } from "../matching/score.js";
+import { dateRulesOut, decide, fitsWindow, scoreCandidates } from "../matching/score.js";
 import { escapeRegExp } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
 import { renderTaskBody, type TaskOutcome, type TaskService } from "../paperclip/tasks.js";
@@ -658,19 +658,13 @@ export class MeetingService {
 
   private revisionFitsOccurrence(s: SourceRow, e: { start: string; end: string }): boolean {
     const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
-    const cfg = this.cfg.meeting_matching;
     const tz = this.cfg.timezone;
     const startMs = Date.parse(e.start);
     const endMs = Date.parse(e.end);
     if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
-    const occurrenceDate = localParts(startMs, tz).date;
-    // Same rule as matching/score.ts temporalScore: a date that disagrees with the occurrence's
-    // local date rules the occurrence out.
-    if (ev.dateHint && ev.dateHint !== occurrenceDate) return false;
+    if (dateRulesOut(ev.dateHint, startMs, tz)) return false;
     if (s.source_type === "local_transcript" && ev.startMs === undefined && !ev.dateHint) return true;
-    const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
-    const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
-    const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
+    const fits = (at?: number) => fitsWindow(at, startMs, endMs, this.cfg);
     // A Drive document's modified time is evidence of when the text was last written; a local
     // transcript's own file mtime says nothing about the meeting its filename dates (an owner may
     // edit last week's recording today), so only a Drive revision must satisfy both.
@@ -681,7 +675,7 @@ export class MeetingService {
     // Nothing usable to place the revision in time: keep the association only when the occurrence is
     // on the revision's own date; a silent wrong write is worse than a review task.
     const own = s.modified_at ? Date.parse(s.modified_at) : undefined;
-    return own === undefined || Number.isNaN(own) || localParts(own, tz).date === occurrenceDate;
+    return own === undefined || Number.isNaN(own) || localParts(own, tz).date === localParts(startMs, tz).date;
   }
 
   /**
@@ -691,13 +685,11 @@ export class MeetingService {
    */
   private scoreEditOccurrences(s: SourceRow, candidates: ScoredCandidate[], eventsById: Map<string, CalendarEvent>, ev: SourceEvidence): ScoredCandidate[] {
     if (s.source_type !== "google_drive" || ev.startMs === undefined || ev.endMs === undefined) return candidates;
-    const cfg = this.cfg.meeting_matching;
     const fits = (e: CalendarEvent, at: number, titleDate = true) => {
       const startMs = Date.parse(e.start);
       const endMs = Date.parse(e.end);
       if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
-      if (titleDate && ev.dateHint && ev.dateHint !== localParts(startMs, this.cfg.timezone).date) return false;
-      return at >= startMs - cfg.candidate_window_before_minutes * MINUTE && at <= endMs + cfg.candidate_window_after_minutes * MINUTE;
+      return !(titleDate && dateRulesOut(ev.dateHint, startMs, this.cfg.timezone)) && fitsWindow(at, startMs, endMs, this.cfg);
     };
     const titled = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.startMs!)).map((c) => c.event_id));
     // The date hint itself comes from the stale title, so it is not evidence against the edit time.
