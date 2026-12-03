@@ -1,5 +1,5 @@
-// The one Connect dialog's per-connect values (web/src/Connect.tsx): a saved address is in use once the proxy reports it (not
-// only a moved `since`), and an address edit continues to the vendor, since a token bound to the old address can still read ok.
+// The one Connect dialog's per-connect values (web/src/Connect.tsx): a saved address is in use once its services restarted after
+// the save, and an address edit continues to the vendor, since a token bound to the old address can still read ok.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,12 +23,11 @@ const flush = async () => {
   for (let i = 0; i < 20; i++) await act(async () => void (await until(5)));
 };
 
-const old = "https://app.lightdash.cloud/api/v1/mcp";
 const saved = "https://acme-old.lightdash.cloud/api/v1/mcp";
 const pattern = "^https://[a-z0-9-]+(\\.[a-z0-9-]+)*\\.lightdash\\.cloud/api/v1/mcp/?$";
-// Its status: `address` is where the proxy's session is; `since` moves on anything (an auth-state change included). `grew` flips
-// the address to the one saved on the first poll ahead of the restart, and to it again after (a fixed delay).
-const view = (address: string | null, since: string, asks: boolean) => ({ id: "lightdash", label: "Lightdash", connect: "/lightdash/connect", configured: true, asks, since, state: asks ? "missing" : "ok", fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, ...(asks ? {} : { value: saved }) }], scopes: null, via: "callback" as const, canPaste: false, redirect: null, landed: null, preflight: null, mode: "redirect" as const, ...(address === null ? {} : { address }) });
+// Its view: `restarted` is, per field, when the services its save restarts last read it (the save answers `saved`, below).
+const SAVED = "2026-12-03T00:00:30.000Z";
+const view = (restarted: string, asks: boolean) => ({ id: "lightdash", label: "Lightdash", connect: "/lightdash/connect", configured: true, asks, restarted: { lightdash_mcp_url: restarted }, state: asks ? "missing" : "ok", fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, ...(asks ? {} : { value: saved }) }], scopes: null, via: "callback" as const, canPaste: false, redirect: null, landed: null, preflight: null, mode: "redirect" as const });
 let calls = 0;
 const signIn = (first: ReturnType<typeof view>, then: () => ReturnType<typeof view>) => {
   calls++;
@@ -41,7 +40,7 @@ const run = async (first: ReturnType<typeof view>, then: () => ReturnType<typeof
   stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string; body?: string }) => {
     const p = new URL(String(url), "http://board").pathname;
     if (p === "/api/sign-ins/lightdash" && (init?.method ?? "GET") === "GET") return { ok: true, status: 200, text: async () => JSON.stringify(signIn(first, then)) };
-    if (p === "/api/sign-ins/lightdash/secret") { sent.push(String(JSON.parse(init!.body!).value)); return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true }) }; }
+    if (p === "/api/sign-ins/lightdash/secret") { sent.push(String(JSON.parse(init!.body!).value)); return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, saved: SAVED }) }; }
     return { ok: false, status: 404, text: async () => JSON.stringify({ error: "no such route" }) };
   }));
   stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
@@ -67,17 +66,18 @@ const run = async (first: ReturnType<typeof view>, then: () => ReturnType<typeof
 };
 
 describe("the Connect dialog's per-connect address", () => {
-  it("waits until the proxy reports the saved address: a moved `since` alone doesn't count", async () => {
-    // The old proxy's `since` moves (a background call marked the old token expired) while it still reports the old address.
-    const { sent, closed } = await run(view(saved, "2026-12-03T00:00:00Z", false), () => view(old, "2026-12-03T00:01:00Z", false), "https://acme.lightdash.cloud/api/v1/mcp");
-    // It saved the edit and kept waiting through the moved `since`, then let it start once the address came back.
+  it("waits until its services restarted after the save: an old one already set up doesn't count", async () => {
+    // The first polls answer set up with a restart from before the save, then one from after it.
+    let polls = 0;
+    const { sent, closed } = await run(view("2026-12-03T00:00:00.000Z", false), () => view(++polls < 3 ? "2026-12-03T00:00:00.000Z" : "2026-12-03T00:01:00.000Z", false), "https://acme.lightdash.cloud/api/v1/mcp");
+    // It saved the edit and kept polling until the restart after the save, then went on to the vendor.
     expect(sent).toEqual(["https://acme.lightdash.cloud/api/v1/mcp"]);
-    expect(sleep.ms.filter((ms) => ms === 2000).length).toBeGreaterThan(0);
+    expect(sleep.ms.filter((ms) => ms === 2000).length).toBeGreaterThanOrEqual(3);
     expect(closed).toEqual([]);
   });
 
   it("continues to the vendor after an address edit: a token bound to the old address reads ok and doesn't close it", async () => {
-    const { closed, el } = await run(view(saved, "2026-12-03T00:00:00Z", false), () => view("https://acme.lightdash.cloud/api/v1/mcp", "2026-12-03T00:01:00Z", false), "https://acme.lightdash.cloud/api/v1/mcp");
+    const { closed, el } = await run(view("2026-12-03T00:00:00.000Z", false), () => view("2026-12-03T00:01:00.000Z", false), "https://acme.lightdash.cloud/api/v1/mcp");
     expect(closed).toEqual([]);
     // Its Connect is offered again (the vendor's sign-in is open, not Connected): the dialog holds the step.
     expect(el.textContent).toContain("Cancel");
@@ -86,7 +86,7 @@ describe("the Connect dialog's per-connect address", () => {
 
   it("closes at once for an unchanged address: nothing to save, and the vendor's own connect decides", async () => {
     // Unchanged: no save; the tab opens and the dialog waits on the vendor (which lands by itself).
-    const { sent, closed, el } = await run(view(saved, "2026-12-03T00:00:00Z", false), () => view(saved, "2026-12-03T00:00:00Z", false));
+    const { sent, closed, el } = await run(view("2026-12-03T00:00:00.000Z", false), () => view("2026-12-03T00:00:00.000Z", false));
     expect(sent).toEqual([]);
     expect(closed).toEqual([]);
     expect(el.textContent).toContain("Cancel");
@@ -95,7 +95,7 @@ describe("the Connect dialog's per-connect address", () => {
   it("does not save or send an untouched guess: the suggestion is a placeholder, and the dialog says it is unverified", async () => {
     // A fresh address at acme.com, no saved value: the guess is only a placeholder (the company may not own that host).
     const guess = "https://acme.lightdash.cloud/api/v1/mcp";
-    const fresh = () => ({ ...view(null, "2026-12-03T00:00:00Z", true), fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, suggested: guess }] });
+    const fresh = () => ({ ...view("2026-12-03T00:00:00.000Z", true), fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, suggested: guess }] });
     const { sent, closed, el, before } = await run(fresh(), fresh);
     expect(sent).toEqual([]);
     expect(closed).toEqual([]);

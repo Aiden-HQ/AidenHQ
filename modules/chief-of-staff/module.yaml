@@ -82,6 +82,8 @@ agents:
       # knowledge_*: reference docs mounted from the meetings knowledge_mounts setting. Notes vault: reads, owner-asked meeting-note corrections and voice notes.
       ops_mcp?: [ obsidian_search, obsidian_read, obsidian_read_document_map, meeting_note_correct, voice_note_read, voice_note_add, knowledge_list, knowledge_index, knowledge_search, knowledge_read ]
       glean?: read
+      # Governed metrics, saved charts and dashboards. Not run_sql (raw SQL is destructive: it needs a grant naming it).
+      lightdash?: read
       # HubSpot reads only; changing the CRM is the chief of staff's.
       hubspot?: [ get_user_details, get_organization_details, discover_hubspot_schema, search_crm_objects, get_crm_objects, query_crm_data, search_properties, get_properties, search_owners, tool_guidance ]
       # Jira reads only. Not granted: getJiraBoardConfig, getJiraProjectVersionRelatedWork (tool-budget slimming).

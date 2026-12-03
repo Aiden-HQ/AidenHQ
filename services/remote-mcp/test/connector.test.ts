@@ -136,35 +136,6 @@ describe("connector", () => {
     expect(missing.status).toBe(400);
   });
 
-  it("its /auth/status reports the address its session is for, so a saved address is in use once it differs from before the save", async () => {
-    const v = vendor(["search"]);
-    servers.push(v);
-    const u = await listen(v);
-    list = [{ ...base, name: "acme", kind: "mcp", url: u, auth: { mode: "none" } }];
-    const at = await start();
-    // Its own address, exactly as saved: the board waits for this one after a save, not only on a moved `since`.
-    expect((await (await fetch(`${at}/c/acme/auth/status`, { headers: { authorization: "Bearer auth" } })).json() as { address?: string }).address).toBe(u);
-  });
-
-  it("its /auth/status reports an address only for a literal URL or a secret declared setup.address, never a credential-bearing file", async () => {
-    const bare = file("addr", "https://acme.example.com/mcp");
-    const cred = file("cred", "https://user:pw@acme.example.com/mcp?token=x");
-    list = [
-      { ...base, name: "literal", kind: "mcp", url: "https://acme.example.com/mcp", auth: { mode: "none" } },
-      { ...base, name: "declared", kind: "mcp", url_file: bare, address: true, auth: { mode: "none" } },
-      { ...base, name: "plain", kind: "mcp", url_file: bare, auth: { mode: "none" } },
-      { ...base, name: "creds", kind: "mcp", url_file: cred, address: true, auth: { mode: "none" } },
-    ];
-    const at = await start();
-    const status = async (name: string) => (await (await fetch(`${at}/c/${name}/auth/status`, { headers: { authorization: "Bearer auth" } })).json()) as { address?: string };
-    expect((await status("literal")).address).toBe("https://acme.example.com/mcp");
-    // A secret the module declares `setup.address: true` is the owner's address; one it didn't may carry a credential in its path.
-    expect((await status("declared")).address).toBe("https://acme.example.com/mcp");
-    expect((await status("plain")).address).toBeUndefined();
-    // Even a declared address is withheld when it carries a user, a query or a fragment.
-    expect((await status("creds")).address).toBeUndefined();
-  });
-
   it("checks an MCP server's address as the HTTP API's: a platform address is refused before a connect or a call", async () => {
     const at = await start();
     // Discover: refused before the owner's key is sent anywhere.

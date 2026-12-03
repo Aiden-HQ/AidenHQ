@@ -80,7 +80,10 @@ test("save_secret writes a declared secret and recreates its module's services",
   const post = await api(t, v);
   const r = await post("save_secret", { module: "channel-telegram", secret: "telegram_bot_token", value: ` ${TOKEN}\n` });
   assert.equal(r.status, 200, r.body);
-  assert.deepEqual(r.json, { ok: true, restarted: ["telegram"] });
+  assert.deepEqual(r.json, { ok: true, restarted: ["telegram"], saved: r.json.saved });
+  // Once its services restarted, the module reports when: not before the save.
+  await new Promise((r) => setTimeout(r, 10));
+  assert.ok((await post("setup_addresses", { module: "channel-telegram", secrets: ["telegram_bot_token"] })).json.restarted.telegram_bot_token >= r.json.saved);
   const f = join(v.dir, "telegram_bot_token");
   assert.equal(readFileSync(f, "utf8"), TOKEN);
   assert.equal(statSync(f).mode & 0o777, 0o600);
@@ -288,10 +291,10 @@ test("setup_addresses shows a saved address again, and nothing that could be a c
   writeFileSync(join(v.dir, "design_hook"), "https://hooks.example.com/secret-path");
   writeFileSync(join(v.dir, "ui_logins"), JSON.stringify({ acme: { password: "p" } }));
   // Only the field marked `address`; any admin may read it, as setup_status.
-  assert.deepEqual((await post("setup_addresses", { module: "design" }, "admin")).json, { values: { design_url: "https://acme.example.com/mcp" } });
+  assert.deepEqual((await post("setup_addresses", { module: "design" }, "admin")).json, { values: { design_url: "https://acme.example.com/mcp" }, restarted: {} });
   // An address that carries a query (a token's usual place) is not shown, even on an address field.
   writeFileSync(join(v.dir, "design_url"), "https://acme.example.com/mcp?token=s3cret");
   const r = await post("setup_addresses", { module: "design" });
-  assert.deepEqual(r.json, { values: {} });
+  assert.deepEqual(r.json, { values: {}, restarted: {} });
   assert.ok(!r.body.includes("s3cret"));
 });
