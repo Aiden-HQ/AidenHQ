@@ -151,7 +151,8 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   running it after every apply restarts those services a second time for nothing.
 - **Host provisioning** (root-owned, from `ops/vm/setup.sh`: the pinned apt packages in `ops/vm/pins.json`, the network
   and firewall units, `/etc/default/aidenhq-public-fw`): setup runs itself on the next apply that changes its inputs (the
-  script, the pins, the instance user or the exposure mode), and does nothing when they have not. Apply runs as the instance
+  scripts it reads including `ops/vm/setup.sh`, the pins, the instance user, the desired exposure mode, or a newly compiled
+  Caddy front door, which is what opens 443 on a public host), and does nothing when they have not. Apply runs as the instance
   user, so it hands a root unit the job: on a good generation, and only when the hash changed, it writes
   `~/.config/aidenhq-host-setup.hash`; `aidenhq-host-setup.path` watches that file and starts `aidenhq-host-setup.service`,
   whose root-owned runner exports the applied commit into `/opt/aidenhq/kernel/<sha>` and runs `ops/vm/setup.sh` from there

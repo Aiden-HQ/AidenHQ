@@ -138,10 +138,12 @@ the whole briefing, marker `security:zerowire:<guid>:<target>`, label `security`
      picked with `best-version.ts`, which returns a listed version, and the lowest fixing release for a known vulnerability.
    - **Two shapes; the brief says which.** When the change is always available (a base-image move, a lockfile bump, a `host`
      reboot), the brief names the one change with no fallback branch, and Fleet Ops routes it as a `pr` (`app` for an app
-     repo) with a rubric on that PR; a `host` step is a gap in automation and goes to a product issue (open-issue search
-     first, one per target), never to the owner as a chore. When the brief says "if no upstream release meets
-     the floors, record that and park — do not patch the image locally" (an upstream image re-tagged to a newer release,
-     with floors such as Go, `golang.org/x/net` and `golang.org/x/text` versions no published tag has yet), the honest
+     repo) with a rubric on that PR. A pending `host` reboot is the exception the paragraph above names: it is the owner's
+     timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a root unit) is a gap in
+     automation and goes to a product issue (open-issue search first, one per target), never to the owner as a chore.
+     When the brief says "if no upstream release meets the floors, record that and park — do not patch the image locally"
+     (an upstream image re-tagged to a newer release, with floors such as Go, `golang.org/x/net` and `golang.org/x/text`
+     versions no published tag has yet), the honest
      answer may be no change: file it with `deliverable` `report` and no rubric, since a report is read, not graded. The
      brief says what the parked answer records: the floors and the `src_security` rows that set them, the upstream state
      checked with its sources and the date, and the signal that reopens the task (a release meeting the floors, a new

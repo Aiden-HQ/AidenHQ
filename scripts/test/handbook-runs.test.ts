@@ -43,6 +43,10 @@ test("the host-only-step rule lives once in the shared approvals section, and th
   // A pending reboot is still the owner's own step (its timing is theirs); only the automation gap goes to an issue.
   assert.match(watch, /so a pending reboot is the owner's step/);
   assert.match(watch, /goes to a product issue/);
+  // The host-step route and the reboot exception are told apart in the same paragraph: a pending reboot stays the owner's
+  // timing (their task), and only the automation gap becomes an issue, so the two never read as one instruction.
+  assert.match(watch, /A pending `host` reboot is the exception[^.]*\./);
+  assert.match(watch, /Any other step that only the host can run[^.]*\n?\./);
   for (const [name, text] of [["asking.md", asking], ["security-watch", watch]] as const) {
     assert.doesNotMatch(text, /Never file a task for another agent/, name);
   }

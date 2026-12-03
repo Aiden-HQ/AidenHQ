@@ -1009,20 +1009,25 @@ localImages() {
 # unwritable path (or a host without the unit) a NOTICE, never a failed apply. A failed or reverted generation never reaches
 # this function (it is called after `genMark "$n" good`, beside the sweep below), so it never reprovisions the host.
 provisionHost() {
-  local file="${AIDENHQ_HOST_SETUP_MARKER:-$HOME/.config/aidenhq-host-setup.hash}" user exposure hash old=""
+  local file="${AIDENHQ_HOST_SETUP_MARKER:-$HOME/.config/aidenhq-host-setup.hash}" user exposure hash old="" caddy=0
   user="$(id -un)"
-  # The mode, user and hash setup last completed, from the root-owned file setup writes: a mode move is itself a setup input,
-  # applied by setup's own run, so the hash must not drift with a generation the host has not switched to yet.
-  local modefile="${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}"
-  exposure="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "$modefile" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
-  [ -n "$exposure" ] || exposure="$(head -c 32 config/exposure 2>/dev/null | tr -d '[:space:]' || true)"; [ -n "$exposure" ] || exposure=tailscale
-  local no_ts; no_ts="$(sed -n 's/^AIDENHQ_NO_TAILSCALE=//p' "$modefile" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
-  hash="$(bash ops/vm/host-setup-hash.sh "$user" "$exposure" "${no_ts:-0}" 2>/dev/null)" || hash=""
+  # The desired mode, not the firewall mode setup derived from it: a public host whose Caddy is not compiled yet runs a
+  # temporary `local` firewall, and hashing that would leave the mode stuck there once an apply compiles the front door.
+  # config/exposure is what this good generation compiled; the root-owned file is the fallback for a product that predates it
+  # (it holds the desired mode now, not the temporary firewall mode setup may have run with).
+  exposure="$(head -c 32 config/exposure 2>/dev/null | tr -d '[:space:]' || true)"
+  [ -n "$exposure" ] || exposure="$(sed -n 's/^AIDENHQ_EXPOSURE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  [ -n "$exposure" ] || exposure=tailscale
+  # Public opens 443 and 8446 only once a Caddy front door is compiled: this generation's compose is what says so, and the
+  # hash moving when it appears is what makes setup run again to open them (setup hashes the same two values).
+  grep -qx '  caddy:' compose.modules.yaml 2>/dev/null && caddy=1
+  local no_ts; no_ts="$(sed -n 's/^AIDENHQ_NO_TAILSCALE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  hash="$(bash ops/vm/host-setup-hash.sh "$user" "$exposure" "${no_ts:-0}" "$caddy" 2>/dev/null)" || hash=""
   [ -n "$hash" ] || { echo "NOTICE: the host setup hash could not be computed; the host was not reprovisioned"; return 0; }
   [ ! -f "$file" ] || old="$(cat "$file" 2>/dev/null || true)"
   # What setup last finished; when the marker already holds it, this request is done. A failed run leaves the two different,
   # so the marker is rewritten (the same hash) and the path unit retries instead of waiting for a reboot.
-  local done_hash; done_hash="$(sed -n 's/^AIDENHQ_HOST_SETUP_DONE=//p' "$modefile" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
+  local done_hash; done_hash="$(sed -n 's/^AIDENHQ_HOST_SETUP_DONE=//p' "${AIDENHQ_HOST_SETUP_MODE_FILE:-/etc/default/aidenhq-host-setup}" 2>/dev/null | tail -1 | tr -d '[:space:]' || true)"
   if [ "$old" = "$hash" ] && [ "$done_hash" = "$hash" ]; then return 0; fi
   if mkdir -p "$(dirname "$file")" 2>/dev/null \
      && printf '%s\n' "$hash" > "$file.tmp.$$" 2>/dev/null \

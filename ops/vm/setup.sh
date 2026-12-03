@@ -317,7 +317,11 @@ fi
 # /etc/default, so a trigger never feeds an argument to a root command. The checkout is the verified copy below, never the
 # user's: setup refuses to run code from a tree the instance user can write.
 marker="$(getent passwd "$USER_NAME" | cut -d: -f6)/.config/aidenhq-host-setup.hash"
-hash="$(bash "$src/host-setup-hash.sh" "$USER_NAME" "$fw_mode" "$NO_TS")"
+# The desired mode and whether the HTTPS front door is compiled now, not the firewall mode derived from them: a public host
+# whose Caddy is not compiled yet runs a temporary `local` firewall, and the caddy flag is what makes the apply that compiles
+# it re-run setup to open 443 and 8446. Apply computes the same hash (provisionHost, required to move with this one).
+caddy=0; grep -qx '  caddy:' "$checkout/compose.modules.yaml" 2>/dev/null && caddy=1
+hash="$(bash "$src/host-setup-hash.sh" "$USER_NAME" "$exposure" "$NO_TS" "$caddy")"
 # The unit runs a root-owned runner (installed just below) that exports the applied commit into root's copy and runs setup
 # from there, never the user's checkout; AIDENHQ_CHECKOUT names the user's checkout for the generated files only.
 install -m 0755 "$src/host-setup-run.sh" /usr/local/sbin/aidenhq-host-setup
@@ -325,7 +329,7 @@ unit_env=/etc/default/aidenhq-host-setup
 # The done line is what the service compares the user's marker against, so the apply that added the unit does not
 # reprovision for inputs this run just installed.
 printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\n' \
-  "$USER_NAME" "$NO_TS" "$fw_mode" "$checkout" "$hash" >"$unit_env"
+  "$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" >"$unit_env"
 # AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
 # or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
 if [ -n "${AIDENHQ_PUBLIC_IF:-}" ]; then printf 'AIDENHQ_PUBLIC_IF=%s\n' "$AIDENHQ_PUBLIC_IF" >>"$unit_env"; fi

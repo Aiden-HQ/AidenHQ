@@ -121,13 +121,44 @@ test("the root unit runs setup from the applied checkout, and the path unit watc
   // The checkout is root's: the run setup records is the tree it came from (root's verified copy), never the user's
   // checkout, which is passed separately as AIDENHQ_CHECKOUT for the generated files only.
   assert.ok(setup.includes("'AIDENHQ_USER=%s\\nAIDENHQ_NO_TAILSCALE=%s\\nAIDENHQ_EXPOSURE=%s\\nAIDENHQ_CHECKOUT=%s\\nAIDENHQ_HOST_SETUP_DONE=%s\\n'"), "root inputs");
-  assert.ok(setup.includes('"$USER_NAME" "$NO_TS" "$fw_mode" "$checkout" "$hash" >"$unit_env"'), "the user's checkout is data for setup, its code comes from root's copy");
+  assert.ok(setup.includes('"$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" >"$unit_env"'), "the user's checkout is data for setup, its code comes from root's copy");
   assert.match(path, /^PathChanged=@MARKER_FILE@$/m);
   assert.match(path, /^Unit=aidenhq-host-setup\.service$/m);
   // setup installs both units, fills the marker path in (as aidenhq-public-fw.path does), writes the root inputs and records
   // the hash for this run so the apply that added the unit does not reprovision for inputs it just installed.
   assert.match(setup, /units\/aidenhq-host-setup\.service" >\/etc\/systemd\/system\/aidenhq-host-setup\.service/);
   assert.match(setup, /sed -e "s\|@MARKER_FILE@\|\$marker\|g"/);
-  assert.match(setup, /host-setup-hash\.sh" "\$USER_NAME" "\$fw_mode"/);
+  assert.match(setup, /host-setup-hash\.sh" "\$USER_NAME" "\$exposure" "\$NO_TS" "\$caddy"/);
+  // The desired mode, never the temporary firewall mode setup derives from it: hashing `local` for a public host whose Caddy
+  // is not compiled yet would leave the firewall there once the apply that compiles it runs.
+  assert.match(setup, /caddy=0; grep -qx '  caddy:' "\$checkout\/compose\.modules\.yaml"/);
+  assert.doesNotMatch(setup, /host-setup-hash\.sh" "\$USER_NAME" "\$fw_mode"/);
   assert.match(setup, /AIDENHQ_HOST_SETUP_DONE=%s/);
+});
+
+test("the hash covers the desired exposure and the compiled front door, so a public host opens 443 once Caddy lands", () => {
+  // The real hash script: the same inputs hash alike (apply and setup agree), and the caddy flag or the mode moves it. A
+  // public host whose Caddy is not compiled runs a temporary `local` firewall; hashing that would freeze it there.
+  const h = (exposure: string, caddy: string) =>
+    spawnSync("bash", ["ops/vm/host-setup-hash.sh", "mudit", exposure, "0", caddy], { cwd: repo, encoding: "utf8" }).stdout.trim();
+  assert.match(h("public", "0"), /^[0-9a-f]{64}$/);
+  assert.equal(h("public", "0"), h("public", "0"), "the same inputs hash alike");
+  assert.notEqual(h("public", "0"), h("public", "1"), "compiling the front door is a changed input");
+  assert.notEqual(h("public", "0"), h("local", "0"), "the exposure mode is a changed input");
+  assert.notEqual(h("public", "0"), h("tailscale", "0"));
+
+  // Apply hashes this generation's compiled exposure and compose door; setup hashes the mode it was given and the checkout's
+  // door. Both call the one script with four values, so the file setup records is the one the next apply compares.
+  assert.match(provisionSource, /exposure="\$\(head -c 32 config\/exposure/);
+  assert.match(provisionSource, /grep -qx '  caddy:'/);
+  assert.match(provisionSource, /host-setup-hash\.sh "\$user" "\$exposure" "\$\{no_ts:-0\}" "\$caddy"/);
+});
+
+test("the runner only runs the generation whose inputs were requested, never a checkout a revert moved", () => {
+  const runner = readFileSync(join(repo, "ops/vm/host-setup-run.sh"), "utf8");
+  // Setup's own hash, computed from root's copy of the commit, against the user's marker: a failed generation that reverted
+  // the checkout after its request was written moves the tree to another product, and that one's pins must not install.
+  assert.match(runner, /hash="\$\(bash "\$KROOT\/\$sha\/ops\/vm\/host-setup-hash\.sh"/);
+  assert.match(runner, /\[ "\$request" = "\$hash" \]/);
+  assert.ok(runner.indexOf("request=") < runner.indexOf("exec bash"), "the check runs before setup");
 });

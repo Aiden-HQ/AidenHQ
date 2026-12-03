@@ -27,5 +27,15 @@ if [ ! -d "$KROOT/$sha" ]; then
   mv "$tmp/tree" "$KROOT/$sha" && rm -rf "$tmp"
   trap - EXIT
 fi
+# The request is the hash of the provisioning inputs of the generation that asked. Compute the same hash from root's copy of
+# the checkout's current commit, and refuse when it differs: a failed generation that reverted the checkout after its request
+# was written moves the tree to another product, and running this generation's setup from it would install the wrong pins.
+marker="$(getent passwd "$user" | cut -d: -f6)/.config/aidenhq-host-setup.hash"
+request="$(cat "$marker" 2>/dev/null || true)"
+caddy=0; grep -qx '  caddy:' "$checkout/compose.modules.yaml" 2>/dev/null && caddy=1
+hash="$(bash "$KROOT/$sha/ops/vm/host-setup-hash.sh" "$user" "${AIDENHQ_EXPOSURE:-}" "${AIDENHQ_NO_TAILSCALE:-0}" "$caddy")" \
+  || die "the request hash could not be computed from $KROOT/$sha"
+[ -z "$request" ] || [ "$request" = "$hash" ] \
+  || die "the checkout is at $sha, not the generation that asked ($request); the next apply's request runs it"
 export AIDENHQ_CHECKOUT="$checkout" AIDENHQ_USER="$user"
 exec bash "$KROOT/$sha/ops/vm/setup.sh"
