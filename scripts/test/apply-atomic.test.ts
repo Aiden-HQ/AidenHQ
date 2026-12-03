@@ -736,6 +736,11 @@ test("a failed runner daemon-reload fails the switch instead of marking the gene
   const r = await w.run();
   assert.equal(r.status, 1, r.out);
   assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch names the failing step");
+  rmSync(w.d("ctrl/runner-reload-fails"));
+  const before = w.calls();
+  const retry = await w.run("--force");
+  assert.equal(retry.status, 0, retry.out);
+  assert.match(w.calls().slice(before.length), /daemon-reload/, "the retry reloads although the file already matches");
 });
 
 // AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from

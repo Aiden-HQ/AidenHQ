@@ -159,10 +159,12 @@ main() {
   # script sees AIDENHQ_APPLY_BEFORE, so it never hands over again). The hand-over goes through the entry point, which re-takes
   # the lock on fd 9, held across the exec. Pinned to the instance commit just checked. A script that predates the hand-over (a
   # rollback) can't take `before`, so this one carries on instead.
-  # Hand over only when the target has the kernel marker (an older script restarts the kernel by roots that miss a
-  # compiler-only move); otherwise this script keeps the switch.
-  if [ -z "${AIDENHQ_APPLY_BEFORE:-}" ] && git grep -q kernel-code "$product" -- ops/apply-config-work.sh \
-     && ! git diff --quiet "$before" "$product" -- ops/apply-config.sh ops/apply-config-work.sh ops/lib/apply-lock.sh ops/lib/generations.sh ops/lib/bun.sh \
+  # Hand over only when the target has ops/lib/ci-runner-enabled.sh (an older product gates the runner template with
+  # list-unit-files, never true on a live host, so a rollback to it would leave the newer template) and the kernel marker (an
+  # older script restarts the kernel by roots that miss a compiler-only move); otherwise this script keeps the switch.
+  if [ -z "${AIDENHQ_APPLY_BEFORE:-}" ] && git cat-file -e "$product:ops/lib/ci-runner-enabled.sh" 2>/dev/null \
+     && git grep -q kernel-code "$product" -- ops/apply-config-work.sh \
+     && ! git diff --quiet "$before" "$product" -- ops/apply-config.sh ops/apply-config-work.sh ops/lib/apply-lock.sh ops/lib/generations.sh ops/lib/ci-runner-enabled.sh ops/lib/bun.sh \
      && grep -q AIDENHQ_APPLY_BEFORE ops/apply-config-work.sh; then
     echo "the apply's scripts changed: running the new ones"
     local again=("$want"); [ "$force" = 0 ] || again+=(--force)
@@ -1387,16 +1389,20 @@ switchOver() {
   printf 'AIDENHQ_DATA_DIR=%s\n' "$runner_data" > "$runner_env.tmp" && mv -f "$runner_env.tmp" "$runner_env"
   # The runner template the enabled units run, kept in step with the checkout like the other units (a rollout lands the
   # ExecStartPre backoff with the scripts it calls); the next start picks it up. A masked template is the operator's decision.
-  local runner_unit="$units/aidenhq-ci-runner@.service"
-  if ! cmp -s ops/units/aidenhq-ci-runner@.service "$runner_unit"; then
-    case "$(systemctl --user is-enabled aidenhq-ci-runner@.service 2>/dev/null)" in
-      masked|masked-runtime) echo "ci runner unit template is masked: left as it is" ;;
-      # A failed copy or reload fails the switch: a template systemd never read is not what runs (a failed `&&` list alone is
-      # not fatal under errexit).
-      *) cp ops/units/aidenhq-ci-runner@.service "$runner_unit" && systemctl --user daemon-reload || return 1
-         echo "ci runner unit template installed/updated" ;;
-    esac
-  fi
+  # Replaced by rename, so a linked template's target is never written through, and reloaded on every apply: a matching file
+  # on disk is not proof systemd loaded it, so a retry after a failed reload loads it. A failed step fails the switch (a failed
+  # `&&` list alone is not fatal under errexit).
+  local runner_unit="$units/aidenhq-ci-runner@.service" runner_tmp
+  case "$(systemctl --user is-enabled aidenhq-ci-runner@.service 2>/dev/null)" in
+    masked|masked-runtime) echo "ci runner unit template is masked: left as it is" ;;
+    *)
+      if ! cmp -s ops/units/aidenhq-ci-runner@.service "$runner_unit"; then
+        runner_tmp="$(mktemp "$units/.aidenhq-ci-runner@.service.XXXXXX")" || return 1
+        cp ops/units/aidenhq-ci-runner@.service "$runner_tmp" && mv -fT "$runner_tmp" "$runner_unit" || { rm -f "$runner_tmp"; return 1; }
+        echo "ci runner unit template installed/updated"
+      fi
+      systemctl --user daemon-reload || return 1 ;;
+  esac
   # The CI runner units the config declares (the instances systemd has enabled) that are failed, and the ones a recorded
   # drain stopped (data/fleet-paused.json, modules/ci): running again after an apply, each start limit cleared before its
   # start (ops/ci-runner-units.sh).
