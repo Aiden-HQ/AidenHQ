@@ -107,7 +107,7 @@ import { FLEET_OP, createFleetOps } from "./fleet-ops.ts";
 import { JobError, admittedJob, createJobs, dispatchesFrom } from "./jobs.ts";
 import { agentJobsLive, createAdmission, wakeInbox } from "./admission.ts";
 import { createPool } from "./pool.ts";
-import { createBoxes, handbookFrom, launcherClient, type Boxes } from "./boxes.ts";
+import { createBoxes, dockerInspect, handbookFrom, launcherClient, type Boxes } from "./boxes.ts";
 import { createMeter, type MeterGateway } from "./meter.ts";
 import { checkJobsFrom } from "./checkbox.ts";
 import type { Recipes } from "./checkjobs.ts";
@@ -600,7 +600,9 @@ let meterGateway: MeterGateway | undefined;
 const meter = createMeter({ db: records.db, cfg: sandbox, gateway: () => meterGateway, log });
 let ringWakes = () => {};   // wakes.ts `ring`, set once the wake inbox exists (a job adopted at start can end first)
 const jobs = createJobs({
-  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode), ...(hosted ? { kube: hosted.computers } : {}),
+  // A failed run's box is inspected for its State (OOMKilled, exit, error) and its memory limit, so its failure names why it died;
+  // a hosted box has no docker and reports nothing, leaving its run's log text as the message.
+  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode), inspect: hosted ? async () => undefined : dockerInspect, ...(hosted ? { kube: hosted.computers } : {}),
   budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), onDue: (id) => meter.due(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },

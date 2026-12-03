@@ -10,7 +10,20 @@ import { isAbsolute, join, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "../../..");
 const args = process.argv.slice(2);
-if (args[0] !== "exec") { console.error(`fake docker: only exec (got ${args[0]})`); process.exit(2); }
+// `inspect -f <format> <container>`: the box's State and HostConfig.Memory, from its record's `state` and `memory` (by the
+// container's record under $FAKE_BOXES, as an inspect has no env file to find it by).
+if (args[0] === "inspect") {
+  const format = args[args.indexOf("-f") + 1];
+  const container = args[args.length - 1];
+  const file = process.env.FAKE_BOXES ? join(process.env.FAKE_BOXES, `${container}.box.json`) : "";
+  const box = file && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { gone: true };
+  if (box.gone) { console.error(`Error: No such object: ${container}`); process.exit(1); }
+  if (format === "{{json .State}}") process.stdout.write(JSON.stringify(box.state ?? { OOMKilled: false, ExitCode: 0, Error: "", Status: "exited" }) + "\n");
+  else if (format === "{{.HostConfig.Memory}}") process.stdout.write(String(box.memory ?? 0) + "\n");
+  else { console.error(`fake docker: unsupported inspect format ${format}`); process.exit(2); }
+  process.exit(0);
+}
+if (args[0] !== "exec") { console.error(`fake docker: only exec and inspect (got ${args[0]})`); process.exit(2); }
 let i = 1, envFile, cwd = "/";
 const pass = [];
 for (; i < args.length && args[i].startsWith("-"); i++) {
