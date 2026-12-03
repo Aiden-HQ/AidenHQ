@@ -132,7 +132,7 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
   const eff = pin.kernel ?? pin.product;
   const running = u.running ?? { name: pin.name, product: eff, generation: null };
   const run = running.name ? esc(running.name) : "an unnamed build";
-  const differs = running.product !== eff;
+  const differs = u.differs === true;
   const auto = u.auto
     ? `Auto-updates are on: a newer release is filed between ${hourWords(NIGHT.from, u.timeFormat)} and ${hourWords(NIGHT.to, u.timeFormat)} (${esc(u.timezone ?? "UTC")}) and installs on the AI reviewer's yes.`
     : "Auto-updates are off: you're told, and Update now files it for your approval.";

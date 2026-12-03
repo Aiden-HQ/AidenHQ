@@ -59,7 +59,7 @@ const mount = async (updates: UpdatesData) => {
 describe("Settings > Updates' banner", () => {
   it("names a failed main-commit move by its commit, not as the release it moved from not installing", async () => {
     const el = await mount({
-      current: { name: RELEASE, product: PIN }, running: { name: null, product: ROLLED_BACK, generation: 412 },
+      current: { name: RELEASE, product: PIN }, running: { name: null, product: ROLLED_BACK, generation: 412 }, differs: true,
       auto: true, timezone: "Asia/Dubai", checkedAt: new Date().toISOString(), available: null, error: null,
       last: { release: PIN, outcome: "failed", why: "the health check failed", at: new Date().toISOString(), by: "owner" },
     });
@@ -72,7 +72,7 @@ describe("Settings > Updates' banner", () => {
 
   it("still says the release didn't install when the release's own apply failed", async () => {
     const el = await mount({
-      current: { name: RELEASE, product: PIN }, running: { name: null, product: ROLLED_BACK, generation: 412 },
+      current: { name: RELEASE, product: PIN }, running: { name: null, product: ROLLED_BACK, generation: 412 }, differs: true,
       auto: true, timezone: "Asia/Dubai", checkedAt: new Date().toISOString(), available: null, error: null,
       last: { release: RELEASE, outcome: "failed", why: "the health check failed", at: new Date().toISOString(), by: "auto-update" },
     });
