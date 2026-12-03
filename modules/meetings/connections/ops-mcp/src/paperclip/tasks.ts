@@ -179,9 +179,8 @@ export class TaskService {
   /** Marks a task resolved locally and tries to close it in Paperclip. A task already closed (or resolved) is a no-op, so a resolution never depends on the review task still being open. Agent keys may only update other issues inside a heartbeat run, so a refused direct close hands the task to the agent through pendingCloses(). */
   async resolve(marker: string, note: string): Promise<void> {
     const row = this.get(marker);
-    // A task still waiting to be created is cancelled here too, so a later retry does not file a review for a decision already made.
+    // A task still waiting to be created is cancelled too: a retry must not file a review for a decision already made.
     if (!row || (row.status !== "open" && row.status !== "pending_create")) return;
-    // A task the user already closed is not an error and gets no further comment.
     if (this.api && row.issue_id) {
       try {
         const issue = await this.api.getIssue(row.issue_id);
@@ -190,7 +189,7 @@ export class TaskService {
           return;
         }
       } catch {
-        // Unknown issue state: record the resolution locally and let the close attempt below decide.
+        // Unknown issue state: the close attempt below decides.
       }
     }
     const payload = { ...(JSON.parse(row.payload_json) as Record<string, unknown>), resolution_note: note };
@@ -296,10 +295,8 @@ export class TaskService {
         idempotency_key: `pw-${sha256(marker).slice(0, 32)}`,
         assignee_agent_id: draft.assignee_agent_id,
       });
-      // A resolution that landed while this creation was in flight wins: close the issue it just made instead of
-      // reopening the task. Paperclip returns the same idempotent issue to concurrent creations, so a failed update
-      // alone does not mean resolved -- the row's current status decides. Its issue id is stored either way, so a
-      // close that is refused here is handed to the agent through pendingCloses() instead of stranding the issue.
+      // A resolution that landed during this creation wins: close the issue just made. The issue id is stored either
+      // way, so a refused close is handed to the agent through pendingCloses().
       const ts = nowIso();
       this.db
         .prepare("UPDATE external_tasks SET issue_id = ?, issue_ref = ?, updated_at = ? WHERE marker = ?")

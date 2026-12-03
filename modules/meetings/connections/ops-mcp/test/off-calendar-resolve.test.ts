@@ -160,13 +160,13 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
     const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
     expect(first.status).toBe("processed");
-    const before = env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all();
+    const before = env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").all();
     // Publishing renamed the recorder-named transcript, so repeating the resolution no longer computes the same event id.
     const externalId = (env.app.db.prepare("SELECT external_id FROM sources WHERE id = ?").get(sourceId) as { external_id: string }).external_id;
     expect(externalId).not.toBe("2026-10-04_1501.md");
 
     await env.app.meetings.resolve(sourceId, "unscheduled", "Still the impromptu call.");
-    expect(env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all()).toEqual(before);
+    expect(env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").all()).toEqual(before);
     const again = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "A different title");
     expect(again.canonical_note.path).toBe(first.canonical_note.path);
   });
@@ -276,7 +276,7 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
     await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
     const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
-    const meeting = env.app.db.prepare("SELECT id FROM meetings").get();
+    const meeting = env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").get();
     expect(first.status).toBe("processed");
     // The (renamed) transcript changes and is resolved off-calendar before its new revision is matched.
     const path = (env.app.db.prepare("SELECT path FROM sources WHERE id = ?").get(sourceId) as { path: string }).path;
@@ -287,7 +287,7 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     expect(newId).not.toBe(sourceId);
     await env.app.meetings.resolve(newId, "unscheduled", "Still the impromptu call.");
     expect(env.app.db.prepare("SELECT id FROM meetings").all()).toHaveLength(1);
-    expect(env.app.db.prepare("SELECT id FROM meetings").get()).toEqual(meeting);
+    expect(env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").get()).toEqual(meeting);
     const again = await env.app.meetings.publish(newId, EXTRACTION, "none", "Kinexys call with JPM");
     expect(again.canonical_note.path).toBe(first.canonical_note.path);
   });
