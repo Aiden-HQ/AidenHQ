@@ -10,9 +10,3 @@ export function clockWords(hour: number, minute: number, fmt: TimeFormat): strin
   const mm = String(minute).padStart(2, "0");
   return fmt === "24h" ? `${String(hour).padStart(2, "0")}:${mm}` : `${hour % 12 || 12}:${mm} ${hour < 12 ? "AM" : "PM"}`;
 }
-
-/** The same for a "HH:MM" string (anything else is returned as it came). */
-export function hhmmWords(hhmm: string, fmt: TimeFormat): string {
-  const m = /^(\d{1,2}):(\d{2})$/.exec(hhmm);
-  return m ? clockWords(Number(m[1]), Number(m[2]), fmt) : hhmm;
-}

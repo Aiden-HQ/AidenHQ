@@ -5,7 +5,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { MODEL_FIRST } from "../../src/model-first";
 import { SignInRequired, admin, api } from "./api";
 import { load as loadCached } from "./cache";
-import { chatQuery, peekingChat, useQuery } from "./queries";
+import { chatQuery, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
@@ -130,8 +130,6 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       toast(`Couldn't stop: ${(e as Error).message}`);
     }
   };
-  // Opened while a hover's prefetch (which leaves it unread) is still on its way: read it properly once that lands.
-  useEffect(() => void (peekingChat(refId) && load()), [refId, load]);
   const pending = useOutbox(refId);
   const setPending = useCallback((fn: (p: Pending[]) => Pending[]) => setOutbox(refId, fn), [refId]);
   const [sheet, setSheet] = useState(false);
