@@ -351,32 +351,39 @@ async function host(t, dir, env = {}) {
 }
 const alive = (pid) => { try { process.kill(pid, 0); return true; } catch { return false; } };
 
-// A kernel that detaches (SIGUSR2) while a failed run's box is being inspected must not record that end: the next kernel adopts
-// the ended run and is the one that ends it, once (the old continuation's inspection is slow enough to race).
-test("a detach during a failed run's box inspection leaves the end to the next kernel, recorded once", async (t) => {
+// A kernel that detaches while a failed run's box is being inspected must not record that end: the next kernel adopts the ended
+// run and is the one that ends it, once (the inspection is held open across the detach to make the race certain).
+test("a detach during a failed run's box inspection leaves the end to the next kernel, recorded once", async () => {
   const sb = sandbox();
-  const { dir } = sb;
-  // A stand-in inspect that takes long enough for the detach to land in it: the sleeping host's PATH is its own (a signal's
-  // handler runs, then the process exits at once), and the next kernel has the fast one back.
-  const slowBin = mkdtempSync(join(tmpdir(), "kernel-jobs-slowbin-"));
-  writeFileSync(join(slowBin, "docker"), `#!/bin/sh\ncase "$1" in inspect) sleep 3;; esac\nexec "${process.execPath}" "${join(import.meta.dirname, "fixtures/docker.ts")}" "$@"\n`, { mode: 0o755 });
-  const a = await host(t, dir, { PATH: `${slowBin}:${process.env.PATH}` });
-  const j = await a.run(sb, "oom");
-  // The end began (its inspection is the sleeping one): the detach lands in it, and the handler's exit waits for the open
-  // inspection until the run's own status is there.
-  a.p.kill("SIGUSR2");
-  await a.exited;
-  const db = new DatabaseSync(join(dir, "kernel.db"));
-  const saved = db.prepare("SELECT state FROM jobs WHERE id = ?").get(j.id);
-  db.close();
-  assert.equal(saved.state, "running", "the detached kernel records nothing");
-  const b = await host(t, dir);
-  const v = await until("the adopted job's end", async () => { const x = await b.call("GET", `/v1/jobs/${j.id}`); return x.state !== "running" && x; });
+  const db = new DatabaseSync(":memory:");
+  const facts = openFacts(db);
+  let release;
+  const held = new Promise((r) => (release = r));
+  let inspected;
+  const started = new Promise((r) => (inspected = r));
+  let id;
+  const make = (inspect) => createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: (m, a) => m === "acme-dispatch" && a === "agent-1", facts, agentKey: () => "acme-crew", inspect,
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  const first = Object.assign(make(async () => { inspected(); await held; return { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }; }),
+    { run: (kind) => admitAndRun(db, first, sb.cfg, sb.box(kind), kind) });
+  id = first.run("oom").id;
+  await started;
+  first.detach();
+  release();
+  await wait(150);
+  const row = db.prepare("SELECT state FROM jobs WHERE id = ?").get(id);
+  assert.equal(row.state, "running", "the detached kernel records nothing");
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts WHERE type = 'job.ended' AND subject = ?").get(`job:${id}`).n, 0, "no end fact from it");
+  // The next kernel adopts the ended run and ends it, once.
+  const second = make(async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }));
+  second.adopt();
+  const v = await until("the adopted job's end", async () => { const x = db.prepare("SELECT state FROM jobs WHERE id = ?").get(id); return x.state !== "running" && x; });
   assert.equal(v.state, "failed");
-  const finishedOnce = b.log();
-  assert.equal((finishedOnce.match(/job finished/g) ?? []).length, 1, "finished exactly once, by the adopting kernel");
-  b.p.kill("SIGTERM");
-  await b.exited;
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM facts WHERE type = 'job.ended' AND subject = ?").get(`job:${id}`).n, 1, "one end fact");
+  second.detach();
+  await wait(50);
 });
 
 for (const signal of ["SIGUSR2", "SIGKILL"]) {
