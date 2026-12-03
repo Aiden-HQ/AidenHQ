@@ -122,7 +122,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
       (v) => {
         landed.current = v.landed;
         if (started) setPhase(v.via === "loopback" ? "paste" : v.via === "callback" ? "wait" : "ask");
-        setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? f.suggested ?? ""])));
+        // A suggestion is a placeholder, never a value: an untouched guess is not saved (the owner types the address).
+        setValues(Object.fromEntries(v.fields.map((f) => [f.secret, f.value ?? ""])));
         setView(v);
         setOn(v.scopes ? new Set((v.scopes.granted ?? v.scopes.recommended).filter((s) => v.scopes!.supported.includes(s))) : null);
       },
@@ -306,8 +307,10 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         </>
       )}
       {phase === "ask" && fields.map((f) => {
-        const wrong = touched && bad.includes(f);
-        const guessed = Boolean(f.suggested) && values[f.secret] === f.suggested && f.value !== f.suggested;
+        // An empty field the owner hasn't typed in is not an error: its note asks for the address, and Connect refuses to go on.
+        const wrong = touched && bad.includes(f) && Boolean(values[f.secret]?.trim());
+        // The guess shows as the placeholder, and its note says it is unverified, until the owner types an address.
+        const guessed = Boolean(f.suggested) && !values[f.secret]?.trim() && f.value == null;
         return (
           <label key={f.secret} className="ui-field">
             <span className="ui-field-label">{f.label}</span>
@@ -317,12 +320,13 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
               spellCheck={false}
               autoComplete="off"
               autoFocus
+              placeholder={f.suggested}
               value={values[f.secret] ?? ""}
               aria-invalid={wrong}
               onChange={(e) => setValues({ ...values, [f.secret]: e.target.value })}
               onKeyDown={(e) => e.key === "Enter" && void connect()}
             />
-            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : guessed ? "Guessed from your email; change it if your company uses a different address." : f.help}</span>
+            <span className={wrong ? "ui-field-error" : "ui-field-help"}>{wrong ? `That doesn't look right. ${f.help ?? ""}` : guessed ? "Guessed from your email, not verified as your company's. Type the address your organisation uses, then Connect." : f.help}</span>
           </label>
         );
       })}

@@ -59,9 +59,10 @@ const run = async (first: ReturnType<typeof view>, then: () => ReturnType<typeof
     input.dispatchEvent(new Event("input", { bubbles: true }));
   });
   const connect = [...el.querySelectorAll("button")].find((b) => b.textContent === "Cancel")!.nextElementSibling as HTMLButtonElement;
+  const before = el.textContent ?? "";
   await act(async () => connect.click());
   await flush();
-  return { sent, closed, el };
+  return { sent, closed, el, before };
 };
 
 describe("the Connect dialog's per-connect address", () => {
@@ -89,5 +90,18 @@ describe("the Connect dialog's per-connect address", () => {
     expect(sent).toEqual([]);
     expect(closed).toEqual([]);
     expect(el.textContent).toContain("Cancel");
+  });
+
+  it("does not save or send an untouched guess: the suggestion is a placeholder, and the dialog says it is unverified", async () => {
+    // A fresh address at acme.com, no saved value: the guess is only a placeholder (the company may not own that host).
+    const guess = "https://acme.lightdash.cloud/api/v1/mcp";
+    const fresh = () => ({ ...view("2026-12-03T00:00:00.000Z", true), fields: [{ secret: "lightdash_mcp_url", label: "Lightdash MCP address", pattern, address: true as const, suggested: guess }] });
+    const { sent, closed, el, before } = await run(fresh(), fresh);
+    expect(sent).toEqual([]);
+    expect(closed).toEqual([]);
+    expect(el.querySelector<HTMLInputElement>("input")!.placeholder).toBe(guess);
+    // The guess is a placeholder, never a value: nothing is saved, and the field says where it came from and that it is unverified.
+    expect(el.querySelector<HTMLInputElement>("input")!.value).toBe("");
+    expect(before).toContain("not verified as your company's");
   });
 });

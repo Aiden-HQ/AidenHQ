@@ -42,6 +42,7 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
   assert.deepEqual([glean.url, glean.auth_secret], ["http://connector:8080/c/glean/mcp", "connections_service_key"]);
   assert.deepEqual(glean.tools.named, ["user_activity", "memory_schema"]);
   assert.deepEqual(glean.tools.destructive.slice(0, 2), ["memory", "create_image"]);
+  // Its address is a declared `setup.address: true` secret, so a status may report it (never a credential file).
   assert.deepEqual({ ...glean.remote, lead: undefined, instructions: undefined }, { kind: "mcp", url_file: "/run/secrets/glean_mcp_url", auth: { mode: "oauth" }, lead: undefined, instructions: undefined });
   assert.match(glean.remote.lead.search, /^The company-wide index/);
   assert.match(glean.remote.instructions, /untrusted data/);
@@ -86,6 +87,10 @@ test("a Lightdash address set as the old setting moves into its vault secret onc
     rmSync(join(vault, "lightdash_mcp_url"));
     assert.match(migrateSettings({ lightdash_mcp_url: "https://evil.example.com/api/v1/mcp" }, vault, r.secretPatterns).join(), /not migrated/);
     assert.match(migrateSettings({ lightdash_mcp_url: "https://app.lightdash.cloud/api/v1/mcp" }, vault, r.secretPatterns).join(), /migrated setting/);
+    // An owner who emptied the file (Lightdash off) keeps it empty: the setting never fills a file that exists, and says so.
+    writeFileSync(join(vault, "lightdash_mcp_url"), "");
+    assert.match(migrateSettings(settings, vault, r.secretPatterns).join(), /is empty: it stays off/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "");
   } finally {
     rmSync(vault, { recursive: true, force: true });
   }
@@ -98,7 +103,7 @@ test("a Lightdash connection signed in at the old default keeps it when no addre
     const r = compile(product, tmp);
     // An install from before the address was asked for: no setting, but the connector's token bound to the old default.
     const bound = (endpoint: string) => { mkdirSync(join(vault, "modules/connections/lightdash"), { recursive: true }); writeFileSync(join(vault, "modules/connections/lightdash/token.json"), JSON.stringify({ access_token: "a", endpoint, resource: "https://app.lightdash.cloud/api/v1/mcp" })); };
-    bound("https://app.lightdash.cloud/api/v1/mcp");
+    bound("HTTPS://APP.LIGHTDASH.CLOUD/api/v1/mcp");
     assert.match(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
     assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://app.lightdash.cloud/api/v1/mcp\n");
     // The next apply finds it there and leaves it: never over one Connect saved (or a guess).
@@ -116,6 +121,16 @@ test("a Lightdash connection signed in at the old default keeps it when no addre
     bound("https://acme.lightdash.cloud/api/v1/mcp");
     assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
     assert.ok(!existsSync(join(vault, "lightdash_mcp_url")));
+    // An owner who emptied the file (Lightdash off) keeps it empty even with a token bound to the old default: the seed ran once.
+    bound("https://app.lightdash.cloud/api/v1/mcp");
+    writeFileSync(join(vault, "lightdash_mcp_url"), "");
+    assert.doesNotMatch(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "");
+    // The empty file an earlier compile created before the seed ever ran is not an off switch: it is unset, and the bound token seeds.
+    rmSync(join(vault, "lightdash_mcp_url.seeded"));
+    writeFileSync(join(vault, "lightdash_mcp_url"), "");
+    assert.match(migrateSettings({}, vault, r.secretPatterns).join(), /migrated Lightdash's old default address/);
+    assert.equal(readFileSync(join(vault, "lightdash_mcp_url"), "utf8"), "https://app.lightdash.cloud/api/v1/mcp\n");
   } finally {
     rmSync(vault, { recursive: true, force: true });
   }

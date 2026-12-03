@@ -8,15 +8,16 @@
 //   post.js), the only writer: Paperclip refuses an agent key's writes without a run. The kernel decides who writes where and
 //   signs a `scope`; the plugin re-checks what it can see. A job writes on its own task (assigned to it), a task it created,
 //   a child of a task assigned to it, and creates tasks as itself (under such a task, a part of its own under any task, or
-//   top-level). A fleet overseer (the chief of staff, role kernel.fleet-admin, or the Fleet Steward, role kernel.fleet-audit) comments on any
-//   task of its company; an agent comments on the tasks the
-//   grants table names for it (review log, chat) and on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role kernel.fleet-settle, the Fleet Steward) settles stuck work on any
-//   task of its company an agent made, a routine run with a holder agent, or an agent's part of an owner task the owner closed
-//   (scope `settle`): a comment, a status (done only on a task in review, through the finish gate, heard as the task's own
-//   close), and handing the task to any agent; never another task a person made (the owner's own task or chat), a routine run
-//   with no agent, and never a log task. The evidence close (scope
-//   `evidence`): an open task an agent made and handed to the owner is closed by any agent, with a comment (a cited link or task identifier for `done`) and at most a label. Anything else is
-//   refused, naming whom to ask. Each write carries a tag (the plugin's once-only key): on the job's own task and the tasks its
+//   top-level). A fleet overseer (the chief of staff, role kernel.fleet-admin, or the Fleet Steward, role kernel.fleet-audit)
+//   comments on any task of its company; an agent comments on the tasks the grants table names for it (review log, chat) and
+//   on the shared "Fleet issues" log task (grants `fleet_issues`). A fleet settler (role kernel.fleet-settle, the Fleet Steward)
+//   settles stuck work on any task of its company an agent made, a module's task (its `task_filers` row records `module:<m>`),
+//   a routine run with a holder agent, or an agent's part of an owner task the owner closed (scope `settle`): a comment, a
+//   status (done only on a task in review, through the finish gate, heard as the task's own close), and handing the task to
+//   any agent; never another task a person made (the owner's own task or chat), a routine run with no agent, and never a log
+//   task. The evidence close (scope `evidence`): an open task an agent made and handed to the owner is closed by any agent,
+//   with a comment (a cited link or task identifier for `done`) and at most a label. Anything else is refused, naming whom to
+//   ask. Each write carries a tag (the plugin's once-only key): on the job's own task and the tasks its
 //   grants list the job tag (wakes.ts SELF_TAG: it wakes nobody), elsewhere `aidenhq:op=`, which wakes the task's assignee as any
 //   agent's comment does.
 // - A status change to `done` is for the job's own task, a task the job's agent holds (from an earlier run that left it
@@ -28,6 +29,7 @@
 // Answers look like Paperclip's: the task as it is now (a PATCH 200, a create 201 with `deduplicated`), a comment's {id} (201).
 import { createHash } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import type { DatabaseSync } from "node:sqlite";
 import type { Asserter } from "./assert.ts";
 import type { Checks } from "./checks.ts";
 import { factWriter, iso } from "./factlog.ts";
@@ -83,7 +85,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
 export const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
-export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, log = () => {} }: {
+export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
   projects?: Pick<Projects, "serial" | "named">;
   /** The wake inbox's observe (wakes.ts): a task this route just changed has its facts recorded at once, from the issue the write returned. */
@@ -106,6 +108,8 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   fleetIssues?: () => string;
   /** The keys of the agents that own an app (apps-mcp's registry), for a `delegate_to` that names app-owners. */
   appOwners?: () => Promise<string[]>;
+  /** The kernel's records DB: `task_filers` tells a module's task from a person's own (modtasks.ts, admission.ts). Absent, no module filer is known. */
+  db?: DatabaseSync;
   controlUrl: string; checks?: Checks; log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
   const fact = factWriter(facts, log);
@@ -167,13 +171,27 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     /** A routine run: a task a routine wakes on its own timetable, with no agent as its creator (wakes.ts, admission.ts). */
     const isRoutineRun = (t: Issue) => t.originKind === "routine_execution";
     /**
-     * A task a fleet settler may change: one an agent made (never a person's own task or chat), a routine run with a holder
-     * agent (a routine run has no creator agent), or an agent's part of the owner's task once the owner closed that task
-     * (nobody waits on the part any more); never a log task.
+     * A module's task an agent holds: `task_filers` records `module:<m>` for it (modtasks.ts), and never `owner` (a person's
+     * own task). A module also files for the owner (`owner: true`, held by the owner and nobody else): that task stays the
+     * owner's, so the settler's path needs an agent holder.
+     */
+    const moduleFiled = (t: Issue) => {
+      if (!db || !t.assigneeAgentId) return false;
+      const row = db.prepare("SELECT filer FROM task_filers WHERE task = ?").get(t.id) as { filer: string } | undefined;
+      return typeof row?.filer === "string" && row.filer.startsWith("module:");
+    };
+    /**
+     * A task a fleet settler may change: one an agent made, a routine run with a holder agent (a routine run has no creator
+     * agent), an agent's part of the owner's task once the owner closed that task (nobody waits on the part any more), or a
+     * module's task an agent holds (modtasks.ts files it through the owner's client, so it carries `createdByUserId`; its
+     * `task_filers` row records `module:<m>`); never a person's own task or chat, never a module's task filed for the owner,
+     * and never a log task.
      */
     const settleScope = async (t: Issue) => {
       if (!roles.includes(SETTLE) || isLogTask(t, logs)) return undefined;
-      const may = t.createdByUserId ? await closedOwnersPart(t) : Boolean(t.createdByAgentId || (isRoutineRun(t) && t.assigneeAgentId));
+      const may = t.createdByUserId
+        ? moduleFiled(t) || await closedOwnersPart(t)
+        : Boolean(t.createdByAgentId || (isRoutineRun(t) && t.assigneeAgentId));
       return may ? "settle" : undefined;
     };
     /** An agent-held part of a task the owner holds and has closed (done or cancelled). */

@@ -2490,7 +2490,7 @@ const DROPPED_SETTINGS: Record<string, string> = {
   quiet_start: "routines run once the connections they need are ready (docs/design/featureful-start.md)",
 };
 
-/** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over one that has a value) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */
+/** Upgrade of an instance still setting a removed setting: a value with a secret successor moves into that secret (never over a file that exists: an empty one is the owner's off switch) and every dropped key is named. instance.yaml is the owner's git repo and is not edited. Returns log lines; `dir` is the vault (none: lines only). */
 export function migrateSettings(settings: Obj | undefined, dir?: string, patterns: Record<string, string> = {}) {
   const out: string[] = [];
   const vault = dir && existsSync(join(dir, "paperclip_auth_secret")) ? dir : undefined;
@@ -2503,22 +2503,32 @@ export function migrateSettings(settings: Obj | undefined, dir?: string, pattern
       // The rule Connect applies to this secret (its setup pattern, and a URL's own checks): a value that fails it is not written.
       const problem = !new RegExp(patterns[k] ?? "^$").test(value) ? `it doesn't match ${patterns[k]}` : urlSettingProblem(value);
       if (problem) { out.push(`setting ${k} not migrated: ${problem}; re-enter it on Connect`); continue; }
-      const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
-      if (!have) { writeFileSync(file, `${value}\n`, { mode: 0o600 }); out.push(`migrated setting ${k} → secret ${k}; remove ${k} from instance.yaml`); }
-      else out.push(`setting ${k} was moved to the secret ${k}${have === value ? "" : " and differs from it: the secret wins"}; remove ${k} from instance.yaml`);
+      // A file that exists is the owner's: an empty one is their off switch (Lightdash: empty turns it off), so the setting never fills it.
+      if (!existsSync(file)) { writeFileSync(file, `${value}\n`, { mode: 0o600 }); out.push(`migrated setting ${k} → secret ${k}; remove ${k} from instance.yaml`); }
+      else {
+        const have = readFileSync(file, "utf8").trim();
+        out.push(`setting ${k} was moved to the secret ${k}${have === value ? "" : have ? " and differs from it: the secret wins" : " and is empty: it stays off"}; remove ${k} from instance.yaml`);
+      }
     } else if (k in DROPPED_SETTINGS) out.push(`setting ${k} was removed in this release: ignored (${DROPPED_SETTINGS[k]})`);
   }
-  // Lightdash never set still connected at its old default: the token is bound to that address, so an empty secret would stop a
-  // working connection. Seed it with the old default, once, only when the connector's token names that address (a fresh install
-  // has no token). A value Connect saved since wins, as it does over a setting.
+  // Lightdash never set still connected at its old default: the token is bound to that address, so a missing secret would stop a
+  // working connection. Seed it with the old default once, when the connector's token is bound to that address (a fresh install has
+  // no token) and the file has no value: missing, or the empty file an earlier apply's compile created (empty means unset). A marker
+  // beside it records that run, so an owner who then empties the file (Lightdash off) is never filled again; a value Connect saved
+  // since wins, as it does over a setting.
   if (vault && !String(settings?.lightdash_mcp_url ?? "").trim()) {
     const file = join(vault, "lightdash_mcp_url");
+    const marker = join(vault, "lightdash_mcp_url.seeded");
     const have = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+    const marked = existsSync(marker);
     // The connector's own rule: a token with an endpoint is bound to it, else to its resource (a pre-binding token).
-    const bound = (() => { try { const t = JSON.parse(readFileSync(join(vault, "modules/connections/lightdash/token.json"), "utf8")) as { endpoint?: unknown; resource?: unknown }; const x = typeof t.endpoint === "string" ? t.endpoint : t.resource; return typeof x === "string" && x.replace(/\/+$/, "") === OLD_LIGHTDASH_DEFAULT; } catch { return false; } })();
+    const bound = (() => { try { const t = JSON.parse(readFileSync(join(vault, "modules/connections/lightdash/token.json"), "utf8")) as { endpoint?: unknown; resource?: unknown }; const x = typeof t.endpoint === "string" ? t.endpoint : t.resource; return typeof x === "string" && URL.canParse(x) && new URL(x).href.replace(/\/+$/, "") === OLD_LIGHTDASH_DEFAULT; } catch { return false; } })();
     const problem = !new RegExp(patterns.lightdash_mcp_url ?? "^$").test(OLD_LIGHTDASH_DEFAULT) ? "it doesn't match the new pattern" : urlSettingProblem(OLD_LIGHTDASH_DEFAULT);
-    if (!have && bound && !problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
-    else if (!have && bound) out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
+    if (!have && bound && !marked) {
+      if (!problem) { writeFileSync(file, `${OLD_LIGHTDASH_DEFAULT}\n`, { mode: 0o600 }); out.push(`migrated Lightdash's old default address to secret lightdash_mcp_url; change it on Connect if your organisation is on another host`); }
+      else out.push(`Lightdash's old default not migrated: ${problem}; re-enter it on Connect`);
+      writeFileSync(marker, `${new Date().toISOString()}\n`, { mode: 0o600 });
+    }
   }
   return out;
 }
