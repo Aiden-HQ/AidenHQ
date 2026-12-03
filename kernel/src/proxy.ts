@@ -1,7 +1,8 @@
 // POST /c/<connection>/mcp: every agent tool call (spec §3.2). Resolve the caller from its own bearer (whoami), refuse a
 // tool the connection's manifest doesn't list (tool-unlisted) or the caller isn't granted (no-grant), then forward a
 // message rebuilt from the checked fields only, with the module's service key and, on a tools/call, a signed caller
-// assertion that is in flight until the module's answer ends. tools/list comes back filtered to the granted, listed tools;
+// assertion that is in flight until the module's answer ends. tools/list comes back filtered to the granted, listed tools,
+// with its schemas normalised here (normaliseToolSchema: a draft-07 tuple's array-form `items` becomes one schema);
 // a result from a connection that returns untrusted text comes back fenced. The caller's own credential never leaves here.
 // Every tools/call answer is read before it goes back: a module's needs_owner answer (sdk/src/vendor/needs.ts) goes to the
 // connection state (connection-state.ts), which routes it, and the agent gets the kernel's own words instead; a trusted
@@ -90,6 +91,34 @@ export function toolsFor(who: Identity, connection: string, conn: Connection | u
   const tagged = conn ? [...conn.tools.read, ...conn.tools.write, ...conn.tools.destructive].filter((t) => !named.has(t) || granted.has(t)) : [];
   const listed = new Set(tagged);
   return { listed, allowed: new Set([...granted].filter((t) => listed.has(t))) };
+}
+
+/**
+ * A tool's input schema as the Codex harness can convert it: a draft-07 tuple's array-form `items` becomes one schema (the
+ * member itself when all members are equal, else `anyOf` of them), with `minItems`/`maxItems` the tuple's length (N members
+ * means exactly N items, whichever bounds the source set), recursing through nested objects, `properties`,
+ * `additionalProperties`, `items`, `allOf`/`anyOf`/`oneOf`; an object-form `items` is left as it is. The harness silently
+ * drops a tool whose schema it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is
+ * normalised here. Anything that isn't a schema object is returned unchanged.
+ */
+export function normaliseToolSchema(schema: unknown): unknown {
+  if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
+  const s = schema as Record<string, unknown>;
+  // A tuple (`items` an array): one schema, and its length as the bounds. Each member keeps its own keys.
+  if (Array.isArray(s.items) && s.items.length) {
+    const members = s.items as unknown[];
+    const first = members[0];
+    const same = members.every((m) => JSON.stringify(m) === JSON.stringify(first));
+    const { items: _items, ...out } = s;
+    return { ...out, minItems: members.length, maxItems: members.length, items: same ? normaliseToolSchema(first) : { anyOf: members.map(normaliseToolSchema) } };
+  }
+  // An object-form `items` is a single schema: normalise it, never drop it. Everything a schema nests is normalised too.
+  const out: Record<string, unknown> = { ...s };
+  if (out.items !== undefined) out.items = normaliseToolSchema(out.items);
+  if (out.properties && typeof out.properties === "object" && !Array.isArray(out.properties)) out.properties = Object.fromEntries(Object.entries(out.properties as Record<string, unknown>).map(([k, v]) => [k, normaliseToolSchema(v)]));
+  if (out.additionalProperties && typeof out.additionalProperties === "object" && !Array.isArray(out.additionalProperties)) out.additionalProperties = normaliseToolSchema(out.additionalProperties);
+  for (const k of ["allOf", "anyOf", "oneOf"]) if (Array.isArray(out[k])) out[k] = (out[k] as unknown[]).map(normaliseToolSchema);
+  return out;
 }
 
 /** An untrusted tools/call answer as the agent may see it: every string in it fenced, anything it can't fence dropped. */
@@ -359,7 +388,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         if (kept && "id" in msg) {
           const tag = (n: string) => (conn.tools.read.includes(n) ? { readOnlyHint: true, destructiveHint: false } : { readOnlyHint: false, destructiveHint: conn.tools.destructive.includes(n) });
           const known = new Map(kept.tools.map((t) => [t.name, t]));
-          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: known.get(n)?.inputSchema ?? { type: "object" }, annotations: tag(n) }));
+          const tools = [...allowed].sort().map((n) => ({ name: n, description: known.get(n)?.description ?? `${connection}: its tool list isn't confirmed yet (the owner presses Refresh on Settings, Connections).`, inputSchema: normaliseToolSchema(known.get(n)?.inputSchema) ?? { type: "object" }, annotations: tag(n) }));
           const out = JSON.stringify({ jsonrpc: "2.0", id, result: { tools } });
           bytes = Buffer.byteLength(out);
           outcome("ok-local");
@@ -395,7 +424,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         setupKey = `${deploy}\0${method}\0${method === "initialize" ? proto : String(req.headers["mcp-protocol-version"] ?? "")}\0${cursor}`;
         const hit = setup.get(setupKey);
         if (hit && Date.now() - hit.at < SETUP_TTL_MS) {
-          const result = method === "tools/list" && Array.isArray(hit.result.tools) ? { ...hit.result, tools: hit.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))) } : hit.result;
+          const result = method === "tools/list" && Array.isArray(hit.result.tools) ? { ...hit.result, tools: hit.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })) } : hit.result;
           const out = JSON.stringify({ jsonrpc: "2.0", id: reqId, result });
           bytes = Buffer.byteLength(out);
           res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(out);
@@ -475,8 +504,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               // Read before fencing strips structuredContent: the module's own answer, never upstream text inside it.
               if (call && m.id === reqId && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
               if (call && m.id === reqId && Array.isArray(m.result?.content) && m.result.content.some((c: { type?: unknown }) => c?.type === "image")) image = true;
-              if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) captured = structuredClone(m.result);
-              if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name)));
+              if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
+              if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) }));
               if (rec && m.id === reqId && !("method" in m)) { okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
               if (!fenced) return true;
               if (m.id !== reqId || "method" in m) return false; // notifications and server requests: only the answer passes

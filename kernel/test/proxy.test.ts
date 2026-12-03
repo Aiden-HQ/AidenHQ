@@ -229,3 +229,39 @@ test("setup is the module's own for a caller that doesn't accept JSON, and an ov
   const text = await r.text();
   assert.match(text, /oversized-result: docs\.doc_read/);
 });
+
+test("tools/list: a tuple's array-form items becomes one schema, equal members to the member, differing to anyOf, an object items untouched", async (t) => {
+  const tuple = { name: "calendar_find_times", inputSchema: { type: "object", properties: { w: { type: "array", items: [{ type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, { type: "string", pattern: "^\\d{1,2}:\\d{2}$" }], maxItems: 8 } } } };
+  const diff = { name: "mixed", inputSchema: { type: "object", properties: { w: { type: "array", items: [{ type: "string" }, { type: "number" }] } } } };
+  const obj = { name: "plain", inputSchema: { type: "object", properties: { w: { type: "array", items: { type: "string" }, minItems: 0 } } } };
+  const docs = await moduleServer(t, { key: "docs-key", tools: [tuple, diff, obj] });
+  const k = await kernel(t, {
+    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
+    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["calendar_find_times", "mixed", "plain"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["calendar_find_times", "mixed", "plain"] }) },
+  });
+  const r = await k.call("docs", "run-jwt-ada", { method: "tools/list" });
+  const answer = await r.json();
+  const byName = new Map(answer.result.tools.map((x) => [x.name, x.inputSchema?.properties ?? {}]));
+  assert.deepEqual([...byName.keys()].sort(), ["calendar_find_times", "mixed", "plain"], "the tuple tool is still listed");
+  assert.deepEqual(byName.get("calendar_find_times")?.w, { type: "array", items: { type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, minItems: 2, maxItems: 2 }, "equal members collapse to the member, with the tuple's length as its bounds");
+  assert.deepEqual(byName.get("mixed")?.w, { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }] }, minItems: 2, maxItems: 2 }, "differing members become anyOf");
+  assert.deepEqual(byName.get("plain")?.w, { type: "array", items: { type: "string" }, minItems: 0 }, "an object-form items is left as it is");
+
+  // The served path (the connection's confirmed tools, no upstream call) converts the same way.
+  const saved = await moduleServer(t, { key: "saved-key", tools: [] });
+  const ks = await kernel(t, {
+    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
+    grants: { "ag-ada": { key: "ada", roles: [], tools: { saved: ["calendar_find_times", "mixed", "plain"] } } },
+    secrets: { ...secrets, saved_service_key: "saved-key" }, connections: { saved: { url: `${saved.url}/mcp`, auth_secret: "saved_service_key", module: "saved", returns: "untrusted", tools: { read: ["calendar_find_times", "mixed", "plain"], write: [], destructive: [] }, revision: 1 } },
+    served: (c) => (c === "saved" ? { tools: [tuple, diff, obj] } : undefined),
+  });
+  const rs = await ks.call("saved", "run-jwt-ada", { method: "tools/list" });
+  const servedAnswer = await rs.json();
+  const servedByName = new Map(servedAnswer.result.tools.map((x) => [x.name, x.inputSchema?.properties ?? {}]));
+  assert.deepEqual([...servedByName.keys()].sort(), ["calendar_find_times", "mixed", "plain"], "the tuple tool is still listed");
+  assert.deepEqual(servedByName.get("calendar_find_times")?.w, { type: "array", items: { type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, minItems: 2, maxItems: 2 });
+  assert.deepEqual(servedByName.get("mixed")?.w, { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }] }, minItems: 2, maxItems: 2 });
+  assert.deepEqual(servedByName.get("plain")?.w, { type: "array", items: { type: "string" }, minItems: 0 });
+  assert.equal(saved.seen.filter((s) => s.method === "tools/list").length, 0, "the vendor isn't asked");
+});
