@@ -11,15 +11,13 @@ const STALE_MS = 60 * MIN; // a source with no good pass this long
 /** Sources on their own cadence: the security scanner runs daily; the GitHub change feed records a run every 5 minutes. */
 const STALE_FOR: Record<string, number> = { security: 26 * 60 * MIN, github_feed: 15 * MIN };
 const FAILING_FOR: Record<string, number> = { slack: 60 * MIN };
-/** The longest a derived failing allowance may reach: past this a broken cadence (a source that paused for hours) would hide a real outage. */
-const FAILING_CAP_MS = 60 * MIN;
-/** A failing source's allowance: the override, else twice its own pass interval (one whole pass for a retry to land), within 15 minutes and the cap; with under 3 good passes in 24 h the flat 15 minutes stands. */
-const failingAllowance = (x: SourceRow): number =>
-  FAILING_FOR[x.source] ?? Math.min(FAILING_CAP_MS, Math.max(DOWN_MS, 2 * (x.interval_min ?? 0) * MIN));
+/** How long a source may fail its latest pass after its last good one before it is raised (Slack's passes are slower). */
+const FAILING_MS = 30 * MIN;
+const failingAllowance = (x: { source: string }): number => FAILING_FOR[x.source] ?? FAILING_MS;
 const age = (t: string | null | undefined, now: number) => (t ? now - Date.parse(t) : Infinity);
 const mins = (ms: number) => `${Math.round(ms / MIN)} min`;
 
-type SourceRow = { source: string; last_ok: string | null; failing: boolean; interval_min?: number | null };
+type SourceRow = { source: string; last_ok: string | null; failing: boolean };
 export function staleSources(rows: SourceRow[], t: number): { key: string; reason: string }[] {
   return rows
     .filter((x) => age(x.last_ok, t) > (STALE_FOR[x.source] ?? STALE_MS) || (x.failing && age(x.last_ok, t) > failingAllowance(x)))
@@ -886,22 +884,17 @@ export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "ge
 }
 
 /** The owner-triage recheck's bounds (skill owner-triage, "The recheck pass"): each run takes this many open owner tasks, each
- * untouched this long. `passMs` bounds the whole pass (listing excluded), `readReserveMs` of it kept for the picked slice's own
- * reads, and `resolvesPerPass` caps resolution reads so a backlog larger than one pass rotates. */
-export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000, resolves: 8, resolvesPerPass: 64, passMs: 150_000, readReserveMs: 90_000 } as const;
+ * untouched this long; `prReadsMs` bounds the slice's code-host reads. */
+export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
 const RECHECKED = "owner_rechecked";
-/** The open rows a pass read and could open by neither reference: not offered, and not counted in `due`, until one resolves again. */
-const RECHECK_GONE = "owner_recheck_gone";
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
 /** The `PR:` line an agent files on a task whose ask is to review, approve or merge that one PR (the intake skill triage, its Slack reference): the merge finishes it. */
 const PR_LINE = /^PR:\s*https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/m;
-/** Whether a review decides the task's ask, given the task's title: a review ask is finished by any review, an approve ask
- * only by an approval, and a merge ask by nothing but the merge. When the title names more than one, the strictest wins
- * ("Review and merge" closes only on the merge, "Review and approve" only on an approval): a comment or a request for changes
- * is not the approval or merge asked for. The old runner's review ask had no action word, so a title naming none keeps its
- * rule. */
-function reviewDecides(title: string): ((state: string) => boolean) | undefined {
+/** The review states that finish the task's ask, given its title: a review ask any owner review, an approve ask only an approval,
+ * a merge ask none (only the merge). When the title names more than one, the strictest wins ("Review and merge" closes only on
+ * the merge). A title naming none is a review ask. */
+function acceptedReviews(title: string): ((state: string) => boolean) | undefined {
   const t = title.toLowerCase();
   if (/\bmerge\b/.test(t)) return undefined;
   if (/\bapprov/.test(t)) return (state) => state === "APPROVED";
@@ -919,8 +912,6 @@ export function pickRecheck(issues: IssueRow[], checked: Record<string, string>,
     .slice(0, n);
 }
 
-/** A review state that is action on a review ask, as the removed runner's closeReviewedTasks had it. */
-const OWNER_REVIEW_STATES = new Set(["APPROVED", "CHANGES_REQUESTED", "COMMENTED", "DISMISSED"]);
 /** Our own review posts carry this marker in the review body: when the GitHub App isn't installed they are posted as the owner,
  * so a login match alone would read our reviewer's post as the owner's review. */
 const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
@@ -938,7 +929,7 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
   // owner (no App installed) is not the owner's either. The latest of each state is kept: a later comment does not withdraw an
   // earlier approval the way it does on GitHub, so an approve ask still sees it; the ask decides which state counts.
   const ours = nodes
-    .filter((x) => typeof x?.submittedAt === "string" && OWNER_REVIEW_STATES.has(String(x.state)) && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
+    .filter((x) => typeof x?.submittedAt === "string" && !!self && x.author?.login?.toLowerCase() === self && !OUR_REVIEW_MARK.test(String(x.body ?? "")))
     .sort((a, b) => Date.parse(String(b.submittedAt)) - Date.parse(String(a.submittedAt)));
   const reviews = [...new Map(ours.map((x) => [String(x.state), x])).values()].map((x) => ({ state: String(x.state), at: String(x.submittedAt) }));
   return {
@@ -947,29 +938,6 @@ async function prState(kernel: KernelClient, repo: string, number: number) {
     ...(pr.closedAt ? { closed_at: String(pr.closedAt) } : {}),
     ...(reviews.length ? { reviews } : {}),
   };
-}
-
-/** What the recheck pass can open a row by: the identifier it emits, else the internal id. A retired workspace prefix (the board
- * moved `WOR` to `POL`; the row kept the old one) makes the identifier's read answer 404, so the internal id is tried, and a row
- * that resolves by neither is dropped instead of being returned and counted every cycle. A read that fails for any other reason
- * (timeout, 5xx, network) is no evidence the row is gone: it stays. Past the shared deadline an unread row stays too, so a slow
- * code host costs the slice's order, never the pass. */
-type Resolution = "ok" | "not-found" | "unread";
-async function resolvable(kernel: KernelClient, i: IssueRow, deadline: number): Promise<string | undefined> {
-  const readRef = async (ref: string): Promise<Resolution> => {
-    if (Date.now() > deadline) return "unread";
-    try {
-      const row = await kernel.read(`/api/issues/${encodeURIComponent(ref)}`);
-      return row ? "ok" : "not-found";
-    } catch (e) {
-      // The kernel's own refusal carries `status`; a definitive 404 is the one answer that says the reference is gone.
-      return (e as { status?: number } | null)?.status === 404 ? "not-found" : "unread";
-    }
-  };
-  if (!i.identifier) return i.id;
-  const byIdentifier = await readRef(i.identifier);
-  if (byIdentifier !== "not-found") return i.identifier;
-  return (await readRef(i.id)) === "not-found" ? undefined : i.id;
 }
 
 /**
@@ -996,49 +964,17 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   let checked: Record<string, string> = {};
   try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* a fresh record */ }
   const unique = [...new Map(open.map((i) => [i.id, i])).values()];
-  // Every open owner task due for a recheck, whether or not it still opens: the `checked` pruning keeps all open rows' history.
-  const candidates = pickRecheck(unique, {}, t, Infinity);
-  // One budget for the whole pass, a reserve of it kept for the picked slice's own reads: resolution may not spend the time the
-  // slice needs, so the pass still answers inside the tool timeout instead of losing a slice it already stamped.
-  const passEnd = Date.now() + RECHECK.passMs;
-  const resolvesBy = passEnd - RECHECK.readReserveMs;
-  const refOf = new Map<string, string>();
-  // Rows a pass read and found unresolvable (both references 404): kept as evidence across passes, so rotation never brings one
-  // back into `due`; a row that resolves again leaves the record.
+  const picked = pickRecheck(unique, checked, t);
+  // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
   const openIds = new Set(open.map((i) => i.id));
-  let gone: Set<string>;
-  try { gone = new Set((JSON.parse(d.kv.get(RECHECK_GONE) ?? "[]") as string[]).filter((id) => openIds.has(id))); } catch { gone = new Set(); }
-  // Resolution runs in the order the pass offers (least recently checked first) and stops at a bound: the rows a later pass would
-  // offer come first, and every row this one stamps leaves the head, so a backlog longer than one pass rotates instead of the
-  // same oldest candidates being re-read while a retired one at the tail is never reached.
-  const order = pickRecheck(unique, checked, t, Infinity);
-  // The rows this pass actually read: only those are stamped, so an unread row keeps its place in the order and a gone row that
-  // becomes readable again comes back into the window instead of being pushed behind the head by a stamp it never earned.
-  const probed = new Set<string>();
-  for (let at = 0; at < order.length && at < RECHECK.resolvesPerPass; at += RECHECK.resolves) {
-    if (Date.now() > resolvesBy) break;
-    const slice = order.slice(at, at + RECHECK.resolves);
-    const refs = await Promise.all(slice.map((i) => resolvable(d.kernel, i, resolvesBy)));
-    slice.forEach((i, n) => {
-      probed.add(i.id);
-      if (refs[n]) { refOf.set(i.id, refs[n]!); gone.delete(i.id); } else if (refs[n] === undefined) gone.add(i.id);
-    });
-  }
-  // `picked` and `due` cover the rows that resolve only: a retired row is not offered, and it keeps no slot from the next due one.
-  const picked = pickRecheck(unique.filter((i) => refOf.has(i.id)), checked, t).map((row) => ({ row, ref: refOf.get(row.id)! }));
-  // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice. A row that resolved by
-  // neither reference is stamped too when this pass read it: it cannot be offered, and leaving it at the head would spend every
-  // pass on it; unread, it keeps its place and is read again on a later pass.
-  const stamp = [...picked.map((p) => p.row.id), ...[...gone].filter((id) => probed.has(id))];
-  checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => openIds.has(id)), ...stamp.map((id) => [id, new Date(t).toISOString()])]);
+  checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => openIds.has(id)), ...picked.map((i) => [i.id, new Date(t).toISOString()])]);
   d.kv.set(RECHECKED, JSON.stringify(checked));
-  d.kv.set(RECHECK_GONE, JSON.stringify([...gone]));
   // Each task's last reopen (task_get's `reopened_at`): without it no merge is decisive, as it may predate the owner's reopen.
-  const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((p) => p.row.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
+  const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((i) => i.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
   const tasks = [];
-  // The slice's reads share what the pass has left: past it a row goes out without its PR detail, never with the pass overrun.
-  const deadline = Math.min(Date.now() + RECHECK.prReadsMs, passEnd);
-  for (const { row: i, ref } of picked) {
+  // The slice's reads share one deadline: past it a row goes out without its PR detail, never with the pass overrun.
+  const deadline = Date.now() + RECHECK.prReadsMs;
+  for (const i of picked) {
     const full = (Date.now() < deadline ? await d.kernel.read(`/api/issues/${encodeURIComponent(i.id)}`).catch(() => i) : i) as IssueRow & { description?: string | null };
     // The `PR:` line's PR first, then the other links: three PR reads a task at most. Only the task's own description (before
     // the first merged section) can be decisive: a merged task's `PR:` line is context, never this task's ask.
@@ -1061,7 +997,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     // the owner commenting on the PR. A PR the owner hasn't reviewed that closed unmerged no longer needs the review.
     const asked = reopened ?? i.createdAt;
     // Without the task's state row (a failed read) no reopen is known, so no review is decisive, as no merge is.
-    const decides = reviewDecides(String(i.title ?? ""));
+    const decides = acceptedReviews(String(i.title ?? ""));
     // The latest review the ask accepts: an approve ask takes the owner's latest approval even when a comment came after it, a
     // review ask takes the owner's latest review of any kind. Only one at or after the ask counts.
     const reviewed = state && own && asked && decides
@@ -1071,13 +1007,12 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     // A close the owner reopened the task after is stale evidence: only one at or after the ask withdraws it.
     const withdrawn = state && own && !merged && !reviewed && own.state === "closed" && own.closed_at && (!asked || Date.parse(own.closed_at) >= Date.parse(asked)) ? own : undefined;
     tasks.push({
-      task: ref, title: String(i.title ?? "").slice(0, 120), status: i.status,
+      task: i.id, title: String(i.title ?? "").slice(0, 120), status: i.status,
       idle_days: Math.floor(age(i.updatedAt, t) / DAY_MS), filed_by: i.createdByAgentId ? "agent" : "user",
       ...(reopened ? { reopened_at: reopened } : {}), ...(prs.length ? { prs } : {}),
       ...(reviewed ? { close: `${own!.pr} reviewed by the owner at ${reviewed.at} (${reviewed.state})` } : merged ? { close: `${merged.pr} merged ${merged.merged_at}` } : {}),
       ...(withdrawn ? { cancel: `${withdrawn.pr} was closed without merging at ${withdrawn.closed_at}` } : {}),
     });
   }
-  // `due` counts every eligible row but one known unresolvable: a bounded pass leaves the rest unread, which is no evidence gone.
-  return { tasks, due: candidates.length - candidates.filter((i) => gone.has(i.id)).length };
+  return { tasks, due: pickRecheck(unique, {}, t, Infinity).length };
 }
