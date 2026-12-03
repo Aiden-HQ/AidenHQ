@@ -24,13 +24,21 @@ function world({ adjusted }: { adjusted: boolean }) {
       description: adjusted ? `${MARK("WOR2")}\n\nBuild it.` : "Build it.",
     },
   };
-  const seen = { wakes: [] as { task: string; text: string }[], filed: [] as Json[], noted: [] as Json[] };
+  const seen = { wakes: [] as { task: string; text: string; id?: string }[], filed: [] as Json[], noted: [] as Json[], pending: new Set<string>(), posted: new Set<string>(), duplicates: 0 };
   const fullReads: string[] = [];
   const kernel = {
     task: async (id: string) => (fullReads.push(id), tasks[id] ?? (() => { throw new KernelError(404, "no task"); })()),
     // A task list cuts every description to 1200 chars: `preview` is the row, the task itself is only read whole.
     children: async (parent: string) => Object.values(tasks).filter((t) => t.parentId === parent).map((t) => (t.preview ? { ...t, ...t.preview } : t)),
-    wake: async (task: string, text: string) => void seen.wakes.push({ task, text }),
+    // The kernel's wake notice: with an id, one already on the task is a duplicate and posts nothing (wakes.ts wakeNotice).
+    wake: async (task: string, text: string, id?: string) => {
+      const key = `${task}:${id ?? ""}`;
+      if (id && seen.posted.has(key)) { seen.duplicates++; return; }
+      if (id) seen.posted.add(key);
+      seen.wakes.push({ task, text, ...(id ? { id } : {}) });
+    },
+    // A wake the kernel still holds for the task (a retry, or the agent's own wait).
+    wakePending: async (t: string) => seen.pending.has(t),
     fileTask: async (b: Json) => (seen.filed.push(b), { id: `card-${seen.filed.length}` }),
     notify: async (b: Json) => void seen.noted.push(b),
   };
@@ -147,4 +155,54 @@ test("a cut row whose whole task cannot be read fails the batch rather than reso
   const kernel = createKernel("http://kernel.test", "t", fetcher);
   await assert.rejects(() => kernel.children("WOR2", "co"), /503/);
   await assert.rejects(() => kernel.children("WOR1", "co"), /503/, "nor is it silently counted under the placed parent");
+});
+
+// A run that ended leaves an agent's task at `backlog` between runs; the summary row is built later, so a child whose next run
+// started (or whose wait was armed) meanwhile must read `working`/`waiting`, never the resting status.
+test("a child whose run went live, and one with a wake held, read working and waiting, never backlog", async () => {
+  const w = world({ adjusted: true });
+  w.tasks.WOR3.status = "backlog";
+  w.tasks.WOR6 = { id: "WOR6", identifier: "WOR-6", title: "Build the other page", status: "backlog", assigneeAgentId: ENGINEER, parentId: "WOR1", createdByAgentId: ARCHITECT, description: `${MARK("WOR2")}\n\nBuild the other page.` };
+  w.tasks.WOR7 = { id: "WOR7", identifier: "WOR-7", title: "Parked", status: "backlog", assigneeAgentId: ENGINEER, parentId: "WOR1", createdByAgentId: ARCHITECT, description: `${MARK("WOR2")}\n\nParked, never run.` };
+  w.seen.pending.add("WOR3");
+  // WOR-3's wake is held; WOR-6's next run starts between the batch check and the text; WOR-7 never ran.
+  const live = (() => { let called = 0; return async (t: string) => (t === "WOR6" ? called++ > 0 : false); })();
+  const key = await w.asker.summarize(w.tasks.WOR3, { ended: async (t) => (t === "WOR7" ? undefined : { seq: 1, state: "done" }), live, dir: w.dir });
+  assert.equal(key, 1);
+  const text = w.seen.wakes.at(-1)!.text;
+  assert.match(text, /WOR-3: waiting/);
+  assert.match(text, /WOR-6: working/);
+  assert.match(text, /WOR-7: backlog/, "a parked child that never ran still says where it sits");
+  assert.doesNotMatch(text, /WOR-(3|6): backlog/);
+});
+
+// A task held blocked after its run keeps that word beside the run's state: `last run done` alone would read as finished work.
+test("a child left blocked after its run reads blocked beside the run state", async () => {
+  const w = world({ adjusted: true });
+  w.tasks.WOR3.status = "blocked";
+  await w.asker.summarize(w.tasks.WOR3, { ended: async () => ({ seq: 1, state: "done" }), live: async () => false, dir: w.dir });
+  assert.match(w.seen.wakes.at(-1)!.text, /WOR-3: blocked, last run done/);
+});
+
+test("one batch posted twice carries one producer id, so the second is a duplicate and only one notice lands", async () => {
+  const w = world({ adjusted: true });
+  const batch = { ended: async () => ({ seq: 1, state: "done" }), live: async () => false, dir: w.dir };
+  const [a, b] = await Promise.all([w.asker.summarize(w.tasks.WOR3, batch), w.asker.summarize(w.tasks.WOR3, batch)]);
+  assert.equal(a, 1);
+  assert.equal(b, 1);
+  assert.equal(w.seen.wakes.length, 1, "the second concurrent summary is the same notice");
+  assert.equal(w.seen.duplicates, 1);
+  assert.match(w.seen.wakes[0].id ?? "", /^[\w.-]{1,80}$/, "the id fits what the kernel accepts");
+  assert.match(w.seen.wakes[0].id ?? "", /^batch-|^batch:/);
+});
+
+test("the heading agrees with the count: one task has, two tasks have", async () => {
+  const one = world({ adjusted: true });
+  await one.asker.summarize(one.tasks.WOR3, { ended: async () => ({ seq: 1, state: "done" }), live: async () => false, dir: one.dir });
+  assert.match(one.seen.wakes.at(-1)!.text, /The 1 task for this has finished a run/);
+
+  const two = world({ adjusted: true });
+  two.tasks.WOR6 = { id: "WOR6", identifier: "WOR-6", title: "Build the other page", status: "backlog", assigneeAgentId: ENGINEER, parentId: "WOR1", createdByAgentId: ARCHITECT, description: `${MARK("WOR2")}\n\nBuild the other page.` };
+  await two.asker.summarize(two.tasks.WOR3, { ended: async () => ({ seq: 1, state: "done" }), live: async () => false, dir: two.dir });
+  assert.match(two.seen.wakes.at(-1)!.text, /The 2 tasks for this have finished a run/);
 });

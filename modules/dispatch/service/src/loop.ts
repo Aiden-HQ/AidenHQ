@@ -251,7 +251,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
     };
     const last = (q("SELECT batch FROM summarized WHERE parent = ?").get(asked) as { batch: number } | undefined)?.batch ?? 0;
     if (last >= ((await ended(task.id))?.seq ?? 0)) return;
-    const key = await asker.summarize(task, { ended, live, dir: await kernel.directory() });
+    const key = await asker.summarize(task, { ended, live, dir: await kernel.directory(), ...(except ? { except } : {}) });
     if (key) q("INSERT INTO summarized (parent, batch) VALUES (?, ?) ON CONFLICT DO UPDATE SET batch = excluded.batch").run(asked, key);
   }
 
