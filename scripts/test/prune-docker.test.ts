@@ -50,7 +50,7 @@ test("applying a product without the Docker disk collector removes the stale doc
 
 
 // ops/prune-docker.sh against a fake docker.
-function fakeDocker({ containers = [], daemonUp = true, failing = [], restartedBeforeRm = [], diskKb = 260_742_188 } = {}) {
+function fakeDocker({ containers = [], daemonUp = true, failing = [], restartedBeforeRm = [], diskKb = 260_742_188, cache = "10.52GB", reclaimable = "0B" } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "prune-docker-"));
   const bin = join(dir, "bin");
   const calls = join(dir, "calls");
@@ -70,18 +70,21 @@ fails() { case " ${failing.join(" ")} " in *" $1 "*) return 0 ;; esac; return 1;
 case "$1 $2" in
   "builder prune") fails builder && exit 1; case "$*" in *--max-used-space*) fails form1 && exit 1 ;; esac ;;
   "image prune") fails image && exit 1 ;;
+  "system df") printf '{"Size":"%s","Reclaimable":"%s (50%%)","Type":"Build Cache"}\\n' "${cache}" "${reclaimable}"; exit 0 ;;
 esac
 case "$1 $2" in
   "info -f") echo /var/lib/docker; exit ${daemonUp ? 0 : 1} ;;
   "info ") exit ${daemonUp ? 0 : 1} ;;
+  "rm "*) fails rm && exit 1; exit 0 ;;
   "ps -aq")
     case "$*" in
       *"label="*) fails ps && exit 1; grep 'labelled$' "$rows_file" | cut -d'|' -f1 ;;
-      *) cut -d'|' -f1 "$rows_file" ;;
+      *) fails relist && exit 1; cut -d'|' -f1 "$rows_file" ;;
     esac
     exit 0 ;;
   "inspect -f")
     id="\${@: -1}"
+    fails "inspect-$id" && exit 1
     # The second read of a container that was restarted mid-run: running again, exactly the race the sweep must not delete through.
     case " ${restartedBeforeRm.join(" ")} " in
       *" $id "*)
@@ -159,6 +162,25 @@ test("only one-offs stopped over a day are removed, and never with their volumes
   assert.doesNotMatch(r.calls, /^rm (running|young|service|box|never|handmade)$/m, r.calls);
   assert.doesNotMatch(r.calls, /rm -[a-z]*v/, "docker rm takes no -v: volumes stay");
   assert.equal(r.status, 0, r.out);
+});
+
+test("a one-off whose state cannot be read, or that cannot be removed, fails the run while the others are still swept", () => {
+  const rows = [{ id: "bad", running: "false", finished: "30", oneoff: true }, { id: "old", running: "false", finished: "30", oneoff: true }];
+  let r = fakeDocker({ containers: rows, failing: ["inspect-bad"] }).run();
+  assert.equal(r.status, 1, r.out);
+  assert.match(r.out, /container bad could not be inspected or removed/);
+  assert.match(r.calls, /^rm old$/m, r.calls);
+  r = fakeDocker({ containers: rows, failing: ["rm"] }).run();
+  assert.equal(r.status, 1, r.out);
+  r = fakeDocker({ containers: rows, failing: ["rm", "relist"] }).run();
+  assert.equal(r.status, 1, "a failed removal whose re-list also failed is not read as gone");
+});
+
+test("a builder prune that exits 0 but leaves the cache far over the ceiling with reclaimable bytes fails the run", () => {
+  assert.equal(fakeDocker({ cache: "104.2GB", reclaimable: "90GB" }).run().status, 1);
+  // Cache in use by a build (nothing reclaimable), or within the shared-record headroom (40 + 20 GB), is not a failed prune.
+  assert.equal(fakeDocker({ cache: "104.2GB", reclaimable: "0B" }).run().status, 0);
+  assert.equal(fakeDocker({ cache: "59GB", reclaimable: "20GB" }).run().status, 0);
 });
 
 test("a one-off that is restarted between the check and the removal is kept", () => {

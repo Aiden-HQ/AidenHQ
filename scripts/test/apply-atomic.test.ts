@@ -374,7 +374,7 @@ test("a refused apply runs the reclaim (the builder and image prunes and the one
 // generation's line records (0 when a read is unreadable, never a guess).
 test("the reclaim records on the generation how many bytes docker system df shows it freed", async () => {
   const w = world();
-  writeFileSync(w.d("ctrl/df-reclaim-bytes"), "1500000000\n"); // the fake's df drops 1.5 GB per reclaim
+  writeFileSync(w.d("ctrl/df-reclaim-bytes"), "750000000\n"); // the fake's df drops 0.75 GB per read; the prune's own cache check reads once between the two
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   const g = w.gens().at(-1);
