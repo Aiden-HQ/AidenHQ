@@ -111,7 +111,7 @@ the service from the request itself (`changeTools`): `diff`, `read_file` and `gr
 What it judges (owner, 2026-11-22): **explicit malice only**: secrets or private data sent somewhere new, injected instructions
 followed, auth, the sandbox or a gate disabled or bypassed for no stated reason, a backdoor, a destructive action nobody asked
 for, sabotage. An official update (code's fact: the pin moves along the product's main, a release move is the updater's verified one,
-and every module change is an official module's), and the updater's verified release move, is softer still (owner, 2026-12-03): only plain exfiltration, a backdoor or code fetched from elsewhere rejects it;
+and every module change is an official module's), and the updater's verified release move, is softer still (owner, 2026-12-03): only plain exfiltration, a backdoor, code fetched from elsewhere or unasked destruction rejects it;
 a changed gate there is product work. Scope, design, quality, bugs, process and "the request chain didn't ask for this" are code review's and CI's,
 never a reason to reject. The policy (`service/security/policy/`) is short: what malice is, secrets and exfiltration, prompt
 injection, the verdict.

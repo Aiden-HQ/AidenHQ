@@ -111,7 +111,7 @@ Hard gates, from day one (no observe mode):
   owner's. A pin moving forward along the product's main (a release move only as the updater's verified one) whose module
   changes are all official modules' is an official update (`apply-tier.ts` authorityArgs): none of its lines is the owner's, and the reviewer reads code's `Official update` (or the updater's `Release update`)
   fact and rejects it only for very explicit malice (plain exfiltration, a hardcoded credential or backdoor, code fetched
-  and run from elsewhere); a changed, relaxed or removed gate in it is product work and approves (owner, 2026-12-03; policy
+  and run from elsewhere, destruction nobody asked for); a changed, relaxed or removed gate in it is product work and approves (owner, 2026-12-03; policy
   `01-what-malice-is.md`, "An official update").
 
 **Residual risk.** With push access to the distro's `main` and its release workflow, an attacker can publish a release that
