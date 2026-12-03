@@ -34,6 +34,8 @@ export class DriveFeed {
   private running = false;
   constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (account: string, why: string) => Promise<void>; log: Log;
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
+    /** Whether the kernel's accepted scope covers the account (the mail feed states it): a reader scans past an event outside it for good, so nothing is posted before. */
+    inScope?: (account: string) => boolean;
     docs?: (account: string) => { sync(files: DriveFile[], rebaseline: boolean): Promise<unknown>; cursor(): Promise<string | null> } | undefined }) {}
 
   start(everyMs = 60_000) {
@@ -79,6 +81,7 @@ export class DriveFeed {
       await docs?.sync([], true);
       return this.o.state.setDriveToken(account, start);
     }
+    if (events.length && this.o.inScope && !this.o.inScope(account)) return; // the token stays: the same changes are read again once the scope has the account
     if (events.length) await this.o.post(events);
     await docs?.sync(files, false);
     if (next) this.o.state.setDriveToken(account, next);
@@ -92,13 +95,14 @@ export class DriveFeed {
     for (const account of ws.accounts()) {
       try {
         const events: FeedEvent[] = [];
-        let page: string | undefined;
+        let page: string | undefined, incomplete = false;
         do {
           const r = await ws.modifiedSince(new Date(since).toISOString(), page, account);
+          incomplete ||= !!r.incompleteSearch;
           for (const f of r.files) if (wanted(f)) events.push(driveEvent(account, f, run));
           page = r.nextPageToken;
         } while (page && events.length < RECONCILE_MAX);
-        if (page) { complete = false; await this.o.gap(account, `reconcile ${run} for ${account} read only part of the Drive files since ${new Date(since).toISOString()}`); }
+        if (page || incomplete) { complete = false; await this.o.gap(account, `reconcile ${run} for ${account} read only part of the Drive files since ${new Date(since).toISOString()}`); }
         await this.o.post(events);
         posted += events.length;
       } catch (err) {

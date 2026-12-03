@@ -62,3 +62,15 @@ it("the primary's changes also reach the warehouse sink once, before the token i
   expect(sunk[1]).toEqual([["a", "t"], false, "t0"]);
   expect(state.driveToken("me@x.com")).toBe("t1");
 });
+
+it("nothing is posted for an account the kernel's scope doesn't cover yet, and the same changes are read once it does", async () => {
+  const { feed, state, posted } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
+  let covered = false;
+  (feed as unknown as { o: { inScope: unknown } }).o.inScope = () => covered;
+  state.setDriveToken("me@x.com", "t0");
+  await feed.poll();
+  expect([posted.length, state.driveToken("me@x.com")]).toEqual([0, "t0"]);
+  covered = true;
+  await feed.poll();
+  expect([posted.length, state.driveToken("me@x.com")]).toEqual([1, "t1"]);
+});

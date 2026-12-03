@@ -83,6 +83,9 @@ export class MailFeed {
   /** The resources each account covers, from the last identity lookup that answered (a failed lookup never shrinks the scope). */
   private readonly covered = new Map<string, string[]>();
   private readonly now: () => number;
+  /** The accounts in the last scope the kernel accepted: another feed posts an account's events only once it is here. */
+  private scoped = new Set<string>();
+  inScope(account: string): boolean { return !this.o.scope || this.scoped.has(account); }
   constructor(private readonly o: Deps) { this.now = o.now ?? Date.now; }
 
   start(everyMs = 20_000) {
@@ -132,6 +135,7 @@ export class MailFeed {
         this.o.log.warn({}, "the kernel didn't take the mail feed's scope; polled next time");
         return;
       }
+      this.scoped = new Set(all.names);
       for (const account of all.names) {
         const ws = all.mail.workspace(account);
         if (!ws) continue;

@@ -138,7 +138,7 @@ if (!fixturesDir && moduleToken()) {
   // Drive files, every account: the one reader of the Changes feed; `drive_file` events through the same outbox and gap record.
   // The primary account's changes also feed the src_docs rows.
   const docs = sources ? docsSink(sources, { modifiedSince: (since, page) => multi!.modifiedSince(since, page) }, log) : undefined;
-  driveFeed = new DriveFeed({ drive: () => multi, state: reachState, post, gap, log, docs: (a) => (docs && a === multi?.primary ? docs : undefined) });
+  driveFeed = new DriveFeed({ drive: () => multi, state: reachState, post, gap, log, inScope: (a) => feed?.inScope(a) ?? false, docs: (a) => (docs && a === multi?.primary ? docs : undefined) });
   driveFeed.start();
 } else log.warn("the mail feed is off (no module token, or fixture mode)");
 
