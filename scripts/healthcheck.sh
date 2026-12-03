@@ -374,10 +374,7 @@ unit_runs_applied() { # service, name [env]
 
 # The Docker prune runs the unit's scripts from the checkout the last apply applied, not the install-time one.
 if [ -e "$HOME/.config/systemd/user/prune-docker.timer" ]; then
-  check "docker prune timer runs the applied checkout's container step" unit_runs_applied prune-docker.service prune-docker-containers prune-docker
-  check "docker prune timer runs the applied checkout's verification" unit_runs_applied prune-docker.service prune-docker-verify prune-docker
-  # The image and container steps are `-`-prefixed, so failures reach verification through the status they record; the wrapper is a script too, and a stale checkout's copy writes records the applied verification doesn't read.
-  check "docker prune timer runs the applied checkout's step wrapper" unit_runs_applied prune-docker.service prune-docker-step prune-docker
+  check "docker prune timer runs the applied checkout's prune script" unit_runs_applied prune-docker.service prune-docker prune-docker
 else
   printf '  skip  docker prune (timer not installed)\n'
 fi

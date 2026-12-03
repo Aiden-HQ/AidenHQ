@@ -25,7 +25,7 @@ let declared = 0;
 const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/build-cache.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker-containers.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
+const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
 /** A product tree from before this change also has no restoreRunnerTemplate: drop the function and both calls, as the real
@@ -351,7 +351,7 @@ test("a first apply seeds the running pair as the last known good, validates, sw
 // reclaim them (the only prunes ran at the end of a successful switch). The reclaim now runs after EVERY apply: on a refused
 // apply it still runs the builder and image prunes and the one-off sweep, records what it freed on the generation, and leaves
 // the apply refused (exit 1) exactly as before.
-test("a refused apply runs the reclaim (both builder prunes, the image prune and the one-off sweep) and is still refused", async () => {
+test("a refused apply runs the reclaim (the builder and image prunes and the one-off sweep) and is still refused", async () => {
   const w = world();
   w.commitInstance(w.p1, "broken: true\n");
   const r = await w.run();
@@ -359,16 +359,15 @@ test("a refused apply runs the reclaim (both builder prunes, the image prune and
   const g = w.gens().at(-1);
   assert.equal(g.health, "refused", "the generation is still refused");
   const calls = w.calls();
-  assert.match(calls, /^docker builder prune -f --max-used-space \d+GB$/m, calls);
-  assert.match(calls, /^docker builder prune -f --keep-storage \d+GB$/m, calls);
+  assert.match(calls, /^docker builder prune -af --max-used-space \d+GB$/m, calls);
   assert.match(calls, /^docker image prune -af --filter until=48h --filter label!=aidenhq\.keep=true$/m, calls);
-  // The one-off sweep (ops/prune-docker-containers.sh) runs the same way: its first docker call lists the labelled one-offs.
+  // The one-off sweep (ops/prune-docker.sh) runs the same way: its first docker call lists the labelled one-offs.
   assert.match(calls, /^docker ps -aq --filter label=aidenhq\.oneoff=1$/m, "the one-off container sweep runs too");
   // The refusal ran the reclaim even though it never switched: the reclaim calls come after the refusal's reason in the log.
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
   assert.equal(typeof g.reclaimed_bytes, "number", "the generation row carries a plain byte count");
   // Exactly once: the reclaim is not also run at the end of a switch this apply never reached.
-  assert.equal((calls.match(/^docker builder prune -f --max-used-space \d+GB$/gm) ?? []).length, 1, "one reclaim per apply");
+  assert.equal((calls.match(/^docker builder prune -af --max-used-space \d+GB$/gm) ?? []).length, 1, "one reclaim per apply");
 });
 
 // The reclaimed_bytes field: docker system df is read before and after the reclaim, and the difference is what the
@@ -897,6 +896,34 @@ test("a ledger write that fails mid-revert stops the revert instead of being ski
   // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
   assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
+});
+
+// The failed path reclaims after the revert, with the checkout back on the older product. The apply sources
+// ops/prune-docker.sh before it checks anything out, so a product from before that file still gets its reclaim.
+test("a failed apply that reverts to a product without ops/prune-docker.sh still reclaims", async () => {
+  const w = world();
+  const current = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
+  const old = current.replace("  . ops/prune-docker.sh\n", "").replace("  aidenhq_prune_docker || true\n", "");
+  assert.ok(old.length < current.length - 20, "the old product neither sources nor runs the prune script");
+  writeFileSync(w.d("pw/ops/apply-config-work.sh"), old);
+  const pOld = w.commitProduct("old", {}, ["ops/prune-docker.sh"]);
+  w.commitInstance(pOld);
+  assert.equal((await w.run("--force")).status, 0);
+  assert.ok(!existsSync(w.d("prod/ops/prune-docker.sh")), "the host is on a product without the script");
+  writeFileSync(w.d("pw/ops/apply-config-work.sh"), current);
+  writeFileSync(w.d("pw/ops/prune-docker.sh"), readFileSync(join(repo, "ops/prune-docker.sh"), "utf8"));
+  w.commitInstance(w.commitProduct("2", { BAD_HEALTH: "" }));
+  writeFileSync(w.d("ctrl/break"), "");
+  const before = w.calls();
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  assert.equal(w.head("prod"), pOld, "reverted to the product without the script");
+  assert.ok(!existsSync(w.d("prod/ops/prune-docker.sh")));
+  const after = w.calls().slice(before.length);
+  assert.match(after, /^docker builder prune -af --max-used-space \d+GB$/m, "the failed path still pruned");
+  assert.match(after, /^docker image prune -af --filter until=48h/m);
+  const failed = w.gens().find((g) => g.health === "failed");
+  assert.match(readFileSync(w.d(`state/apply-${failed.n}.log`), "utf8"), /reclaim: freed/);
 });
 
 // The operator masks the template itself (`systemctl --user mask aidenhq-ci-runner@`, a /dev/null link on the template) while
