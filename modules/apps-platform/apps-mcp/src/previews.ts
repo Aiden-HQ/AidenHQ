@@ -50,7 +50,7 @@ export interface GitHub {
   comment: (repo: string, pr: number, body: string, id?: number | null) => Promise<number>;
 }
 
-/** The open PRs and the preview comments of a repo, through the code host's read and comment ops. */
+/** The open PRs (the change feed's snapshot, served by the code host's read op: no GitHub list call here) and the preview comments of a repo. */
 export function githubApi(ops: CodeHostOps): GitHub {
   return {
     openPrs: async (repo) => {
@@ -165,7 +165,7 @@ async function teardown(d: PreviewDeps, r: PreviewRow): Promise<void> {
 
 /**
  * One pass: the newest PER_APP open PRs of each eligible app get a preview at their head; every other preview is removed.
- * A PR list GitHub didn't give is unknown, never "all closed": that app's previews are kept.
+ * A PR list the code host didn't give (the feed's snapshot missing or stale) is unknown, never "all closed": that app's previews are kept.
  */
 export async function previewTick(d: PreviewDeps): Promise<void> {
   if (d.engine.draining()) return; // shutting down: a refused preview would be recorded as failed
