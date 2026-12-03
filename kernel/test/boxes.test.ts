@@ -4,12 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAdmission } from "../src/admission.ts";
-import { cgroupMemory, cgroupReading, createBoxes, dockerInspect, hostCgroupMemory, launcherClient, runWindow } from "../src/boxes.ts";
+import { cgroupMemory, cgroupReading, createBoxes, dockerInspect, hostCgroupMemory, launcherClient, readSampler, runWindow, samplerScript, SAMPLE_FILE, stopSampler } from "../src/boxes.ts";
 import { jobServers } from "../../services/computer/lib.ts";
 import { buildJob } from "../src/sandbox.ts";
 import { createOnce } from "../src/once.ts";
@@ -21,10 +22,6 @@ import { createMeter } from "../src/meter.ts";
 import type { CgroupMemorySnapshot } from "../src/sandbox.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-async function until(what, ok, ms = 20_000) {
-  for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const v = await ok(); if (v) return v; }
-  assert.fail(`timed out waiting for ${what}`);
-}
 const BIN = mkdtempSync(join(tmpdir(), "kernel-boxes-bin-"));
 writeFileSync(join(BIN, "docker"), `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dirname, "fixtures/docker.ts")}" "$@"\n`, { mode: 0o755 });
 process.env.PATH = `${BIN}:${process.env.PATH}`;
@@ -301,6 +298,81 @@ test("cgroupReading never turns a gVisor pids-only /proc/self/cgroup line into a
   const v1 = "# /proc/self/cgroup\n4:memory:/docker/abc\n7:pids:/docker/abc\n# /sys/fs/cgroup/memory/memory.limit_in_bytes\n3221225472\n";
   assert.equal(cgroupReading(v1)?.path, "/sys/fs/cgroup/memory/docker/abc");
 });
+
+test("the sampler runs once and writes the box's top processes by RSS to the out folder, redacted", { timeout: 60_000 }, async (t) => {
+  const root = mkdtempSync(join(execDir(), ".sampler-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, "out"), bin = join(root, "bin");
+  for (const d of [out, bin]) mkdirSync(d);
+  // A `ps` stand-in: a burst whose top row carries the shipped terminal's `--credential` flag, as the box's `ps` would show it.
+  const ps = ["#!/bin/sh", "cat <<'EOF'", "  PID  PGID   RSS COMMAND", " 7000  7000 8388608 opencode --serve", " 7001  7000 4194304 node worker.mjs", " 7002  7000 524288 ttyd --credential TERM_SECRET_PW --debug 3", " 8001  8000 1048576 codex run", "EOF"].join("\n");
+  writeFileSync(join(bin, "ps"), ps, { mode: 0o755 });
+  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
+  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
+  assert.equal(rk.status, 0, `the sampler ran: ${rk.stderr}`);
+  const rows = readSampler(out);
+  assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["7000", "7001", "7002"], "the top three of the burst, largest first");
+  assert.match(rows![0]!, /opencode --serve/, "the command is shown");
+  assert.doesNotMatch(rows!.join("\n"), /TERM_SECRET_PW/, "the terminal's credential never reaches the sample file");
+  assert.match(rows![2]!, /--credential REDACTED/, "the flag is named, its value blanked");
+  assert.ok(existsSync(join(out, SAMPLE_FILE)));
+  // The stop marker ends the loop at its next tick (a kernel dies before it could: the clock backstops it, here `life`).
+  stopSampler(out);
+  assert.ok(existsSync(join(out, ".memory-samples.stop")));
+});
+
+// A kill lands between ticks: the tick after it sees only surviving (smaller) processes. Retention keeps the burst's sample, and the
+// reader quotes the largest sample rather than whichever was written last.
+test("the sampler keeps the pre-kill sample when the next tick sees only survivors, and quotes the burst", () => {
+  const root = mkdtempSync(join(execDir(), ".sampler-keep-"));
+  try {
+    const out = join(root, "out");
+    mkdirSync(out);
+    const burst = ["# 1000", "  PID  PGID   RSS COMMAND", " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts", " 4243   4242 1048576 node worker.mjs"].join("\n");
+    const after = ["# 1005", "  PID  PGID   RSS COMMAND", " 4243   4242 1048576 node worker.mjs", " 5000   5000 204800 sh sampler"].join("\n");
+    // A trimmed leading block (the file was cut to its last samples) is dropped, never read as a sample of its own.
+    writeFileSync(join(out, SAMPLE_FILE), [" 9000   9000 2048 tail-of-a-dropped-row"].concat(burst.split("\n"), after.split("\n")).join("\n") + "\n");
+    const rows = readSampler(out);
+    assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["4242", "4243"], "the largest sample's rows are quoted, not the survivor list");
+    assert.match(rows![0]!, /8388608 bun test/, "the allocator's size and command survive the post-kill tick");
+    assert.ok(!rows!.some((r) => /sh sampler|tail-of-a-dropped-row/.test(r)), "neither a later tick nor a trimmed fragment is quoted");
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// A short run can finish while the sampler's `docker exec` is still starting: the stop marker is already there and the loop must
+// honour it, never clear it and run for its whole clock.
+test("the sampler honours a stop marker written before it starts", { timeout: 60_000 }, async (t) => {
+  const root = mkdtempSync(join(execDir(), ".sampler-stop-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const out = join(root, "out"), bin = join(root, "bin");
+  for (const d of [out, bin]) mkdirSync(d);
+  writeFileSync(join(bin, "ps"), "#!/bin/sh\necho '  PID  PGID   RSS COMMAND'\necho ' 7000  7000 8388608 opencode --serve'\n", { mode: 0o755 });
+  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
+  // `done()` wrote the marker first (the run ended before the sampler's shell came up).
+  stopSampler(out);
+  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
+  assert.equal(rk.status, 0, `the sampler exited: ${rk.stderr}`);
+  assert.ok(existsSync(join(out, ".memory-samples.stop")), "the run's stop marker is still there");
+  assert.equal(existsSync(join(out, SAMPLE_FILE)), false, "it sampled nothing after the run had ended");
+});
+
+/** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
+ * writable workspace directory instead. `AIDENHQ_SAMPLER_TEST_DIR` names one explicitly. */
+const execDir = () => {
+  if (process.env.AIDENHQ_SAMPLER_TEST_DIR) return process.env.AIDENHQ_SAMPLER_TEST_DIR;
+  const base = mkdtempSync(join(tmpdir(), "kernel-exec-"));
+  try {
+    const probe = join(base, "probe.sh");
+    writeFileSync(probe, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+    if (spawnSync(probe, [], { timeout: 10_000 }).status === 0) { rmSync(base, { recursive: true, force: true }); return tmpdir(); }
+  } catch { /* noexec, or no shell: fall through */ }
+  rmSync(base, { recursive: true, force: true });
+  return process.cwd();
+};
+async function until(what, ok, ms = 20_000) {
+  for (const end = Date.now() + ms; Date.now() < end; await wait(50)) { const v = await ok(); if (v) return v; }
+  assert.fail(`timed out waiting for ${what}`);
+}
 
 /** The gateway's ledger rows of a job: its holds, as settled. */
 const ledger = (h, job) => h.gw.db.prepare("SELECT status, cost_usd FROM calls WHERE run_id = ?").all(job).map((r) => ({ ...r }));

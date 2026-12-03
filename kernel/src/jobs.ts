@@ -8,7 +8,7 @@
 // that died without its shell. Judging a run's progress (no work for too long) is its dispatcher's: it stops the run (dispatch progress.ts).
 import { execFileSync, spawn } from "node:child_process";
 import { appendFileSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, statSync, watch as fsWatch, writeFileSync, type FSWatcher } from "node:fs";
-import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { appendLine, lines, readFrom } from "../sdk/src/engine-io.ts";
 import { silentReply, stripSentinels } from "../sdk/src/model-text.ts";
@@ -17,8 +17,8 @@ import { REFUSALS_DDL, busyError, refusalColumns, refusalOf, type Refusal } from
 import type { Facts } from "./facts.ts";
 import { quietRun } from "./quiet.ts";
 import { SESSION, buildJob, ensureStateDirs, observes, readEngines, type Box, type CgroupMemorySnapshot, type Engine, type SandboxConfig } from "./sandbox.ts";
-import type { BoxInspect, BoxState } from "./boxes.ts";
-import { cgroupMemory, hostCgroupMemory, runWindow } from "./boxes.ts";
+import { dockerExec, type BoxExec, type BoxInspect, type BoxState } from "./boxes.ts";
+import { cgroupMemory, hostCgroupMemory, readSampler, runWindow, startSampler, stopSampler } from "./boxes.ts";
 
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
@@ -323,7 +323,7 @@ const DDL = `CREATE TABLE IF NOT EXISTS jobs (
   box TEXT, session TEXT, offset INTEGER NOT NULL DEFAULT 0, state TEXT NOT NULL, exit INTEGER, final TEXT NOT NULL DEFAULT '',
   why TEXT NOT NULL DEFAULT '{}', usage TEXT, progress TEXT NOT NULL DEFAULT '{}', ended INTEGER, full_prompt TEXT, resumed INTEGER, self_finished INTEGER)`;
 
-export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, cgroup = async (box: Box, pgid?: boolean) => cgroupMemory(box, undefined, Date.now, pgid) }: {
+export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () => {}, facts, agentKey = (id) => id, stateNeed, budget = () => undefined, onTurn = () => "taken" as const, onBegin = () => "taken" as const, onDue = () => "taken" as const, beforeEnd = () => {}, kube, inspect = async () => undefined, boxExec = dockerExec, cgroup = async (box: Box, pgid?: boolean) => cgroupMemory(box, boxExec, Date.now, pgid) }: {
   /** How a failed run's box ended (`docker inspect`: OOMKilled, ExitCode, Error, the container's configured memory), so its last message
    * says why it died instead of only quoting the exec's `WaitPID … EOF`. Undefined where there is no docker (a hosted kube box), which
    * leaves the run's log text as its message. Defaults to a no-op, so a job layer without boxes keeps the old text. */
@@ -331,6 +331,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
   /** The box's own cgroup memory facts at a run's start (a warm/shared box's counters are lifetime cumulative, so its end diffs them)
    * and at its end. A probe that can't read returns undefined, never a guess. */
   cgroup?: (box: Box, pgid?: boolean) => Promise<CgroupMemorySnapshot | undefined>;
+  /** How a command runs in a job's box (the per-run memory sampler); a test's fake. Defaults to `docker exec`. */
+  boxExec?: BoxExec;
   /** Hosted (kube/computers.ts): a kube box's run is follow.ts on its own Job; after a restart it is followed again by its Job's UID. */
   kube?: { jobArgv(box: Box, run: { jobDir: string; log: string; inBox: string[]; workdir: string }): string[]; reattach(log: string): number | undefined };
   /** A run is over, before its job.ended fact reads the ledger: a metered job's hold settles (meter.ts end). */
@@ -628,6 +630,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const done = async () => {
       if (finishing) return;
       finishing = true;
+      // The sampler's loop exits at its next tick; its last sample stays in the job's out folder for this end's message.
+      stopSampler(jobDir);
       read();
       over = true;
       // A resumed session the engine can't find (one made before its own home, or by a home since rebuilt): the task's session
@@ -699,11 +703,22 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
       const box = !lastMessage && failed ? await boxState() : undefined;
       const stateText = box ? boxFailure(box, code, killed) : "";
+      // A memory kill's own record: the run's last steps (what it was doing when it allocated the burst; already in its progress),
+      // then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself is gone).
+      const caused = (box?.OOMKilled && box.Status !== "running") || killed;
+      const sample = caused ? readSampler(jobDir) : undefined;
+      const steps = caused ? (progress.steps ?? []).slice(-2) : [];
+      const evidence = caused
+        ? [
+            ...(steps.length ? [`the run's last step${steps.length === 1 ? "" : "s"}: ${steps.map((x: any) => clip(String(x?.text ?? ""), 200)).join("; ")}`] : []),
+            ...(sample?.length ? [`the last sample of the box's top processes (pid, pgid, RSS kB, command): ${sample.join(" | ")}`] : []),
+          ].join("; ")
+        : "";
       const error = stateText || (killed ? "" : logError);
       if (!error && !lastMessage && killed) {
-        lastMessage = `The job failed: the sandbox killed the run's process (exit ${code}); the run's work is not a verdict on the task`;
+        lastMessage = `The job failed: the sandbox killed the run's process (exit ${code})${evidence ? `: ${evidence}` : ""}; the run's work is not a verdict on the task`;
       }
-      if (error) lastMessage = `The job failed: ${error}`;
+      if (error) lastMessage = `The job failed: ${error}${evidence ? ` (${evidence})` : ""}`;
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;
@@ -907,6 +922,11 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     const built = buildJob({ cfg, engine, worktree, jobDir, sessionId: session, prompt, job: { agentId: r.agent, issueId: r.task, at }, box, boxWrap, models: a.models ?? [], api: a.api, budgetUsd: budget(id) });
     if (box.kube && !kube) throw new JobError(500, "no-hosted-runtime", `job ${id}'s box is a hosted one, and this kernel isn't hosted`);
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
+    // The per-run sampler: one `sh` loop writing the box's top processes by RSS to the job's out folder every ~5 s, so a process
+    // that OOM-kills itself still left a record. A box without a shell skips it and the run goes on.
+    startSampler(box, `${box.boxOut ?? "/aidenhq-out"}/${basename(jobDir)}`, boxExec).then((started) => {
+      if (!started) appendFileSync(logPath, `# the memory sampler could not start (the box has no shell); a memory kill will name no process from it\n`);
+    }).catch(() => {});
     // A warm/shared box's peak and `memory.events` are cumulative over its whole life: the run's own window is the difference from
     // this reading, so a later job's failure doesn't claim an earlier session's kill.
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);

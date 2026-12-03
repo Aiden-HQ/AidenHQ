@@ -56,6 +56,8 @@ function sandbox() {
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
   // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
+  // A run that reports its steps (as a real engine's tool calls do) and is then OOM-killed: what #2579's message must quote.
+  const burst = engine("burst.mjs", `emit({ t: "progress", steps: [{ at: "2026-12-03T17:34:00Z", kind: "tool", text: "read kernel/src/jobs.ts" }, { at: "2026-12-03T17:35:40Z", kind: "tool", text: "write /tmp/hs/probe.test.ts" }, { at: "2026-12-03T17:35:50Z", kind: "tool", text: "run bun test /tmp/hs/probe.test.ts" }] });\nconsole.error('Failed (exit code 128): waiting on pid 19: urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run whose docker exec lost its daemon mid-turn (dockerd restarted): it had said something, then Docker's own error.
   const daemon = engine("daemon.mjs", `emit({ t: "final", text: "working on it" });\nconsole.error("Error response from daemon: No such exec instance: 2eeaa37a");\nprocess.exit(1);`);
   const near = engine("near.mjs", `console.error("codex failed: error during connect: No such exec instance in the tool's sandbox");\nprocess.exit(1);`);
@@ -68,6 +70,7 @@ function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    burst: { module: "test", dir: join(dir, "engines"), bin: burst, kind: "burst", box: true },
     daemon: { module: "test", dir: join(dir, "engines"), bin: daemon, kind: "daemon", box: true },
     near: { module: "test", dir: join(dir, "engines"), bin: near, kind: "near", box: true },
     killed: { module: "test", dir: join(dir, "engines"), bin: killed, kind: "killed", box: true },
@@ -195,6 +198,37 @@ test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it;
   assert.equal((await finished(jobs, jobs.run(sb, "daemon").id)).state, "lost");
   assert.equal((await finished(jobs, jobs.run(sb, "dies").id)).state, "failed");
   assert.equal((await finished(jobs, jobs.run(sb, "near").id)).state, "failed", "an engine's own connection error is its failure");
+});
+
+// What #2579's failure must carry: the run's own last steps (what it was doing when it allocated the burst) and the in-box
+// sampler's top processes at the kill, with the sampler's line redacted before it is printed.
+test("a memory kill quotes the run's last two steps and the sampler's top processes, redacted", async (t) => {
+  const sb = sandbox();
+  const seen: string[][] = [];
+  const db = new DatabaseSync(":memory:");
+  const jobs = createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
+    boxExec: async (_box, argv) => { seen.push(argv); return { code: 0, out: "" }; },
+    inspect: async () => ({ OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 }),
+    cgroup: async () => undefined,
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-evidence', 'acme-dispatch', 'agent-1', 'task-1', 'burst', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "burst", model: "", effort: "", web: true }));
+  const j = jobs.runAdmitted("j-evidence", { box: sb.box("burst"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
+  // The run reports its steps itself (as a real engine's tool calls do); its sampler's last sample is in the job folder.
+  writeFileSync(join(j.dir, ".memory-samples.txt"), [
+    "  PID  PGID   RSS COMMAND",
+    " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts --token=ghp_LEAKEDSECRET",
+    " 4243   4242 1048576 node worker.mjs",
+    " 8001   8000 2097152 another-session --private",
+  ].join("\n") + "\n");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "failed");
+  assert.match(v.final, /the run's last steps: write \/tmp\/hs\/probe\.test\.ts; run bun test \/tmp\/hs\/probe\.test\.ts/, "the last two steps, not the whole plan");
+  assert.doesNotMatch(v.final, /read kernel\/src\/jobs\.ts/, "an older step is not quoted");
+  assert.match(v.final, /4242\s+4242\s+8388608 bun test \/tmp\/hs\/probe\.test\.ts --token=ghp_…/, "the top process is named with its pgid and size");
+  assert.doesNotMatch(v.final, /ghp_LEAKEDSECRET/, "never a token from a command line");
+  assert.ok(seen.some((argv) => argv.join(" ").includes(".memory-samples.txt")), "the sampler ran in the box");
 });
 
 // A warm box whose container is still running (a stale OOM flag, ExitCode 0) and whose exec was killed: the bare WaitPID EOF is

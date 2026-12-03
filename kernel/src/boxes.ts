@@ -8,7 +8,7 @@
 // nothing: the renewals and releases are driven from the job rows.
 import { execFile } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, renameSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, normalize } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { jobServers, mcpBlock, unemittedServers } from "../../services/computer/lib.ts";
@@ -16,7 +16,7 @@ import type { Admitted } from "./admission.ts";
 import { mintToken } from "./gateway/token.ts";
 import type { Whoami } from "./identity.ts";
 import { fenced } from "./writes.ts";
-import { JobError, insideNoLinks, type Jobs } from "./jobs.ts";
+import { JobError, insideNoLinks, redact, type Jobs } from "./jobs.ts";
 import type { Once } from "./once.ts";
 import { outFiles } from "./outfiles.ts";
 import { publishTools, TOOLS_DIR } from "./codemode.ts";
@@ -323,6 +323,103 @@ export async function boxCgroupMemory(box: Box, exec?: BoxExec, pgid = false): P
   return (await hostCgroupMemory(box.container).catch(() => undefined)) ?? await cgroupMemory(box, exec, Date.now, pgid).catch(() => undefined);
 }
 
+/** The sampler's file in a run's out folder and its stop marker, dot-files so the out folder's file sharing never attaches them.
+ * The sampler writes plain text: one `# <epoch>` line per sample, then `ps`'s header and one row per process, several samples kept. */
+export const SAMPLE_FILE = ".memory-samples.txt", SAMPLE_STOP = ".memory-samples.stop";
+/** How many processes the sample keeps, how many its failure text quotes, and how many samples are retained: a kill can land between
+ * two ticks, so the sample before it must not be the one the next tick overwrites. */
+export const SAMPLE_TOP = 10, SAMPLE_QUOTE = 3, SAMPLE_KEEP = 3;
+/**
+ * The per-run sampler, one `sh` loop in the box: every `every` seconds it appends a sample of the box's top `top` processes by RSS,
+ * as `ps -eo pid,pgid,rss,args --sort=-rss | head` gives them, to `out/SAMPLE_FILE` atomically (temp+rename, so a kill leaves whole
+ * samples or none). The last `keep` samples are retained, each under its `# <epoch>` line, so a burst's record survives the tick
+ * after it. `pgid` is shown per line, so a shared box's sessions are told apart without server-side filtering. It stops at the
+ * run's end (the stop marker) or after `life` seconds if a kernel died before it could write the marker; a marker already there is
+ * honoured, never cleared, so a run that ended while this shell was still starting leaves no orphan. No shell beyond `sh` and
+ * coreutils. A row is cut at
+ * 300 characters and credentials are blanked before anything is written: the out folder persists, so a secret must never land there.
+ */
+export function samplerScript(dir: string, { every = 5, top = SAMPLE_TOP, life = 86_400, keep = SAMPLE_KEEP }: { every?: number; top?: number; life?: number; keep?: number } = {}): string {
+  const quoted = dir.replace(/'/g, `'\\''`);
+  return [
+    `out='${quoted}'`, `file="$out/${SAMPLE_FILE}"`, `stop="$out/${SAMPLE_STOP}"`,
+    `expires=$(( $(date +%s) + ${life} ))`,
+    `while [ "$(date +%s)" -lt "$expires" ]; do`,
+    `  [ -e "$stop" ] && exit 0`,
+    // One sample of the box's top processes; `ps`'s own order is by RSS, so no sort beyond its own. Each row's arguments are cut and
+    // its long-form secrets blanked before they are written: `--credential` is what the shipped terminal passes.
+    `  tmp="$out/.samples.$$.tmp"`, `  keep="$out/.samples.$$.keep"`,
+    `  { echo "# $(date +%s)"; ps -eo pid,pgid,rss,args --sort=-rss 2>/dev/null | head -n $(( ${top} + 1 )) | sed -e 's/--\\(credential\\|token\\|password\\|passwd\\|pass\\|secret\\|api-key\\|apikey\\|auth\\|access-token\\|client-secret\\)[= ][^ ]*/--\\1 REDACTED/g' -e 's/[A-Za-z0-9_]*\\(TOKEN\\|KEY\\|SECRET\\|PASSWORD\\|PASS\\)=[^ ]*/REDACTED/g' | cut -c1-300; } > "$tmp" 2>/dev/null`,
+    // Append, keeping only the last `keep` whole samples (a leading partial block is dropped by the reader).
+    `  if [ -s "$tmp" ] && { cat "$file" 2>/dev/null; cat "$tmp"; } | tail -n $(( (${top} + 2) * ${keep} )) > "$keep" 2>/dev/null; then mv "$keep" "$file"; fi`,
+    `  rm -f "$tmp" "$keep"`,
+    `  left=0; while [ "$left" -lt ${every} ] && [ ! -e "$stop" ]; do sleep 1; left=$((left + 1)); done`,
+    `done`,
+  ].join("\n");
+}
+/**
+ * Starts the per-run sampler in the box, detached so it outlives the engine's own exit (and an OOM kill of what it spawned).
+ * `false` when the box has no shell: the caller notes it and never fails the run for it. A hosted box has no `docker exec`: skipped.
+ */
+export async function startSampler(box: Box, dir: string, exec: BoxExec, opts: { every?: number; top?: number; life?: number; keep?: number } = {}): Promise<boolean> {
+  if (box.kube) return false;
+  const loop = `sh -c '${samplerScript(dir, opts).replace(/'/g, `'\\''`)}' >/dev/null 2>&1`;
+  const script = `( if command -v setsid >/dev/null 2>&1; then setsid ${loop} & else ${loop} & fi ) 2>/dev/null; true`;
+  const got = await exec(box, ["sh", "-c", script]).catch(() => undefined);
+  return got !== undefined && got.code === 0;
+}
+/** Writes the run's stop marker (on the host in the job's out folder): the sampler exits at its next tick. */
+export const stopSampler = (dir: string) => {
+  const stop = join(dir, SAMPLE_STOP);
+  try {
+    const st = lstatSync(stop, { throwIfNoEntry: false });
+    if (st && !st.isFile()) return;
+  } catch { return; }
+  try { closeSync(openSync(stop, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)); } catch { /* a planted path; the clock backstops it */ }
+};
+/**
+ * The burst's sample from the job's out folder: every retained sample is parsed, and the one whose top process has the largest RSS
+ * is quoted (pid, pgid, RSS, command of its first `quote` rows), so the tick after a kill cannot hide the allocator with a smaller
+ * post-kill list. `undefined` when the file is absent, empty, or holds no process row. Opened without following a link and read as a
+ * bounded regular file only: the box writes it, so a planted link or FIFO is refused. Each row is clipped again here, and redacted
+ * once more: nothing the box wrote is trusted to be safe.
+ */
+const clipRow = (t: string, n: number) => (t.length > n ? `${t.slice(0, n - 1)}…` : t);
+/** The tail of a regular file, up to `max` bytes, opened without following a link or blocking on a FIFO; `undefined` otherwise. */
+function readTail(file: string, max: number): string | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    const st = fstatSync(fd);
+    if (!st.isFile()) return undefined;
+    const start = Math.max(0, st.size - max);
+    const buf = Buffer.alloc(Math.min(st.size, max));
+    const got = readSync(fd, buf, 0, buf.length, start);
+    return buf.subarray(0, got).toString("utf8");
+  } catch { return undefined; } finally {
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* closed */ } }
+  }
+}
+export function readSampler(dir: string, quote = SAMPLE_QUOTE): string[] | undefined {
+  const text = readTail(join(dir, SAMPLE_FILE), 32 * 1024);
+  if (!text) return undefined;
+  // `# <epoch>` starts a sample; rows before the first one are a partially trimmed block and are dropped. A file with no marker is
+  // one sample (an older or a hand-written record), read as it stands.
+  const blocks: string[][] = [], lines = text.split("\n").map((l) => l.trimEnd()).filter(Boolean);
+  const marked = lines.some((l) => /^# \d+$/.test(l));
+  for (let i = marked ? lines.findIndex((l) => /^# \d+$/.test(l)) : 0; i < lines.length; i++) {
+    if (/^# \d+$/.test(lines[i]!)) { blocks.push([]); continue; }
+    if (!blocks.length) blocks.push([]);
+    blocks[blocks.length - 1]!.push(lines[i]!);
+  }
+  // `ps`'s header names the columns; a row is kept only if it starts with a pid, so a planted header never reads as a process.
+  const parsed = blocks.map((rows) => rows.filter((l) => /^\s*\d+\s/.test(l)));
+  const topRss = (rows: string[]) => rows.reduce((m, l) => Math.max(m, Number(l.trim().split(/\s+/)[2]) || 0), 0);
+  // The largest top RSS first: the burst is the sample this kill is about. A later tick's smaller list never displaces it.
+  const best = parsed.filter((rows) => rows.length).sort((a, b) => topRss(b) - topRss(a))[0];
+  const body = best?.slice(0, quote).map((l) => clipRow(redact(l.trim()), 300));
+  return body?.length ? body : undefined;
+}
 /** A container name's Docker id (`docker inspect -f '{{.Id}}'`), for the cgroupfs directory its id names. */
 const dockerId = (name: string) => new Promise<string | undefined>((ok) => {
   execFile("docker", ["inspect", "-f", "{{.Id}}", name], { timeout: 20_000, maxBuffer: 1 << 12 }, (e, stdout) => ok(e ? undefined : String(stdout).trim() || undefined));
