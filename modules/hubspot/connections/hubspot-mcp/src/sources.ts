@@ -423,8 +423,8 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     // The next read starts LATE_WINDOW_MS behind now, no later than the newest record: a batch older than the window is not read again every pass.
     const back = state.ended && !tieId ? new Date(Math.max(Math.min(Date.parse(newest), now - LATE_WINDOW_MS), Date.parse(from))).toISOString() : newest;
     const start = cursorId ? `${from}#${cursorId}` : from;
-    // A short time window keeps the pass start: rows at its time may be unindexed. An id-ordered tie page has no gap below the last id it returned, so the id read last is safe progress even when the next page gives up; holding the pass start would re-read the same page every pass and never advance past a bulk edit larger than one pass.
-    const held = tieId ? `${newest}#${tieId}` : short ? start : back;
+    // An id-ordered tie's complete pages applied every id up to `tieId`, so an id-ordered tie can resume above that id even when a later page gives up; holding the pass start would re-read the same page every pass through a bulk edit larger than one pass. A short time window (no id page completed yet) still keeps the pass start: rows at its time may be unindexed.
+    const held = short && tieId ? `${newest}#${tieId}` : short ? start : tieId ? `${newest}#${tieId}` : back;
     await store.saveScope(scope, held, state.ended && !short);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
