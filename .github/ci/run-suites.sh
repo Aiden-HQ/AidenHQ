@@ -1,11 +1,38 @@
 #!/usr/bin/env bash
-# Runs the suites listed in $1 (one per line: name<TAB>dir<TAB>run<TAB>secs) side by side, one per CPU (node's count: `nproc` shows
-# the host's CPUs inside a container with a quota). Each gets its own
-# timeout, 3x its listed time (`secs` in areas.json: its share of a shard's time) and at least 180 s (the CPU-bound suites run
-# 2-3x slower side by side), so a hang fails with its own log instead of the job's. No retries: a flaky test is removed, never re-run (owner). Prints each suite's log in a group, then the failed
-# suites, and adds a table of times to the job summary (the numbers that keep `secs` honest).
+# Runs a job's suites side by side, one per CPU (node's count: `nproc` shows the host's CPUs inside a container with a quota). The
+# plan is the job's matrix entries, a JSON array in $ENTRIES (name, dir, run, secs). Each suite gets its own timeout, 3x its listed
+# time (`secs` in areas.json: its share of a shard's time) and at least 180 s (the CPU-bound suites run 2-3x slower side by side),
+# so a hang fails with its own log instead of the job's. No retries: a flaky test is removed, never re-run (owner). Prints each
+# suite's log in a group, then the failed suites, and adds a table of times to the job summary (the numbers that keep `secs` honest).
+# Env: ENTRIES; TESTED_SHA (the immutable commit the checkout came from); KIND (`modules`: the kernel's and the scripts' packages are
+# installed for it whatever the suites).
 set -uo pipefail
-list="$1"
+list=$(mktemp)
+jq -r '.[] | [.name, .dir, .run, .secs] | @tsv' <<< "$ENTRIES" > "$list" || exit 1
+echo "Suites: $(cut -f1 "$list" | tr '\n' ' ')"
+# The packages these suites share, installed once, here, side by side; no suite's run installs them, since two installs in one
+# directory delete each other's files under the suites reading them: scripts/node_modules (the scripts suites, the kernel's
+# authority CLI, the twin), the kernel's (its suite, the scripts suites import kernel sources, kernel/sdk's tests, every module
+# suite) and kernel/sdk's (its suite, the twin's pack).
+dirs=$(cut -f2 "$list"); pids=()
+need() { [ "${KIND:-}" = modules ] || grep -qxE "$1" <<< "$dirs"; }
+need 'scripts|kernel|fixtures/twin' && { (cd scripts && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+need 'scripts|kernel|kernel/sdk' && { (cd kernel && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+grep -qxE 'kernel/sdk|fixtures/twin' <<< "$dirs" && { (cd kernel/sdk && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+for p in "${pids[@]}"; do wait "$p" || exit 1; done
+# A plan entry whose directory is missing runs as `gone:` and exits 0, so a shard could be green with a suite that never ran. A
+# directory the tested commit still has as a tree but the workspace does not is exactly that: fail the shard. `HEAD` would not do:
+# the suites make commits, so PR code can commit a deletion and move `HEAD` off the tested tree. Checked before the run too, so a
+# lifecycle script that deletes one fails here rather than passing as `gone:`, and after it, so a deletion during the run is caught.
+vanished() {
+  while IFS=$'\t' read -r name dir _; do
+    if [ -n "$dir" ] && [ "$(git cat-file -t "$TESTED_SHA:$dir" 2>/dev/null)" = tree ] && [ ! -d "$dir" ]; then
+      echo "::error::$name: $dir is in the tested commit but not on disk ($1)"
+      return 1
+    fi
+  done < "$list"
+}
+vanished before || exit 1
 logs=$(mktemp -d)
 one() {
   IFS=$'\t' read -r name dir run secs <<< "$1"
@@ -35,4 +62,5 @@ while IFS=$'\t' read -r name dir run secs; do
 done < "$list"
 [ -n "${GITHUB_STEP_SUMMARY:-}" ] && echo "$summary" >> "$GITHUB_STEP_SUMMARY"
 [ "$status" = 0 ] || echo "Failed suites: ${failed[*]}"
+vanished after || status=1
 exit $status

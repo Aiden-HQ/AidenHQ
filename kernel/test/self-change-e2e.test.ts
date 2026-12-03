@@ -5,7 +5,6 @@
 // a branch is written. (The chat lane's hand-off to the agent's own job is lane-caller.test.ts.)
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,12 +15,12 @@ import { fillMemory } from "../src/memory.ts";
 import { checkoutMain, checkoutTree, compileTree, createSettingsChanges, planFiles, applySides } from "../src/settings-change.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { kernel, moduleServer } from "./helpers.ts";
+import { testGit as git } from "./git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const BUNDLE = JSON.parse(readFileSync(join(product, "modules/marketplace.json"), "utf8")).bundle;
-const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 const REPO = "local/acme-instance";
 const [COS, RC, DAILY] = ["00000000-0000-4000-8000-0000000000c0", "00000000-0000-4000-8000-0000000000c1", "00000000-0000-4000-8000-0000000000c2"];
 const TASKS = { aiden: "00000000-0000-4000-8000-000000000a01", chaser: "00000000-0000-4000-8000-000000000a02", daily: "00000000-0000-4000-8000-000000000a03" };

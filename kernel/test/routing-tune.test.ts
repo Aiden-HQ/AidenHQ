@@ -2,7 +2,6 @@
 // kernel.apply the real planner tiers, reviewed and landed; the one routing gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -17,10 +16,10 @@ import { createWakes } from "../src/wakes.ts";
 import { createWrites } from "../src/writes.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { kernel, moduleServer } from "./helpers.ts";
+import { testGit as git } from "./git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
-const git = (cwd, ...a) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", ...a], { cwd, encoding: "utf8" }).trim();
 const INSTANCE = `# the acme instance
 product: ${"a".repeat(40)}
 modules: [core]

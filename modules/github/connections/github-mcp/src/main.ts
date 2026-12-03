@@ -21,7 +21,7 @@ import { GitHub, GitHubRefused, parseRef } from "./github.js";
 import { Maintainer } from "./maintainer.js";
 import { graduate } from "./graduate.js";
 import { describeRepos, parseRepos } from "@aidenhq/sdk/maintained-repos";
-import { isModule, needQueue, reportOrgOk } from "./module-caller.js";
+import { isModuleToken, needQueue, reportOrgOk } from "./module-caller.js";
 import { CodeReviewReader, codeReviewRoute, type OpenPrs } from "./code-review-read.js";
 import { createAccess, GitHubNeed, needResult, withOwnerTrace, type GitHubAccess } from "./client.js";
 import { officialProxy, signIn } from "./official.js";
@@ -608,7 +608,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   // is one issue's trust read after a change-feed event named its label; `/internal/maintainer/comment?repo=&number=&comment=` is one
   // comment's trust read on a needs-decision issue. Read-only, no model call.
   if (url.pathname === "/internal/maintainer/issues" || url.pathname === "/internal/maintainer/issue" || url.pathname === "/internal/maintainer/comment") {
-    { const ok = await isModule(kernelUrl, String(req.headers.authorization ?? ""), "maintainer"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
+    { const ok = await isModuleToken(kernelUrl, String(req.headers.authorization ?? ""), "maintainer"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
     if (req.method !== "GET") return void res.writeHead(405).end();
     try {
       let out: unknown;
@@ -632,7 +632,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   // quiet_pr_days }] }, each a listed repo (GITHUB_LISTED_REPOS) or the product repo), their open PRs (author kind, the author's latest activity and
   // what waits on them). Read-only, no model call.
   if (url.pathname === "/internal/ship/contributor-prs") {
-    { const ok = await isModule(kernelUrl, String(req.headers.authorization ?? ""), "ship"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
+    { const ok = await isModuleToken(kernelUrl, String(req.headers.authorization ?? ""), "ship"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
     if (req.method !== "POST") return void res.writeHead(405).end();
     try {
       let raw = "";
@@ -654,7 +654,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   // module token the kernel vouches for: preview is the card's text and bound targets, execute the post of an approved record, threads
   // the review threads (replies read next run). The kernel's record, not this route, is what the AI reviewer approved.
   if (url.pathname.startsWith("/internal/review/")) {
-    { const ok = await isModule(kernelUrl, String(req.headers.authorization ?? ""), "code-review"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
+    { const ok = await isModuleToken(kernelUrl, String(req.headers.authorization ?? ""), "code-review"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
     // The routes that meet a need retry kept ones here, once authorized, and the failed reply waits for that: a 502 that
     // carried a need is not answered before the need's report has had its chance.
     await needs.flush();
@@ -692,7 +692,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
   }
   // Code review's watcher (the code-review module's service) reads open PRs, a PR, new PR comments and a login's permission here.
   if (url.pathname.startsWith("/internal/code-review/")) {
-    { const ok = await isModule(kernelUrl, String(req.headers.authorization ?? ""), "code-review"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
+    { const ok = await isModuleToken(kernelUrl, String(req.headers.authorization ?? ""), "code-review"); if (!ok) return void res.writeHead(ok === undefined ? 503 : 401).end(); }
     await needs.flush();
     if (req.method !== "GET") return void res.writeHead(405).end();
     const { status, body } = await codeReviewRoute(crReader, url.pathname.slice("/internal/code-review/".length), url.searchParams, needs.tell);

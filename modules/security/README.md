@@ -30,7 +30,7 @@ In the default bundle. The scans run from day one; the Red Teamer's two passes w
 filesystem, which the scanner never gets: `ops/security-sbom.sh` (user timer `aidenhq-security-sbom.timer`, daily 03:30)
 runs pinned syft over the host packages, every running image, the product and instance checkouts and each app's deployed
 source, into `data/modules/security/sbom/current/`. Its header comment holds the details (how images are saved and keyed,
-the disk floor and waves, what the host target leaves out). A target that can't be inventoried is a `targets.tsv` line
+the disk floor, what the host target leaves out). A target that can't be inventoried is a `targets.tsv` line
 naming the error, never a silent gap, and a batch that couldn't be completed keeps the previous one. `AIDENHQ_SBOM_MIN_FREE_GB`
 can raise the free-space floor for a smaller disk, never lower it: 30 GB is the least a pass runs with.
 

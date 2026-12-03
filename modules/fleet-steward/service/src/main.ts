@@ -10,7 +10,7 @@ import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { alertIncidents, firing, parseAlerts, receiveAlerts } from "./alerts.ts";
 import { coachReads } from "./coach.ts";
 import { checks, detectorState, gateActivity, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
-import { createMcp, fleetTools } from "./mcp.ts";
+import { fleetMcp } from "./mcp.ts";
 import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 import { isModule } from "./module-caller.ts";
 import { createStewardServer } from "./server.ts";
@@ -97,7 +97,7 @@ setInterval(run, DETECTOR_MINUTES * 60_000).unref();
 setTimeout(run, 60_000).unref();
 log("fleet detector on", { minutes: DETECTOR_MINUTES });
 
-const mcp = createMcp(fleetTools({
+const mcp = fleetMcp({
   detector: () => { const s = detectorState(kv); return { open: Object.entries(s.open).map(([key, o]) => ({ key, since: o.at, reason: o.reason, ...(o.critical ? { critical: true } : {}) })), recovered: s.recovered.map((r) => ({ key: r.key, reason: r.reason, recovered_at: r.at })) }; },
   due: (agent) => coach.due(agent),
   evidence: (caller, key) => coach.evidence(caller, key),
@@ -109,7 +109,7 @@ const mcp = createMcp(fleetTools({
   // The kernel's answer whole: a refusal says why (the Steward reads it and changes the request).
   ownerCards: (after, limit) => kernel.call("GET", `/v1/work?${new URLSearchParams({ owner_cards: "1", limit: String(limit), ...(after ? { after } : {}) })}`),
   routing: async (op, args, assertion) => { const r = await kernel.raw("POST", `/v1/routing/${op}`, args, { "x-aidenhq-caller": assertion }); if (r.status >= 300) throw new Error(`Refused: ${String(r.json?.error?.message ?? r.status)}`); return r.json; },
-}));
+});
 const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
 
 createStewardServer({

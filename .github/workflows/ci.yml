@@ -40,14 +40,16 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' && !(github.event.action == 'edited' && github.event.changes.base == null) }}
 
 jobs:
-  # The suites this change needs tested that have no job of their own (checks' `tests` step; all of them on a push
-  # to main), in the shards checks' `shards` step plans; skipped when there are none.
-  packages:
-    name: packages (${{ matrix.shard }})
+  # The suites this change needs tested (checks' `suites` step plans them): one job per shard, the packages shards, the official
+  # modules' shards and board's own job, each running its suites side by side (.github/ci/run-suites.sh). A job's name is its
+  # matrix `label` (`packages (1)`, `modules (2)`, `board`).
+  suites:
+    name: ${{ matrix.label }}
     needs: checks
-    if: needs.checks.outputs.packages != '[]'
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON(needs.checks.outputs.runner) }}
-    timeout-minutes: 6
+    if: needs.checks.outputs.suites != '[]'
+    # The heavy jobs overflow to our own runners (checks' `runner` step); a fork PR and the modules shards stay hosted.
+    runs-on: ${{ matrix.heavy && !(github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository) && fromJSON(needs.checks.outputs.runner) || 'ubuntu-latest' }}
+    timeout-minutes: 8
     # This job runs the suites, so it runs PR code (`bun install`; dependency lifecycle scripts never run): read-only, no secret, and
     # no `checks: write`.
     permissions:
@@ -55,7 +57,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.checks.outputs.packages) }}
+        include: ${{ fromJSON(needs.checks.outputs.suites) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -66,7 +68,7 @@ jobs:
       - id: bun
         uses: ./.github/actions/bun
         with:
-          cache: packages-${{ matrix.shard }}
+          cache: ${{ matrix.name }}
       # The chart tests (scripts/test/chart-metrics.test.ts) render the chart with Helm and fail in CI without it: a pinned release, checked by hash.
       - name: Helm
         if: contains(toJSON(matrix.entries), 'scripts/chart-metrics')
@@ -75,6 +77,16 @@ jobs:
           echo "ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
           tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
           echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
+      # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
+      # only, like the Bun cache; a shard without that suite skips both steps.
+      - id: go
+        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa')
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
       # kernel/contract.lock.json against the PR's base lock (scripts/lean/contract-lock.ts): a stable entry is never
@@ -83,7 +95,7 @@ jobs:
       # any PR code (the checker, which reads `contract-lock.ts` from this checkout) runs. `env -u` would not be enough: a
       # child can still read its parent's environment through `/proc`.
       - name: Fetch the PR's base for the contract lock
-        if: github.event_name == 'pull_request' && matrix.shard == 1
+        if: github.event_name == 'pull_request' && matrix.contract
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           GH_TOKEN: ${{ github.token }}
@@ -91,7 +103,7 @@ jobs:
           # The checkout keeps no credentials: pass the read-only token for this one fetch.
           git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin "$PR_BASE"
       - name: Contract lock
-        if: github.event_name == 'pull_request' && matrix.shard == 1
+        if: github.event_name == 'pull_request' && matrix.contract
         env:
           PR_BASE: ${{ github.event.pull_request.base.sha }}
         run: |
@@ -107,112 +119,8 @@ jobs:
         env:
           ENTRIES: ${{ toJSON(matrix.entries) }}
           TESTED_SHA: ${{ github.sha }}
-        run: |
-          list="$RUNNER_TEMP/suites"
-          jq -r '.[] | [.name, .dir, .run, .secs] | @tsv' <<< "$ENTRIES" > "$list"
-          echo "Shard ${{ matrix.shard }}: $(cut -f1 "$list" | tr '\n' ' ')"
-          # The packages these suites share, installed once, here, side by side; no suite's run installs them, since two
-          # installs in one directory delete each other's files under the suites reading them: scripts/node_modules (the
-          # scripts suites, the kernel's authority CLI, the twin), the kernel's (its suite, the scripts suites import kernel
-          # sources, kernel/sdk's tests) and kernel/sdk's (its suite, the twin's pack).
-          dirs=$(cut -f2 "$list"); pids=()
-          grep -qxE 'scripts|kernel|fixtures/twin' <<< "$dirs" && { (cd scripts && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
-          grep -qxE 'scripts|kernel|kernel/sdk' <<< "$dirs" && { (cd kernel && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
-          grep -qxE 'kernel/sdk|fixtures/twin' <<< "$dirs" && { (cd kernel/sdk && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
-          for p in "${pids[@]}"; do wait "$p" || exit 1; done
-          # run-suites.sh reports a plan entry whose directory is missing as `gone:` and exits 0, so a shard can be green with a
-          # suite that never ran. A directory the tested commit (`TESTED_SHA`, the immutable commit the checkout came from) still
-          # has as a tree but the workspace does not is exactly that: fail the shard. `HEAD` would not do — the suites make
-          # commits, so PR code can commit a deletion and move `HEAD` off the tested tree. Checked before the run too, so a
-          # lifecycle script that deletes one fails here rather than passing as `gone:`, and after it, so a deletion during the
-          # run is caught.
-          vanished() {
-            while IFS=$'\t' read -r name dir _; do
-              if [ -n "$dir" ] && [ "$(git cat-file -t "$TESTED_SHA:$dir" 2>/dev/null)" = tree ] && [ ! -d "$dir" ]; then
-                echo "::error::$name: $dir is in the tested commit but not on disk ($1)"
-                return 1
-              fi
-            done < "$list"
-          }
-          vanished before || exit 1
-          bash .github/ci/run-suites.sh "$list"
-          vanished after
-      # The Bun install cache, saved by pushes to main only (.github/actions/bun): pull requests read it.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
-
-  # The official modules' own suites (areas.json entries with job "modules": each module's packages, plus the module suites
-  # whose paths a change touches, e.g. the kernel for the modules that import it), in the shards checks' `shards` step plans.
-  # Each shard installs the kernel's and the compiler's packages once (module tests import them).
-  modules:
-    name: modules (${{ matrix.shard }})
-    needs: checks
-    if: needs.checks.outputs.modules != '[]'
-    runs-on: ubuntu-latest
-    timeout-minutes: 8
-    # Suites only, so PR code runs here: read-only, no secret, no `checks: write`.
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include: ${{ fromJSON(needs.checks.outputs.modules) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - id: bun
-        uses: ./.github/actions/bun
-        with:
-          cache: modules-${{ matrix.shard }}
-      # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
-      # only, like the Bun cache; a shard without that suite skips both steps.
-      - id: go
-        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa')
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            ~/.cache/go-build
-            ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
-      - name: Git identity (the tests make commits)
-        run: git config --global user.name ci && git config --global user.email ci@example.com
-      - name: Test
-        # Runs PR code (the installs and the suites). This workflow passes no token or secret to this step: no `${{ secrets.* }}`,
-        # no `GITHUB_TOKEN`, no `token:` input. The job's `permissions` are `contents: read`, so it cannot write a check.
-        env:
-          ENTRIES: ${{ toJSON(matrix.entries) }}
-          TESTED_SHA: ${{ github.sha }}
-        run: |
-          (cd kernel && bun install --frozen-lockfile --ignore-scripts --silent) & k=$!
-          (cd scripts && bun install --frozen-lockfile --ignore-scripts --silent) & c=$!
-          wait $k && wait $c || exit 1
-          list="$RUNNER_TEMP/suites"
-          jq -r '.[] | [.name, .dir, .run, .secs] | @tsv' <<< "$ENTRIES" > "$list"
-          echo "Shard ${{ matrix.shard }}: $(cut -f1 "$list" | tr '\n' ' ')"
-          # run-suites.sh reports a plan entry whose directory is missing as `gone:` and exits 0, so a shard can be green with a
-          # suite that never ran. A directory the tested commit (`TESTED_SHA`, the immutable commit the checkout came from) still
-          # has as a tree but the workspace does not is exactly that: fail the shard. `HEAD` would not do — the suites make
-          # commits, so PR code can commit a deletion and move `HEAD` off the tested tree. Checked before the run too, so a
-          # lifecycle script that deletes one fails here rather than passing as `gone:`, and after it, so a deletion during the
-          # run is caught.
-          vanished() {
-            while IFS=$'\t' read -r name dir _; do
-              if [ -n "$dir" ] && [ "$(git cat-file -t "$TESTED_SHA:$dir" 2>/dev/null)" = tree ] && [ ! -d "$dir" ]; then
-                echo "::error::$name: $dir is in the tested commit but not on disk ($1)"
-                return 1
-              fi
-            done < "$list"
-          }
-          vanished before || exit 1
-          bash .github/ci/run-suites.sh "$list"
-          vanished after
+          KIND: ${{ matrix.kind }}
+        run: bash .github/ci/run-suites.sh
       # The Bun install cache, saved by pushes to main only (.github/actions/bun): pull requests read it.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -226,40 +134,6 @@ jobs:
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod') }}
-
-  board:
-    needs: checks
-    if: contains(fromJSON(needs.checks.outputs.tests).*.name, 'services/board')
-    runs-on: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository && 'ubuntu-latest' || fromJSON(needs.checks.outputs.runner) }}
-    timeout-minutes: 3
-    # The board suite is PR code: read-only, no secret, no `checks: write`.
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - id: bun
-        uses: ./.github/actions/bun
-        with:
-          cache: board
-      - name: Git identity (the tests make commits)
-        run: git config --global user.name ci && git config --global user.email ci@example.com
-      - name: Test
-        # Runs PR code (the board suite). This workflow passes no token or secret to this step: no `${{ secrets.* }}`, no
-        # `GITHUB_TOKEN`, no `token:` input. The job's `permissions` are `contents: read`, so it cannot write a check.
-        working-directory: services/board
-        # The command is the suite's `run` in .github/ci/areas.json (scripts/ci-local.ts runs the same one).
-        run: bash -eo pipefail -c "$(jq -r '.suites[] | select(.name == "services/board") | .run' ../../.github/ci/areas.json)"
-      # The Bun install cache, saved by pushes to main only (.github/actions/bun): pull requests read it.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
 
   # The plan the jobs below wait for, kept to fast steps (~10-15 s): the suites to test, the images to scan and where the
   # heavy jobs run. Which images this change could alter: each Dockerfile it changes, or whose directory gets a changed
@@ -279,9 +153,7 @@ jobs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
       services: ${{ steps.find.outputs.services }}
       contexts: ${{ steps.find.outputs.contexts }}
-      tests: ${{ steps.tests.outputs.tests }}
-      packages: ${{ steps.tests.outputs.packages }}
-      modules: ${{ steps.tests.outputs.modules }}
+      suites: ${{ steps.tests.outputs.suites }}
       runner: ${{ steps.runner.outputs.runner }}
       eval: ${{ steps.eval.outputs.eval }}
       eval_key: ${{ steps.eval.outputs.eval_key }}
@@ -290,7 +162,7 @@ jobs:
       PUSH_BEFORE: ${{ github.event.before }}
       HEAD_SHA: ${{ github.sha }}
     steps:
-      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now); a push's HEAD~1 is the fallback base.
+      # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 2
@@ -315,29 +187,17 @@ jobs:
       # changed files touch, from its base; every suite when the base can't be had (select.ts).
       - id: tests
         run: |
-          # the base: a push to main's is the commit it replaced, a merge train's is main, a pull request's is the merge
-          # commit's first parent (main now)
-          case "$GITHUB_REF" in
-            refs/heads/main) export BASE="$PUSH_BEFORE" MAIN=1 ;; # the slow suites (areas.json `main: true`) run only here
-            refs/heads/merge-train/*) export BASE=$(git rev-parse origin/main) ;;
-            *) export BASE=$(git rev-parse HEAD^1) ;;
-          esac
-          export HEAD="$HEAD_SHA"
+          # the base (.github/ci/base.sh); the slow suites (areas.json `main: true`) run only on a push to main
+          BASE=$(bash .github/ci/base.sh)
+          export BASE HEAD="$HEAD_SHA"
+          [ "$GITHUB_REF" = refs/heads/main ] && export MAIN=1
           out=$(node .github/ci/select.ts)
-          tests=$(jq -c .tests <<< "$out")
-          echo "Suites to test: $(jq -r 'map(.name) | join(" ")' <<< "$tests")"
-          echo "tests=$tests" >> "$GITHUB_OUTPUT"
-          # The test jobs' shards, by the suites' measured times (select.ts shard).
-          echo "packages=$(jq -c .shards.packages <<< "$out")" >> "$GITHUB_OUTPUT"
-          echo "modules=$(jq -c .shards.modules <<< "$out")" >> "$GITHUB_OUTPUT"
-          echo "heavy=$(jq -r .shards.heavy <<< "$out")" >> "$GITHUB_OUTPUT"
+          echo "Suites to test: $(jq -r '.tests | map(.name) | join(" ")' <<< "$out")"
+          # the jobs' shards, by the suites' measured times (select.ts plan)
+          echo "suites=$(jq -c .shards <<< "$out")" >> "$GITHUB_OUTPUT"
+          echo "heavy=$(jq -r .heavy <<< "$out")" >> "$GITHUB_OUTPUT"
 
-      # Where the heavy jobs (the packages shards and board) run: GitHub-hosted, unless CI_SELF_HOSTED is 'true', the run is
-      # a push to main or a same-repo PR, this repo's other runs already hold BUSY+ hosted jobs (queued or running), and our
-      # self-hosted runners (CI_SELF_HOSTED_RUNNERS, default 1) have a free one for each heavy job: a job queued behind a
-      # busy self-hosted runner waits longer than one in GitHub's queue (2026-11-20: 10+ minutes behind the only runner).
-      # Any API error keeps them hosted. Fork PRs and merge trains never route there; the runners' job-started hook
-      # (modules/ci/runner) refuses them anyway.
+      # Where the heavy jobs (the packages shards and board) run: .github/ci/runner.sh.
       - id: runner
         env:
           GH_TOKEN: ${{ github.token }}
@@ -346,20 +206,7 @@ jobs:
           ENABLED: ${{ vars.CI_SELF_HOSTED == 'true' && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event.pull_request.head.repo.full_name == github.repository) }}
           RUNNERS: ${{ vars.CI_SELF_HOSTED_RUNNERS || '1' }}
           HEAVY: ${{ steps.tests.outputs.heavy }}
-        run: |
-          BUSY=12 # of the free plan's ~20 concurrent hosted jobs, leaving room for this run's own
-          runner='"ubuntu-latest"'
-          if [ "$ENABLED" = true ] && [ "${HEAVY:-0}" -gt 0 ] && counts=$(set -o pipefail; for status in queued in_progress; do
-              gh api "repos/$REPO/actions/runs?status=$status&per_page=100" --jq ".workflow_runs[] | select(.id != $RUN_ID) | .id" || exit 1
-            done | while read -r id; do
-              gh api "repos/$REPO/actions/runs/$id/jobs?per_page=100" --jq '[.jobs[] | select(.status == "queued" or .status == "in_progress") | (.labels | index("self-hosted") != null)] | "\(map(select(. | not)) | length) \(map(select(.)) | length)"' || exit 1
-            done | awk '{h += $1; s += $2} END {print h + 0, s + 0}'); then
-            read -r hosted self <<< "$counts"
-            echo "other runs hold $hosted hosted and $self self-hosted jobs; this run has $HEAVY heavy jobs, $RUNNERS self-hosted runner(s)"
-            [ "$hosted" -ge "$BUSY" ] && [ $(( RUNNERS - self )) -ge "$HEAVY" ] && runner='["self-hosted","aidenhq"]'
-          fi
-          echo "heavy jobs run on $runner"
-          echo "runner=$runner" >> "$GITHUB_OUTPUT"
+        run: bash .github/ci/runner.sh
 
       # Whether the change touches the AI reviewer's code (REVIEWER_CODE in evalgate.ts, the one list), read from the PR's
       # base (main for a merge train) so a PR can't take itself off it; a push to main reads its own.
@@ -380,7 +227,7 @@ jobs:
           # The eval's cache key (the reviewer-eval job): every file of the one list (REVIEWER_CODE) by object id, at the head
           # (the reviewer judged) and at the judging commit (the harness and cases the job takes from it), as evalgate.ts's reviewerAt.
           # NUL-separated and unquoted, so a path with an odd character can't drop out of either.
-          git -c core.quotePath=false diff --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
+          git -c core.quotePath=false diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
           git -c core.quotePath=false ls-tree -r -z --full-tree "$HEAD_SHA" > "$RUNNER_TEMP/head.tree"
           git -c core.quotePath=false ls-tree -r -z --full-tree "${src:-$HEAD_SHA}" > "$RUNNER_TEMP/judge.tree"
           node --input-type=module -e '
@@ -392,100 +239,7 @@ jobs:
             console.log(`Touches the AI reviewer: ${hit}`);
             appendFileSync(process.env.GITHUB_OUTPUT, `eval=${hit}\neval_key=${key("head.tree")}-${key("judge.tree")}\n`);' "$gate"
       - id: find
-        run: |
-          set -f # DOCKERFILES is split on spaces below, never globbed
-          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PUSH_BEFORE=$(git rev-parse origin/main) ;; esac
-          base="${PR_BASE:-$PUSH_BEFORE}"
-          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            base=$(git hash-object -t tree /dev/null) # no base to diff: the empty tree, so everything counts as changed
-          fi
-          changed=$(git diff --name-only "$base" "$HEAD_SHA")
-          found=""
-          contexts=""
-          # A computer image's named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) are part of its build: a dependency file
-          # under a context root selects that image's Dockerfile too. One "<Dockerfile> <ownerDockerfile> <name> <dir>" line each,
-          # read from this commit: a Dockerfile and the Dockerfile that names the context, which is itself when it names it and an
-          # image in its FROM chain (session → engineer → agent-base → browser) otherwise. The scan step takes the contexts of
-          # every Dockerfile in a selected image's FROM chain (the `contexts` output) as its --context arguments, so selection and
-          # scan never disagree about where a context lives.
-          ctx=$(node --input-type=module -e '
-            const { COMPUTER_CONTEXTS, COMPUTER_IMAGES } = await import("./scripts/computers.ts");
-            const df = (image) => `services/computer/images/${image}/Dockerfile`;
-            const chain = (image) => { const out = [image]; while (COMPUTER_IMAGES[out.at(-1)] && out.length <= Object.keys(COMPUTER_IMAGES).length) out.push(COMPUTER_IMAGES[out.at(-1)]); return out; };
-            for (const [owner, dirs] of Object.entries(COMPUTER_CONTEXTS))
-              for (const image of Object.keys(COMPUTER_IMAGES))
-                if (chain(image).includes(owner)) for (const [name, dir] of Object.entries(dirs)) console.log(`${df(image)} ${df(owner)} ${name} ${dir}`);
-          ') || exit 1
-          # The mapping itself: a change to scripts/computers.ts can repoint a context (or a FROM chain) with no file under any
-          # root changing, so it selects every computer image.
-          remap=""; grep -qx 'scripts/computers.ts' <<< "$changed" && remap=1
-          while IFS= read -r -d '' df; do
-            # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
-            case "$df" in *[[:space:]]*|-*) echo "::error::Dockerfile path $(printf '%q' "$df") has whitespace or starts with -"; exit 1 ;; esac
-            d=$(dirname "$df"); prefix=""; [ "$d" = . ] || prefix="$d/"
-            roots=("$prefix"); mine=""
-            while read -r cdf cowner cname cdir; do
-              if [ "$cdf" != "$df" ]; then continue; fi
-              # Each is one `--context <Dockerfile>:<name>=<dir>` argv word: refuse a name or path that would split or pass for an option.
-              case "$cname" in ""|*[!A-Za-z0-9_.-]*) echo "::error::context name $(printf '%q' "$cname") is not a plain name"; exit 1 ;; esac
-              case "$cdir" in ""|*[[:space:]]*|-*) echo "::error::context dir $(printf '%q' "$cdir") has whitespace or starts with -"; exit 1 ;; esac
-              # Keyed by the Dockerfile that names it: a context of an image in this one's FROM chain reaches the chain that copies from it.
-              mine="$mine $cowner:$cname=$cdir"
-              # Selection stays the Dockerfile's own contexts: a dependency under them selects it, a base's does not.
-              [ "$cowner" = "$df" ] && roots+=("$cdir/")
-            done <<< "$ctx"
-            selected=""
-            case "$df" in services/computer/images/*) [ -n "$remap" ] && found="$found $df" && selected=1 ;; esac
-            [ -z "$selected" ] && while IFS= read -r f; do
-              hit=""
-              for r in "${roots[@]}"; do case "$f" in "$r"*) hit=1 ;; esac; done
-              if [ -z "$hit" ]; then continue; fi
-              case "${f##*/}" in
-                [Dd]ockerfile*|[Cc]ontainerfile*|*.dockerfile|.dockerignore|package.json|bun.lock|bunfig.toml|package-lock.json|npm-shrinkwrap.json|yarn.lock|pnpm-lock.yaml|requirements*.txt|poetry.lock|Pipfile.lock|uv.lock|go.mod|go.sum|Cargo.lock|Gemfile.lock)
-                  found="$found $df"; selected=1; break ;;
-              esac
-            done <<< "$changed"
-            # A selected image's contexts go to the scan with it (the same mapping selection just read); one not selected needs none.
-            [ -n "$selected" ] && contexts="$contexts$mine"
-          done < <(git ls-files -z | grep -izE '(^|/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$' | grep -zvE '\.(m?[jt]s|json|md|ya?ml|sh|dockerignore)$')
-          # A module's service image is pinned in its manifest (modules/<name>/module.yaml, services.run.<service>.image), not
-          # in a Dockerfile, so a module.yaml-only change would select nothing. The service images whose ref changes between
-          # base and head are printed one space-separated line of digest-pinned references (the scan step passes each as
-          # --service-image, one argv word), read from the head's file: only services.run's own `image:`, never the
-          # agent-level `image:` lines (a computer image, not a registry pin). An unpinned or odd ref is left out here: policy
-          # (pins.ts) is what fails it, and the scan takes only what it can pull.
-          services=$(CHANGED="$changed" BASE="$base" HEAD="$HEAD_SHA" node --input-type=module -e '
-            import { execFileSync } from "node:child_process";
-            // The same parser policy uses (scripts/supply-chain/pins.ts, read from this commit): one reading of services.run,
-            // so a form one check reads the other cannot miss. The scan step runs the base commit scanner, but this step
-            // selects from the head, and a form this parser cannot read is a problem policy reports, never a silent skip.
-            const { moduleServices } = await import("./scripts/supply-chain/pins.ts");
-            const { BASE: base, HEAD: head, CHANGED } = process.env;
-            const git = (...a) => execFileSync("git", a, { encoding: "utf8" });
-            const show = (ref, file) => { try { return git("show", `${ref}:${file}`); } catch { return ""; } };
-            // One argv word, no option: the scan script holds the strict reference grammar and refuses anything looser.
-            const PLAIN = /^[A-Za-z0-9][A-Za-z0-9._:@\/-]*@sha256:[0-9a-f]{64}$/;
-            const refs = [];
-            for (const file of CHANGED.split("\n").filter((f) => /^modules\/[^/]+\/module\.yaml$/.test(f))) {
-              const now = moduleServices(show(head, file)).services, before = moduleServices(show(base, file)).services;
-              for (const [svc, { build, image }] of now) {
-                if (build || !image || before.get(svc)?.image?.ref === image.ref) continue;
-                if (PLAIN.test(image.ref)) refs.push(image.ref);
-                else console.error(`::warning::${file}: services.run.${svc}.image ${JSON.stringify(image.ref)} is not a digest-pinned reference; policy reports it`);
-              }
-            }
-            console.error(`Service images to scan: ${refs.length ? refs.join(" ") : "none"}`);
-            // stdout holds the refs alone: the shell keeps this line as the output.
-            console.log(refs.join(" "));
-          ') || exit 1
-          echo "Images to scan:${found:- none}"
-          echo "Service images to scan:${services:- none}"
-          echo "Named build contexts:${contexts:- none}"
-          echo "dockerfiles=${found# }" >> "$GITHUB_OUTPUT"
-          echo "services=$services" >> "$GITHUB_OUTPUT"
-          echo "contexts=${contexts# }" >> "$GITHUB_OUTPUT"
+        run: bash .github/ci/find-images.sh
 
   # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
   promtool:
@@ -563,7 +317,6 @@ jobs:
       packages: read # ghcr.io images are dated by the GitHub Packages API
       pull-requests: read # the PR title
     env:
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
       PUSH_BEFORE: ${{ github.event.before }}
       HEAD_SHA: ${{ github.sha }}
     steps:
@@ -582,14 +335,10 @@ jobs:
           # read:packages, for other orgs' ghcr images (GITHUB_TOKEN can't read them); sent to the Packages API only
           PACKAGES_READ_TOKEN: ${{ secrets.PACKAGES_READ_TOKEN }}
         run: |
-          # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PUSH_BEFORE= ;; esac
-          base="${PR_BASE:-$PUSH_BEFORE}"
-          # a new branch or a force push has no usable before: compare with the default branch
-          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
-          fi
+          base=$(bash .github/ci/base.sh)
+          # a merge train compares with its merge base (main may have moved on since it branched), as does a push with no usable before
+          case "$GITHUB_REF" in refs/heads/merge-train/*) base= ;; esac
+          [ -n "$base" ] || base=$(git merge-base origin/main "$HEAD_SHA" 2>/dev/null || git rev-parse "$HEAD_SHA~1")
           status=0
           node scripts/supply-chain/npm-age.ts "$base" "$HEAD_SHA" || status=1
           node scripts/supply-chain/pins.ts "$base" "$HEAD_SHA" || status=1
@@ -644,11 +393,10 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
       DOCKERFILES: ${{ needs.checks.outputs.dockerfiles }}
       SERVICES: ${{ needs.checks.outputs.services }}
       CONTEXTS: ${{ needs.checks.outputs.contexts }}
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
-      PUSH_BEFORE: ${{ github.event.before }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -783,7 +531,7 @@ jobs:
           path: .eval-state
           key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
 
-  # The one result a merge waits for: every job above passed (promtool, packages, modules, board and reviewer-eval may be skipped:
+  # The one result a merge waits for: every job above passed (promtool, suites and reviewer-eval may be skipped:
   # the change doesn't touch them). image-scan fails only when it couldn't scan (its findings exit 0). Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
@@ -794,7 +542,7 @@ jobs:
     # `skipped` aggregate is a pass to GitHub. It posts the head's newest real results instead (below), which clears a
     # title-only red once the title is fixed and keeps a real failure red (merge-gate.ts judgedOnHead, editedTitleCheck).
     if: ${{ !cancelled() }}
-    needs: [checks, policy, promtool, packages, modules, board, reviewer-eval, image-scan]
+    needs: [checks, policy, promtool, suites, reviewer-eval, image-scan]
     runs-on: ubuntu-latest
     # The edit step waits for the head's in-flight checks (up to 9 minutes); a shorter timeout would kill it and post a red
     # that no suite caused.
@@ -931,7 +679,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .packages, .modules, .board, .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.promtool, .suites, .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
       # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
       # the maintainer pushes its branch to this repo, where the eval runs.
       - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
