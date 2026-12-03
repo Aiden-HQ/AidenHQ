@@ -200,7 +200,7 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     return ch;
   }
   if (ch.kind === "marketplace") {
-    if (BUILT_IN.includes(ch.name)) throw new ChangeRefused(ch.op === "add" ? `${ch.name} is a built-in source (AidenHQ's modules, your own, or the Library): give the new one another name` : `${ch.name} is built in and updates with AidenHQ`);
+    if (ch.op === "add" ? [...BUILT_IN, "library"].includes(ch.name) : BUILT_IN.includes(ch.name)) throw new ChangeRefused(ch.op === "add" ? `${ch.name} is a built-in source (AidenHQ's modules, your own, or the Library): give the new one another name` : `${ch.name} is built in and updates with AidenHQ`);
     if (ch.op === "add" ? !ch.source || !ch.sha : ch.op === "update" ? !ch.sha || ch.source : ch.source || ch.sha) throw new ChangeRefused(ch.op === "add" ? "adding a marketplace names its GitHub owner/repo and a commit" : ch.op === "update" ? "updating a marketplace names only its new commit" : "removing a marketplace names only it");
     return ch;
   }

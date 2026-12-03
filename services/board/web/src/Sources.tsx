@@ -15,12 +15,15 @@ export const SOURCES_ID = "library-sources";
 export function Sources({ onSignIn }: { onSignIn: () => void }) {
   const [rows, setRows] = useState<MarketplaceRow[] | null>(null);
   const [error, setError] = useState("");
+  // Read again when a source change moves (filed, applied): the rows follow what is live.
+  const { changes } = useChanges();
+  const moved = changes.filter((c) => c.items.some((i) => i.kind === "marketplace")).map((c) => `${c.identifier}:${c.stage}`).join();
   useEffect(() => {
     api.marketplaces().then(
-      (r) => setRows(r.marketplaces),
+      (r) => (setRows(r.marketplaces), setError("")),
       (e) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)),
     );
-  }, [onSignIn]);
+  }, [onSignIn, moved]);
   return (
     <section className="lib-sources" id={SOURCES_ID} aria-labelledby={`${SOURCES_ID}-h`}>
       <h2 id={`${SOURCES_ID}-h`}>Sources</h2>

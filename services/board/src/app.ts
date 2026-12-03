@@ -39,7 +39,7 @@ import type { AuthorKind, Flow } from "./flow.js";
 import { gradeShown, milestonesOf, runLineOf } from "./task-truth.js";
 import { searchView, type TaskSearch } from "./search.js";
 import { moduleAuthority, moduleId, moduleStates } from "./modules.js";
-import { CommitUnreadable, agentGrants, browseModules, createResolver, marketplacesOf } from "./marketplace.js";
+import { CommitUnreadable, agentGrants, browseModules, createDescends, createResolver, marketplacesOf } from "./marketplace.js";
 import { connectionsView, readSources, readUpdates, settingsView, type Probe, type Wakes } from "./settings.js";
 import { createLibrary, InstallBusy, type Library } from "./library-install.js";
 import { ChangeRefused, ChangesSchema, InstallSchema, NAME_Q, SETTINGS_LABEL, type InstallChange, SharePreviewSchema, changesOf, checkChange, settingsByModule, stageOf, taskFor, type Change } from "./settings-change.js";
@@ -298,6 +298,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   if (mode !== "internal" && !opts.accounts && !opts.session) throw new Error(`the ${mode} listener needs board accounts`);
   const grading = opts.grading ?? createGrading();
   const resolveCommit = createResolver(opts.fetch ?? fetch);
+  const descends = createDescends(opts.fetch ?? fetch);
   /** The rubric rows of these tasks; the grading module unreachable: undefined (the drawer shows the check unavailable). */
   const gradesOf = (ids: string[]) => grading.grades(ids).catch((err) => (log.warn({ err: String(err) }, "grading module unreachable"), undefined));
 
@@ -1981,7 +1982,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const seen = await x.auth.status(fresh ? 0 : undefined);
     // Its per-install values (its address) are saved but it holds no token: it was signed in and lost the token (a move to the
     // shared connector keeps the address, not the token), so it reads as signed out, never as never connected.
-    const status = seen?.state === "missing" && seen.configured && x.fields.length ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
+    const status = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
 
@@ -2769,7 +2770,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return library.install(b.entry, b.digest, b.settings).catch((e) => { throw e instanceof InstallBusy ? new HttpError(429, e.message) : e; });
       },
     },
-    { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit) },
+    { method: "GET", path: /^\/api\/marketplaces$/, handle: async () => marketplacesOf(readSources(settingsFiles()).catalog, resolveCommit, descends) },
     // The commit a marketplace would be pinned at (the newest 7+ days old), for the owner to see before filing add or update.
     { method: "POST", path: /^\/api\/marketplaces\/resolve$/, handle: async (_m, body) => resolveCommit(parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict(), body).repo).catch((e) => Promise.reject(e instanceof CommitUnreadable ? new HttpError(422, e.message) : e)) },
     {

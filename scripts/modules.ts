@@ -800,7 +800,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const instFile = join(instanceDir, "instance.yaml");
   if (!existsSync(instFile)) fail(`no instance.yaml in ${instanceDir}: set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)`);
   const libraryFile = join(productDir, "modules", "library.json");
-  const instance: Obj = withLibrary(readYaml(instFile) ?? {}, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined);
+  const ownInstance: Obj = readYaml(instFile) ?? {};
+  const instance: Obj = withLibrary(ownInstance, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined);
+  // The default Library the product supplies (not an entry the instance lists itself): it updates with AidenHQ.
+  const defaultLibrary = !(Array.isArray(ownInstance.marketplaces) ? ownInstance.marketplaces : []).some((m: Obj) => m?.name === "library");
   // Owner-built agents in agents/<key>/agent.yaml are refused: they are local modules now.
   for (const key of existsSync(join(instanceDir, "agents")) ? readdirSync(join(instanceDir, "agents")).sort() : []) {
     if (existsSync(join(instanceDir, "agents", key, "agent.yaml"))) fail(`agents/${key}/agent.yaml: an owner-built agent is a local module now (modules/<name>/module.yaml + agents/<key>/AGENTS.md)`);
@@ -1479,7 +1482,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
   // The kernel first, always on, then every module; every marketplace the instance reads is listed even when empty (the board's Marketplaces rows).
-  const markets = (() => { try { return marketplacesOf(instance).map(({ name, at }) => ({ name, url: at.url, path: at.path, sha: at.sha })); } catch { return []; } })();
+  const markets = (() => { try { return marketplacesOf(instance).map(({ name, at }) => ({ name, url: at.url, path: at.path, sha: at.sha, ...(name === "library" && defaultLibrary ? { builtin: true } : {}) })); } catch { return []; } })();
   const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], marketplaces: markets, ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
   const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, at, author, pinned }) => ({
     name, description: def.description ?? "", enabled: enabled.includes(name), chosen: chosen.includes(name), requires: def.requires ?? [],

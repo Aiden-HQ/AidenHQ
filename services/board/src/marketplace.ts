@@ -29,7 +29,7 @@ interface Entry {
   schedule?: string;
   author?: string;
   /** The kernel's row: every marketplace the instance reads, the default library included. */
-  marketplaces?: { name: string; url: string; path?: string; sha: string }[];
+  marketplaces?: { name: string; url: string; path?: string; sha: string; builtin?: boolean }[];
   setup_flow?: { title?: string };
   /** Its display name ("GitHub"): its sign-in's label or setup flow's title (compile). */
   label?: string;
@@ -121,19 +121,31 @@ export function createResolver(fetchFn: typeof fetch, now: () => number = Date.n
 
 const repoOf = (url?: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(url ?? "")?.[1];
 
-/** The sources the instance reads that update with AidenHQ itself: the official modules, the instance's own, and the default Library. */
-export const BUILT_IN = ["aidenhq", "local", "library"];
+/** Whether `head` is ahead of `base` (GitHub's compare): false when it is behind, diverged or unreadable. */
+export type Descends = (repo: string, base: string, head: string) => Promise<boolean>;
+export const createDescends = (fetchFn: typeof fetch): Descends => async (repo, base, head) => {
+  const res = await fetchFn(`https://api.github.com/repos/${repo}/compare/${base}...${head}`, { headers: { accept: "application/vnd.github+json", "user-agent": "aidenhq-board" } }).catch(() => null);
+  return res?.ok ? ((await res.json().catch(() => ({}))) as { status?: string }).status === "ahead" : false;
+};
+
+/** The sources that update with AidenHQ itself: the official modules and the instance's own (by name), and the default Library the product supplies (the kernel row says `builtin`; a `library` the instance lists itself is an ordinary source). */
+export const BUILT_IN = ["aidenhq", "local"];
+const builtIn = (m: { name: string; builtin?: boolean }) => BUILT_IN.includes(m.name) || Boolean(m.builtin);
 
 /**
  * The third-party sources compile has read (the built-in ones update with AidenHQ and are not listed). `latest` is the newest
  * commit old enough to pin that touches the source's own folder; `newer` is whether the folder changed since the pin, so
  * commits elsewhere in the repository never read as an update.
  */
-export async function marketplacesOf(catalog: Entry[], resolve: Resolve) {
+export async function marketplacesOf(catalog: Entry[], resolve: Resolve, descends: Descends = async () => false) {
   const by = new Map<string, { name: string; source: string; path: string; sha: string; modules: number; newer: boolean; latest?: { sha: string; date: string } }>();
   // Every marketplace the instance reads, listed even with nothing in it.
-  for (const m of catalog.find((x) => x.name === "kernel")?.marketplaces ?? []) if (!BUILT_IN.includes(m.name)) by.set(m.name, { name: m.name, source: m.url, path: m.path ?? "", sha: m.sha, modules: 0, newer: false });
-  for (const m of catalog.filter((x) => x.name !== "kernel" && !BUILT_IN.includes(x.marketplace ?? "aidenhq"))) {
+  const hidden = new Set<string>(BUILT_IN);
+  for (const m of catalog.find((x) => x.name === "kernel")?.marketplaces ?? []) {
+    if (builtIn(m)) { hidden.add(m.name); continue; }
+    by.set(m.name, { name: m.name, source: m.url, path: m.path ?? "", sha: m.sha, modules: 0, newer: false });
+  }
+  for (const m of catalog.filter((x) => x.name !== "kernel" && !hidden.has(x.marketplace ?? "aidenhq"))) {
     const name = m.marketplace!;
     const row = by.get(name) ?? { name, source: "", path: "", sha: "", modules: 0, newer: false };
     row.modules++;
@@ -147,7 +159,8 @@ export async function marketplacesOf(catalog: Entry[], resolve: Resolve) {
     if (!repo || !row.sha) return;
     const path = row.path || undefined;
     const [latest, held] = await Promise.all([resolve(repo, { path }).catch(() => undefined), resolve(repo, { path, at: row.sha }).catch(() => undefined)]);
-    if (latest && held) Object.assign(row, { latest, newer: latest.sha !== held.sha });
+    // An update only when the newest folder commit builds on what is pinned (a pin on a release branch is not moved sideways).
+    if (latest && held) Object.assign(row, { latest, newer: latest.sha !== held.sha && (await descends(repo, held.sha, latest.sha)) });
   }));
   return { marketplaces: rows };
 }
