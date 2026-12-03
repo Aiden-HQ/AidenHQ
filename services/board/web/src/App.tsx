@@ -36,7 +36,7 @@ import { CrewPicker, Drawer } from "./Drawer";
 import { SetupFlow } from "./SetupFlow";
 import { Markdown, setSlackTeams } from "./markdown";
 import { BUCKETS, BUCKET_NAMES, type Board, type Bucket, type Card, type NeedRow } from "./types";
-import { ago, dayDate, setTimeFormat, keepsSecureCookies, parkBucket, todayIn, clockOpts } from "./util";
+import { ago, dayDate, setTimeFormat, keepsSecureCookies, parkBucket, todayIn, clockOpts, useMedia } from "./util";
 import { panelsOf } from "./sidebar";
 import { BottomBar, Palette, SubNav, TopNav, hrefOf, type NavView } from "./Shell";
 import { NOTE_TEXT, useTaskSearch } from "./search";
@@ -263,17 +263,6 @@ function parseRoute(): Route {
 const go = (hash: string) => {
   if (location.hash !== hash) location.hash = hash;
 };
-
-function useMedia(query: string) {
-  const [on, setOn] = useState(() => matchMedia(query).matches);
-  useEffect(() => {
-    const m = matchMedia(query);
-    const f = () => setOn(m.matches);
-    m.addEventListener("change", f);
-    return () => m.removeEventListener("change", f);
-  }, [query]);
-  return on;
-}
 
 /** The page a route shows. A teammate's page is Team's ("team"); "design" (#/design, the kit's catalogue) has no section. */
 export type View = "home" | "tasks" | "sessions" | "apps" | "team" | "agents" | "modules" | "library" | "scheduled" | "page" | "costs" | "flow" | "decisions" | "settings" | "design";

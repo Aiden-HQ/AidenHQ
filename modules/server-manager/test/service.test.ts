@@ -16,7 +16,12 @@ const status = new StatusStore(dir);
 status.put({ name: "vm-one", distro: "ubuntu-lts", state: "ok", pending: 4, security: 2, security_known: true, reboot_needed: false, disk: { root_free_gb: 12, boot_free_gb: 1.5 }, updated_at: "2026-11-27T00:00:00Z" });
 
 const machines = JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]);
-const tools = configTools({ machines: () => machines, status });
+// What these tests never reach: no host is contacted and nothing is filed or re-pinned unless a test passes its own.
+const unused = {
+  keys: () => ({}), transport: { config: { stateDir: dir } }, log: () => undefined,
+  filing: { file: async () => { throw new Error("not filed here"); } }, repinKey: async () => { throw new Error("not re-pinned here"); },
+};
+const tools = configTools({ machines: () => machines, status, ...unused });
 // A caller that is the owner: no roles needed, no agent; the handle's own check is exercised in caller.test through the SDK.
 const owner = async () => ({ agent: "", key: "", name: "", roles: [], tool: "", call: "", kind: "owner", assertion: "" });
 const agent = async () => ({ agent: "a-1", key: "server-manager", name: "Rolf", roles: [], tool: "", call: "", kind: "agent", assertion: "" });
@@ -59,7 +64,7 @@ test("a draft that would drop a saved entry the list can't read is refused, nami
   // The saved list holds one entry with a bad port: the page never renders it, so an unrelated edit's whole-list draft must not
   // delete it. The module refuses and names it; fixing the entry (the draft carries it, valid) lets the same save through.
   const broken = JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }, { name: "vm-two", address: "vm-two", user: "user", key: "vm-two-key", port: 70000 }]);
-  const tools = configTools({ machines: () => broken, status });
+  const tools = configTools({ machines: () => broken, status, ...unused });
   const handle = createMcp("server-manager", tools, []);
   const owner2 = async () => ({ agent: "", key: "", name: "", roles: [], tool: "", call: "", kind: "owner", assertion: "" });
   const draft = [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", port: 2222 }];
@@ -77,7 +82,7 @@ test("a saved entry with no name is never deleted by a draft either", async () =
   // The page cannot render a nameless entry, so it cannot carry or remove one: any whole-list draft that omits it is refused, and
   // the message says where to fix it.
   const broken = JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }, { address: "vm-two", user: "user", key: "vm-two-key" }]);
-  const handle = createMcp("server-manager", configTools({ machines: () => broken, status }), []);
+  const handle = createMcp("server-manager", configTools({ machines: () => broken, status, ...unused }), []);
   const owner2 = async () => ({ agent: "", key: "", name: "", roles: [], tool: "", call: "", kind: "owner", assertion: "" });
   const r = await (handle({ jsonrpc: "2.0", id: 9, method: "tools/call", params: { name: "server_manager_config", arguments: { edits: { machines: [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", port: 2222 }] } } } }, owner2 as never) as Promise<any>);
   assert.equal(r.result.structuredContent._aidenhq, undefined);
@@ -94,7 +99,7 @@ test("server_manager_status shows each machine's last readout, and the view is s
 });
 
 test("a malformed value never reaches a tool: the machine list stays empty when it isn't JSON", async () => {
-  const bad = configTools({ machines: () => "{nope", status });
+  const bad = configTools({ machines: () => "{nope", status, ...unused });
   const h = createMcp("server-manager", bad);
   const r = (await h({ jsonrpc: "2.0", id: 8, method: "tools/call", params: { name: "server_manager_status", arguments: {} } } as never, owner as never)) as any;
   const out = JSON.parse(r.result.content[0].text);
@@ -107,7 +112,7 @@ test("the three write tools are the owner's own actions: an agent's call is refu
   // service even looks at the machine or files anything.
   const filed: { kind: string; args: Record<string, unknown>; machine: string }[] = [];
   const tools = configTools({
-    machines: () => machines, status,
+    ...unused, machines: () => machines, status,
     filing: { file: async (kind, args, machine) => { filed.push({ kind, args, machine }); return { id: "k-0123456789abcdef", tier: 0, state: "claimed" }; } },
   });
   const handle = createMcp("server-manager", tools, []);

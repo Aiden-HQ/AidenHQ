@@ -162,11 +162,15 @@ process.stdout.write("256 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA hos
 }
 
 const owner = async () => ({ agent: "", key: "", name: "", roles: [], tool: "", call: "", kind: "owner", assertion: "" });
+// The write path these checks never reach.
+const unused = {
+  log: () => undefined, filing: { file: async () => { throw new Error("not filed here"); } }, repinKey: async () => { throw new Error("not re-pinned here"); },
+};
 
 test("server_manager_check reads a host, records its row, and files nothing", async () => {
   const { root, transport } = fakeHost("ubuntu-lts");
   const status = new StatusStore(join(root, "data"));
-  const tools = configTools({ machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys, log: () => undefined });
+  const tools = configTools({ ...unused, machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys, log: () => undefined });
   const handle = createMcp("server-manager", tools);
   const r = (await handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "server_manager_check", arguments: { name: "vm-one" } } } as never, owner as never)) as any;
   const out = JSON.parse(r.result.content[0].text);
@@ -190,7 +194,7 @@ test("server_manager_check reads a host, records its row, and files nothing", as
 test("checking an unsupported host records it as unsupported and never runs an action on it", async () => {
   const { root, transport } = fakeHost("unsupported");
   const status = new StatusStore(join(root, "data"));
-  const tools = configTools({ machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys });
+  const tools = configTools({ ...unused, machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys });
   const r = (await createMcp("server-manager", tools)({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "server_manager_check", arguments: {} } } as never, owner as never)) as any;
   const out = JSON.parse(r.result.content[0].text);
   assert.equal(out.checked[0].state, "unsupported");
@@ -203,7 +207,7 @@ test("an absent unattended-upgrades unit reads as off, and a failed probe as unk
   const read = async (over: { ua: { out?: string; code?: number; err?: string }; aptConfig: string }) => {
     const { root, transport } = fakeHost("ubuntu-lts", over);
     const status = new StatusStore(join(root, "data"));
-    const tools = configTools({ machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys, log: () => undefined });
+    const tools = configTools({ ...unused, machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) as Keys, log: () => undefined });
     const r = (await createMcp("server-manager", tools)({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "server_manager_check", arguments: { name: "vm-one" } } } as never, owner as never)) as any;
     return JSON.parse(r.result.content[0].text).checked[0];
   };
@@ -220,7 +224,7 @@ test("an absent unattended-upgrades unit reads as off, and a failed probe as unk
 test("a machine whose key is missing is recorded as failed, not crashed on, and an unknown name says so", async () => {
   const { root, transport } = fakeHost("ubuntu-lts");
   const status = new StatusStore(join(root, "data"));
-  const tools = configTools({ machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "missing-key" }]), status, transport, keys: () => ({}) });
+  const tools = configTools({ ...unused, machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "missing-key" }]), status, transport, keys: () => ({}) });
   const r = (await createMcp("server-manager", tools)({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "server_manager_check", arguments: {} } } as never, owner as never)) as any;
   const out = JSON.parse(r.result.content[0].text);
   // A failure is a result: the row says what went wrong and the check's answer carries it, rather than the whole call failing.
@@ -228,7 +232,7 @@ test("a machine whose key is missing is recorded as failed, not crashed on, and 
   assert.match(out.checked[0].detail, /no private key/);
   assert.equal(status.get("vm-one")!.state, "failed");
   assert.equal(status.get("vm-one")!.pending, null);
-  const tools2 = configTools({ machines: () => "[]", status, transport, keys: () => ({}) });
+  const tools2 = configTools({ ...unused, machines: () => "[]", status, transport, keys: () => ({}) });
   const r2 = (await createMcp("server-manager", tools2)({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "server_manager_check", arguments: { name: "nope" } } } as never, owner as never)) as any;
   assert.match(JSON.parse(r2.result.content[0].text).problem, /no enabled machine called nope/);
 });
@@ -237,6 +241,7 @@ test("one machine's failure does not stop the fleet: every enabled machine is ch
   const { root, transport } = fakeHost("ubuntu-lts");
   const status = new StatusStore(join(root, "data"));
   const tools = configTools({
+    ...unused,
     machines: () => JSON.stringify([
       { name: "vm-one", address: "vm-one", user: "user", key: "missing-key" },
       { name: "vm-two", address: "vm-two", user: "user", key: "vm-one-key" },
@@ -257,6 +262,7 @@ test("the check answers while the warehouse publish is still open, and hands it 
   let inventory: string[] = [];
   const never = new Promise<void>((r) => (resolve = r));
   const tools = configTools({
+    ...unused,
     machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]),
     status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }),
     // A publish that never settles, as a down or locked warehouse would be: the answer must not wait on it.
@@ -300,6 +306,7 @@ process.stdout.write("256 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA hos
   chmodSync(keygen, 0o755);
   const status = new StatusStore(join(dir, "data"));
   const tools = configTools({
+    ...unused,
     machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]),
     status, transport: { config: { stateDir: join(dir, "state"), tmpDir: join(dir, "tmp"), sshBin: ssh, keygenBin: keygen, env: {} } },
     keys: () => ({ "vm-one-key": { private_key: KEY } }),
@@ -321,7 +328,7 @@ test("a host with no separate /boot is checked, not failed: df's non-zero for th
     'if (cmd === "df -Pk /boot") { process.stderr.write("df: /boot: No such file or directory" + String.fromCharCode(10)); process.exit(1); }\nconst answer = exact[cmd] ?? (prefixes.find((p) => cmd.startsWith(p[0])) ?? [])[1];',
   ));
   const status = new StatusStore(join(root, "data"));
-  const tools = configTools({ machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) });
+  const tools = configTools({ ...unused, machines: () => JSON.stringify([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key" }]), status, transport, keys: () => ({ "vm-one-key": { private_key: KEY } }) });
   const r = (await createMcp("server-manager", tools)({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "server_manager_check", arguments: {} } } as never, owner as never)) as any;
   const out = JSON.parse(r.result.content[0].text);
   assert.equal(out.checked[0].state, "ok");

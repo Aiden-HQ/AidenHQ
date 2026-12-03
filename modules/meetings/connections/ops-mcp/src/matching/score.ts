@@ -17,15 +17,22 @@ interface Ctx {
 
 const round1 = (n: number): number => Math.round(n * 10) / 10;
 
+/** A date that disagrees with the occurrence's local date rules the occurrence out. */
+export function dateRulesOut(dateHint: string | undefined, startMs: number, tz: string): boolean {
+  return dateHint !== undefined && dateHint !== localParts(startMs, tz).date;
+}
+
+/** Whether `at` lies in the occurrence's span widened by the candidate window on each side. */
+export function fitsWindow(at: number | undefined, startMs: number, endMs: number, cfg: Config): boolean {
+  const m = cfg.meeting_matching;
+  return at !== undefined && !Number.isNaN(at) && at >= startMs - m.candidate_window_before_minutes * MINUTE && at <= endMs + m.candidate_window_after_minutes * MINUTE;
+}
+
 function temporalScore(ev: SourceEvidence, startMs: number, endMs: number, ctx: Ctx, notes: string[]): number {
   const window = Math.max(ctx.cfg.candidate_window_before_minutes, ctx.cfg.candidate_window_after_minutes);
-  if (ev.dateHint) {
-    // A filename date that disagrees with the event's local date rules the event out.
-    const evDate = localParts(startMs, ctx.tz).date;
-    if (evDate !== ev.dateHint) {
-      notes.push(`date mismatch (${ev.dateHint} vs ${evDate})`);
-      return 0;
-    }
+  if (dateRulesOut(ev.dateHint, startMs, ctx.tz)) {
+    notes.push(`date mismatch (${ev.dateHint} vs ${localParts(startMs, ctx.tz).date})`);
+    return 0;
   }
   if (ev.startMs !== undefined) {
     const d = Math.abs(ev.startMs - startMs) / MINUTE;

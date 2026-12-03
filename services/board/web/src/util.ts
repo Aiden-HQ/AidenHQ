@@ -1,4 +1,5 @@
 export { clockOpts, clockText, setTimeFormat, stampOpts } from "./time-format.js";
+import { useEffect, useState } from "react";
 import { clockOpts } from "./time-format.js";
 import type { Assignee, Bucket, Card } from "./types.js";
 
@@ -176,4 +177,16 @@ export function sourceDate(v: string): string | null {
   }
   const d = new Date(`${m[1]}-${m[2]}-${m[3]}T${m[4]}${m[5]!.length === 5 ? `${m[5]!.slice(0, 3)}:${m[5]!.slice(3)}` : m[5]}`);
   return Number.isNaN(d.getTime()) ? null : when(d.toISOString());
+}
+
+/** A media query, live: the phone layout is CSS, and the keys must know which column is in view. */
+export function useMedia(query: string) {
+  const [on, setOn] = useState(() => matchMedia(query).matches);
+  useEffect(() => {
+    const m = matchMedia(query);
+    const f = () => setOn(m.matches);
+    m.addEventListener("change", f);
+    return () => m.removeEventListener("change", f);
+  }, [query]);
+  return on;
 }

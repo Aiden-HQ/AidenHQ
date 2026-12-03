@@ -21,10 +21,6 @@ export class KernelWrites {
     return r;
   }
 
-  async read(id: string): Promise<{ id: string; state: string; outcome?: { ok: boolean; text: string } | null }> {
-    return (await this.client().call("GET", `/v1/writes/${id}`)) as { id: string; state: string; outcome?: { ok: boolean; text: string } | null };
-  }
-
   /** The quiet backlog task holding a machine's records (wakes nobody), keyed by its source so every run files onto the same one; the kernel requires a task for a Tier 2 record's approval. Never a task the owner acts on. */
   async holder(machine: string, agent: string): Promise<string> {
     const had = this.holders.get(machine);

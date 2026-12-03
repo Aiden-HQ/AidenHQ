@@ -351,11 +351,6 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
 const toOwner = (kind: "alert" | "done") => (text: string) => notify.queue({ kind, text });
-// The runner's state root can't be made (a reclaim removed it, or another user owns it): one alert per episode, naming the
-// path, its owner and mode, and the uid the kernel runs as, so the owner can fix it instead of every job failing unseen. The
-// key names the episode: the owner channel drops an alert key it already sent within the hour, so a second outage an hour or
-// even a minute later must not reuse the first one's.
-const warnStateNeed = (e: Error, episode: string) => notify.queue({ kind: "alert", text: `Jobs on this host can't start: ${e.message}. Recreate it as this user (mode 0700) or fix its owner and mode.`, dedupe_key: `runner-state-dir:${episode}` });
 // A judgement a task can't make for itself (a parked target, an agent's wait on its delegator or the owner) reaches whoever
 // can make it, once (escalate.ts).
 // A task as the control plane has it now (undefined when gone; throws when it can't be read now): escalate and connection state.
@@ -539,9 +534,8 @@ const launcherCall = hosted?.computers.call ?? launcherClient(launcherUrl, () =>
 const tasksDir = path.join(sandbox.workDir, "tasks"), localScratch = path.join(sandbox.workDir, "codehost-scratch");
 mkdirSync(localScratch, { recursive: true });
 // The runner's state root and its logs (the engine homes and job logs live there): made 0700 at start, beside the other
-// startup directories, so a reclaim that removed them doesn't wait for the first job to find out. A root that still can't be
-// made is one owner alert; the first launch reports the same way (`stateNeed` below).
-try { ensureStateDirs(sandbox.stateDir, warnStateNeed); } catch (e) { log("WARNING: the runner state directory can't be made", { err: (e as Error).message }); }
+// startup directories, so a reclaim that removed them doesn't wait for the first job to find out.
+try { ensureStateDirs(sandbox.stateDir); } catch (e) { log("WARNING: the runner state directory can't be made", { err: (e as Error).message }); }
 const instanceRemote = env("AIDENHQ_INSTANCE_REMOTE", "");
 const localCode = codehostLocal({
   fact: localFacts(facts, projects),
@@ -603,7 +597,7 @@ let ringWakes = () => {};   // wakes.ts `ring`, set once the wake inbox exists (
 const jobs = createJobs({
   // A failed run's box is inspected for its State (OOMKilled, exit, error) and its memory limit, so its failure names why it died;
   // a hosted box has no docker and reports nothing, leaving its run's log text as the message.
-  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode), inspect: hosted ? async () => undefined : dockerInspect, ...(hosted ? { kube: hosted.computers } : {}),
+  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, inspect: hosted ? async () => undefined : dockerInspect, ...(hosted ? { kube: hosted.computers } : {}),
   budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), onDue: (id) => meter.due(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
@@ -867,7 +861,6 @@ boxes = createBoxes({
     branches: ((r.args as { only?: { repo: string; branch: string; sha: string }[] } | null)?.only ?? []).map(({ repo, branch, sha }) => ({ repo, branch, sha })),
     outcome: String(r.outcome?.text ?? ""), filed: r.created_at, landed: r.updated_at,
   })).sort((x, y) => (x.landed < y.landed ? 1 : x.landed > y.landed ? -1 : 0)),
-  stateNeed: (e, episode) => warnStateNeed(e, episode),
   attachments: {
     list: async (task) => (await cpJson(`/api/issues/${encodeURIComponent(task)}/attachments`)) as { originalFilename?: string; byteSize?: number }[],
     add: async (task, name, type, data) => {

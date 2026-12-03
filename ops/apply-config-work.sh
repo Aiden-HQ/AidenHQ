@@ -27,12 +27,9 @@ main() {
   cd "$(dirname "${BASH_SOURCE[0]}")/.."
   local product_dir; product_dir="$(pwd)"
   requireApplyLock
-  # Sourced before any checkout: these functions stay whatever a checkout below does to the file. That is also what makes
-  # the runner-template gate safe on a rollback: a product from before ops/lib/ci-runner-enabled.sh has no such file, and
-  # sourcing it after the checkout would abort the switch (a failed source under errexit) instead of rolling back.
+  # Sourced before any checkout: these functions stay whatever a checkout below does to the file.
   . ops/lib/generations.sh
   . ops/lib/progress.sh
-  . ops/lib/ci-runner-enabled.sh
   . ops/prune-docker.sh
   . ops/lib/bun.sh
   local want="" force=0 gen="" recover=0
@@ -163,8 +160,8 @@ main() {
   # the lock on fd 9, held across the exec. Pinned to the instance commit just checked. A script that predates the hand-over (a
   # rollback) can't take `before`, so this one carries on instead.
   # Hand over only when the target has ops/lib/ci-runner-enabled.sh (an older product gates the runner template with
-  # list-unit-files, never true on a live host) and the kernel marker (an older script restarts the kernel by roots that miss a
-  # compiler-only move); otherwise this script keeps the switch.
+  # list-unit-files, never true on a live host, so a rollback to it would leave the newer template) and the kernel marker (an
+  # older script restarts the kernel by roots that miss a compiler-only move); otherwise this script keeps the switch.
   if [ -z "${AIDENHQ_APPLY_BEFORE:-}" ] && git cat-file -e "$product:ops/lib/ci-runner-enabled.sh" 2>/dev/null \
      && git grep -q kernel-code "$product" -- ops/apply-config-work.sh \
      && ! git diff --quiet "$before" "$product" -- ops/apply-config.sh ops/apply-config-work.sh ops/lib/apply-lock.sh ops/lib/generations.sh ops/lib/ci-runner-enabled.sh ops/lib/bun.sh \
@@ -319,91 +316,6 @@ retireUnits() {
   [ -z "$ended" ] || { systemctl --user stop $ended && echo "ended apply units removed: $(echo $ended | wc -w)"; } || true
 }
 
-# Put the runner template the re-applied generation carries back in place: a generation's own product that predates the runner
-# helper gates with list-unit-files (never true on a live host) and would leave the failed generation's newer template
-# installed. Not reloaded unless the file changed. Returns 1 when the template is this generation's but systemd never read it.
-# Put the product's runner template in the user unit dir, atomically, unless the template itself is masked (`/dev/null`):
-# a mask is the operator's decision. A rename means a kill never leaves the unit dir without a template, which would hide the
-# instances from the next apply's own gate. The one installer both the switch and the auto-revert use.
-installRunnerTemplate() {
-  local src="$1" units="$HOME/.config/systemd/user" tmp
-  local stamp="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/ci-runner-template.reloaded"
-  # A mask is a link to /dev/null or an empty file (systemd reads both as masked); either is the operator's decision. A
-  # runtime mask (`systemctl --user mask --runtime`, /run/systemd/user) sits outside this dir and hides this file after a
-  # reload, so is-enabled names it too: writing here would make a runner the operator masked startable again.
-  if [ "$(readlink -f "$units/aidenhq-ci-runner@.service" 2>/dev/null)" = /dev/null ] \
-     || { [ -f "$units/aidenhq-ci-runner@.service" ] && [ ! -s "$units/aidenhq-ci-runner@.service" ]; } \
-     || case "$(systemctl --user is-enabled aidenhq-ci-runner@.service 2>/dev/null)" in masked|masked-runtime) true ;; *) false ;; esac; then
-    echo "ci runner unit template is masked: left as it is"
-    return 2
-  fi
-  mkdir -p "$units"
-  # A fresh name, so a leftover directory at a fixed `.tmp` name can't take the copy and then be renamed into place.
-  tmp="$(mktemp "$units/.aidenhq-ci-runner@.service.XXXXXX")" || return 1
-  # The stamp is dropped first: from this rename until the reload below succeeds, the file on disk is not the one systemd
-  # has loaded, and a kill in between must not leave a stamp that claims it is.
-  rm -f "$stamp"
-  # -T: the destination is the exact path. Without it `mv` into a directory (a template path that became one, or a symlink to
-  # one) moves the file inside and succeeds, so the switch would record a template that was never installed.
-  cp "$src" "$tmp" && mv -fT "$tmp" "$units/aidenhq-ci-runner@.service" || { rm -f "$tmp"; return 1; }
-}
-
-# daemon-reload, then record the sha of the template systemd now has loaded. One checked step: a stamp that could not be
-# written leaves no record, so the next apply reloads again instead of trusting a reload nothing confirms. Returns 1 on
-# either failure (the caller fails the switch or the revert).
-reloadRunnerTemplate() {
-  local src="$1" stamp="$2" sha
-  systemctl --user daemon-reload || return 1
-  sha="$(git hash-object "$src")" || return 1
-  mkdir -p "$(dirname "$stamp")" || return 1
-  # -T: the stamp is the exact path; `mv` into a directory the stamp path became would report success with no stamp there.
-  printf '%s\n' "$sha" > "$stamp.tmp" && mv -fT "$stamp.tmp" "$stamp" || return 1
-}
-
-restoreRunnerTemplate() {
-  local product="${1:-$(git rev-parse HEAD)}" units="$HOME/.config/systemd/user" tmp sha
-  local stamp="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/ci-runner-template.reloaded"
-  [ -n "$product" ] || return 0
-  # The normal install's own decision, from the one definition (ops/lib/ci-runner-enabled.sh, sourced by main() before any
-  # checkout): a host with no enabled runner instance keeps its template as it is, masks and precedence included. A second,
-  # weaker copy of that test here is exactly how the two drift.
-  [ -n "$(ci_runner_enabled_units)" ] || return 0
-  # On its own line: `tmp="$(mktemp)"` as the left side of `||` would not stop the script on failure, and the next redirect
-  # into an empty name would read as "this generation has no template" and report a good revert it never made.
-  tmp="$(mktemp)" || return 1
-  if ! git cat-file -e "$product:ops/units/aidenhq-ci-runner@.service" 2>/dev/null; then rm -f "$tmp"; return 0; fi
-  # It exists, so a failed read or write is a failed restore, not "this generation had none".
-  git show "$product:ops/units/aidenhq-ci-runner@.service" > "$tmp" 2>/dev/null || { rm -f "$tmp"; return 1; }
-  sha="$(git hash-object "$tmp")"
-  mkdir -p "$units"
-  if ! cmp -s "$tmp" "$units/aidenhq-ci-runner@.service"; then
-    installRunnerTemplate "$tmp"; case $? in 0) ;; 2) rm -f "$tmp"; return 0 ;; *) rm -f "$tmp"; return 1 ;; esac
-    reloadRunnerTemplate "$tmp" "$stamp" || { rm -f "$tmp"; echo "ci runner unit template: daemon-reload or its reload stamp failed on the way back" >&2; return 1; }
-    echo "ci runner unit template restored to this generation's"
-  elif [ "$(cat "$stamp" 2>/dev/null)" != "$sha" ]; then
-    # The failed switch copied this same file and systemd never read it: the switch failed before the reload, or at it.
-    reloadRunnerTemplate "$tmp" "$stamp" || { rm -f "$tmp"; echo "ci runner unit template: daemon-reload or its reload stamp failed on the way back" >&2; return 1; }
-    echo "ci runner unit template reloaded for this generation"
-  fi
-  rm -f "$tmp"
-}
-
-# Whether the runner template systemd has loaded is <product>'s: nothing enabled, a product that carries none, or an
-# operator's mask all count as nothing to put back, exactly as restoreRunnerTemplate decides it; otherwise the file and the
-# reload stamp are both that product's template. What the revert is judged by after its child has run.
-runnerTemplateMatches() {
-  local product="$1" units="$HOME/.config/systemd/user" sha
-  local stamp="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/ci-runner-template.reloaded"
-  [ -n "$(ci_runner_enabled_units)" ] || return 0
-  git cat-file -e "$product:ops/units/aidenhq-ci-runner@.service" 2>/dev/null || return 0
-  if [ "$(readlink -f "$units/aidenhq-ci-runner@.service" 2>/dev/null)" = /dev/null ] \
-     || { [ -f "$units/aidenhq-ci-runner@.service" ] && [ ! -s "$units/aidenhq-ci-runner@.service" ]; } \
-     || case "$(systemctl --user is-enabled aidenhq-ci-runner@.service 2>/dev/null)" in masked|masked-runtime) true ;; *) false ;; esac; then return 0; fi
-  sha="$(git rev-parse "$product:ops/units/aidenhq-ci-runner@.service" 2>/dev/null)" || return 1
-  [ "$(git hash-object "$units/aidenhq-ci-runner@.service" 2>/dev/null)" = "$sha" ] || return 1
-  [ "$(cat "$stamp" 2>/dev/null)" = "$sha" ]
-}
-
 # Generation n failed (marked so already): its whole snapshot put back, then the last known good's product re-applied by a
 # child in --generation mode (it never reverts), on the instance revertInstance makes. Data first, so the older code never
 # starts on data it doesn't know: a module whose data can't be put back stops the revert there, as a rollback refuses
@@ -432,11 +344,6 @@ revertTo() {
   done
   echo "auto-revert: re-applying generation $lkg (product $(genGet "$lkg" product | cut -c1-12)) on instance ${target:0:12}: $what"
   base="$GEN_DIR/apply-$n.baseline"; [ -f "$base" ] || base=""
-  # The generation being brought back's own template, before the child runs: the child is that generation's tree, and a
-  # product that predates the helper cannot gate or install the template at all, so it would leave the failed generation's
-  # template on the units it is about to start. A tree that has the helper installs the same file again in its own switch
-  # (cmp makes that a no-op). A restore that fails is a failed revert, not a warning.
-  restoreRunnerTemplate "$(genGet "$lkg" product)" || echo "apply alert: the runner template could not be put back for generation $lkg; the revert's own switch gets the next try; log $log" >&2
   # The compiled config before the revert, for the live agent check after it: only connections the revert newly grants fail.
   local prev_config; prev_config="$(mktemp)"; cp config/paperclip.yaml "$prev_config" 2>/dev/null || true
   AIDENHQ_APPLY_BEFORE="$(genGet "$n" product)" AIDENHQ_REVERT_OF="$n" AIDENHQ_REVERT_INSTANCE="$target" AIDENHQ_HEALTH_BASELINE="$base" AIDENHQ_REVERT_VERIFY=1 bash ops/apply-config-work.sh --generation "$lkg" || rrc=$?
@@ -475,21 +382,7 @@ revertTo() {
     fi
   fi
   rm -f "$prev_config"
-  # The child records its own generation, and it may be a worker that predates this restore (a pin rollback) or one whose
-  # switch reloaded systemd for a unit of its own after this restore's failed reload. So the revert is judged by what systemd
-  # has now, not by that attempt: a template that is not the last known good's gets one checked restore here (its file may
-  # already be in place, and then only the reload and stamp are redone), and only a template still not the last known good's
-  # fails the revert, its line marked failed so the ledger and this alert agree (a later apply does not revert it again).
-  if [ "$rrc" -eq 0 ] && ! runnerTemplateMatches "$(genGet "$lkg" product)"; then
-    restoreRunnerTemplate "$(genGet "$lkg" product)" || echo "apply alert: the runner template could not be put back for generation $lkg after the revert; log $log" >&2
-  fi
-  if [ "$rrc" -eq 0 ] && ! runnerTemplateMatches "$(genGet "$lkg" product)"; then
-    echo "apply alert: the runner template is still not generation $lkg's; log $log" >&2
-    genMark "$rev" failed "the runner template could not be put back" "$GEN_DIR/apply-$rev.log"
-    rrc=1
-  fi
-  # The revert's own line was left pending for this check: it is good only now, when both its health check passed and the
-  # template systemd has is the returning generation's.
+  # The revert's own line was left pending for this check: it is good only now, when its health check passed.
   if [ "$rrc" -eq 0 ]; then genMark "$rev" good "$rechecked"; keepLocalBuilds "$rev"; fi
   if [ "$rrc" -eq 0 ]; then
     echo "apply alert: generation $n failed ($why) and was reverted to generation $lkg ($what; the instance's main is unchanged); this host stays there until the instance's main moves; log $log"
@@ -731,10 +624,6 @@ applyGeneration() {
   git merge-base --is-ancestor "$pin" origin/main || { rm -f "$file"; echo "refusing: generation $gen's product $pin is not on origin/main" >&2; exit 1; }
   [ "$(kernelRun "$file" "$pin")" = "$product" ] || { rm -f "$file"; echo "refusing: generation $gen's product $product is not what its instance commit runs" >&2; exit 1; }
   rm -f "$file"
-  # The functions this re-apply needs stay whatever the checkouts below do to the tree: a generation from before
-  # ops/lib/ci-runner-enabled.sh has no such file, and sourcing it after the checkout would abort the re-apply rather than
-  # restore its runner template (main() sources it the same way, before any checkout).
-  . ops/lib/ci-runner-enabled.sh
   # The other restarts are keyed on what changed since `before`: the failed generation's product. (The kernel compares
   # the closure's hash instead, and a generation re-applied with older code restarts it too.)
   local before="${AIDENHQ_APPLY_BEFORE:-$(git rev-parse HEAD)}"
@@ -1498,38 +1387,22 @@ switchOver() {
   local runner_data="${AIDENHQ_DATA_DIR:-$product_dir/data}"
   case "$runner_data" in /*) ;; *) runner_data="$product_dir/$runner_data" ;; esac
   printf 'AIDENHQ_DATA_DIR=%s\n' "$runner_data" > "$runner_env.tmp" && mv -f "$runner_env.tmp" "$runner_env"
-  # The runner template the enabled units run (ops/setup.sh installs it on a fresh host): an apply keeps it in step with the
-  # checkout, so a rollout lands the ExecStartPre backoff with the scripts it calls and a rollback (or a checkout without the
-  # new helper) never leaves a unit whose ExecStartPre names a file that isn't there; the next start picks it up. Only while
-  # the instance declares runner units, so a host without them keeps nothing. An enabled instance has no unit file of its own:
-  # systemd records it only as an install link under a target's `.wants`/`.requires` dir, which `list-unit-files` never lists
-  # for the instance (only the template, as `indirect`), so this asks the same function the exporter does
-  # (ops/lib/ci-runner-enabled.sh, sourced by main() before any checkout).
-  local runner_template="ops/units/aidenhq-ci-runner@.service"
-  local runner_reload_stamp="${AIDENHQ_STATE_DIR:-$HOME/.local/state/aidenhq}/ci-runner-template.reloaded"
-  if [ -n "$(ci_runner_enabled_units)" ]; then
-    # The stamp holds the sha of the template systemd has loaded. A copy whose reload failed is not the loaded one, so the
-    # next apply sees a mismatch and reloads again, though the file on disk already matches (`cmp` alone would skip it).
-    if ! cmp -s "$runner_template" "$units/aidenhq-ci-runner@.service" || [ "$(cat "$runner_reload_stamp" 2>/dev/null)" != "$(git hash-object "$runner_template")" ]; then
-      local irc=0
-      installRunnerTemplate "$runner_template" || irc=$?
-      if [ "$irc" -ne 0 ] && [ "$irc" -ne 2 ]; then
-        echo "ci runner unit template: could not be written to $units" >&2
-        return 1
-      fi
-      # Masked: systemd runs nothing from this file, so there is nothing to reload and no loaded sha to record.
-      if [ "$irc" != 2 ]; then
-        # A failed reload is a failed switch: the copied template is not what systemd runs, and continuing would mark this
-        # generation good with a unit systemd never read (`cp && cmd && echo` would leave the failure unchecked under errexit).
-        if ! reloadRunnerTemplate "$runner_template" "$runner_reload_stamp"; then
-          rm -f "$runner_reload_stamp"
-          echo "ci runner unit template: daemon-reload or its reload stamp failed" >&2
-          return 1
-        fi
+  # The runner template the enabled units run, kept in step with the checkout like the other units (a rollout lands the
+  # ExecStartPre backoff with the scripts it calls); the next start picks it up. A masked template is the operator's decision.
+  # Replaced by rename, so a linked template's target is never written through, and reloaded on every apply: a matching file
+  # on disk is not proof systemd loaded it, so a retry after a failed reload loads it. A failed step fails the switch (a failed
+  # `&&` list alone is not fatal under errexit).
+  local runner_unit="$units/aidenhq-ci-runner@.service" runner_tmp
+  case "$(systemctl --user is-enabled aidenhq-ci-runner@.service 2>/dev/null)" in
+    masked|masked-runtime) echo "ci runner unit template is masked: left as it is" ;;
+    *)
+      if ! cmp -s ops/units/aidenhq-ci-runner@.service "$runner_unit"; then
+        runner_tmp="$(mktemp "$units/.aidenhq-ci-runner@.service.XXXXXX")" || return 1
+        cp ops/units/aidenhq-ci-runner@.service "$runner_tmp" && mv -fT "$runner_tmp" "$runner_unit" || { rm -f "$runner_tmp"; return 1; }
         echo "ci runner unit template installed/updated"
       fi
-    fi
-  fi
+      systemctl --user daemon-reload || return 1 ;;
+  esac
   # The CI runner units the config declares (the instances systemd has enabled) that are failed, and the ones a recorded
   # drain stopped (data/fleet-paused.json, modules/ci): running again after an apply, each start limit cleared before its
   # start (ops/ci-runner-units.sh).

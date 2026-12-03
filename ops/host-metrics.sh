@@ -2,8 +2,7 @@
 # The monitoring module's host metrics (docs/design/monitoring.md), as node-exporter textfiles in data/modules/monitoring/textfile:
 #   units.prom       AidenHQ's systemd units, user (runner, gateway, CI runners, computers) and system (aidenhq-ci-net, ...):
 #                    active, failed, and the user units systemd has enabled (declared). No privileges: `systemctl [--user]
-#                    list-units` and `list-unit-files`, and `systemd-analyze --user unit-paths` for the install links of a
-#                    template unit's enabled instances, read them as the owner's user.
+#                    list-units`, `list-unit-files` and `is-enabled` read them as the owner's user.
 #   generations.prom the newest apply generation (ops/lib/generations.sh): 1 when it failed its health check (and was
 #                    auto-reverted) or was refused at validation, with its reason and log; the ApplyFailed alert reads it.
 #   docker.prom      Docker's own disk breakdown (images, containers, build cache, local volumes) and whether this run could
@@ -70,8 +69,7 @@ write() { # name: atomic, so node-exporter never reads half a file
   # changes() can stay at zero; CiRunnerBackoff reads this instead and cannot miss a loop that is backing off.
   echo "# HELP aidenhq_unit_backoff The CI runner unit's wait after a refused registration token, in seconds (0 when there is none)."
   echo "# TYPE aidenhq_unit_backoff gauge"
-  # The enabled runner instances are the install links systemd reads (ops/lib/ci-runner-enabled.sh, the same function the
-  # apply's runner-template gate calls); the template itself declares no runner.
+  # The enabled runner instances (ops/lib/ci-runner-enabled.sh); the template itself declares no runner.
   enabled_runners="$(ci_runner_enabled_units | clean | sort -u)"
   # The runner units that are still in play: enabled, or live despite being disabled -- `systemctl --user disable` without
   # `--now` leaves a runner running and retrying under its restart policy, so its wait is still the loop's own state. A marker

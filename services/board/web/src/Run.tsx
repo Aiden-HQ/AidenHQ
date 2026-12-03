@@ -3,10 +3,10 @@ import { SignInRequired, api } from "./api";
 import { SkeletonLines } from "./Skeleton";
 import type { RunTrace } from "./types";
 import { ago, clockOpts, stampOpts } from "./util";
+import { usdMin as usd } from "./format";
 
 const dur = (ms: number | null) => (ms == null ? "—" : ms < 1000 ? `${ms}ms` : ms < 60_000 ? `${(ms / 1000).toFixed(1)}s` : `${Math.floor(ms / 60_000)}m ${Math.round((ms % 60_000) / 1000)}s`);
 const tok = (n: number | null | undefined) => (n == null ? "—" : n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n));
-const usd = (n: number | null) => (n == null ? "—" : n > 0 && n < 0.01 ? "<$0.01" : `$${n.toFixed(2)}`);
 
 /**
  * One run (a kernel job) as a trace (a drawer at #/r/<job id>): its plan, the steps it reported and its last words, why it
