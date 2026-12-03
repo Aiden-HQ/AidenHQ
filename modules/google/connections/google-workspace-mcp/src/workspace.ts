@@ -813,6 +813,13 @@ export class Workspace {
     return { thread_id: threadId, archived: true };
   }
 
+  /** Restores a trashed thread to the Inbox exactly like un-trashing in Gmail: removes TRASH and adds INBOX, leaving every other label as it is. `messageIds` binds the action to the messages the caller read; a thread that gained or lost one is refused. */
+  async gmailUntrash(threadId: string, messageIds: string[]): Promise<{ thread_id: string; untrashed: true }> {
+    await this.assertSameMessages(threadId, messageIds);
+    await this.g.request("POST", `${GMAIL}/threads/${encodeURIComponent(threadId)}/modify`, {}, { removeLabelIds: ["TRASH"], addLabelIds: ["INBOX"] });
+    return { thread_id: threadId, untrashed: true };
+  }
+
   /**
    * Before a permanent delete: every message the thread holds now must be one the caller read, and every id the caller names
    * must be this thread's (or already deleted, which is how a retry after a partial failure sees its own work). Nothing outside
