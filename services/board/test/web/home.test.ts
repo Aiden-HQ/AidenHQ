@@ -6,6 +6,26 @@ import { answer, card, home, key, mountApp, settle, unmountApp } from "./app-fix
 
 afterEach(unmountApp);
 
+const SNOOZE_KEY = "id-815:2026-11-26T07:00:00Z";
+/** Home whose GET leaves out rows snoozed through POST /api/home/snooze; `expire` makes the next read return them. */
+function snoozeRoutes() {
+  const key = (r: { id: string; waitSince?: string }) => (r.waitSince ? `${r.id}:${r.waitSince}` : r.id);
+  const snoozed = new Set<string>();
+  let expired = false;
+  const route = (path: string, method: string, body: unknown) => {
+    if (path === "/api/home/snooze" && method === "POST") {
+      const b = body as { id: string; on: boolean };
+      if (b.on) snoozed.add(b.id);
+      else snoozed.delete(b.id);
+      return answer({ until: "2026-11-27T08:00:00Z" });
+    }
+    if ((path === "/api/home" || path.startsWith("/api/home?")) && method === "GET")
+      return answer({ ...home, needs: expired ? home.needs : home.needs.filter((r) => !snoozed.has(key(r))) });
+    return undefined;
+  };
+  return { route, expire: () => { expired = true; snoozed.clear(); } };
+}
+
 describe("Home", () => {
   it("greets with the count of what needs the owner and leaves out an empty Today", async () => {
     const { el } = await mountApp("#/");
@@ -26,16 +46,74 @@ describe("Home", () => {
     expect(row.textContent).not.toContain("Undo");
   });
 
-  it("snoozes an answer row on S, and Undo brings it back", async () => {
-    const { el, sent } = await mountApp("#/");
+  it("snoozes an answer row on S: it leaves the list at once, and Undo in the page toast brings it back", async () => {
+    const s = snoozeRoutes();
+    const { el, sent } = await mountApp("#/", s.route);
     await key("j");
     await key("s");
     await settle();
-    expect(sent.find((s) => s.path === "/api/home/snooze")?.body).toEqual({ id: "id-815:2026-11-26T07:00:00Z", on: true });
-    const undo = [...el.querySelectorAll<HTMLButtonElement>("#need-id-815 button")].find((b) => b.textContent === "Undo")!;
+    expect(sent.find((s) => s.path === "/api/home/snooze")?.body).toEqual({ id: SNOOZE_KEY, on: true });
+    expect(el.querySelector("#need-id-815")).toBeNull();
+    expect(el.querySelector(".home-needs")?.textContent).not.toContain("Hidden until");
+    const undo = [...el.querySelectorAll<HTMLButtonElement>(".toast button")].find((b) => b.textContent === "Undo")!;
+    expect(undo).toBeTruthy();
     await act(async () => undo.click());
     await settle();
-    expect(sent.filter((s) => s.path === "/api/home/snooze").map((s) => s.body)).toContainEqual({ id: "id-815:2026-11-26T07:00:00Z", on: false });
+    expect(sent.filter((s) => s.path === "/api/home/snooze").map((s) => s.body)).toContainEqual({ id: SNOOZE_KEY, on: false });
+    expect(el.querySelector("#need-id-815")).not.toBeNull();
+  });
+
+  it("brings a snoozed row back, actionable, once its snooze has expired", async () => {
+    const s = snoozeRoutes();
+    const { el } = await mountApp("#/", s.route);
+    await key("j");
+    await key("s");
+    await settle();
+    expect(el.querySelector("#need-id-815")).toBeNull();
+    s.expire();
+    const { load } = await import("../../web/src/cache");
+    const { QUERIES } = await import("../../web/src/queries");
+    await act(async () => void (await load(QUERIES.home.key, QUERIES.home.fetch, false, true)));
+    await settle();
+    const row = el.querySelector("#need-id-815");
+    expect(row).not.toBeNull();
+    expect(row!.textContent).not.toContain("Hidden until");
+    expect([...row!.querySelectorAll("button")].some((b) => b.textContent === "Last week")).toBe(true);
+  });
+
+  it("keeps a snoozed row hidden when a read started before the snooze lands after it", async () => {
+    // A Home read in flight when S is pressed: it returns the old row after the POST, and the read queued behind it fails.
+    // The cache must compare when a read started, not when its response arrived.
+    let release!: (v: unknown) => void;
+    let hang = false;
+    let snoozed = false;
+    const s = snoozeRoutes();
+    const { el } = await mountApp("#/", (path, method, body) => {
+      if (path.startsWith("/api/home") && method === "GET" && hang) {
+        hang = false;
+        return new Promise((r) => (release = r));
+      }
+      if (path.startsWith("/api/home") && method === "GET" && snoozed) return answer({ error: "gone" }, 500);
+      const own = s.route(path, method, body);
+      if (own && (body as { on?: boolean } | undefined)?.on === true) snoozed = true;
+      return own;
+    });
+    await settle();
+    // Start a read, and press S while it is in flight: it lands with the old row after the POST, and the reload fails.
+    const { load } = await import("../../web/src/cache");
+    const { QUERIES } = await import("../../web/src/queries");
+    hang = true;
+    const slow = load(QUERIES.home.key, QUERIES.home.fetch, false);
+    await act(async () => void (await Promise.resolve()));
+    await key("j");
+    await key("s");
+    await settle();
+    expect(el.querySelector("#need-id-815")).toBeNull();
+    // The older read (with the row) lands after the snooze: the row must stay hidden.
+    await act(async () => release(answer(home)));
+    await act(async () => void (await slow));
+    await settle();
+    expect(el.querySelector("#need-id-815")).toBeNull();
   });
 
   it("marks the snapshot seen once, and refetches keep the visit's window", async () => {
@@ -138,5 +216,19 @@ describe("Home", () => {
     const { el } = await mountApp(`#/approvals/${id}`, (path) => (path === `/api/approvals/${id}` ? answer({ approval: { ...card, id, state: "rejected", decidedBy: "account:u1" } }) : undefined));
     await settle();
     expect(el.querySelector(".home-drawer")?.textContent).toMatch(/Rejected/);
+  });
+
+  it("closes #/approvals/<id> when its card is snoozed from the drawer, rather than reopening it alone", async () => {
+    const s = snoozeRoutes();
+    const { el } = await mountApp(`#/approvals/${card.id}`, s.route);
+    await settle();
+    const drawer = el.querySelector<HTMLElement>(".home-drawer")!;
+    expect(drawer.textContent).toContain("Deploy the invoices app?");
+    const later = [...drawer.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Later")!;
+    await act(async () => later.click());
+    await settle();
+    expect(location.hash).toBe("#/");
+    expect(el.querySelector(".home-drawer")).toBeNull();
+    expect(el.querySelector(`#need-${card.id}`)).toBeNull();
   });
 });
