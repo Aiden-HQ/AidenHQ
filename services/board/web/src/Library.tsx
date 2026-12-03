@@ -79,6 +79,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   // installing from that press, not only once `onFiled` has an identifier (a dialog closed mid-POST would otherwise
   // leave an enabled Install behind for the whole request).
   const [filing, setFiling] = useState<Record<string, boolean>>({});
+  // Why the last filing failed, so a dialog reopened after the request settled still says it.
+  const [failure, setFailure] = useState<Record<string, string>>({});
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError((e as Error).message)), [onSignIn]);
   const load = useCallback(() => void api.browse("", "").then((r) => (setRows(r.modules), setError("")), fail), [fail]);
   useEffect(load, [load]);
@@ -175,7 +177,8 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
           onClose={() => (setOpen(null), location.hash.includes("entry=") && history.replaceState(null, "", "#/fleet/library"))}
           filing={Boolean(filing[target.id])}
           onFiled={(identifier) => (setLocal((l) => ({ ...l, [target.id]: { state: "review", identifier } })), load())}
-          onFiling={(on) => setFiling((f) => ({ ...f, [target.id]: on }))}
+          failure={failure[target.id]}
+          onFiling={(on, why = "") => (setFiling((f) => ({ ...f, [target.id]: on })), setFailure((n) => ({ ...n, [target.id]: why })))}
           onSignIn={onSignIn}
         />
       )}
@@ -253,7 +256,7 @@ type Ready = Exclude<LibraryPlan, { needsSettings: true }>;
 /** `asked`: the kernel needs the entry's settings before it can plan; `sent`: the settings the shown plan was read with. */
 type PlanState = { kind: "loading" } | { kind: "error"; message: string } | { kind: "asked"; settings: LibraryPlan["settingsNeeded"] } | { kind: "ready"; plan: Ready; sent: string };
 
-function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean) => void; onSignIn: () => void }) {
+function InstallDialog({ m, stage: shown, filing, failure, onClose, onFiled, onFiling, onSignIn }: { m: BrowseModule; stage?: Install; filing: boolean; failure?: string; onClose: () => void; onFiled: (identifier: string) => void; onFiling: (filing: boolean, failure?: string) => void; onSignIn: () => void }) {
   const title = useNeedTitle();
   // After a failed install the owner can try again: a fresh plan, read and confirmed again.
   const [retrying, setRetrying] = useState(false);
@@ -313,6 +316,7 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
     // The card behind the dialog reads as installing from this press: closing the dialog must not leave an enabled Install
     // for the whole request.
     onFiling(true);
+    let why = "";
     try {
       const sent = JSON.parse(state.sent) as Record<string, unknown>;
       const { change } = await api.libraryInstall(m.id, state.plan.digest, Object.keys(sent).length ? sent : undefined);
@@ -322,10 +326,10 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
       // 409: the plan or the pinned commit moved after the owner looked, so what they approved is no longer what installs.
       // Read it again with the settings the owner sent.
       else if (e instanceof HttpStatusError && e.status === 409) (setMoved(true), setTicked(false), read(values));
-      else setProblem((e as Error).message);
+      else (setProblem((e as Error).message), (why = (e as Error).message));
     } finally {
       setBusy(false);
-      onFiling(false);
+      onFiling(false, why);
     }
   };
   const when = whenOf(m);
@@ -395,7 +399,7 @@ function InstallDialog({ m, stage: shown, filing, onClose, onFiled, onFiling, on
                 <span>I understand this {m.kind} {firstSerious.text.charAt(0).toLowerCase()}{firstSerious.text.slice(1).replace(/\.$/, "")}.</span>
               </label>
             )}
-            {problem && <p className="st-error" role="alert">{problem}</p>}
+            {(problem || failure) && <p className="st-error" role="alert">{problem || failure}</p>}
           </>
         )}
       </div>
