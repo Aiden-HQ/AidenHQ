@@ -69,6 +69,10 @@ routines:
       matches it to the calendar, publishes the meeting note and files the owner's action items. Follow your meeting-notes skill: scan with ops-mcp,
       read, register and publish the documents your events name (its Drive step), then close this task with a short count summary.
     event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [ Transcript, "Notes by Gemini" ], data: { mime_type: application/vnd.google-apps.document } }
+    wake: live
+    schedules:
+      # An unacked page (a Drive read that kept failing) is delivered again on the next tick, until the log's 72 hours end.
+      - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: "work hours" }
   meeting-actions:
     title: Meeting action items
     agent: meetings
