@@ -20,7 +20,7 @@ pins="$src/pins.json"
 # verified copy of the kernel (/opt/aidenhq/kernel/<sha>), which has none of them. Data only: nothing there runs.
 # Normalized: systemd refuses a path unit whose path holds `..` (aidenhq-public-fw.path, aidenhq-host-setup.path).
 checkout="$(cd -P "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
-# It lands in root's unit files, so a symlinked checkout is checked before anything changes, so it may not resolve to a name carrying config syntax.
+# It lands in root's unit files: checked before anything changes, so a symlinked checkout can't bring config syntax.
 [[ "$checkout" =~ ^/[A-Za-z0-9._/+-]+$ ]] || die "the checkout resolves to $checkout: use a path of letters, digits and . _ / + -"
 
 # The release, read from the host (a derivative names its Ubuntu base in UBUNTU_CODENAME): each has its own pins. Only
