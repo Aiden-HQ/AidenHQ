@@ -94,7 +94,11 @@ async function pass(store: SourceStore): Promise<void> {
   if (written > 0) {
     wake.announce(started.toISOString());
     if (drain) drain.kick();
-    else await wake.flush().catch((err) => log("scan_done event not sent yet; the next pass sends it", { err: String(err) }));
+    else {
+      // A manual run owns its outbox file: an event the kernel did not take fails the command loudly (run it again).
+      const r = await wake.flush().catch(() => ({ left: 1 }));
+      if (r.left) { log("scan_done event not sent: the kernel's log refused or is unreachable; run once again"); process.exitCode = 1; }
+    }
   }
 }
 

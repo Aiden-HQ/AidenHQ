@@ -90,7 +90,7 @@ import { linksStayInside, untarCapped } from "./kube/files.ts";
 import { BUILDER_IMAGE, HOSTED_BUILDER } from "../../services/computer/builder.ts";
 import { createSharing, vaultValues } from "./module-share.ts";
 import { createMemory, fillMemory } from "./memory.ts";
-import { createEvents, routineRun, SWEEP_MS } from "./events.ts";
+import { createEvents, EventsError, routineRun, SWEEP_MS } from "./events.ts";
 import { openEventsDb } from "./events-db.ts";
 import { createSummon, httpCall } from "./summon.ts";
 import { signer } from "./signature.ts";
@@ -1082,8 +1082,17 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
   // The request's `app.request` event goes straight into the log (apps connection, as its module): it wakes the app-maintainer's routine.
-  requested: (app, id) => void events.ingest("apps-platform", { events: [{ connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }] })
-    .catch((e: Error) => log("app request event not logged; the maintainer finds the request on its next run", { app, id, err: String(e.message).slice(0, 200) })),
+  // A log still activating (503) or behind (429) is retried for about half a minute; the id makes a retry safe.
+  requested: (app, id) => void (async () => {
+    for (let wait = 1000; ; wait *= 2) {
+      try { await events.ingest("apps-platform", { events: [{ connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }] }); return; }
+      catch (e) {
+        const retry = e instanceof EventsError && (e.status === 429 || e.status === 503) && wait < 16_000;
+        if (!retry) return log("app request event not logged; the maintainer finds the request on its next run", { app, id, err: String((e as Error).message).slice(0, 200) });
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    }
+  })(),
   feedbackWake: routineWake(ownerApi, accountLog),
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {
