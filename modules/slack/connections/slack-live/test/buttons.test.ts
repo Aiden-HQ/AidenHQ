@@ -12,6 +12,10 @@ it("builds buttons from actions, or from a bound answer, with one primary", () =
   expect(JSON.parse((tapBlock({ actions: ["Ok"] }) as any).elements[0].value)).toEqual({ l: "Ok" });
   expect(tapBlock({ answer: { options: ["A", "B"], since: "w1" } })).toBeUndefined(); // an answer needs its task
   expect(tapBlock({ actions: ["x".repeat(76)] })).toBeUndefined();
+  // What the owner sees must be what is sent: a bidi override or a zero-width character would show other words than the label delivered.
+  expect(tapBlock({ actions: ["Approve \u202Eevorppa"] })).toBeUndefined();
+  expect(tapBlock({ actions: ["Approve\u200B now"] })).toBeUndefined();
+  expect(tapBlock({ actions: ["Approve"] })).toBeDefined();
 });
 
 it("posts the buttons under the message, and the text alone when there are none", async () => {
@@ -22,8 +26,11 @@ it("posts the buttons under the message, and the text alone when there are none"
     const cfg = { botToken: "xoxb-test", ownerId: "U1" };
     await transportSend(cfg, { kind: "decision", text: "Send?", head, answer: { options: ["Yes", "No"], since: "w1" } });
     await transportSend(cfg, { kind: "fyi", text: "Done." });
+    await transportSend(cfg, { kind: "alert", text: "Incident: act now", actions: ["Restart the worker"] });
     expect(bodies[0].blocks.map((b: any) => b.type)).toEqual(["section", "actions"]);
     expect(bodies[1].blocks).toBeUndefined();
+    expect(bodies[2].blocks.map((b: any) => b.type)).toEqual(["header", "section", "actions"]);
+    expect(bodies[2].blocks[2].elements[0].text.text).toBe("Restart the worker");
   } finally {
     globalThis.fetch = real;
   }
@@ -52,6 +59,21 @@ it("a press by the owner claims the wait, sends the label as theirs and removes 
   await run(press("U1")); // a repeat is one answer
   expect(calls.delivered).toEqual([{ text: "Yes", task: "iss-1", key: "slack_tap:D1:1.2" }]);
   expect(calls.responded[0].blocks.map((b: any) => b.type)).toEqual(["section", "context"]);
+});
+
+it("a retry after an uncertain delivery reuses the first label, so a second option can't be shown as chosen", async () => {
+  const kv = new Map<string, string>();
+  const delivered: any[] = [];
+  let fail = true;
+  const run = pressHandler({
+    owner: () => "U1", store: { getKv: (k) => kv.get(k), setKv: (k, v) => void kv.set(k, v) },
+    claim: async () => "ok", release: async () => {},
+    deliver: async (m) => { if (fail) { fail = false; throw new Error("timeout"); } delivered.push(m); },
+    respond: async () => {},
+  });
+  await run(press("U1", "Yes"));
+  await run(press("U1", "No"));
+  expect(delivered).toEqual([{ text: "Yes", task: "iss-1", key: "slack_tap:D1:1.2" }]);
 });
 
 it("ignores anyone but the owner, and says so when the question was already answered", async () => {

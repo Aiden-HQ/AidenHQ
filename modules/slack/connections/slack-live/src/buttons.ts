@@ -13,11 +13,12 @@ class Taken extends Error {}
 
 type Tap = { l: string; t?: string; s?: string };
 
-/** The buttons for a message: its `actions` win, else its `answer` (bound to its task and wait). Labels Slack can't show as one line: no buttons, the text still goes. */
+/** The buttons for a message: its `actions` win, else its `answer` (bound to its task and wait). A label Slack can't show as one line, or one whose visible words could differ from the raw label sent as the owner's message (bidi overrides, zero-width or other invisible or look-alike characters): no buttons, the text still goes. */
 export function tapBlock(m: Pick<Message, "actions" | "answer" | "head">): Record<string, unknown> | undefined {
   const bound = !m.actions?.length && m.answer && m.head ? { labels: m.answer.options, task: m.head.issue, since: m.answer.since } : undefined;
   const labels = (m.actions?.length ? m.actions : bound?.labels ?? []).map(String);
-  if (!labels.length || labels.length > MAX_BUTTONS || labels.some((l) => !l.trim() || l.length > LABEL_MAX || /[\r\n]/.test(l))) return undefined;
+  // What the owner sees must be what is sent: printable ASCII only, the same visible-label rule Telegram uses.
+  if (!labels.length || labels.length > MAX_BUTTONS || labels.some((l) => !l.trim() || l.length > LABEL_MAX || !/^[\x20-\x7E]+$/.test(l))) return undefined;
   const primary = labels.findIndex((l) => /\(recommended\)/i.test(l));
   return {
     type: "actions",
@@ -62,16 +63,28 @@ export function pressHandler(d: PressDeps) {
     if (!ts) return;
     const key = `slack_tap:${body.container?.channel_id ?? body.channel?.id ?? ""}:${ts}`;
     const done = `slack_tap_done:${key}`;
+    const choice = `slack_tap_choice:${key}`;
     try {
       await first(key, async () => {
-        const message = { text: tap.l, ...(tap.t ? { task: tap.t } : {}), key };
-        let line = `✓ You chose: ${tap.l}`;
-        if (tap.t && tap.s) {
-          const claimed = await d.claim(tap.t, tap.s, key);
+        // The first label delivered under this message's key is the one the kernel records: a retry after an uncertain delivery
+        // reuses it, so a later tap on a different option can't be shown as chosen while the kernel returns the first answer.
+        let chosen = tap;
+        const kept = d.store.getKv(choice);
+        if (kept) { try { chosen = JSON.parse(kept) as Tap; } catch { /* a corrupt mark: keep this press's label */ } }
+        const message = { text: chosen.l, ...(chosen.t ? { task: chosen.t } : {}), key };
+        let line = `✓ You chose: ${chosen.l}`;
+        if (chosen.t && chosen.s) {
+          const claimed = await d.claim(chosen.t, chosen.s, key);
           if (claimed === "taken") throw new Taken();
           if (claimed === "stale") line = "Already answered, or the question changed.";
-          else await d.deliver(message).catch(async (err) => { await d.release(tap.t!, tap.s!, key).catch(() => {}); throw err; });
-        } else await d.deliver(message);
+          else {
+            d.store.setKv(choice, JSON.stringify(chosen));
+            await d.deliver(message).catch(async (err) => { await d.release(chosen.t!, chosen.s!, key).catch(() => {}); throw err; });
+          }
+        } else {
+          d.store.setKv(choice, JSON.stringify(chosen));
+          await d.deliver(message);
+        }
         d.store.setKv(done, line);
       });
     } catch (err) {
