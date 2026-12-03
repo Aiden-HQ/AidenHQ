@@ -51,9 +51,11 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   (`source_updated_at`) are kept separate and never invented.
 - **Baseline.** The first sync of a source, channel, org or board writes rows with `baseline = true` and no change-log entries.
   Consumers skip baseline rows unless they ask for them, so backfill never looks like news.
-- **Late items.** Vendor lists and search indexes show items late, so a writer never moves its checkpoint to the newest
-  item seen: it re-reads a 2-hour overlap behind it (unchanged rows are a no-op upsert), or follows the vendor's change
-  feed (Drive's Changes API, Gmail history).
+- **Late items.** Vendor lists and search indexes show items late, so a writer's durable checkpoint (what the next pass
+  resumes from, including after a scan is interrupted) never sits at the newest item seen: it re-reads a 2-hour overlap
+  behind it (unchanged rows are a no-op upsert), or follows the vendor's change feed (Drive's Changes API, Gmail history).
+  A position that pages through one large scan is not that checkpoint: it may move forward with id dedupe, but the
+  position a later pass resumes from still keeps the overlap.
 - **Text caps.** Long text is cut to about 4 KB with a `*_truncated` flag and a URL for the rest.
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
   commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
