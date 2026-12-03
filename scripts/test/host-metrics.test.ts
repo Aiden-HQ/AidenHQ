@@ -3,7 +3,7 @@
 // textfile section runs on the same fakes, so this also pins that an empty runner state writes no backoff line at all.
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -17,45 +17,26 @@ function host() {
   const bin = join(root, "bin");
   mkdirSync(bin, { recursive: true });
   const fake = (name, body) => { writeFileSync(join(bin, name), `#!/usr/bin/env bash\n${body}\n`); chmodSync(join(bin, name), 0o755); };
-  // The user unit dir systemd loads, as `systemd-analyze --user unit-paths` names it.
-  const unitDir = join(root, "systemd/user");
-  mkdirSync(unitDir, { recursive: true });
-  // One running runner unit; every other read is empty. The enabled runner instances are the install links `h.enable` writes
-  // (as `systemctl --user enable` does), and the loaded units come from $RUNNING, which pin that a retired runner's marker is not exported
-  // while a disabled runner that is still running keeps its own; by default instances 3 and 4 are enabled and only 3 is
-  // running. $UNIT_FILES is the general 'aidenhq-*' 'prune-*' listing, where systemd reports an enabled instance only as the
-  // runner template (indirectly enabled), never the instance names; by default it holds that template and one non-runner unit.
-  fake("systemd-analyze", `case "$*" in *unit-paths*) echo "$UNIT_DIR" ;; esac\nexit 0`);
+  // The enabled runner instances are the names in $ENABLED (as `h.enable` writes them); systemd loads each, so list-units shows
+  // it even stopped, and is-enabled says enabled. $RUNNING adds loaded units on top (a disabled one still running), and
+  // $MASKED names instances is-enabled reports masked; by default 3 and 4 are enabled and only 3 is running. $UNIT_FILES is
+  // the general 'aidenhq-*' 'prune-*' listing, where an enabled instance shows only as the template, never by name.
   fake("systemctl", `case "$*" in
-  *"list-units"*) if [ -f "$RUNNING" ]; then cat "$RUNNING"; else echo "aidenhq-ci-runner@3.service loaded active running AidenHQ CI runner"; fi ;;
-  *"is-enabled"*) { [ -f "$MASKED" ] && grep -qxF -- "\${@: -1}" "$MASKED"; } && { echo masked; exit 1; }; echo enabled ;;
+  *"list-units"*) { if [ -f "$RUNNING" ]; then cat "$RUNNING"; else echo "aidenhq-ci-runner@3.service loaded active running AidenHQ CI runner"; fi; sed 's/$/ loaded inactive dead AidenHQ CI runner/' "$ENABLED"; } | awk '!seen[$1]++' ;;
+  *"is-enabled"*) { [ -f "$MASKED" ] && grep -qxF -- "\${@: -1}" "$MASKED"; } && { echo masked; exit 1; }; grep -qxF -- "\${@: -1}" "$ENABLED" && echo enabled || { echo disabled; exit 1; } ;;
   *"list-unit-files"*) if [ -f "$UNIT_FILES" ]; then cat "$UNIT_FILES"; else printf 'aidenhq-ci-runner@.service enabled\\naidenhq-gateway.service enabled\\n'; fi ;;
 esac
 exit 0`);
   fake("docker", "exit 0");
   const data = join(root, "data");
   mkdirSync(join(data, "modules/monitoring/textfile"), { recursive: true });
-  const wants = join(unitDir, "default.target.wants");
-  const requires = join(unitDir, "default.target.requires");
-  mkdirSync(wants, { recursive: true });
-  mkdirSync(requires, { recursive: true });
-  // systemd enables an instance by linking the template into a target's .wants (or .requires) dir; the instance has no unit
-  // file of its own. $MASKED names the instances the fake's is-enabled reports masked.
-  // The template has real content: systemd reads an empty unit file as masked, and a dependency link onto an empty file is
-  // one too (null_or_empty_path in src/core/load-dropin.c), so an empty file here would model a masked runner, not a live one.
-  writeFileSync(join(unitDir, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=AidenHQ CI runner\n");
-  // A target whose dependency dirs systemd reads: the target itself must be a unit file.
-  writeFileSync(join(unitDir, "default.target"), "[Unit]\nDescription=default\n");
-  const enable = (units) => {
-    for (const entry of readdirSync(wants)) unlinkSync(join(wants, entry));
-    for (const unit of units) symlinkSync(join(unitDir, "aidenhq-ci-runner@.service"), join(wants, `${unit}.service`));
-  };
+  const enable = (units) => writeFileSync(join(root, "enabled"), units.map((u) => `${u}.service\n`).join(""));
   enable(["aidenhq-ci-runner@3", "aidenhq-ci-runner@4"]);
-  return { root, bin, data, unitDir, wants, requires, enable };
+  return { root, bin, data, enable };
 }
 
 const run = (h, env = {}) => new Promise<string>((resolve, reject) => {
-  execFile("bash", [join(repo, "ops/host-metrics.sh")], { env: { PATH: `${h.bin}:/usr/bin:/bin`, HOME: h.root, UNIT_DIR: h.unitDir, AIDENHQ_DATA_DIR: h.data, ...env } }, (e, out, err) => (e ? reject(new Error(`${out}${err}`)) : resolve(readFileSync(join(h.data, "modules/monitoring/textfile/units.prom"), "utf8"))));
+  execFile("bash", [join(repo, "ops/host-metrics.sh")], { env: { PATH: `${h.bin}:/usr/bin:/bin`, HOME: h.root, ENABLED: join(h.root, "enabled"), AIDENHQ_DATA_DIR: h.data, ...env } }, (e, out, err) => (e ? reject(new Error(`${out}${err}`)) : resolve(readFileSync(join(h.data, "modules/monitoring/textfile/units.prom"), "utf8"))));
 });
 
 test("a persisted runner backoff is a metric, and a stale or empty one is not", async () => {
@@ -169,7 +150,7 @@ test("no runner state writes a backoff metric with no series", async () => {
 });
 
 // The declared set is what an apply keeps running, and the runner alert joins it on (unit) with an instance's active series:
-// systemd lists an enabled instance only as the template, so the instance names are read from the enablement links. A
+// systemd lists an enabled instance only as the template, so the instance names come from list-units and is-enabled. A
 // non-runner enabled unit still appears as before, and the template is not declared.
 test("the declared set carries each enabled runner instance, not the template", async () => {
   const h = host();
@@ -180,13 +161,3 @@ test("the declared set carries each enabled runner instance, not the template", 
   assert.match(text, /^aidenhq_unit_declared\{scope="user",unit="aidenhq-gateway\.service"\} 1$/m, "a non-runner enabled unit is still declared");
   assert.doesNotMatch(text, /^aidenhq_unit_declared\{[^}]*unit="aidenhq-ci-runner@\.service"\} 1$/m, "the template is not declared");
 });
-
-// A disabled runner instance is retired: its enablement link is gone and so is its declared series.
-// A cleanup that removes the runner template leaves its enablement links behind, dangling: systemd reads such an instance as
-// not-found, so it declares nothing and must not be exported (a declared series is what lets CiRunnerUnitMissing fire).
-// Only a symlink under a target's .wants dir enables an instance: systemd ignores a plain file with a unit name there (a
-// backup restored over the link, say) and reads that instance as disabled, so it must not be declared.
-// `systemctl --user add-requires` enables an instance through a target's .requires dir instead of .wants, and systemd reads
-// it as enabled, so it is declared too.
-// A masked instance keeps its enablement link but systemd will not start it, so it no longer counts as declared (and its
-// backoff marker is not republished).
