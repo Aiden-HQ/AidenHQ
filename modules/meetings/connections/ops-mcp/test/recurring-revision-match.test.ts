@@ -142,8 +142,10 @@ describe("a recurring series document's revision resolves to its own occurrence"
       source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
-    // The title still names week 1, so scoring may pick it; what must not happen is the revision
-    // silently inheriting the association, which is the path that pointed a publish at last week's note.
+    // The title still names week 1 while the edit belongs to week 2: nothing may be published to
+    // last week's note, so the revision must not carry forward and must not auto-match week 1 either.
+    expect(m2.event_id).not.toBe("evt_week1");
+    expect(["needs_review", "unmatched"]).toContain(m2.status);
     const link = env.app.db
       .prepare(
         `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
@@ -151,7 +153,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       )
       .get(v2.source_id) as { n: number };
     expect(link.n).toBe(0);
-    expect(m2.event_id).toBeDefined();
   });
 
   it("folds a later week's shifted event id onto that week's row, not the series' first row", async () => {

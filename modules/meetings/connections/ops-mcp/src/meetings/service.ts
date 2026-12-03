@@ -437,9 +437,13 @@ export class MeetingService {
     const noText = this.sourceContentState(s, input.source_text) === "empty";
 
     const evidence = this.evidence(s, md, input.hints, input.source_text);
-    const candidates = scoreCandidates(evidence, input.events, this.cfg);
-    const decision = decide(candidates, this.cfg);
     const eventsById = new Map(input.events.map((e) => [e.id, e]));
+    const candidates = scoreCandidates(evidence, input.events, this.cfg);
+    // A running document's title can still carry an earlier occurrence's date while its modified time
+    // belongs to the next one. When the edit time fits an offered occurrence the title does not, the
+    // edit is this week's: score against the occurrences the edit time names, so it cannot auto-match
+    // last week by its stale title (and is left to review when nothing fits it).
+    const decision = decide(this.scoreEditOccurrences(s, candidates, eventsById, evidence), this.cfg);
     const stored: StoredCandidate[] = candidates.slice(0, 8).map((c) => ({ ...c, event: eventsById.get(c.event_id)! }));
 
     const runId = this.startRun("meeting_match", [s.id]);
@@ -454,7 +458,7 @@ export class MeetingService {
       const documentMeeting = chosen && s.source_type === "google_drive" ? this.meetingForDriveDocument(s, undefined, true) : undefined;
       // Only a revision whose own date evidence still falls in the linked meeting's window belongs to
       // it; the next occurrence of a series scores to its own event instead of being folded back.
-      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id && this.revisionFitsMeeting(s, documentMeeting)) {
+      if (chosen && documentMeeting && documentMeeting.calendar_event_id !== chosen.event.id && this.revisionFitsOccurrence(s, this.meetingWindow(documentMeeting))) {
         // A duplicate row left for the shifted event id (before this dedupe existed) becomes part of the
         // document's meeting: its sources and targets move over, so one note still carries every source.
         const shifted = this.meetingByEvent(chosen.event.id);
@@ -549,43 +553,66 @@ export class MeetingService {
   }
 
   /**
-   * Whether a revision's own date evidence places it in a meeting's occurrence window: its start hint,
-   * else its date hint (the occurrence's local date), else its end hint, with the scorer's
-   * candidate-window tolerance and date-mismatch rule. A revision of a recurring series' document must
-   * never inherit — or be folded onto — an earlier occurrence. With no usable date evidence at all, the
-   * association is kept only when the occurrence starts on the revision's own modified date.
+   * Whether a revision's own date evidence places it in an occurrence window: its start hint, else its
+   * date hint (the occurrence's local date), else its end hint, with the scorer's candidate-window
+   * tolerance and date-mismatch rule. A revision of a recurring series' document must never inherit — or
+   * be folded onto — an earlier occurrence. With no usable date evidence at all, the association is kept
+   * only when the occurrence starts on the revision's own modified date.
+   *
+   * A Drive document's modified time is evidence too: a title that still carries an older occurrence's
+   * date must not outvote a revision edited for a later one. An owner-named transcript with no date in
+   * its name carries only its file mtime, so a later edit is still the same recording.
    */
-  private revisionFitsMeeting(s: SourceRow, m: MeetingRow): boolean {
+  private meetingWindow(m: MeetingRow): { start: string; end: string } {
+    return { start: m.start_at, end: m.end_at };
+  }
+
+  private revisionFitsOccurrence(s: SourceRow, e: { start: string; end: string }): boolean {
     const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
     const cfg = this.cfg.meeting_matching;
     const tz = this.cfg.timezone;
-    const startMs = Date.parse(m.start_at);
-    const endMs = Date.parse(m.end_at);
+    const startMs = Date.parse(e.start);
+    const endMs = Date.parse(e.end);
     if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
-    const meetingDate = localParts(startMs, tz).date;
+    const occurrenceDate = localParts(startMs, tz).date;
     // Same rule as matching/score.ts temporalScore: a date that disagrees with the occurrence's
     // local date rules the occurrence out.
-    if (ev.dateHint && ev.dateHint !== meetingDate) return false;
-    // An owner-named transcript with no date in its name carries only its file mtime: a later edit is
-    // still the same recording, so it keeps its association (a Drive document's mtime is meeting evidence).
+    if (ev.dateHint && ev.dateHint !== occurrenceDate) return false;
     if (s.source_type === "local_transcript" && ev.startMs === undefined && !ev.dateHint) return true;
     const windowStart = startMs - cfg.candidate_window_before_minutes * MINUTE;
     const windowEnd = endMs + cfg.candidate_window_after_minutes * MINUTE;
     const fits = (at?: number) => at !== undefined && !Number.isNaN(at) && at >= windowStart && at <= windowEnd;
-    if (ev.startMs !== undefined) {
-      if (!fits(ev.startMs)) return false;
-      // A Drive document's modified time is its own date evidence: a title that still carries an older
-      // occurrence's date must not outvote a revision edited for a later occurrence.
-      if (s.source_type === "google_drive" && ev.endMs !== undefined && !fits(ev.endMs)) return false;
-      return true;
-    }
+    const mtime = s.source_type === "google_drive" ? ev.endMs : undefined;
+    if (ev.startMs !== undefined) return fits(ev.startMs) && fits(mtime);
     if (ev.dateHint) return true;
     if (ev.endMs !== undefined) return fits(ev.endMs);
     // Nothing usable to place the revision in time: keep the association only when the occurrence is
     // on the revision's own date; a silent wrong write is worse than a review task.
     const own = s.modified_at ? Date.parse(s.modified_at) : undefined;
-    if (own === undefined || Number.isNaN(own)) return true;
-    return localParts(own, tz).date === meetingDate;
+    return own === undefined || Number.isNaN(own) || localParts(own, tz).date === occurrenceDate;
+  }
+
+  /**
+   * A Drive document whose title names one occurrence but whose modified time lands in another's window
+   * is a revision of the later one: keep only the candidates the edit time itself fits. With no such
+   * contradiction (or no candidate the edit time fits) the score stands as computed.
+   */
+  private scoreEditOccurrences(s: SourceRow, candidates: ScoredCandidate[], eventsById: Map<string, CalendarEvent>, ev: SourceEvidence): ScoredCandidate[] {
+    if (s.source_type !== "google_drive" || ev.startMs === undefined || ev.endMs === undefined) return candidates;
+    const cfg = this.cfg.meeting_matching;
+    const fits = (e: CalendarEvent, at: number, titleDate = true) => {
+      const startMs = Date.parse(e.start);
+      const endMs = Date.parse(e.end);
+      if (Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+      if (titleDate && ev.dateHint && ev.dateHint !== localParts(startMs, this.cfg.timezone).date) return false;
+      return at >= startMs - cfg.candidate_window_before_minutes * MINUTE && at <= endMs + cfg.candidate_window_after_minutes * MINUTE;
+    };
+    const titled = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.startMs!)).map((c) => c.event_id));
+    // The date hint itself comes from the stale title, so it is not evidence against the edit time.
+    const edited = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.endMs!, false)).map((c) => c.event_id));
+    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
+    if (!contradicts) return candidates;
+    return candidates.filter((c) => edited.has(c.event_id));
   }
 
   private carryForward(s: SourceRow): Record<string, unknown> | undefined {
@@ -595,7 +622,7 @@ export class MeetingService {
     const meeting = this.meetingByEvent(prev.chosen_event_id);
     if (!meeting) return undefined;
     // A new occurrence is a different meeting even though it shares the document and series.
-    if (!this.revisionFitsMeeting(s, meeting)) return undefined;
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting))) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
@@ -1432,7 +1459,7 @@ export class MeetingService {
     if (!other) return meeting;
     // Rows are duplicates only when this revision's date evidence fits both; a new occurrence keeps
     // its own meeting rather than being merged into the series' earlier one.
-    if (!this.revisionFitsMeeting(s, meeting) || !this.revisionFitsMeeting(s, other)) return meeting;
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) || !this.revisionFitsOccurrence(s, this.meetingWindow(other))) return meeting;
     return this.ownerOfDriveDocument(s, meeting, other);
   }
 
@@ -1695,7 +1722,7 @@ export class MeetingService {
       )
       .all(s.external_id, exceptMeetingId ?? "") as unknown as MeetingRow[];
     if (!fitsOnly) return rows[0];
-    return rows.find((m) => this.revisionFitsMeeting(s, m));
+    return rows.find((m) => this.revisionFitsOccurrence(s, this.meetingWindow(m)));
   }
 
   private linkMeeting(sourceId: string, c: StoredCandidate, score: number, method: "auto" | "manual", provider: "google" | "none" = "google"): void {
