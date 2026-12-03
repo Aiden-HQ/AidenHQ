@@ -179,10 +179,10 @@ const tagAt = (text: string, at: number) => {
   TOOL_TAG_AT.lastIndex = at;
   const tag = TOOL_TAG_AT.exec(text);
   // The element's name alone (DSML's own spelling included), so a block closes only with its own opening tag.
-  return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
+  return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
 };
 /** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
-const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L[^<>\n]*)?)?)?|(?:invoke|parameter|function_calls)(?:\s+[^\s=<>]+\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'<>]*))*\s*)$/i;
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L[^<>\n]*)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[^\s=<>]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
@@ -198,6 +198,7 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
   const tag = tagAt(text, at);
   if (!tag) {
     const cut = end - at <= 300 ? text.slice(at, end) : "";
+    if (cut.includes("\n")) return undefined;
     const name = CUT_NAME.exec(cut)?.[1]?.toLowerCase();
     return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls"].some((n) => n.startsWith(name))) ? at : undefined;
   }
@@ -208,8 +209,12 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
   for (let p = at; p >= Math.max(from, end - BLOCK); p = p > 0 ? text.lastIndexOf("<", p - 1) : -1) {
     const t = tagAt(text, p);
     // Another kind of tag, or a fence, is the reply's own content: the block never reaches across it.
-    if (!t || fenced[lineOf(starts, p)]) return at;
-    if (t.closing) open.push(t.name);
+    if (fenced[lineOf(starts, p)]) return at;
+    // A literal "<" in the payload ("1 < 2") is not a tag; any other tag is.
+    if (!t) { if (/[a-z/\uff5c|!?]/i.test(text[p + 1] ?? "")) return at; continue; }
+    if (t.selfClosing) continue;
+    // A call element nests a few tags deep: a longer run of closing tags is a run of tags, stripped one by one.
+    if (t.closing) { if (open.push(t.name) > 4) return at; }
     else if (open.pop() !== t.name) return at;
     if (open.length === 0) {
       // A blank line inside is not one block: the closing tag alone goes.

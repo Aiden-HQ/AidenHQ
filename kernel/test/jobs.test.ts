@@ -364,6 +364,10 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply("Send this syntax: <invoke myFunction"), "Send this syntax: <invoke myFunction", "prose after a bare name is not a cut attribute");
   assert.equal(sanitizeReply("Done.\n<invoke/>"), "Done.", "a self-closing tool tag goes");
   assert.equal(sanitizeReply("<invoke a\nsee x>"), "<invoke a\nsee x>", "a tag never spans a line");
+  assert.equal(sanitizeReply("Done.\n<invoke><parameter>1 < 2</parameter></invoke>"), "Done.", "a literal < in a payload stays inside the block");
+  assert.equal(sanitizeReply("Done.\n<invoke><parameter/>text</invoke>"), "Done.", "a self-closing tag inside a block balances");
+  assert.equal(sanitizeReply('Done.\n<invoke name="x" pa'), "Done.", "a cut second attribute is a dangling tag");
+  assert.equal(sanitizeReply('The <invoke name="x\nKeep this line.'), 'The <invoke name="x\nKeep this line.', "a cut tag never spans a line");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
