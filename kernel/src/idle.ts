@@ -82,12 +82,15 @@ const DEPLOY_CONDITION = /\b(?:is|be|gets?|goes?|once|when|until|after)\s+(?:dep
  *  clause with the agent as its subject ("I", "we") is that follow-up; "and then is deployed" / "then deploys" is the PR's own
  *  condition and stays. */
 const DEPLOY_FOLLOWUP = /\b(?:so|then|before|afterwards?)\b[\s\S]{0,40}?\b(?:I|we)\b[\s\S]*\bdeploy/i;
-/** "merges, then deploy it": the imperative is the agent's own next step too. The PR's own condition is third-person ("then
- *  deploys") or passive ("then is deployed"), so only the bare base verb counts here. */
-const DEPLOY_FOLLOWUP_IMPERATIVE = /\b(?:so|then|before|afterwards?)\b[\s,]{0,3}deploy\b/i;
+/** "merges, then deploy it": the imperative is the agent's own next step too. It is read only where `deploy` takes its object
+ *  ("it", "them", "the fix", ...) or ends the words: "then deploy is required" / "then deploy must pass" name the deploy as a
+ *  noun, a condition that stays. A third-person ("then deploys") or passive ("then is deployed") clause is the PR's condition. */
+const DEPLOY_FOLLOWUP_IMPERATIVE = /\b(?:so|then|before|afterwards?)\b[\s,]{0,3}deploy(?:\s+(?:it|them|this|that|the|a|an)\b[^.;]*|\s*[.!]?\s*$)/gi;
+/** A place or a deployment named in the clause: "then deploy it to production" is still a condition on the deploy. */
+const DEPLOY_PLACE = /\b(?:to|in|into|on)\s+(?:production|prod)\b|\b(?:live|generations?|deployed)\b/i;
 /** Whether the wait's own words make the deploy a condition. A follow-up clause is cut first ("merges so I can deploy it"); what
  *  remains ("merges to production", "merges and is deployed", "then deploys") still names it the condition. */
-const conditionDeploy = (x: string) => DEPLOY_CONDITION.test(x.replace(DEPLOY_FOLLOWUP, "").replace(DEPLOY_FOLLOWUP_IMPERATIVE, ""));
+const conditionDeploy = (x: string) => DEPLOY_CONDITION.test(x.replace(DEPLOY_FOLLOWUP, "").replace(DEPLOY_FOLLOWUP_IMPERATIVE, (m) => (DEPLOY_PLACE.test(m) ? m : "")));
 
 /** How far back a merge named by its commit is looked for (the deploy facts' own window). */
 const MERGE_WINDOW = 30 * DAY;

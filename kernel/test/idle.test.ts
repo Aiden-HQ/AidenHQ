@@ -1217,6 +1217,44 @@ test("a merge 'then deploy it' ends the wait: the bare imperative is the follow-
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
 });
 
+test("a merge 'then deploy the fix' ends the wait: the imperative takes its object", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/tools#3 merges, then deploy the fix" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/tools#3", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/tools#3 merged. You waited: the fix lands"]);
+});
+
+test("a merge 'then deploy it to production' keeps the deploy condition", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/product#12 merges, then deploy it to production" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the deploy to production is the condition");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 9 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 9). You waited: the fix lands"]);
+});
+
+test("a merge 'then deploy is required' keeps the deploy condition: 'deploy' there is the noun", async (t) => {
+  const w = world(t);
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: "acme/product#12 merges, then deploy is required" });
+  await w.idle.settle();
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/product#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the deploy is the condition, not the agent's next step");
+  w.tick(MIN);
+  w.add("pr.deployed", "pr:acme/product#12", null, { pr: "acme/product#12", generation: 8 }, "kernel");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 8). You waited: the fix lands"]);
+});
+
 test("an on naming the deploy itself ('deploy of acme/product#12') waits for the deploy", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "verify the fix", on: "deploy of acme/product#12" });
