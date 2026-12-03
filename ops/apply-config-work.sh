@@ -1138,7 +1138,6 @@ setupInputs() {
   git -C "$inst" ls-tree HEAD -- agents
   git -C "$inst" ls-tree -r HEAD -- modules
   cat .env config/*.yaml config/*.json 2>/dev/null | sed "s/$(git rev-parse HEAD)//g" || true
-  [ ! -e config/grants/quiet-start-pending ] || echo "pending $(date +%s%N)" # a quiet start resume that didn't finish runs again (paperclip-setup.ts)
 }
 
 # The generated files: the staged copy must be exactly what the real compile wrote.

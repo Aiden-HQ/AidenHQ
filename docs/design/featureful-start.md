@@ -63,7 +63,7 @@ Setup resumes, once, each routine quiet start paused that nobody touched since (
 compiled active, scheduled or event-driven, paused now, and every revision Paperclip keeps of it paused. A routine the owner
 or an agent paused was active in some revision, so it stays paused. A routine with `needs` has its schedules turned off
 first, for the kernel to turn on; any other has its schedules updated first, which moves each to its next tick (no catch-up). A marker
-(`config/grants/quiet-start-resumed`) records that it finished; until then a pending marker makes every apply run setup again. Heartbeats need no resume: compile now creates their routines.
+(`config/grants/quiet-start-resumed`) records that it finished; until then setup fails, so the apply fails loudly and the next one retries. Heartbeats need no resume: compile now creates their routines.
 
 Follow-up: the step can't retire itself, because an install may upgrade from any older release. Delete `resumeQuietStart`
 and its `DROPPED_SETTINGS` entry in compile once every install has applied a release that carries it.
