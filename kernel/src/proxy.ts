@@ -1,12 +1,8 @@
-// POST /c/<connection>/mcp: every agent tool call (spec §3.2). Resolve the caller from its own bearer (whoami), refuse a
-// tool the connection's manifest doesn't list (tool-unlisted) or the caller isn't granted (no-grant), then forward a
-// message rebuilt from the checked fields only, with the module's service key and, on a tools/call, a signed caller
-// assertion that is in flight until the module's answer ends. tools/list comes back filtered to the granted, listed tools,
-// with its schemas normalised here (normaliseToolSchema: a draft-07 tuple's array-form `items` becomes one schema);
-// a result from a connection that returns untrusted text comes back fenced. The caller's own credential never leaves here.
-// Every tools/call answer is read before it goes back: a module's needs_owner answer (sdk/src/vendor/needs.ts) goes to the
-// connection state (connection-state.ts), which routes it, and the agent gets the kernel's own words instead; a trusted
-// connection's other answers go back byte for byte.
+// POST /c/<connection>/mcp: every agent tool call. Resolves the caller from its own bearer, refuses a tool the manifest doesn't
+// list or the caller isn't granted, and forwards a message rebuilt from the checked fields only, with the module's service key
+// and a signed caller assertion. The caller's credential never leaves here. tools/list is filtered and schema-normalised;
+// untrusted connections' results come back fenced; a module's needs_owner answer goes to connection state and the agent gets
+// the kernel's own words.
 import { createHash } from "node:crypto";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -20,7 +16,7 @@ import type { Rec, Requester } from "./records.ts";
 import { CONN_TOOL, MAX_RESULT, oversized, upstreamOf, type Writes } from "./writes.ts";
 
 type Log = (msg: string, fields?: Record<string, unknown>) => void;
-// A 10 MB task file as base64 (~13.4 MB), inside its tools/call JSON (tasks-mcp task_file_upload).
+// A 10 MB task file as base64 (~13.4 MB), inside its tools/call JSON.
 const MAX_BODY = 14 * 1024 * 1024 + 64 * 1024;
 const MAX_ANSWER = 16 * 1024 * 1024;
 // A module's session-setup answers (initialize, tools/list) are kept this long per deployment.
@@ -38,7 +34,6 @@ export const REVISION_HEADER = "x-aidenhq-revision";
 
 /** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
 export const UNKNOWN_OUTCOME = "outcome unknown:";
-/** A connector-served connection's tool as an agent lists it when nothing confirmed its schema yet (a stand-in, never empty). */
 type Listed = { name: string; description?: string; inputSchema?: unknown };
 export const fail = (status: number, type: string, message: string) => Object.assign(new Error(message), { status, type });
 
@@ -54,9 +49,8 @@ async function readAll(stream: IncomingMessage, max: number): Promise<Buffer> {
 }
 
 /**
- * Each JSON-RPC message of an answer (JSON or SSE) through `fn`, which may return false to drop it; the answer re-emitted from
- * the kept messages only. Strict: an SSE line that isn't a data, event, id or retry field, a comment or a blank line, or a
- * message that isn't one JSON object, fails the whole answer (nothing of it reaches the caller).
+ * Each JSON-RPC message of an answer (JSON or SSE) through `fn` (false drops it), re-emitted from the kept ones. Strict: a
+ * malformed SSE line or a message that isn't one JSON object fails the whole answer.
  */
 export function mapMessages(body: string, sse: boolean, fn: (m: Record<string, any>) => boolean | void): string {
   const bad = () => fail(502, "bad_upstream", "the connection's answer isn't well-formed JSON-RPC");
@@ -80,12 +74,11 @@ export function mapMessages(body: string, sse: boolean, fn: (m: Record<string, a
 }
 
 /**
- * The tools a caller may use on a connection, and the tools it lists: its granted tools the manifest lists. A tool the
- * connection tags `named` is a read the `read` shorthand never reaches: it is listed only to a caller whose grant (a jobcap's
- * tool list included) names it, so to everyone else the manifest does not hold it.
+ * The tools a caller may use on a connection, and the tools it lists. A tool tagged `named` is a read the `read` shorthand
+ * never reaches: listed only to a caller whose grant names it.
  */
 export function toolsFor(who: Identity, connection: string, conn: Connection | undefined, now?: Set<string>): { listed: Set<string>; allowed: Set<string> } {
-  // `now`: a listed connection's grant as it stands (listed-connections.ts live): a grant the owner took away holds mid-job.
+  // `now`: the live grant of a listed connection, so a grant the owner took away holds mid-job.
   const granted = new Set((who.tools[connection] ?? []).filter((t) => !now || now.has(t)));
   const named = new Set(conn?.tools.named ?? []);
   const tagged = conn ? [...conn.tools.read, ...conn.tools.write, ...conn.tools.destructive].filter((t) => !named.has(t) || granted.has(t)) : [];
@@ -94,27 +87,17 @@ export function toolsFor(who: Identity, connection: string, conn: Connection | u
 }
 
 /**
- * A tool's input schema as the Codex harness can convert it: a draft-07 tuple's array-form `items` becomes one schema (the
- * member itself when all members are equal, else `anyOf` of them), recursing through nested objects, `properties`,
- * `additionalProperties`, `items`, `allOf`/`anyOf`/`oneOf`; an object-form `items` is left as it is. Its length bounds are the
- * source's: `minItems` stays (a tuple may permit fewer than its members), and `maxItems` is the source's, capped at the member
- * count only when the tuple is closed (a rest schema, or none, leaves it unbounded). A tuple is closed when
- * `additionalItems: false`, or when its own `maxItems` is no greater than its member count: either way, extras are refused, so
- * the member types stay. A `$ref` into a tuple's removed `items/<n>` (Zod's `$refStrategy: "root"` reuses one this way) is
- * moved with the path to where that member's form lands, so no reference dangles. The harness silently drops a tool whose schema
- * it can't convert, so every tools/list answer a job receives (and what the setup cache stores) is normalised here. Anything
- * that isn't a schema object is returned unchanged.
+ * A tool's input schema as the Codex harness can convert it (it silently drops a tool it can't, so every tools/list answer is
+ * normalised): a draft-07 tuple's array-form `items` becomes one schema (the member when all are equal, else `anyOf`).
+ * `minItems` stays; `maxItems` is capped at the member count only when the tuple is closed (`additionalItems: false` or its own
+ * `maxItems`), since then extras are refused anyway. A `$ref` into a removed `items/<n>` is moved so none dangles.
  */
 export function normaliseToolSchema(schema: unknown): unknown {
   const moves = new Map<string, string>();
   return moveRefs(normaliseAt(schema, "", moves, refsIn(schema)), moves);
 }
 
-/**
- * A schema with its tuples converted: `at` is its JSON pointer in the source, and `moves` maps each removed tuple position to
- * the one its form lands at, so a `$ref` into it can follow. `refs` is every `$ref` in the document: one into a tuple's
- * members or rest schema, from anywhere, needs those kept reachable.
- */
+/** A schema with its tuples converted: `at` is its JSON pointer, `moves` maps removed tuple positions to where they land, `refs` is every `$ref` in the document. */
 function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, refs: Set<string>): unknown {
   if (!schema || typeof schema !== "object" || Array.isArray(schema)) return schema;
   const s = schema as Record<string, unknown>;
@@ -128,8 +111,7 @@ function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, re
     delete out.items;
     delete out.additionalItems;
     if (typeof s.maxItems === "number" && s.maxItems <= members.length) {
-      // The source's own `maxItems` at or below the member count refuses extras already: the members' forms stay, and a referenced
-      // rest schema joins them so its `$ref` still resolves (the bound, not the rest schema, is what refuses the extra).
+      // A source `maxItems` at or below the member count already refuses extras: keep the member forms, plus a referenced rest schema so its `$ref` resolves.
       moveMembers(at, members.length, same ? `${at}/items/anyOf/0` : `${at}/items`, same, moves);
       if (additionalItems && typeof additionalItems === "object" && refer(`${at}/additionalItems`)) {
         const rest = normaliseAt(additionalItems, `${at}/additionalItems`, moves, refs);
@@ -147,17 +129,15 @@ function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, re
     if (additionalItems && typeof additionalItems === "object") {
       const rest = normaliseAt(additionalItems, `${at}/additionalItems`, moves, refs);
       const joined = same && JSON.stringify(forms[0]) === JSON.stringify(rest);
-      // Differing members become `anyOf` of all of them, a rest schema a branch after: each member's ref moves to `items/anyOf/<n>`,
-      // and the rest schema's to a branch after them. Equal members stay the form itself, or its branch before the rest.
+      // Differing members become `anyOf` (a rest schema one branch after); each member's ref moves to `items/anyOf/<n>`.
       const formAt = joined ? `${at}/items` : same ? `${at}/items/anyOf/0` : `${at}/items`;
       moveMembers(at, members.length, formAt, same, moves);
       moves.set(`${at}/additionalItems`, joined ? `${at}/items` : same ? `${at}/items/anyOf/1` : `${at}/items/anyOf/${members.length}`);
       out.items = joined ? forms[0] : same ? { anyOf: [forms[0], rest] } : { anyOf: [...forms, rest] };
       return otherKeywords(out, at, moves, refs);
     }
-    // An open tuple (`additionalItems` absent) permits anything after its members, so its item form is `{}`. A `$ref` into a
-    // member (from a sibling property, say) would then dangle: keep the members as `{}`-joined forms, the same permissive
-    // meaning, and move the refs with them.
+    // An open tuple permits anything after its members, so its item form is `{}`; keep members as `{}`-joined forms so a `$ref` into one
+    // doesn't dangle.
     if (refer(`${at}/items`)) {
       moveMembers(at, members.length, `${at}/items`, false, moves);
       out.items = { anyOf: [...forms, {}] };
@@ -168,12 +148,10 @@ function normaliseAt(schema: unknown, at: string, moves: Map<string, string>, re
     out.items = {};
     return otherKeywords(out, at, moves, refs);
   }
-  // An object-form `items` is a single schema: normalise it, never drop it. Everything a schema nests is normalised too.
   if (out.items !== undefined) out.items = normaliseAt(out.items, `${at}/items`, moves, refs);
   return otherKeywords(out, at, moves, refs);
 }
 
-/** The schema's other schema-bearing keywords normalised: maps of schemas, arrays of schemas, and single schemas, tuples included. */
 function otherKeywords(out: Record<string, unknown>, at: string, moves: Map<string, string>, refs: Set<string>): Record<string, unknown> {
   for (const k of ["properties", "patternProperties", "definitions", "$defs", "dependentSchemas", "dependencies"]) if (out[k] && typeof out[k] === "object" && !Array.isArray(out[k])) out[k] = Object.fromEntries(Object.entries(out[k] as Record<string, unknown>).map(([n, v]) => [n, normaliseAt(v, `${at}/${k}/${pointer(n)}`, moves, refs)]));
   for (const k of ["allOf", "anyOf", "oneOf", "prefixItems"]) if (Array.isArray(out[k])) out[k] = (out[k] as unknown[]).map((v, i) => normaliseAt(v, `${at}/${k}/${i}`, moves, refs));
@@ -181,7 +159,6 @@ function otherKeywords(out: Record<string, unknown>, at: string, moves: Map<stri
   return out;
 }
 
-/** Every `$ref` a schema carries. */
 function refsIn(value: unknown, refs = new Set<string>()): Set<string> {
   if (Array.isArray(value)) for (const v of value) refsIn(v, refs);
   else if (value && typeof value === "object") {
@@ -197,7 +174,6 @@ function moveMembers(at: string, count: number, target: string, same: boolean, m
   for (let k = 0; k < count; k++) moves.set(`${at}/items/${k}`, same ? target : `${target}/anyOf/${k}`);
 }
 
-/** A schema's `$ref`s moved from each tuple position to where that member's form lands. */
 function moveRefs(value: unknown, moves: Map<string, string>): unknown {
   if (Array.isArray(value)) return value.map((v) => moveRefs(v, moves));
   if (!value || typeof value !== "object") return value;
@@ -218,7 +194,6 @@ function movedRef(ref: string, moves: Map<string, string>): string {
   return `#${p}`;
 }
 
-/** A property name as a JSON Pointer segment. */
 function pointer(key: string): string {
   return key.replace(/~/g, "~0").replace(/\//g, "~1");
 }
@@ -249,9 +224,8 @@ export function pendingText(r: Rec): string {
 const CONNECT_FAILURES = new Set(["ECONNREFUSED", "EPIPE", "ECONNRESET", "EHOSTUNREACH", "ENOTFOUND"]);
 
 /**
- * Whether a request failed before the module could have taken it: one of the connect-level errors, raised while the socket was
- * connecting or before the whole body was written. Anything else, a timeout above all (its error carries a `status`), or an
- * error after the body was written, may have run: that is never sent again, because a write tool must not be replayed.
+ * Whether a request failed before the module could have taken it (a connect-level error). Anything else, a timeout above all,
+ * may have run and is never sent again: a write tool must not be replayed.
  */
 function connectFailure(out: http.ClientRequest, e: unknown): boolean {
   if (typeof (e as { status?: unknown }).status === "number") return false;
@@ -264,14 +238,9 @@ class ConnectFailure extends Error {
   constructor(cause: NodeJS.ErrnoException) { super(cause.message); this.cause = cause; }
 }
 
-/**
- * One call to a connection's module, sent at most twice: a connect-level failure (a replaced container whose old address the
- * resolver still caches, or the new one before it listens) forgets that address and sends the same call once more, freshly
- * resolved. Anything else is thrown as it is, without a second send.
- */
+/** One call to a connection's module, sent at most twice: a connect-level failure forgets the (possibly stale) address and resends once, freshly resolved. Anything else is thrown. */
 async function sendWithResend<T>({ conn, resolver, name, log, send, failed, resolveFailed = (e) => e, first }: {
   conn: Connection; resolver: Resolver; name: string; log?: Log; send: (to: Target) => Promise<T>; failed: (e: NodeJS.ErrnoException) => Error; resolveFailed?: (e: Error) => Error;
-  /** The address already resolved for the first attempt (the caller's session setup names it); the resend resolves its own. */
   first?: Target;
 }): Promise<T> {
   for (let attempt = 0; ; attempt++) {
@@ -283,10 +252,7 @@ async function sendWithResend<T>({ conn, resolver, name, log, send, failed, reso
   }
 }
 
-/**
- * One JSON-RPC request (id 1) to a connection's module, outside any session: its service key, and the caller assertion `caller`.
- * The answer as it came (bounded); the caller reads it with mapMessages. The kernel's own calls (callAs, views.ts) go this way.
- */
+/** One JSON-RPC request (id 1) to a connection's module, outside any session: service key plus caller assertion `caller`. Returns the bounded raw answer. */
 export async function postOnce({ conn, name, resolver, secret, caller, method, params, timeoutMs }: { conn: Connection; name: string; resolver: Resolver; secret: (name: string) => string; caller: string; method: string; params: unknown; timeoutMs?: number }): Promise<{ status: number; sse: boolean; text: string }> {
   const rev = conn.revision !== undefined ? { [REVISION_HEADER]: String(conn.revision) } : {};
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
@@ -301,7 +267,6 @@ export async function postOnce({ conn, name, resolver, secret, caller, method, p
   }), failed: (e) => e });
 }
 
-/** The account a served answer named (SIGNED_IN), if it named one. */
 const servedAccount = (r: unknown) => {
   const v = (r as { _meta?: Record<string, unknown> } | null)?._meta?.[SIGNED_IN];
   return typeof v === "string" && v ? v : undefined;
@@ -325,11 +290,9 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
 }) {
   /** The same, for a dispatch: an unreadable address is "moved" (nothing to compare), never the value the record holds. */
   const upstreamOfSafely = (c: Connection): string | undefined => { try { return upstreamOf(c, secret); } catch { return undefined; } };
-  // Session setup is the same for every caller of a deployment: the module's real initialize result (per requested protocol)
-  // and its upstream tools/list (per protocol and cursor) are kept, and each hit is answered with the caller's own id and, for a
-  // list, filtered by the caller's current grant. A deployment is the connection's manifest entry, its resolved address and its
-  // service key: a redeploy, a new address or a replaced credential makes a new one, and the old one's entries go. A module that
-  // answers with an `mcp-session-id` needs a real session: its deployment is pass-through, nothing cached.
+  // Session setup is the same for every caller of a deployment, so the module's initialize result and tools/list are cached and each hit is answered
+  // with the caller's id and grant. A deployment is manifest entry + resolved address + service key; a change makes a new one. A module that
+  // answers with an `mcp-session-id` needs a real session: pass-through, nothing cached.
   const setup = new Map<string, { at: number; result: Record<string, unknown> }>();
   const sessionful = new Set<string>();
   const notified = new Set<string>();
@@ -345,19 +308,14 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     if (deployed.get(connection) !== d) { forgetSetup(connection); deployed.set(connection, d); }
     return d;
   };
-  /**
-   * One tools/call sent once to a connection's module as `q` (no session): an approved conn.tool record's stored call, or the
-   * host's health probe. A requester that is an agent's run acts at /v1/cp/agent/* as that agent, with its own key and the run it
-   * asked from, while this one call is in flight, as its live call did; any other requester has no control-plane identity.
-   */
+  /** One tools/call sent once to a connection's module as `q` (no session): an approved conn.tool record's stored call, or the health probe.
+   * An agent-run requester acts as that agent at /v1/cp/agent/* while it is in flight; any other requester has no control-plane identity. */
   async function callAs(q: Requester, connection: string, tool: string, args: unknown, task?: string, destination?: string): Promise<{ ok: boolean; text: string; objects?: unknown }> {
     const conn = connections()[connection];
     if (!conn) throw new Error(`no connection ${connection}`);
-    // A compiled (shipped) connection has no revision to bind a write to: its vendor address is the binding, told apart from the
-    // one the record was approved at when a redeployed module or an apply moves it (writes.ts files the same value).
+    // A compiled connection has no revision to bind a write to: its vendor address is the binding.
     if (destination !== undefined && destination !== upstreamOfSafely(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
     const signed = asserter.signCaller({ agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind });
-    // The module acts at /v1/cp/agent as the requester (cp.ts: a kernel job's agent on its task, with the kernel-held agent key).
     asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
     try {
       const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
@@ -372,14 +330,13 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         objects ??= m.result?.structuredContent?._aidenhq?.objects;
         if (m.id === 1 && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
       });
-      // The health probe's and a replayed record's call reach the connection state like a live call: a need is recorded, a signed-in success clears it.
+      // The health probe's and a replayed record's call reach connection state like a live call.
       const state = needs();
       try {
         if (state && need) await state.hit({ kind: "module", module: conn.module, roles: [], tools: {}, credential: "" }, connection, need);
         else if (state && success && state.down(connection, account)) state.ok(connection, { account, fullOnly: true });
       } catch (e) { log("connection state not updated", { connection, err: (e as Error).message }); }
-      // The connector says the vendor may have taken the call and lost its answer (http-api.ts "outcome unknown"): the record
-      // must not read as an ordinary failure, or a retry could create a duplicate.
+      // The vendor may have taken the call and lost its answer: never read as an ordinary failure, or a retry could duplicate it.
       return { ok, text: !ok && answer.includes(UNKNOWN_OUTCOME) ? answer.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : answer, ...(objects !== undefined ? { objects } : {}) };
     } finally {
       asserter.end(signed.jti);
@@ -387,13 +344,12 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
   }
   const replay = async (r: Rec) => {
     const a = r.args as { connection: string; tool: string; arguments: unknown; revision?: number; destination?: string };
-    // Checked again right before it runs: the connection as it was filed, and the grant as it stands now.
     const conn = connections()[a.connection];
     if (a.revision !== undefined && conn?.revision !== a.revision) return { ok: false, text: `Not run: ${a.connection} changed or was removed since this was filed.` };
     if (a.destination !== undefined && (!conn || upstreamOfSafely(conn) !== a.destination)) return { ok: false, text: `Not run: ${a.connection} moved or was removed since this was filed.` };
     const now = live(r.requester.agent, a.connection);
     if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
-    // The job's own task (the requester's), never the record's: a card filed on another task must not act as that task.
+    // The job's own task, never the record's: a card filed on another task must not act as that task.
     return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task, a.destination);
   };
 
@@ -417,9 +373,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
     const raw = await readAll(req, MAX_BODY);
     const now = who.agent ? live(who.agent, connection) : undefined;
-    // A name a compiled definition holds is not the listed row underneath it: a job frozen before the module was enabled holds
-    // that row's tools, which are no authority on the module's connection. Its current grants for the name (frozen tools ∩ today's)
-    // are the only authority there, so the module's own tool runs only for an agent actually granted it.
+    // A name a compiled definition holds is not the listed row beneath it: a job frozen before the module was enabled holds that row's
+    // tools, which are no authority here. Only today's grants for the name count.
     const authority = shadows?.(connection) && who.agent ? new Set(grants()[who.agent]?.tools?.[connection] ?? []) : now;
     const { listed, allowed } = toolsFor(who, connection, conn, authority);
     let method = req.method, tool: string | undefined, body = Buffer.alloc(0), reqId: unknown = null, rec: Rec | undefined;
@@ -447,8 +402,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
         tool = typeof params?.name === "string" ? params.name : "";
         if (!listed.has(tool)) return refuse(-32602, "tool-unlisted");
         if (!allowed.has(tool)) return refuse(-32602, "no-grant");
-        // Step 4: every write is a record. A tool mapped to a kind goes to its executor's lifecycle (Tier 0 answered inline
-        // with the outcome); any other write or destructive tool is conn.tool, forwarded below at Tier 0.
+        // Every write is a record: a tool mapped to a kind goes to its executor's lifecycle; any other write/destructive tool is conn.tool, forwarded below.
         const routed = writes ? writes.kindOf(connection, tool) : undefined;
         if (routed) {
           // `pending`: the record this answer leaves pending (its id on PENDING_HEADER), so a client never reads pending from text.
@@ -467,9 +421,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               if (r.tier === 0) return reply(`${pendingText(r)}\n(still running past the tool timeout)`, false, r);
               return reply(pendingText(r), false, r);
             }
-            // The task the call says it is for, if any (MCP `_meta.task`): writes.ts binds the record to it only when this job
-            // may write there anyway, and refuses it otherwise. Absent, the record is on the job's own task, as before. A
-            // `task` that is not a task id is refused, never ignored: the caller meant its record to say something else.
+            // The task the call is for (MCP `_meta.task`): the record binds to it only when this job may write there, else it is refused;
+            // a non-task-id value is refused, never ignored.
             const named = params?._meta && typeof params._meta === "object" && !Array.isArray(params._meta) ? (params._meta as { task?: unknown }).task : undefined;
             if (named !== undefined && !(typeof named === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(named))) return refuse(-32602, "_meta.task must be a task id");
             rec = await writes!.fileTool(who, connection, tool, params?.arguments ?? {}, who.task ?? "", named as string | undefined);
@@ -482,7 +435,6 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             return reply(own(err.message), true);
           }
         }
-        // A record's own arguments (an agent's message signed by code), else the call's.
         const args = rec ? (rec.args as { arguments?: unknown }).arguments : params?.arguments;
         fwd = { name: tool, ...(args !== undefined ? { arguments: args } : {}), ...(params?._meta !== undefined ? { _meta: params._meta } : {}) };
       } else if (method === "tools/list") {
@@ -501,7 +453,6 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
       else if (method === "initialize") proto = typeof params?.protocolVersion === "string" ? params.protocolVersion : "";
       body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...("id" in msg ? { id } : {}), method, ...(fwd ? { params: fwd } : {}) }));
     }
-    // A conn.tool record's outcome: the module's answer as it came (capped), once.
     let okAnswer = false;
     let objects: unknown;
     const done = (ok: boolean, text: string) => { if (rec) writes!.outcome(rec.id, ok, text.slice(0, 4000), objects); rec = undefined; };
@@ -511,10 +462,8 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     if (!key) { done(false, "the service key is missing"); throw fail(503, "no_service_key", `${connection}'s service key is missing`); }
     headers.authorization = `Bearer ${key}`;
     const to = await resolver.resolve(conn.url).catch((e: Error) => { done(false, e.message); throw fail(502, "bad_upstream", e.message); });
-    // Session setup from the kernel's own copy, while the deployment needs no session of its own.
     const signedOut = needs()?.down(connection);
     if (signedOut) forgetSetup(connection); // what was kept before the need was seen is no answer once it is signed in again
-    // A caller that doesn't accept JSON (the kernel answers setup in JSON) gets the module's own answer.
     const accept = String(req.headers.accept ?? "");
     const setupCall = req.method === "POST" && !signedOut && (!accept || /application\/json|\*\/\*|application\/\*/i.test(accept)) && typeof req.headers["mcp-session-id"] !== "string" && (method === "initialize" || method === "notifications/initialized" || (method === "tools/list" && hasId));
     let deploy = "", setupKey: string | undefined;
@@ -548,7 +497,6 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const timeoutMs = socketTimeoutMs?.(conn) ?? (timeout + 30) * 1000;
       forwarded = Date.now();
       await sendWithResend({ conn, resolver, name: connection, log, send: (target) => new Promise<void>((resolve, reject) => {
-        // The address this attempt actually uses: a resend after a replaced container re-keys the deployment.
         if (setupCall) { deploy = deployment(connection, conn, target, key); setupKey = `${deploy}\0${method}\0${method === "initialize" ? proto : String(req.headers["mcp-protocol-version"] ?? "")}\0${cursor}`; }
         const out = http.request({ host: target.host, port: target.port, path: target.path, method: req.method, headers, timeout: timeoutMs }, async (ur) => {
           try {
@@ -567,7 +515,6 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             const call = method === "tools/call";
             // Counted only once the module took it: a refused or lost one is sent again.
             if (setupCall && method === "notifications/initialized" && status < 300) notified.add(deploy);
-            // A trusted connection's failure is bounded like its answers.
             if (call && !fenced && status >= 300) {
               const body = await readAll(ur, MAX_ANSWER);
               if (body.length > MAX_RESULT) {
@@ -588,10 +535,9 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             }
             const sse = String(ur.headers["content-type"] ?? "").includes("text/event-stream");
             const raw = await readAll(ur, MAX_ANSWER);
-            // A trusted connection's answer (no record) is only read here: it goes back as it came unless it is a need.
+            // A trusted answer (no record) is only read here: it goes back as it came unless it is a need.
             const asIs = (call && !fenced && !rec) || method === "initialize";
-            // ...and parsed only if it carries what the kernel reads (a need, a sign-in marker, or text that may hide them in
-            // an escape) or is big enough to cap.
+            // Parsed only if it carries what the kernel reads (a need, a sign-in marker, or text hiding them in an escape) or is big enough to cap.
             if (call && asIs && raw.length <= MAX_RESULT && !/needs_owner|signed_in|\\u|\\\//.test(raw.toString("latin1"))) {
               bytes = raw.length;
               res.writeHead(status, { ...hdrs, "content-length": String(raw.length) }).end(raw);
@@ -614,14 +560,12 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               fenceAnswer(m, source(tool));
             });
             } catch (e) {
-              // A trusted answer was never parsed before: one the kernel can't read still goes back as it came.
               if (asIs && !(call && raw.length > MAX_RESULT)) {
                 bytes = raw.length;
                 res.writeHead(status, { ...hdrs, "content-length": String(raw.length) }).end(raw);
                 return resolve();
               }
-              // Fail closed: an answer the kernel can't read strictly reaches the caller as an error naming no upstream text. A
-              // write's record says the outcome is unknown, not failed: the vendor's answer was lost after it took the call.
+              // Fail closed: an answer the kernel can't read reaches the caller as an error naming no upstream text; a write's record says the outcome is unknown.
               const why = `${connection}'s answer isn't well-formed JSON-RPC`;
               done(false, rec && fenced ? `${UNKNOWN_OUTCOME} ${why} (it may have run; it is not sent again)` : why);
               const err = JSON.stringify({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: `${connection}: ${(e as Error).message}` } });
@@ -631,7 +575,6 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             }
             const state = call ? needs() : undefined;
             if (need && state) {
-              // Only the owner can fix it: the connection state routes it, and the agent reads the kernel's words, unfenced.
               const said = await state.hit(who, connection, need).catch((e: Error) => { log("connection need not routed", { connection, err: e.message }); return `${connection} isn't connected: only the owner can fix it. Don't retry.`; });
               done(false, said);
               const out = JSON.stringify({ jsonrpc: "2.0", id: reqId, result: { content: [{ type: "text", text: said }], isError: true } });
@@ -639,16 +582,14 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(out);
               return resolve();
             }
-            // A write's record says the vendor's answer was unknown when it is a plain error carrying the unknown-outcome word:
-            // the call may have run, so the record never reads as an ordinary failure.
+            // A plain error carrying the unknown-outcome word means the call may have run: the record never reads as an ordinary failure.
             const unknown = rec && !okAnswer && text.includes(UNKNOWN_OUTCOME);
             if (rec) done(okAnswer, unknown ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : text);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);
               else if (setupKey && captured) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }
             }
-            // A call the connection's sign-in served (its answer says so: needs.ts SIGNED_IN) proves the module connected: a full
-            // need it had clears, and the tasks waiting on it wake. A tool that works signed out proves nothing.
+            // A call served by the connection's sign-in proves the module connected: it clears a full need and wakes the tasks waiting on it.
             try { if (success && state?.down(connection, account)) state.ok(connection, { account, fullOnly: true }); } catch (e) { log("connection state not cleared", { connection, err: (e as Error).message }); }
             // A result too big for an agent's context is refused with its size, not truncated; the call itself ran and is recorded.
             const sent = asIs ? raw.length : Buffer.byteLength(answer!);
