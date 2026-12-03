@@ -14,7 +14,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
     one and fast-forward it (`git merge --ff-only origin/<branch>`).
   - It doesn't: start a new branch, or keep your local one as it is.
   - A failed clone or fast-forward: stop and report. Build on the branch's existing commits (rebasing is fine).
-- A PR stays under about 1,500 changed lines. Bigger work is slices of one PR each, merged in turn: `references/large-changes.md`.
+- Split work by area past about 2,000 changed lines, into as few PRs as the areas need, each merged in turn: `references/large-changes.md`.
 - App repos: `references/apps.md`. Before app work, check the app's open PRs for a large rewrite holding your files
   (`references/large-changes.md`).
 
@@ -25,6 +25,20 @@ description: "Sets how code is changed in any repository: starting the branch, P
   the request and the evidence, then build the simplest design that meets the need, and ask again before publishing if the diff
   has grown well past the plan. "Simplest thing that works" in `docs/conventions-design.md` applies.
 - Ship it live: a flag or off switch only when the request asks for one.
+- Shape a fix as one rule that covers the whole class, and delete what it replaces; a change that only adds a branch beside the old
+  path is not finished. Handle the failures the real system produces; rare ones throw a message that names the cause.
+- Before writing a parser, validator, pager, retry or time budget, find the one the repo or library already has and use it.
+  Validate once at the boundary (the schema), then trust the value.
+- Meet a review finding by simplifying the function it points at; the fix adds no layer.
+- A second copy of a block longer than about five lines is extracted in the same change; an export with no production caller is
+  removed with its test.
+- Dependencies are required and tests pass fakes; no optional parameter or env knob exists only for a test.
+- Tests: one end-to-end proof per behaviour family, edited into the existing test file. A fix adds at most the test that fails without it.
+- Improve speed by removing work first (an event instead of a poll, a cached read, a narrower query), then by speeding up what remains.
+- Fix a UX or bug class everywhere it occurs within the task's scope: grep for the same pattern and cover those siblings in the same PR; name occurrences beyond the brief in your report or ask the delegator.
+- Before dropping a gate or signal because another one already covers it, get that one's live configuration (from the delegator or the brief when you can't read it yourself) and put the evidence in the PR body.
+- Handle an upstream's bad behaviour with a generic mechanism; a hard-coded vendor, host or account name is a special case and waits for the owner.
+- Work runs at once; cut cost by cancelling, reusing or going incremental, never by delaying or debouncing.
 - Under the AI reviewer (Tier 1), list clean-ups you spot in your reply and keep the PR to the ask.
 - Find a symbol with `rg -n`, read that range with `sed -n`, and note what you learned in your plan so you can use it later.
 - Let long builds and tests stream, or log to a file and read its end: about 35 silent minutes stops the run as stalled.
