@@ -14,7 +14,7 @@ const COMMIT = /\bgit\s+(?:-C\s+\S+\s+)?(?:commit|push)\b/;
 // A run is the command's own executable, never a runtime name in an argument (`rg -n 'run node locally'`): the first word
 // of each shell segment, after the wrappers a runner hides behind (`uv run`, `poetry run`, `nohup`, `nice`, `xargs`,
 // `exec`, `timeout 120`, `FOO=1`, `bash -c "npm test"`).
-const RUNNER = /^(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo)(?:\s|$)|go\s+(?:test|build|vet|run)(?:\s|$)|(?:bash|sh)\s+\S+\.sh(?:\s|$)|[\w./~-]*\/[\w.-]+\.sh(?:\s|$))/;
+const RUNNER = /^(?:(?:node|bun|bunx|npx|npm|pnpm|yarn|deno|python3?|pytest|vitest|jest|tsc|make|cargo)(?:\s|$)|go\s+(?:test|build|vet|run)(?:\s|$)|[\w./~-]*[\w.-]+\.sh(?:\s|$))/;
 // A status read shows what CI is doing, not new information: it counts as neither a read nor a run, so polling beside
 // `sleep` never trips the repeat counter (the header says a job waiting on CI is not stopped).
 const POLL = /^(?:gh\s+(?:(?:-[A-Za-z]+\s+\S+|--\S+(?:=\S+)?)\s+)*(?:run\s+(?:view|list)|pr\s+(?:view|checks?|status|list)|issue\s+(?:view|list)|workflow\s+(?:view|list)|api(?:\s|$))|aidenhq(?:-wait)?\s+(?:ship|task|tasks|fleet|apply|review|merge|publish)(?:\s|$))/;

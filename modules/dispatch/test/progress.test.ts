@@ -80,8 +80,10 @@ test("a runner behind a wrapper still resets the idle window", () => {
     "Running sudo -u a bun test",
     "Running FOO=1 BAR=2 uv run node x.mjs",
   ]) assert.ok(reset(cmd), cmd);
+  // A script run through bash/sh resets, with or without a directory.
+  for (const cmd of ["Running bash setup.sh", "Running sh build.sh", "Running bash ops/check.sh", "Running sh ./x.sh"]) assert.ok(reset(cmd), cmd);
   // A wrapper does not make a read a run, and a quoted operator is not a segment boundary.
-  for (const cmd of ["Running cat ops/setup.sh", "Running uv run cat ops/setup.sh", "Running xargs rg -n tier src/", "Running sudo -u a cat setup.sh", "Running bash -c 'echo bun test'"]) assert.ok(!reset(cmd), cmd);
+  for (const cmd of ["Running cat ops/setup.sh", "Running cat setup.sh", "Running head build.sh", "Running uv run cat ops/setup.sh", "Running xargs rg -n tier src/", "Running sudo -u a cat setup.sh", "Running bash -c 'echo bun test'"]) assert.ok(!reset(cmd), cmd);
 });
 
 test("polling CI beside sleep never stops the job", () => {
