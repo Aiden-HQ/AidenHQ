@@ -272,17 +272,32 @@ it("src_github emails: the public profile email, else a commit address in the co
       }
       const q = decodeURIComponent(path);
       searches.push(q);
-      const commit = (email: string) => ({ commit: { author: { email } } });
+      const commit = (email: string) => ({ author: { login: q.match(/author:(\w+)/)![1] }, commit: { author: { email } } });
       return { items: q.includes("author:bob") ? [commit("no-reply@aidenhq.ai"), commit("bob@work.io")] : q.includes("author:di") ? [commit("di@x.org")] : [commit("cy@users.noreply.github.com")] };
     },
   };
   await syncEmails(store, gh as any, ["o", "p"], Date.parse("2026-11-30T00:00:00Z"));
   expect(writes.map((w) => w.row)).toEqual([{ user_id: "1", email: "ann@corp.com" }, { user_id: "2", email: "bob@work.io" }, { user_id: "4", email: "di@x.org" }]);
-  expect(searches[0]).toContain("author:bob user:o user:p");
+  expect(searches[0]).toContain("OR feat) author:bob user:o user:p"); // search text is required: qualifiers alone are a 422
   expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:00:00.000Z");
   writes.length = 0;
   expect(await syncEmails(store, gh as any, ["o"], Date.parse("2026-12-02T00:00:00Z"))).toBe(0); // within the week
   expect(writes).toEqual([]);
+});
+
+it("src_github emails: a commit by someone else never gives an address, and an unsearchable login (422) is skipped, not fatal", async () => {
+  const { store, writes, scopes } = fakeStore();
+  (store as any).pool.query = async () => ({ rows: [{ user_id: "1", handle: "ann" }, { user_id: "2", handle: "bob" }] });
+  const gh = {
+    request: async (_o: string, _m: string, path: string) => {
+      if (path.startsWith("/users/")) return { id: path === "/users/ann" ? 1 : 2, email: null };
+      if (path.includes("author:ann")) throw new Error('GitHub GET /search/commits failed (422): "Validation Failed"');
+      return { items: [{ author: { login: "zed" }, commit: { author: { email: "zed@x.io" } } }] };
+    },
+  };
+  expect(await syncEmails(store, gh as any, ["o"], Date.parse("2026-11-30T00:00:00Z"))).toBe(0);
+  expect(writes).toEqual([]);
+  expect(scopes.get("emails")?.cursor).toBe("done:2026-11-30T00:00:00.000Z");
 });
 
 it("src_github emails: a pass that runs out of time keeps the round open at its place, and its requests inherit the deadline", async () => {
