@@ -578,7 +578,9 @@ test("a stalled adoption's push is the one write that resumes it: the plan and t
   const approved = await run("k-00000000000000f2", "github.approve", write);
   assert.match(approved.text, /^ship-generation: .*on hold by ship \(stalled/, approved.text);
   // A push off the head the write names is head movement, and one filed on another task is out of scope: both still refuse.
-  assert.match((await plan("github.push", { ...args, expected: "f".repeat(40) })).json.error, /moved to/);
+  // Typed for the filer: the rule leads the words, as its outcomes' do.
+  assert.match((await plan("github.push", { ...args, expected: "f".repeat(40) })).json.error, /^ship-head-moved: .*moved to/);
+  assert.equal((await plan("github.push", { ...args, expected: "f".repeat(40) })).json.code, "ship-head-moved");
   assert.match((await plan("github.push", args, "t9")).json.error, /adoption's task/);
   // A hand-back or a stop refuses the push too: only a stalled hold admits it.
   for (const kind of ["handed_back", "stopped"]) {
@@ -649,6 +651,10 @@ test("approve and enqueue are ship's alone and Tier 0 at the head; approve posts
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.approve", args: a, requester: SHIP, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
   assert.equal(plan.json.raise, undefined);
+  // What the record binds (module.yaml `binds`): the PR's repo, ref and head; a merge and an enqueue also its base branch and tip.
+  const bound = plan.json.targets[`${REPO}#7`];
+  assert.deepEqual([bound.repo, bound.ref, bound.commit, bound.base_branch], [REPO, "pull/7", pr.head, "main"]);
+  assert.ok(bound.base_sha);
   // The App's own PR: GitHub won't let it approve, so a human must.
   pr.author = "acme-app[bot]";
   assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.approve", args: a, requester: SHIP, task: "t1" })).json.error, /approval needs a person/);

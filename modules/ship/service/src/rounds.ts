@@ -39,7 +39,7 @@ export interface RoundDeps {
   state: State;
   settings(repo: string): ShipSettings | null;
   paused(): boolean;
-  kernel: { call(method: string, path: string, body?: unknown): Promise<any> };
+  kernel: Kernel;
   askFresh(url: string, head: string): Promise<void>;
   updateBranch(repo: string, number: number, head: string): Promise<void>;
   assign(repo: string, number: number, logins: string[]): Promise<void>;
@@ -55,6 +55,94 @@ export interface RoundDeps {
 }
 
 const OPEN = ["review", "owner", "approved", "claimed", "done"];
+
+/** `raw` files a write: the refusal is read whole (its `rule`), which `call`'s error drops. */
+export type Kernel = { call(method: string, path: string, body?: unknown): Promise<any>; raw(method: string, path: string, body?: unknown): Promise<{ status: number; json: any }> };
+
+/** A write record as it stands now: read through the re-filings the kernel names (`next`) when it closes one stale. */
+export async function current(kernel: Kernel, id: string): Promise<{ id: string; r: any }> {
+  let r = await kernel.call("GET", `/v1/writes/${id}`);
+  for (let n = 0; r?.state === "stale" && typeof r.next === "string" && r.next && n < 20; n++) {
+    id = r.next;
+    r = await kernel.call("GET", `/v1/writes/${id}`);
+  }
+  return { id, r };
+}
+
+/** Every value `sent` names is the one `stored` holds (the kernel stores the plan's args, which may add fields). */
+const covers = (sent: unknown, stored: unknown): boolean =>
+  sent !== null && typeof sent === "object" ? stored !== null && typeof stored === "object" && Object.entries(sent).every(([k, v]) => covers(v, (stored as Record<string, unknown>)[k])) : sent === stored;
+
+/** The code host's refusals that only say Ship's read of the PR is behind (its head or base moved, the adoption moved on): read again. */
+const BEHIND = /^ship-head-moved|^ship-generation|^ship-scope: .*base changed/;
+
+/** Filings whose answer never came, by what they asked: when each began. The kernel may still be planning one (its plan call takes up
+ * to 30 s), so the same request isn't sent again until its record turns up or UNANSWERED_MS passes. */
+const unanswered = new Map<string, { began: string; seen: number }>();
+const UNANSWERED_MS = 120_000;
+
+/** Rule-less 422 refusals, by what they asked: how many consecutive passes each has waited. A plan that failed without a rule reads
+ * the same every pass (a closed PR, an in-process throw), so after UNRULED_MAX the next is held as a deterministic refusal rather than
+ * retried forever; a success, a ruled refusal or a PR that moved resets it. */
+const unruledWaits = new Map<string, number>();
+const UNRULED_MAX = 5;
+
+/** The task's record of `body` filed since `since`, or an open one the kernel would answer the same request with; null when the
+ * task's records can't be read now (nothing is known). */
+async function filedSince(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }, since: string): Promise<string | undefined | null> {
+  const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => null) : undefined;
+  if (work === null) return null;
+  const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])
+    .filter((r) => r.kind === body.kind && r.id && (String(r.created_at) >= since || ["review", "owner", "approved", "claimed"].includes(String(r.state))) && covers(body.args, r.args)).sort((x, y) => String(y.created_at).localeCompare(String(x.created_at)))[0];
+  return filed ? String(filed.id) : undefined;
+}
+
+/**
+ * Files a write; only a decision holds: a refusal with a rule (the code host's ship rules, the kernel's tier and policy refusals) or
+ * the kernel's admission (403, 400). A read that is behind (BEHIND), a plan that failed without a rule (a GitHub read failing), a
+ * rate limit or a kernel or executor that can't answer now (5xx) waits for the next pass, which reads the PR afresh. A call whose
+ * answer never came may have filed it: its record is looked for (and waited for) before the same request is sent again.
+ */
+export async function fileWrite(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }): Promise<{ id: string } | { wait: string } | { refused: string }> {
+  // A request not asked again for a day (its PR closed, its head moved) is forgotten; one still asked is kept until it is reconciled.
+  for (const [k, u] of unanswered) if (Date.now() - u.seen > 86_400_000) unanswered.delete(k);
+  const key = JSON.stringify([body.kind, body.task, body.args]);
+  const pending = unanswered.get(key);
+  if (pending) pending.seen = Date.now();
+  const lost = pending?.began;
+  if (lost) {
+    const id = await filedSince(kernel, body, lost);
+    if (id) { unanswered.delete(key); return { id }; }
+    // Sent again only once a read of the task's records shows none, after the kernel's planning would have ended.
+    if (id === null || Date.now() - Date.parse(lost) < UNANSWERED_MS) return { wait: "an earlier filing of it got no answer: waiting for its record" };
+    unanswered.delete(key);
+  }
+  const began = new Date().toISOString();
+  let said: string;
+  try {
+    const { status, json } = await kernel.raw("POST", "/v1/writes", body);
+    if (status >= 200 && status < 300 && typeof json?.id === "string" && json.id) { unruledWaits.delete(key); return { id: json.id }; }
+    const err = json?.error as { type?: string; message?: string; rule?: string } | undefined;
+    said = String(err?.message ?? `the kernel answered ${status}`);
+    if (status < 200 || status >= 300) {
+      const unruled = status === 422 && err?.type === "refused" && !err.rule;
+      if (unruled) {
+        const n = (unruledWaits.get(key) ?? 0) + 1;
+        if (n > UNRULED_MAX) { unruledWaits.delete(key); return { refused: `the plan has refused this ${n} times with no rule: ${said.slice(0, 200)}` }; }
+        unruledWaits.set(key, n);
+        return { wait: said.slice(0, 300) };
+      }
+      unruledWaits.delete(key);
+      return status === 429 || status >= 500 || BEHIND.test(said) ? { wait: said.slice(0, 300) } : { refused: said.slice(0, 300) };
+    }
+  } catch (e) {
+    said = String((e as Error).message);
+  }
+  const id = await filedSince(kernel, body, began);
+  if (id) return { id };
+  unanswered.set(key, { began, seen: Date.now() });
+  return { wait: `no answer from the kernel (${said.slice(0, 200)})` };
+}
 
 /** The repair's plan: the repo's `generated` setting, else discovery on the target branch. `ci`: the repo's CI regenerates those paths, so the box takes their base side and runs no generator for them. */
 export function repairPlan(s: ShipSettings, d?: Discovered) {
@@ -203,18 +291,22 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     const ap = a!.approve;
     if (!risk || !staleApproval(ap, pr.head, risk)) return undefined;
     if (ap!.dismissed) {
-      const r = await d.kernel.call("GET", `/v1/writes/${ap!.dismissed}`);
+      const { id, r } = await current(d.kernel, ap!.dismissed);
+      if (id !== ap!.dismissed) { a = { ...a!, approve: { ...ap!, dismissed: id } }; d.state.put(a); }
       if (r.state === "done") { const { approve: _, ...rest } = a!; a = { ...rest, did: [...(a!.did ?? []), `dismissed the App's earlier approval (made on another commit or under another review policy)`] } as typeof a; return "acted"; }
       if (OPEN.includes(String(r.state))) return "nothing";
-      if (!/^ship-head-moved/.test(String(r.outcome?.text ?? ""))) {
+      // A moved head, or a stale record the kernel couldn't file again, is filed again below against the PR as read now.
+      if (!/^ship-head-moved/.test(String(r.outcome?.text ?? "")) && r.state !== "stale") {
         await hold(`dismissing the App's approval at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)} (${String(r.outcome?.text ?? r.reason ?? "no reason given").slice(0, 200)})`, HOLD.failed);
         return "acted";
       }
     }
     const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
     if (holder) a = { ...a!, holder };
-    const r = await d.kernel.call("POST", "/v1/writes", { kind: "github.approve", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, dismiss: true } });
-    a = { ...a!, approve: { ...ap!, dismissed: String(r.id) }, did: [...(a!.did ?? []), `asked to dismiss the App's approval of \`${ap!.head.slice(0, 12)}\` (made on another commit or under another review policy)`] };
+    const r = await fileWrite(d.kernel, { kind: "github.approve", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, dismiss: true } });
+    if ("wait" in r) return "nothing";
+    if ("refused" in r) { await hold(`dismissing the App's approval couldn't be filed: ${r.refused}`, HOLD.failed); return "acted"; }
+    a = { ...a!, approve: { ...ap!, dismissed: r.id }, did: [...(a!.did ?? []), `asked to dismiss the App's approval of \`${ap!.head.slice(0, 12)}\` (made on another commit or under another review policy)`] };
     return "acted";
   };
   const push = () => `Start from the PR's head with \`aidenhq ship checkout ${pr.url} ${pr.head}\`, commit your fix there, and push it with \`aidenhq ship push ${pr.url} ${pr.head} ${a!.generation}\`.`;
@@ -226,6 +318,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
     const workflow = s.generated.ci;
     if (a.repair && a.repair.checked !== pr.head && a.ciRegen?.head !== pr.head) {
       const made = await d.kernel.call("GET", `/v1/objects?ref=${encodeURIComponent(`github:${(pr.headRepo ?? pr.repo).toLowerCase()}@${pr.head}`)}`);
+      // The repair may have been filed again by the kernel (a stale close): its re-filing is the one that made the head.
+      if (made?.ours) { const { id } = await current(d.kernel, a.repair.record); if (id !== a.repair.record) a = { ...a, repair: { ...a.repair, record: id } }; }
       const mine = !!made?.ours && String(made.record) === a.repair.record;
       const rec = mine ? await d.kernel.call("GET", `/v1/writes/${a.repair.record}`) : undefined;
       // The Engineer's answer to the conflict wake is its first fleet head after it; later fleet heads are ordinary fixes.
@@ -262,6 +356,10 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   // A queue branch: the removal is read here. A red required check on the merge_group run that is this PR's own is a fix_ci round.
   let qn: QueueNext | undefined, viaQueue = false;
   if (v.do === "enqueue" && merge !== "off") {
+    if (a.queue?.head === pr.head) {
+      const { id } = await current(d.kernel, a.queue.record);
+      if (id !== a.queue.record) { a = { ...a, queue: { ...a.queue, record: id } }; d.state.put(a); }
+    }
     qn = await queueNext(d.kernel, a.queue, pr, f);
     if (qn.act === "fix_ci") { v = { do: "fix_ci", why: "a required check failed on its merge queue run" }; f = { ...f, failing: qn.failing }; viaQueue = true; qn = undefined; }
   }
@@ -331,12 +429,16 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         // A conflict: ship's repair check job (no model) first, as github's `repair` effect; the Engineer gets only what it leaves.
         // `noop`: the base tip the repair found the head merges with no conflict (GitHub's DIRTY was stale, as right after a push).
         let noop: string | undefined;
+        let stale = false;
         if (a!.repair?.head === pr.head) {
-          const r = await d.kernel.call("GET", `/v1/writes/${a!.repair.record}`);
+          const { id, r } = await current(d.kernel, a!.repair.record);
+          if (id !== a!.repair.record) { a = { ...a!, repair: { ...a!.repair, record: id } }; d.state.put(a); }
           if (OPEN.includes(String(r.state))) return "nothing";
           const text = String(r.outcome?.text ?? r.reason ?? "");
           if (r.state === "done" || /^ship-head-moved/.test(text)) return "nothing";
-          if (r.state !== "failed") return hold(`ship's repair was ${r.state}: ${text.slice(0, 300)}`, HOLD.repair);
+          // Stale with no re-filing (the kernel's own was refused): filed again below against the PR as read now.
+          stale = r.state === "stale";
+          if (!stale && r.state !== "failed") return hold(`ship's repair was ${r.state}: ${text.slice(0, 300)}`, HOLD.repair);
           // Nothing to repair: nobody is woken, and this head and base tip aren't asked again while GitHub says DIRTY; a new head or a new tip of the default branch (the only base ship repairs) repairs again.
           noop = /^ship-noop: .* merges `[^`]*` at `([0-9a-f]{40})` with no conflict/.exec(text)?.[1];
           if (noop && (!pr.baseOid || pr.baseOid === noop)) return "nothing";
@@ -359,16 +461,19 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
             ].join("\n"));
           }
           // A run that didn't finish (nothing kept) is asked for once more at this head; anything else holds with its reason.
-          if (!noop && (!/^ship-repair:/.test(text) || a!.repair.retried)) return hold(`ship's repair couldn't write the branch: ${text.split("\n")[0]!.slice(0, 300)}`, HOLD.repair);
+          if (!stale && !noop && (!/^ship-repair:/.test(text) || a!.repair.retried)) return hold(`ship's repair couldn't write the branch: ${text.split("\n")[0]!.slice(0, 300)}`, HOLD.repair);
         }
         // A no-op at a base that has since moved is a fresh repair, not a retry.
-        const retry = a!.repair?.head === pr.head && !noop;
+        // Filed again for a stale one keeps its attempt: a stale close is no try of its own.
+        const retry = a!.repair?.head === pr.head && !noop && (stale ? a!.repair.retried === true : true);
         const held = spend();
         if (held) return held;
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
         if (holder) a = { ...a!, holder };
-        const r = await d.kernel.call("POST", "/v1/writes", { kind: "github.repair", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, plan: repairPlan(s, f.discovered), ...(retry ? { attempt: 2 } : {}) } });
-        a = { ...a!, repair: { head: pr.head, record: String(r.id), ...(retry ? { retried: true } : {}) }, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
+        const r = await fileWrite(d.kernel, { kind: "github.repair", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, plan: repairPlan(s, f.discovered), ...(retry ? { attempt: 2 } : {}) } });
+        if ("wait" in r) { c.rounds--; return "nothing"; } // a wait spends no round
+        if ("refused" in r) return hold(`ship's repair couldn't be filed: ${r.refused}`, HOLD.repair);
+        a = { ...a!, repair: { head: pr.head, record: r.id, ...(retry ? { retried: true } : {}) }, did: [...(a!.did ?? []), `ran the repair (merge \`${pr.base}\`, regenerate) at \`${pr.head.slice(0, 12)}\``] };
         return "acted";
       }
       case "fix_ci": {
@@ -459,7 +564,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         const dismissing = await dismissStale();
         if (dismissing) return dismissing;
         if (a!.merge?.head === pr.head) {
-          const r = await d.kernel.call("GET", `/v1/writes/${a!.merge.record}`);
+          const { id, r } = await current(d.kernel, a!.merge.record);
+          if (id !== a!.merge.record) { a = { ...a!, merge: { ...a!.merge, record: id } }; d.state.put(a); }
           if (OPEN.includes(String(r.state))) { if (r.state === "owner") ownerWait = true; return "nothing"; }
           // A veto (the AI reviewer's or the owner's) is final for this head: never asked again.
           if (r.state === "rejected") return hold(`the merge at \`${pr.head.slice(0, 12)}\` was rejected (${String(r.reason ?? "no reason given").slice(0, 200)})`, HOLD.failed);
@@ -468,20 +574,17 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           // Ended by a pause or a stop (the adoption moved on): filed again now that it is worked again. Anything else didn't land:
           // the PR holds (its owner told, the outcome on the record), never filed again at this head; a new head resumes it.
           // A merge that ended on a red review is filed again once the review at this head is green (`aiden review` needs no push).
-          if (!/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
+          // A stale one the kernel couldn't file again is filed again against the PR as read now.
+          if (r.state !== "stale" && !/adoption ended or moved on|^ship-generation|ship-tier-pending|code review: /.test(text)) return hold(`ship's merge at \`${pr.head.slice(0, 12)}\` ended ${String(r.state)}; its outcome is on record ${a!.merge.record}`, HOLD.failed);
         }
         const attempt = a!.merge?.head === pr.head ? a!.merge.attempt + 1 : 1;
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
         if (holder) a = { ...a!, holder };
-        let r: any;
-        try { r = await d.kernel.call("POST", "/v1/writes", { kind: "github.merge", task: a!.task ?? a!.holder, args: { prs: [{ repo: pr.repo, number: pr.number, head: pr.head, base: pr.base }], generation: a!.generation, attempt } }); }
-        catch (e) {
-          // The kernel refused to file it (its policy, a closed task): that is the owner's to decide; anything else is asked again.
-          const status = (e as { status?: number }).status;
-          if (status !== undefined && status < 500) return hold(`ship's merge couldn't be filed: ${String((e as Error).message).slice(0, 200)}`, HOLD.failed);
-          throw e;
-        }
-        a = { ...a!, merge: { head: pr.head, attempt, record: String(r.id) }, did: [...(a!.did ?? []), `asked to merge at \`${pr.head.slice(0, 12)}\` (attempt ${attempt})`] };
+        const r = await fileWrite(d.kernel, { kind: "github.merge", task: a!.task ?? a!.holder, args: { prs: [{ repo: pr.repo, number: pr.number, head: pr.head, base: pr.base }], generation: a!.generation, attempt } });
+        if ("wait" in r) return "nothing";
+        // The kernel refused to file it (its policy, a closed task): that is the owner's to decide.
+        if ("refused" in r) return hold(`ship's merge couldn't be filed: ${r.refused}`, HOLD.failed);
+        a = { ...a!, merge: { head: pr.head, attempt, record: r.id }, did: [...(a!.did ?? []), `asked to merge at \`${pr.head.slice(0, 12)}\` (attempt ${attempt})`] };
         return "acted";
       }
       case "enqueue": {
@@ -499,8 +602,10 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         }
         const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
         if (holder) a = { ...a!, holder };
-        const r = await d.kernel.call("POST", "/v1/writes", { kind: "github.enqueue", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, base: pr.base, generation: a!.generation, attempt: q.attempt } });
-        a = { ...a!, queue: { head: pr.head, base: pr.base, attempt: q.attempt, record: String(r.id), ...(q.retried ? { retried: true } : {}) }, did: [...(a!.did ?? []), `${q.retried ? "queued again" : "asked to queue"} at \`${pr.head.slice(0, 12)}\` (attempt ${q.attempt})`] };
+        const r = await fileWrite(d.kernel, { kind: "github.enqueue", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, base: pr.base, generation: a!.generation, attempt: q.attempt } });
+        if ("wait" in r) { if (q.attempt > 1 && !q.pending) c.rounds--; return "nothing"; } // a wait spends no round
+        if ("refused" in r) return hold(`ship's enqueue couldn't be filed: ${r.refused}`, HOLD.failed);
+        a = { ...a!, queue: { head: pr.head, base: pr.base, attempt: q.attempt, record: r.id, ...(q.retried ? { retried: true } : {}) }, did: [...(a!.did ?? []), `${q.retried ? "queued again" : "asked to queue"} at \`${pr.head.slice(0, 12)}\` (attempt ${q.attempt})`] };
         return "acted";
       }
       case "approve": {
@@ -517,7 +622,8 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
         };
         if (a!.approve?.head === pr.head) {
           if (a!.approve.why) return "nothing";
-          const r = await d.kernel.call("GET", `/v1/writes/${a!.approve.record}`);
+          const { id, r } = await current(d.kernel, a!.approve.record);
+          if (id !== a!.approve.record) { a = { ...a!, approve: { ...a!.approve, record: id } }; d.state.put(a); }
           if (r.state === "owner") ownerWait = true;
           if (r.state !== "done" && OPEN.includes(String(r.state))) return "nothing";
           // A completed approval the gate doesn't count at this head (one made before its review id was recorded) is asked for once
@@ -531,17 +637,12 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
           c.rounds++;
         }
         const attempt = a!.approve?.head === pr.head ? a!.approve.attempt + 1 : 1;
-        let r: any;
-        try {
-          const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
-          if (holder) a = { ...a!, holder };
-          r = await d.kernel.call("POST", "/v1/writes", { kind: "github.approve", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, ...(risk?.policy ? { policy: risk.policy } : {}) } });
-        } catch (e) {
-          const text = String((e as Error).message);
-          if (NO_APP.test(text)) return person(text);
-          throw e;
-        }
-        a = { ...a!, approve: { head: pr.head, attempt, record: String(r.id), ...(risk?.policy ? { policy: risk.policy } : {}) }, did: [...(a!.did ?? []), `asked the App to approve \`${pr.head.slice(0, 12)}\` (${j.why})`] };
+        const holder = a!.task || a!.holder ? undefined : await recordTask(d.kernel, pr, a!);
+        if (holder) a = { ...a!, holder };
+        const r = await fileWrite(d.kernel, { kind: "github.approve", task: a!.task ?? a!.holder, args: { repo: pr.repo, number: pr.number, head: pr.head, generation: a!.generation, base: pr.base, ...(risk?.policy ? { policy: risk.policy } : {}) } });
+        if ("wait" in r) { if (attempt > 1) c.rounds--; return "nothing"; } // a wait spends no round
+        if ("refused" in r) return NO_APP.test(r.refused) ? person(r.refused) : hold(`ship's approval couldn't be filed: ${r.refused}`, HOLD.failed);
+        a = { ...a!, approve: { head: pr.head, attempt, record: r.id, ...(risk?.policy ? { policy: risk.policy } : {}) }, did: [...(a!.did ?? []), `asked the App to approve \`${pr.head.slice(0, 12)}\` (${j.why})`] };
         return "acted";
       }
       case "stall":

@@ -20,8 +20,8 @@
         "type": "array",
         "minItems": 1,
         "uniqueItems": true,
-        "description": "a head-bound write (a review post on one commit): the target fields it acts on (repo, ref, commit). Staleness is judged on these alone, so a redeployed executor, a moved base or other text on the pull request never stales a post whose head stands; every other kind keeps full revalidation.",
-        "items": { "enum": ["repo", "ref", "commit"] }
+        "description": "a head-bound write (a review post on one commit, a merge of one head): the target fields it acts on (repo, ref, commit, and for a merge its base_branch and base_sha). Staleness is judged on these alone, so a redeployed executor or other text on the pull request never stales a write whose bound targets stand; every other kind keeps full revalidation.",
+        "items": { "enum": ["repo", "ref", "commit", "base_branch", "base_sha"] }
       },
       "card": {
         "type": "object",

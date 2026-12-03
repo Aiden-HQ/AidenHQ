@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { intake, type PrView } from "../service/src/handoff.ts";
 import { round as roundWith } from "../service/src/rounds.ts";
-import { RISK } from "./risk.ts";
+import { RISK, withRaw } from "./risk.ts";
 // Every round here sees a classified head whose tier approves and merges (risk.ts).
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
 import { effective } from "../service/src/settings.ts";
@@ -52,7 +52,7 @@ function world(entry: unknown, repo = "a/b") {
   const scope = { fleet: [], listed: [repo] };
   let report = "";
   const deps = {
-    state, kernel, gh, log: () => {}, settings: (r: string) => effective(raw, r, scope), paused: () => false,
+    state, kernel: withRaw(kernel), gh, log: () => {}, settings: (r: string) => effective(raw, r, scope), paused: () => false,
     permission: async () => "admin", askReview: async () => {}, unassign: async () => {}, assign: async () => {}, updateBranch: async () => {},
     comment: async (_: string, __: number, body: string) => ((report = body), 501),
   };
@@ -138,7 +138,7 @@ test("generated.ci: a head ship's repair made with the base side of generated fi
     const w = world({ preset: "cautious", generated: { globs: ["gen/**"], ci: "schema-generate.yml" } });
     const runs: any[] = [];
     const kernel = w.deps.kernel, gh = w.deps.gh;
-    (w.deps as any).kernel = { call: async (m: string, path: string, body?: any) => (path.startsWith("/v1/objects") ? { ours: true, record: "rec-1" } : kernel.call(m, path, body)) };
+    (w.deps as any).kernel = withRaw({ call: async (m: string, path: string, body?: any) => (path.startsWith("/v1/objects") ? { ours: true, record: "rec-1" } : kernel.call(m, path, body)) });
     (w.deps as any).gh = async (m: string, path: string, body?: unknown) => (path === `/repos/a/b/actions/workflows/schema-generate.yml/runs?head_sha=${H3}&per_page=20` ? { status: 200, body: { workflow_runs: runs } } : gh(m, path, body));
     await w.adopt();
     await round(w.deps, w.pr(), { do: "repair" }, { dirty: true });

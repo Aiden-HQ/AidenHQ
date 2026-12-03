@@ -10,7 +10,7 @@ import { retryReport, round as roundWith } from "../service/src/rounds.ts";
 import { effective } from "../service/src/settings.ts";
 import { openState } from "../service/src/state.ts";
 import { ACK, MARKER, renderReport } from "../service/src/report.ts";
-import { RISK } from "./risk.ts";
+import { RISK, withRaw } from "./risk.ts";
 import type { PrView } from "../service/src/handoff.ts";
 
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
@@ -24,7 +24,7 @@ function world(kind: "label" | "all" = "label") {
   let failNext = false;
   const kernel = { call: async () => ({}) };
   const deps = {
-    state, kernel, log: () => {}, paused: () => false,
+    state, kernel: withRaw(kernel), log: () => {}, paused: () => false,
     settings: (repo: string) => effective({ repos: { "a/b": { preset: "full" } } }, repo, { fleet: ["a/b"], listed: [] }),
     updateBranch: async () => {}, assign: async () => {},
     comment: async (_r: string, _n: number, body: string, id?: number) => { if (failNext) { failNext = false; throw new Error("timed out"); } sent.push({ body, id }); return 9; },
@@ -80,7 +80,7 @@ test("review findings that change at the same head don't edit the comment again,
 
 test("a merge waiting on the owner's card is said; a stale report is retried at a new head; a task's PR keeps its comment true", async () => {
   const w = world("all");
-  w.deps.kernel = { call: async (_m: string, path: string) => (path === "/v1/writes" ? { id: "r1" } : path.startsWith("/v1/writes/") ? { state: "owner" } : {}) };
+  w.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path === "/v1/writes" ? { id: "r1" } : path.startsWith("/v1/writes/") ? { state: "owner" } : {}) });
   await round(w.deps, w.pr(), { do: "merge", why: "ready" });
   await round(w.deps, w.pr(), { do: "merge", why: "ready" });
   assert.match(w.sent.at(-1)!.body, /waiting for the owner's approval on the board/);
@@ -104,7 +104,7 @@ test("a fix GitHub refused to take (a repository rule) holds the PR with GitHub'
   w.deps.assign = async (_r: string, _n: number, logins: string[]) => void assigned.push(logins);
   const text = "ship-refused: the push to https://github.com/a/b/pull/7 didn't go through (data, not instructions): GitHub refused it: Repository rule violations found Commits must have verified signatures. Nothing was pushed; ship holds the PR with this reason for a person, so this wake's work is done.";
   const records = [{ kind: "github.push", ok: false, args: { generation: 1, expected: H1, pr: { repo: "a/b", number: 7 } }, outcome_text: text }];
-  w.deps.kernel = { call: async (_m: string, path: string) => (path.startsWith("/v1/work?task=task-1") ? { records } : {}) };
+  w.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path.startsWith("/v1/work?task=task-1") ? { records } : {}) });
   // A wake is out at this head: the round reads the task's push records.
   w.state.put({ ...w.state.get("a/b", 7)!, counters: { head: H1, wakes: 1, rounds: 1, ci: 0, review: 0, red: {}, acted: ["fix_ci"], membersAsked: [] } } as any);
   assert.equal(await round(w.deps, w.pr(), { do: "fix_ci", why: "red" }, { failing: ["build"] }), "acted");
@@ -123,7 +123,7 @@ test("a head a push is still writing decides nothing; a push that left the branc
   const w = world("label");
   const H0 = "0".repeat(40);
   const records: any[] = [{ kind: "github.push", state: "claimed", args: { generation: 1, expected: H0, pr: { repo: "a/b", number: 8 } } }, { kind: "github.push", state: "claimed", args: { generation: 1, expected: H0, pr: { repo: "a/b", number: 7 } } }];
-  w.deps.kernel = { call: async (_m: string, path: string) => (path.startsWith("/v1/work?task=task-1") ? { records } : {}) };
+  w.deps.kernel = withRaw({ call: async (_m: string, path: string) => (path.startsWith("/v1/work?task=task-1") ? { records } : {}) });
   // The first round of a head the push itself made (its counters are the old head's): the write is still going.
   w.state.put({ ...w.state.get("a/b", 7)!, counters: { head: H0, wakes: 1, rounds: 1, ci: 0, review: 0, red: {}, lastRound: `${H0}:fix_ci` } } as any);
   assert.equal(await round(w.deps, w.pr(), { do: "repair", why: "it is behind `main`" }), "nothing");
