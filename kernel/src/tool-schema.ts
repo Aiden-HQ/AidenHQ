@@ -47,11 +47,12 @@ export function unresolvedRef(schema: unknown): string | undefined {
     }
     return at !== undefined;
   };
-  const find = (v: unknown): string | undefined => {
-    if (Array.isArray(v)) return v.map(find).find(Boolean);
+  // `names`: v is a map of schemas by name (`properties` and the like), so its keys are names, never keywords.
+  const find = (v: unknown, names = false): string | undefined => {
+    if (Array.isArray(v)) return v.map((x) => find(x)).find(Boolean);
     if (!isObject(v)) return undefined;
-    if (typeof v.$ref === "string" && v.$ref.startsWith("#") && !resolves(v.$ref)) return v.$ref;
-    return Object.entries(v).map(([k, x]) => (DATA.has(k) ? undefined : find(x))).find(Boolean);
+    if (!names && typeof v.$ref === "string" && v.$ref.startsWith("#") && !resolves(v.$ref)) return v.$ref;
+    return Object.entries(v).map(([k, x]) => (!names && DATA.has(k) ? undefined : find(x, !names && MAPS.includes(k)))).find(Boolean);
   };
   return find(schema);
 }

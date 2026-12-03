@@ -22,3 +22,8 @@ test("a $ref left pointing at a removed tuple member is named", () => {
   const out = normaliseToolSchema({ type: "object", properties: { a: { type: "array", items: [{ type: "string" }, { type: "number" }] }, b: { $ref: "#/properties/a/items/0" } } });
   assert.equal(unresolvedRef(out), "#/properties/a/items/0");
 });
+
+test("a property named like a data keyword is still checked, while data under the keyword is not", () => {
+  assert.equal(unresolvedRef({ type: "object", properties: { default: { $ref: "#/$defs/gone" }, enum: { type: "string" } } }), "#/$defs/gone");
+  assert.equal(unresolvedRef({ type: "string", default: { $ref: "#/$defs/gone" }, examples: [{ $ref: "#/x" }] }), undefined);
+});
