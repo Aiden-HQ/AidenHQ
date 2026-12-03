@@ -48,6 +48,15 @@ const guardedFetch = (policy: Policy): typeof fetch => (input, init) => {
 };
 const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 const refusal = (text: string) => ({ isError: true, content: [{ type: "text", text }] });
+/** The address a status may report: https, or http on loopback (the connector's own rule), and no user, password, query or fragment that could carry a credential. */
+const bareStatus = (v: string) => {
+  try {
+    const u = new URL(v);
+    return (u.protocol === "https:" || (u.protocol === "http:" && ["127.0.0.1", "localhost"].includes(u.hostname))) && !u.username && !u.password && !u.search && !u.hash;
+  } catch {
+    return false;
+  }
+};
 
 function bearer(req: IncomingMessage, token: string) {
   if (!token) return false;
@@ -138,7 +147,9 @@ export function createConnector(o: Options): HttpServer {
         ...(deny ? { deny } : {}),
         tools: (tools) => tools.map((t) => (lead[t.name] ? { ...t, description: `${lead[t.name]} ${t.description ?? ""}`.trim() } : t)),
         // The address this session is for: after a saved one, Connect waits until the proxy reports it (not only a moved `since`).
-        status: () => (url ? { address: url } : {}),
+        // Only a bare address, and only where the module declares it as one (a literal URL, or a secret `setup.address: true`): a
+        // vault URL that carries a credential (a user, a query or a fragment) is never echoed by a status.
+        status: () => (url && (s.url != null || s.address === true) && bareStatus(url) ? { address: url } : {}),
       },
     });
     instances.set(s.name, entry);

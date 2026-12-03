@@ -37,11 +37,18 @@ export function expandUpstreams(module: string, def: Obj): Obj {
   const secrets = [def.generated_secrets, def.optional_secrets, [isMap(def.secrets) ? def.secrets.provided : []].flat().map((p: unknown) => (isMap(p) ? p.name : p))].flat().filter((x): x is string => typeof x === "string");
   const ownSecret = (name: string, what: string) => secrets.includes(name) ? name : fail(`${where}.${what}: ${name} isn't one of ${module}'s secrets`);
   // An address is a literal https URL, a setting (compile substitutes its value) or a secret file the connector mounts.
-  const urlOf = (v: unknown): { url: string } | { url_file: string } => {
+  const urlOf = (v: unknown): { url: string } | { url_file: string; address?: true } => {
     const s = typeof v === "string" ? v : fail(`${where}.url is a string`);
     const set = SETTING.exec(s)?.[1], sec = SECRET.exec(s)?.[1];
     if (set) return settings.includes(set) ? { url: s } : fail(`${where}.url: ${set} isn't one of ${module}'s settings`);
-    if (sec) return { url_file: `/run/secrets/${ownSecret(sec, "url")}` };
+    if (sec) {
+      const name = ownSecret(sec, "url");
+      // A secret the module declares `setup.address: true` is the owner's per-company address, never a credential: a status may show
+      // the saved one. Any other secret file may carry a credential (a user, a path) and is never echoed.
+      const provided = isMap(def.secrets) ? def.secrets.provided ?? [] : [];
+      const address = [provided].flat().some((p: unknown) => isMap(p) && p.name === name && p.setup?.address === true);
+      return { url_file: `/run/secrets/${name}`, ...(address ? { address: true as const } : {}) };
+    }
     return HTTPS.test(s) ? { url: s } : fail(`${where}.url: ${s.slice(0, 80)} must be an https address, \${settings.<own>} or \${secrets.<own>}`);
   };
   const url = urlOf(u.url);
