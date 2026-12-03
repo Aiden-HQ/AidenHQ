@@ -343,7 +343,7 @@ describe("one Drive document, one meeting", () => {
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const v2 = env.app.meetings.registerDriveDocument({ ...doc, modified_time: "2026-12-01T14:55:00+01:00", version: "3", content: "Dec 1 notes\nNov 24 notes" }) as { source_id: string };
     const m2 = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [weekly("evt_1201", "2026-12-01")], hints })) as { status: string; event_id?: string };
-    expect(m2).toMatchObject({ status: "matched", event_id: "evt_1201" });
+    expect(m2).toMatchObject({ status: "matched", event_id: "evt_1201", date: "2026-12-01" });
     const p2 = (await env.app.meetings.publish(v2.source_id, { ...EXTRACTION, summary: "The December meeting." })) as { canonical_note: { path: string; state: string } };
     expect(p2.canonical_note).toEqual({ path: "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md", state: "created" });
 

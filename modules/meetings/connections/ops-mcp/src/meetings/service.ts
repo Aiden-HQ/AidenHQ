@@ -423,7 +423,7 @@ export class MeetingService {
     }
     const existing = this.decision(s.id);
     if (existing && (existing.decided_by === "user" || existing.status === "matched")) {
-      return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
+      return { source_id: s.id, status: existing.status, decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
 
     // A new revision of an already-matched file keeps its association. A Drive document is re-scored first: a
@@ -445,7 +445,7 @@ export class MeetingService {
       if (existing.status !== "matched") {
         this.db.prepare("UPDATE match_decisions SET status = 'matched', decided_at = ? WHERE source_id = ?").run(nowIso(), s.id);
       }
-      return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, explanation: existing.explanation };
+      return { source_id: s.id, status: "matched", decided_by: existing.decided_by, event_id: existing.chosen_event_id, date: this.meetingDate(existing.chosen_event_id), explanation: existing.explanation };
     }
     // A retried match may omit the Drive text: keep the emptiness recorded at registration then,
     // rather than clearing it. A local read failure stays "unknown", not empty.
@@ -517,6 +517,7 @@ export class MeetingService {
       status: recorded.status,
       score: recorded.score,
       event_id: recorded.chosen?.event_id,
+      date: this.meetingDate(recorded.chosen?.event_id ?? null),
       explanation: recorded.explanation,
       candidates: stored.map((c, i) => ({ n: i + 1, event_id: c.event_id, title: c.title, start: c.start, score: c.score, components: c.components })),
       review_task: reviewTask,
@@ -584,7 +585,7 @@ export class MeetingService {
         .run(meeting.id, s.id, nowIso());
       this.sources.setStatus(s.id, "matched", "association carried forward from previous revision");
     });
-    return { source_id: s.id, status: "matched", event_id: prev.chosen_event_id, explanation: "New revision of an already matched file; association retained.", next_step: "read the source and call meeting_publish" };
+    return { source_id: s.id, status: "matched", event_id: prev.chosen_event_id, date: this.meetingDate(prev.chosen_event_id), explanation: "New revision of an already matched file; association retained.", next_step: "read the source and call meeting_publish" };
   }
 
   async resolve(sourceId: string, choice: string, note?: string): Promise<Record<string, unknown>> {
