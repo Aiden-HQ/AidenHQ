@@ -55,3 +55,47 @@ test("only an executed command resets; searches without a filename repeat toward
   r.add(feed(["Running cd x && node y.mjs"]));
   assert.equal(r.check(T0 + 34 * 60_000), undefined);
 });
+
+test("a runner behind a wrapper still resets the idle window", () => {
+  const reset = (cmd: string) => {
+    const p = progressTracker({ start: T0 - 34 * 60_000 });
+    p.add(feed([cmd]));
+    return p.check(T0 + 34 * 60_000) === undefined;
+  };
+  for (const cmd of [
+    "Running uv run pytest tests/",
+    "Running poetry run pytest",
+    "Running pipenv run vitest",
+    "Running nohup npm test",
+    "Running nice make",
+    "Running nice -n 5 pytest",
+    "Running xargs pytest",
+    "Running xargs -I{} pytest {}",
+    "Running exec bun test",
+    "Running stdbuf -oL cargo test",
+    "Running bash -c \"npm test\"",
+    "Running sh -c 'go test ./...'",
+    "Running timeout 60 bash -c 'npm test'",
+    "Running bash -c 'npm test && rg x'",
+    "Running sudo -u a bun test",
+    "Running FOO=1 BAR=2 uv run node x.mjs",
+  ]) assert.ok(reset(cmd), cmd);
+  // A wrapper does not make a read a run, and a quoted operator is not a segment boundary.
+  for (const cmd of ["Running cat ops/setup.sh", "Running uv run cat ops/setup.sh", "Running xargs rg -n tier src/", "Running sudo -u a cat setup.sh", "Running bash -c 'echo bun test'"]) assert.ok(!reset(cmd), cmd);
+});
+
+test("polling CI beside sleep never stops the job", () => {
+  for (const poll of ["Running gh run view 123", "Running gh pr checks 12", "Running gh pr view 2587 --comments", "Running gh -R o/r pr checks 12", "Running aidenhq ship status"]) {
+    const p = progressTracker({ start: T0 });
+    const steps: string[] = [];
+    for (let i = 0; i < 25; i++) steps.push("Running sleep 60", poll);
+    p.add(feed(steps));
+    assert.equal(p.check(T0 + 5 * 60_000), undefined, poll);
+  }
+  // A repeated search beside sleep is still a stall: the sleep's wait is subtracted, the read still counts.
+  const q = progressTracker({ start: T0 });
+  const steps: string[] = [];
+  for (let i = 0; i < 20; i++) steps.push("Running sleep 60", "Running rg -n TODO");
+  q.add(feed(steps));
+  assert.match(q.check(T0 + 5 * 60_000) ?? "", /same read repeated 20 times/);
+});
