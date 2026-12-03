@@ -5,7 +5,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     const r = JSON.parse(s);
     await ab("open"); // the launch, on about:blank
     const dt = await devtools();
-    if (r.headers) await guard(dt, r.headers, new URL(r.url).origin);
+    await guard(dt, r.headers || {}, new URL(r.url).origin); // the read-only guard holds for every view; headers only add the identity
     const status = [];
     const main = await tab(dt, ["Network", "Page"]);
     dt.on["Network.responseReceived"] = (p) => { if (p.type === "Document" && p.frameId === main) status.push(p.response.status); };

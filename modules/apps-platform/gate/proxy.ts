@@ -60,14 +60,18 @@ export function proxyUpgrade(
   options: RequestOptions,
   head: (r: IncomingMessage) => string | undefined,
 ) {
+  if (socket.destroyed) return;
   const up = httpRequest(options);
   let gone = false;
-  socket.on("close", () => {
+  const leave = () => {
     gone = true;
     up.destroy();
-  });
+  };
+  socket.on("close", leave);
+  socket.on("end", leave); // a FIN while the handshake is pending: no `close` follows until the socket is written to
   up.on("upgrade", (r, usock, uhead) => {
     if (gone) return void usock.destroy();
+    socket.off("end", leave);
     usock.on("error", () => socket.destroy());
     usock.on("close", () => socket.destroy());
     socket.on("close", () => usock.destroy());
