@@ -241,20 +241,22 @@ writes:
   # platform check on them (writes.ts).
   push: { args: schemas/push.json, floor: 0, card: &card { target: "{{target}}", sentence: "{{sentence}}", details: "{{diff}}" } }
   pr: { args: schemas/pr.json, floor: 0, card: *card }
-  merge: { args: schemas/merge.json, floor: 0, filed_by: [ ship ], card: *card }
+  # merge, enqueue, approve, retarget, retitle and repair are head-bound (`binds`): a redeploy of this module never stales an approved
+  # one; what it acts on moving does. A merge and an enqueue also bind the base branch and its tip the reviewer read.
+  merge: { args: schemas/merge.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit, base_branch, base_sha ], card: *card }
   close: { args: schemas/close.json, floor: 0, card: *card }
   create_repo: { args: schemas/create_repo.json, floor: 0, card: *card }
   # approve and enqueue: the ship module's effects on one adopted PR, each bound to its head, target and generation (plan.ts
   # refuses any other filer and any mismatch). An adoption's records carry `generation` (and `attempt` for enqueue and merge) in
   # their args, so a new try at the same head is a new record.
-  approve: { args: schemas/approve.json, floor: 0, filed_by: [ ship ], card: *card }
-  enqueue: { args: schemas/enqueue.json, floor: 0, filed_by: [ ship ], card: *card }
+  approve: { args: schemas/approve.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
+  enqueue: { args: schemas/enqueue.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit, base_branch, base_sha ], card: *card }
   # retarget: a stacked adopted PR whose base PR merged, onto the default branch (GitHub retargets it only when that branch is deleted).
-  retarget: { args: schemas/retarget.json, floor: 0, filed_by: [ ship ], card: *card }
+  retarget: { args: schemas/retarget.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
   # retitle: an adopted PR whose only red check is the title (the `policy` job's Conventional Commit check): the title alone, at the bound head and generation, filed by the PR's task Engineer with `aidenhq ship title`. A title is a judgement, so ship's loop never files one (only its module is named); plan.ts refuses any PR that isn't that adoption's, at its head.
-  retitle: { args: schemas/retitle.json, floor: 0, filed_by: [ ship ], card: *card }
+  retitle: { args: schemas/retitle.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
   # repair: ship's deterministic repair of one adopted PR (its `ship-repair` check job, no model), written as the chosen GitHub actor (the App as one merge commit GitHub signs where installed).
-  repair: { args: schemas/repair.json, floor: 0, filed_by: [ ship ], card: *card }
+  repair: { args: schemas/repair.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
   # setup: the code host files this itself for another module's `setup` op (kernel/src/codehost.ts): the files to add on a new aidenhq/setup-<sha>
   # branch and its PR (an earlier setup PR is closed), which the AI reviewer reads whole (service/src/setup.ts).
   setup: { args: schemas/setup.json, floor: 1, card: *card }

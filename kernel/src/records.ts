@@ -3,6 +3,7 @@
 // is one conditional UPDATE, so two deciders (a channel, the reviewer, a restart) can't both win.
 //   review → (approve) approved | (escalate) owner | (reject) rejected | stale        owner → approved | rejected | stale
 //   approved → claimed (once) → done | failed | unknown        anything open → cancelled (replaced, expired, its module removed)
+//   claimed → stale (revalidation): the kernel's re-filing of it, when there is one, is filed in the same transaction and named in `next`.
 // The reviewer's approve, reject (stale for a moved head) or escalation (to the owner) moves a record in review. Open records expire after 7 days: decided within a week or not at all.
 // Each move of a record with tier ≥ 1 writes its flow fact (facts.ts: record.filed, record.decided, record.held, record.claimed,
 // record.landed, record.failed) in the move's own transaction, only when the move won; a fact error never fails the move.
@@ -67,13 +68,15 @@ export type Rec = {
   paths?: string[] | null;
   /** When retention cleared its args' large values and its card details (ms), after the retention window; null before. */
   expired?: number | null;
+  /** A stale record's re-filing (its successor), filed in the same transaction as the stale close; null when it wasn't filed again. */
+  next?: string | null;
 };
 /** A record without its heavy columns (`args`, `card`, `context`): what a reader that only needs state, who, when and the outcome selects (`list(..., { light: true })`). */
 export type RecRow = Omit<Rec, "args" | "card" | "context">;
 /** A record as the lists read it: whole but for `context` (the reviewer's input, large while a record is open); `diff` is the one part of it a card shows. Read one record whole with `get`. */
 export type RecDetail = Omit<Rec, "context"> & { diff: string | null };
 /** Every column but `args`, `card` and `context`, and the retired panel, review_first and chain. */
-const LIGHT = "id, kind, module, targets, executor, policy, digest, tier, merit, requester, task, state, review, decided_by, via, outcome, created_at, updated_at, rule, review_code, decided_at, owner_reason, identifier, identifier_checked, replaced, target, content, cap, wait, waits, paths";
+const LIGHT = "id, kind, module, targets, executor, policy, digest, tier, merit, requester, task, state, review, decided_by, via, outcome, created_at, updated_at, rule, review_code, decided_at, owner_reason, identifier, identifier_checked, replaced, target, content, cap, wait, waits, paths, next";
 const DETAIL = `${LIGHT}, args, card, json_extract(context, '$.diff') AS diff`;
 const JSON_COLS = ["args", "targets", "executor", "card", "requester", "outcome", "cap", "context", "paths"] as const;
 const OPEN: State[] = ["review", "owner", "approved"];
@@ -114,7 +117,7 @@ export function openRecords(file: string, now = () => new Date()) {
     CREATE INDEX IF NOT EXISTS records_task ON records (task, kind);`);
   // Columns added since 2d, each additive (older code ignores them, so a rollback keeps working).
   const have = new Set((db.prepare("PRAGMA table_info(records)").all() as { name: string }[]).map((c) => c.name));
-  for (const [c, t] of [["merit", "INTEGER"], ["review_first", "TEXT"], ["rule", "TEXT"], ["review_code", "TEXT"], ["decided_at", "TEXT"], ["owner_reason", "TEXT"], ["identifier", "TEXT"], ["replaced", "INTEGER NOT NULL DEFAULT 0"], ["chain", "TEXT"], ["target", "TEXT"], ["content", "TEXT"], ["cap", "TEXT"], ["context", "TEXT"], ["wait", "TEXT"], ["waits", "INTEGER"], ["paths", "TEXT"], ["expired", "INTEGER"], ["identifier_checked", "INTEGER"]] as const) if (!have.has(c)) db.exec(`ALTER TABLE records ADD COLUMN ${c} ${t}`);
+  for (const [c, t] of [["merit", "INTEGER"], ["review_first", "TEXT"], ["rule", "TEXT"], ["review_code", "TEXT"], ["decided_at", "TEXT"], ["owner_reason", "TEXT"], ["identifier", "TEXT"], ["replaced", "INTEGER NOT NULL DEFAULT 0"], ["chain", "TEXT"], ["target", "TEXT"], ["content", "TEXT"], ["cap", "TEXT"], ["context", "TEXT"], ["wait", "TEXT"], ["waits", "INTEGER"], ["paths", "TEXT"], ["expired", "INTEGER"], ["identifier_checked", "INTEGER"], ["next", "TEXT"]] as const) if (!have.has(c)) db.exec(`ALTER TABLE records ADD COLUMN ${c} ${t}`);
   // The lists read one state newest first, `since` and `stats` read by filing and decision time (stats' counts are answered from these two indexes alone). A state alone is the prefix of the first.
   db.exec(`DROP INDEX IF EXISTS records_state;
     CREATE INDEX IF NOT EXISTS records_state_created ON records (state, created_at DESC);
@@ -171,7 +174,7 @@ export function openRecords(file: string, now = () => new Date()) {
    * One state move, only from `from` (and, from an open state, only within its 7 days); false when someone moved it first.
    * The reviewer's input (context: the whole diff and files) lives only while the record is open: a move out drops it.
    */
-  const move = (id: string, from: State[], to: State, set: { review?: string; review_code?: string | null; decided_by?: string; via?: string; owner_reason?: string; tier?: number; outcome?: unknown; decided_at?: string; chain?: string | null; cap?: string; review_first?: string } = {}, fresh = false): boolean => {
+  const move = (id: string, from: State[], to: State, set: { review?: string; review_code?: string | null; decided_by?: string; via?: string; owner_reason?: string; tier?: number; outcome?: unknown; decided_at?: string; chain?: string | null; cap?: string; review_first?: string; next?: string } = {}, fresh = false): boolean => {
     const cols = Object.keys(set);
     // A wait reason belongs to the claimed state alone: any move out of it clears it.
     const r = db.prepare(`UPDATE records SET state = ?, updated_at = ?${OPEN.includes(to) ? "" : ", context = NULL"}${to === "claimed" ? "" : ", wait = NULL, waits = NULL"}${cols.map((c) => `, ${c} = ?`).join("")} WHERE id = ? AND state IN (${from.map(() => "?").join(",")})${fresh ? " AND COALESCE(decided_at, created_at) > ?" : ""}`)
@@ -229,7 +232,8 @@ export function openRecords(file: string, now = () => new Date()) {
     detail,
     cardLines,
     expire,
-    file(r: Filing): Rec {
+    /** `stale`: the claimed record this one re-files, closed stale naming it in the same transaction (a reader never sees it stale without its successor). */
+    file(r: Filing, stale?: { id: string; text: string }): Rec {
       const id = `k-${randomBytes(8).toString("hex")}`;
       const at = iso();
       const digest = digestOf(r);
@@ -247,6 +251,10 @@ export function openRecords(file: string, now = () => new Date()) {
             null, r.rule ?? null, r.identifier ?? null, r.identifier_checked ? 1 : null, replaced ? 1 : 0, r.target ?? null, r.content ?? null, null, r.cap ? JSON.stringify(r.cap) : null, r.context ? JSON.stringify(r.context) : null, r.paths?.length ? JSON.stringify(r.paths) : null);
         const requester = r.requester.key || r.requester.module || "";
         fact(id, "record.filed", "filed", r.requester.key ? `agent:${r.requester.key}` : r.requester.module ? `module:${r.requester.module}` : "kernel", () => ({ kind: r.kind, tier: r.tier, requester, state: r.state, ...prOf(r.args) }));
+        if (stale) {
+          if (!move(stale.id, ["claimed"], "stale", { outcome: { ok: false, text: stale.text.slice(0, OUTCOME_MAX) }, next: id })) throw new Error(`record ${stale.id} is no longer claimed: not filed again`);
+          fact(stale.id, "record.decided", "code:stale", "kernel", () => ({ decision: "stale", decider: "code", via: "closed" }));
+        }
         db.exec("COMMIT");
       } catch (e) {
         db.exec("ROLLBACK");
@@ -392,7 +400,7 @@ export function openRecords(file: string, now = () => new Date()) {
         () => fact(id, ok ? "record.landed" : "record.failed", ok ? "done" : "failed", "kernel", (r) => (ok ? { kind: r.kind } : { kind: r.kind, text: text.slice(0, 500) })));
     },
     /** cancelled from an open state; stale (revalidate) and unknown (no outcome came back) from claimed. */
-    close: (id: string, to: "stale" | "cancelled" | "unknown", text: string) => moved(() => move(id, to === "cancelled" ? OPEN : ["claimed"], to, { outcome: { ok: false, text: text.slice(0, OUTCOME_MAX) } }),
+    close: (id: string, to: "stale" | "cancelled" | "unknown", text: string, next?: string) => moved(() => move(id, to === "cancelled" ? OPEN : ["claimed"], to, { outcome: { ok: false, text: text.slice(0, OUTCOME_MAX) }, ...(next ? { next } : {}) }),
       () => fact(id, "record.decided", `code:${to}`, "kernel", () => ({ decision: to, decider: "code", via: "closed" }))),
   };
 }

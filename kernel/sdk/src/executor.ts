@@ -92,8 +92,9 @@ export function serveExecutor(ex: Executor, { key, kernelUrl = process.env.AIDEN
       return send(res, 200, { accepted: true }), true;
     } catch (e) {
       // A plan-time refusal carries its rule's stable code beside its words (kernel/src/writes.ts records both on the job).
-      const code = (e as { code?: unknown }).code;
-      return send(res, 422, { error: String((e as Error).message ?? e).slice(0, 1000), ...(typeof code === "string" && code ? { code: code.slice(0, 80) } : {}) }), true;
+      // A rate limit or an upstream that can't answer now keeps its status: the kernel asks again rather than taking it as a refusal.
+      const code = (e as { code?: unknown }).code, status = (e as { status?: unknown }).status;
+      return send(res, typeof status === "number" && (status === 429 || (status >= 500 && status < 600)) ? status : 422, { error: String((e as Error).message ?? e).slice(0, 1000), ...(typeof code === "string" && code ? { code: code.slice(0, 80) } : {}) }), true;
     }
   };
 }

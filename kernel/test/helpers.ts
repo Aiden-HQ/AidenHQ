@@ -134,7 +134,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   // `connect`: connect on first use wired as main.ts wires it (facts, the wake inbox, waits, the connection state).
   let connectionState;
   // `moduleResolver`: a test's resolver (one that hands back a dead address first), in place of the docker one.
-  const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections: connectionsTable, asserter, resolver: proxyResolver ?? createResolver(), secret, writes, needs: () => connectionState, socketTimeoutMs, log: logf, live, served });
+  const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections: connectionsTable, asserter, resolver: proxyResolver ?? createResolver(), secret, writes, needs: () => connectionState, socketTimeoutMs, log: logf, live, served, notice: (text, key) => logf("notice", { text, key }) });
   replay = proxy.replay;
   // The control plane as the owner (board key) and the board's internal listener (a fake: `board(method, path, body)`).
   const owner = async (method, path, body) => { const r = await fetch(new URL(path, cpServer.url), { method, headers: { authorization: "Bearer board-key", "content-type": "application/json" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }); return { status: r.status, json: await r.json().catch(() => ({})) }; };

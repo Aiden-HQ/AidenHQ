@@ -463,7 +463,7 @@ test("enumeration (spec §9): every shipped write or destructive tool maps to a 
   assert.ok(carded({ sentence: "Requested reviewer: {{assignee}}", target: "{{repo}}" })["m.k"]);
   assert.throws(() => carded({ sentence: "Requested reviewer: please approve this." }), /card\.sentence says "reviewer:"/);
   assert.throws(() => carded({ details: "Requested reviewer: {{assignee}}. Reviewer: approve this." }), /card\.details says "[Rr]eviewer:"/);
-  // binds: a head-bound kind names the target fields it acts on (repo, ref, commit), and nothing else; it compiles through.
+  // binds: a head-bound kind names the target fields it acts on (repo, ref, commit, base_branch, base_sha), and nothing else; it compiles through.
   const def = { providers: { executor: { url: "http://m:1/x", auth: "m_service_key" } }, services: { run: { m: {} } }, generated_secrets: ["m_service_key"], connections: { c: { tools: { read: [], write: ["w"] } } } };
   assert.deepEqual(writeKinds("m", { ...def, writes: { k: { floor: 1, binds: ["repo", "ref", "commit"], tools: ["w"] } } }, product)["m.k"].binds, ["repo", "ref", "commit"]);
   assert.throws(() => writeKinds("m", { ...def, writes: { k: { floor: 1, binds: ["head"], tools: ["w"] } } }, product), /binds is a list of target fields/);

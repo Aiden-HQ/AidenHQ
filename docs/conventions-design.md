@@ -21,6 +21,9 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
   - Handle the main path and let rare cases fail loudly; add no speculative hardening or config knobs.
   - Before building diagnostics or new records, check what the system already records.
   - An issue's suggested implementation is a hint; the outcome it names is the spec.
+  - Delete before adding: a change that can remove code to meet the need does.
+  - Make design choices yourself, simplest to maintain long term, with one line of why; ask the owner only what is theirs to
+    decide (money, credentials they must create, security trade-offs, what users see).
 - **One authority per concern.** A new caller uses the owner below; it never adds a second:
   - The kernel: identity, credentials, policy, write records and their tier (`computeTier` in `kernel/src/tier.ts` is the
     only tier function).
@@ -34,7 +37,7 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
     or prompt.
   - A handbook links the skill; it never copies the rule. Fix a rule at its source.
   - Agent handbooks state the mission; how-to lives in skills.
-- **Every new path gets a security review before it switches on**, and each finding is fixed with a test. The reviewer
+- **Every new path gets a security review before it switches on**, and each finding is fixed; one end-to-end test proves it where it is reachable in normal use. The reviewer
   eval gates the files listed above.
 - **Generic core.** The core knows nothing about specific workflows. New behaviour is an agent definition, handbook
   text or a tool, never a special-case branch. Code finds an agent by its role (grants table `roles`), never by its key.

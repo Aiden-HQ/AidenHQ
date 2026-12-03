@@ -94,9 +94,7 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
    green at the head it published, so the done condition is the PR merged.
    Live-instance evidence a brief needs (skill `delegate-work`) comes from the issue and its reporter; where a Fleet
    Steward report has none, the brief takes the skill's reproduction fallback.
-   A brief asks for what the product should do from now on, and a new table or a fresh row is the fresh start that is
-   allowed. A brief takes a back-compat path, a migration of old data or an upgrade of an existing table from the owner's
-   own words, carrying that request in their words. A rejection that quotes a recorded product decision answers the
+   A rejection that quotes a recorded product decision answers the
    requirement it names: the brief drops that requirement, and the re-scoped brief goes to the issue's own task, where it
    replaces the brief before it, so each requirement reaches the engineer once.
 5. The fix is its PR, merged. On the AidenHQ product repo and in the agents org, the PR merges on its approved card. On any
