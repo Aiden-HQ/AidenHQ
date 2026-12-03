@@ -16,7 +16,8 @@ export function doneAction(row: NeedRow): "approve" | { answer: string } | "clos
 }
 
 const typing = (el: Element | null) => !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || (el as HTMLElement).isContentEditable);
-const AWAY = "#ask-aiden, .ui-detail, dialog[open], .palette, .drawer-backdrop";
+// A menu portaled to the page (a row's Later, Move or Merge) is its own layer: its keys belong to it, never to Home's rows.
+const AWAY = "#ask-aiden, .ui-detail, dialog[open], .palette, .drawer-backdrop, .menu.popover";
 const CONTROL = "button, a[href], summary, [role=button], [role=link]";
 
 /** `on`: Home is the page in front (an overlay over it, a task or a run, takes the keys). */
