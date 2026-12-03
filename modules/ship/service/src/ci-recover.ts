@@ -1,4 +1,6 @@
-// CI recoveries for any open same-repo PR: red checks whose Actions jobs never started (billing, no runner) are re-run once at the head, never woken for; a required job red at a head the round would wake a fix for is re-run once first (`rerunRed`); a check run left not completed while its job finished is re-run once per head and check. Asks are kept in the loop's state per repo. Answer: `envRed` (the red checks are the environment's, being re-run: no fix wake) and `wedgedDue` (a check run still pending 20 minutes after its re-run: no push fixes it, its owner is told).
+// CI recoveries for open same-repo PRs, each re-run once per head: red checks whose Actions jobs never started (billing, no runner), a required job red
+// where a fix wake would otherwise fire (`rerunRed`), and a check run left incomplete while its job finished. Asks live in the loop's state per repo.
+// `envRed`: the red checks are the environment's, being re-run, so no fix wake. `wedgedDue`: a check still pending 20 minutes after its re-run; its owner is told.
 import { CODE_REVIEW_STATUS, GATE_CHECK } from "@aidenhq/sdk/checks";
 
 type Json = any;

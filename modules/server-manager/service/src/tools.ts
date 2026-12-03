@@ -54,14 +54,21 @@ export function inventoryOf(saved: string): string[] {
 }
 
 export function configTools(d: {
-  machines: () => string; status: StatusStore; keys?: () => Keys; transport?: Transport;
-  log?: (msg: string, f?: Record<string, unknown>) => void;
+  machines: () => string; status: StatusStore; keys: () => Keys; transport: Transport;
+  log: (msg: string, f?: Record<string, unknown>) => void;
   publishRows?: typeof publish;
-  filing?: Filing;
-  repinKey?: (machine: SshMachine, expected: string) => Promise<{ fingerprint: string }>;
+  filing: Filing;
+  repinKey: (machine: SshMachine, expected: string) => Promise<{ fingerprint: string }>;
 }): Tool[] {
-  const log = d.log ?? (() => undefined);
+  const log = d.log;
   const publishRows = d.publishRows ?? publish;
+  /** The machine a write names; `doing` ("patching", "rebooting") says what an off one may not be used for. */
+  const machineFor = (name: unknown, doing?: string): Machine => {
+    const m = readMachines(d.machines()).machines.find((x) => x.name === name);
+    if (!m) throw new Error(`no enabled machine called ${String(name)}`);
+    if (doing && !m.enabled) throw new Error(`${m.name} is off: turn it on before ${doing} it`);
+    return m;
+  };
   /** A saved entry that failed its own check is not in `readMachines`' list, so a whole-list replacement would silently delete it. A draft may not drop a saved entry it doesn't name and carry: the page shows entries with their problems and the owner fixes or removes one deliberately. */
   function droppedInvalid(saved: string | undefined, list: Record<string, unknown>[]): Problem[] {
     const now = savedList(saved) ?? [];
@@ -108,9 +115,7 @@ export function configTools(d: {
         "Checks one server now, over SSH, and files nothing (§6): its distro, how many packages are upgradable and how many of those are security updates, whether a reboot is needed, disk on / and /boot, and the running services. Read-only: no package is installed and no service is touched. Results land in the page's status and the sanitized status row. Pass { name } for one machine, or nothing for every enabled machine.",
       inputSchema: { type: "object", properties: { name: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" } }, additionalProperties: false },
       run: async (a) => {
-        const transport = d.transport;
-        const keys = d.keys?.() ?? {};
-        if (!transport) throw new Error("the SSH transport isn't configured in this build");
+        const keys = d.keys();
         const { machines } = readMachines(d.machines());
         const name = typeof a.name === "string" ? a.name : undefined;
         // Every machine the settings still list, enabled or not and including one failing its own check: the warehouse keeps only saved machines, and a bad field is the owner's to fix, not a removal.
@@ -120,7 +125,7 @@ export function configTools(d: {
         const results = [];
         const rows = [];
         for (const m of list) {
-          const { row, checked } = await checkOne(m, transport, keys, d.status);
+          const { row, checked } = await checkOne(m, d.transport, keys, d.status);
           rows.push(publishRow(m, checked, row.updated_at!));
           results.push({
             name: m.name, state: row.state, distro: row.distro, pending: row.pending, security: row.security, reboot_needed: row.reboot_needed,
@@ -143,14 +148,10 @@ export function configTools(d: {
       inputSchema: { type: "object", properties: { machine: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" }, mode: { enum: ["security", "full"] } }, required: ["machine", "mode"], additionalProperties: false },
       run: async (a, who) => {
         ownerOnly(who);
-        const filing = d.filing;
-        if (!filing) throw new Error("the write path isn't configured in this build");
-        const m = readMachines(d.machines()).machines.find((x) => x.name === a.machine);
-        if (!m) throw new Error(`no enabled machine called ${String(a.machine)}`);
-        if (!m.enabled) throw new Error(`${m.name} is off: turn it on before patching it`);
+        const m = machineFor(a.machine, "patching");
         const mode = a.mode === "full" ? "full" : a.mode === "security" ? "security" : undefined;
         if (!mode) throw new Error("mode is security or full");
-        const r = await filing.file("server-manager.patch", { machine: m.name, mode }, m.name);
+        const r = await d.filing.file("server-manager.patch", { machine: m.name, mode }, m.name);
         return { filed: { id: r.id, tier: r.tier, state: r.state }, machine: m.name, mode, note: r.tier === 0 ? "It runs now; its outcome lands on the machine's records." : "It waits for its card to be approved." };
       },
     },
@@ -161,12 +162,8 @@ export function configTools(d: {
       inputSchema: { type: "object", properties: { machine: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" } }, required: ["machine"], additionalProperties: false },
       run: async (a, who) => {
         ownerOnly(who);
-        const filing = d.filing;
-        if (!filing) throw new Error("the write path isn't configured in this build");
-        const m = readMachines(d.machines()).machines.find((x) => x.name === a.machine);
-        if (!m) throw new Error(`no enabled machine called ${String(a.machine)}`);
-        if (!m.enabled) throw new Error(`${m.name} is off: turn it on before rebooting it`);
-        const r = await filing.file("server-manager.reboot", { machine: m.name }, m.name);
+        const m = machineFor(a.machine, "rebooting");
+        const r = await d.filing.file("server-manager.reboot", { machine: m.name }, m.name);
         return { filed: { id: r.id, tier: r.tier, state: r.state }, machine: m.name, note: r.tier === 0 ? "It runs now, if the quiet window is open." : "It waits for its card; the owner decides this one." };
       },
     },
@@ -177,9 +174,7 @@ export function configTools(d: {
       inputSchema: { type: "object", properties: { machine: { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" }, fingerprint: { type: "string", pattern: "^SHA256:[A-Za-z0-9+/]{43}$" } }, required: ["machine", "fingerprint"], additionalProperties: false },
       run: async (a, who) => {
         ownerOnly(who);
-        const m = readMachines(d.machines()).machines.find((x) => x.name === a.machine);
-        if (!m) throw new Error(`no enabled machine called ${String(a.machine)}`);
-        if (!d.repinKey) throw new Error("the re-pin isn't configured in this build");
+        const m = machineFor(a.machine);
         const r = await d.repinKey(targetOf(m), String(a.fingerprint));
         d.status.put({ ...(d.status.get(m.name) ?? { name: m.name, distro: null, state: "ok", pending: null, security: null, security_known: null, reboot_needed: null, disk: null, updated_at: null }), state: "ok", updated_at: new Date().toISOString() });
         return { machine: m.name, repinned: r.fingerprint, note: "The next check reads the host over this pin." };

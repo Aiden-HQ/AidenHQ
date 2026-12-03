@@ -209,14 +209,6 @@ function parseCursor(s: string): Positions | undefined {
 }
 const fmtCursor = (p: Positions): string => `${p.comment ? `${p.comment.at}#${p.comment.id}` : "-"}~${p.review ? `${p.review.at}~${p.review.id}` : "-"}`;
 const afterCursor = (x: Cursor, since: Cursor): boolean => x.at > since.at || (x.at === since.at && x.id > since.id);
-/** Where comments resume: the comment side of the position. */
-const commentSince = (p: Positions | undefined): Cursor | undefined => p?.comment;
-/** Where reviews resume: the review side of the position. */
-const reviewSince = (p: Positions | undefined): Cursor | undefined => p?.review;
-/** The time a position resumes from (either side carries it). */
-const sinceAt = (p: Positions): string | undefined => (p.comment ?? p.review)?.at;
-/** A GitHub time as a cursor time, when it is one. */
-const validTime = (t: string | undefined): string | undefined => (t && !Number.isNaN(Date.parse(t)) ? iso(t) : undefined);
 /** A text held to `max` characters; a cut says so (`<field>_clipped`), never silently. */
 function clip(text: string, max: number, field: string): Record<string, unknown> {
   const m = Math.max(500, max);
@@ -320,7 +312,7 @@ export class GitHub {
     const isPr = Boolean(issue.pull_request);
     const since = opts.since ? parseCursor(opts.since) : undefined;
     if (opts.since && !since) throw new GitHubRefused(`since must be a time or the next_since of an earlier read, not "${opts.since.slice(0, 60)}"`);
-    const commentAt = commentSince(since);
+    const commentAt = since?.comment;
     const fresh: GhComment[] = [];
     if (issue.comments > 0) {
       for (let p = 1; p <= 10; p++) {
@@ -378,7 +370,7 @@ export class GitHub {
       // reads is read a reply at a time: the cursor moves only past the reviews actually shown, and the rest come next.
       // A pending review has no `submitted_at`; it is part of the initial read (the first read returns everything to date), and has no
       // time to place against a cursor after it. It is shown on the initial read only, and never moves the cursor.
-      const reviewAt = reviewSince(since);
+      const reviewAt = since?.review;
       const reviews: GhReview[] = [];
       for (let page = 1; page <= 10; page++) {
         const got = await this.request<GhReview[]>("GET", `${base}/pulls/${ref.number}/reviews`, { query: { per_page: 100, page } });
@@ -437,7 +429,7 @@ export class GitHub {
     // review's ID can't compare against a comment's.
     const left = newer.length - taken;
     // A side with nothing new keeps where it was: the cursor it came in with, or the item's own time on an initial read.
-    const at = since ? sinceAt(since) : validTime(issue.updated_at);
+    const at = since ? (since.comment ?? since.review)?.at : issue.updated_at && !Number.isNaN(Date.parse(issue.updated_at)) ? iso(issue.updated_at) : undefined;
     const comment = latest ?? since?.comment ?? (at ? { at, id: 0 } : undefined);
     const review = reviewLatest ?? since?.review ?? (at ? { at, id: 0 } : undefined);
     const position: Positions = { comment, review };

@@ -7,7 +7,7 @@ import { pickService } from "./run.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { failed, probeResult, summary, type Declared, type ProbeResult } from "./checks.js";
 import { PREVIEW_NAME, type App } from "./registry.js";
-import { placeholders } from "./database.js";
+import { missingSecrets, placeholders } from "./database.js";
 import type { Deploy, Store } from "./store.js";
 import type { LocalAppBuild } from "./local-build.js";
 import { composeRuntime, type Runtime } from "./runtime.js";
@@ -128,7 +128,7 @@ export function createEngine(d: Deps) {
     // ones are refused below, never invented. A module app deployed before is not fresh: its data (a warehouse's pgdata)
     // still holds the old password, so a file lost from the vault is restored, never replaced by a new random one.
     if (app.module) {
-      const lost = app.secrets.filter((k) => !k.endsWith("DATABASE_URL") && !existsSync(`${d.secretsDir}/${app.name}/${k}`));
+      const lost = missingSecrets(d.secretsDir, app);
       if (lost.length && app.stateful && d.store.recentDeploys(app.name, 1).length)
         throw new Error(`declared secrets for ${app.name} are missing from the vault (apps/${app.name}/<KEY>): ${lost.join(", ")}; it was deployed before, so its data still holds the old values: restore the files, don't generate new ones`);
       const wrote = placeholders(d.secretsDir, app);

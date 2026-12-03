@@ -8,6 +8,7 @@ import type { Assignee, Finished, RosterAgent, Session, TaskRef } from "./types"
 import { usePoll } from "./settings-ui";
 import { ago, elapsed, runAt as when, stampOpts } from "./util";
 import { Face, StatusDot, faceProps, faceStateOf, type StatusTone } from "./ui";
+import { usdFine } from "./format";
 
 const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
   succeeded: { text: "Done", tone: "ok" },
@@ -456,7 +457,7 @@ function QuickFacts({ agentKey, id }: { agentKey: string; id: string }) {
       <dt>From</dt>
       <dd>{profile ? (src ? `${src.module} module${src.revision ? ` ${src.revision}` : ""}` : "Your agent") : "…"}</dd>
       <dt>Today</dt>
-      <dd>{today === undefined ? "…" : usd(today)}</dd>
+      <dd>{today === undefined ? "…" : usdFine(today, true)}</dd>
     </dl>
   );
 }
@@ -480,7 +481,6 @@ const spark = (xs: number[]) => {
   const max = Math.max(...xs, 0);
   return xs.map((x) => (max ? SPARK[Math.min(7, Math.round((x / max) * 7))] : SPARK[0])).join("");
 };
-const usd = (n: number) => `$${n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
 
 /** The week's diagnostics for one agent: done, cards rejected, failed runs, billed cost per task; a 7-day trend. Not a ranking. */
 export function Scorecard({ id }: { id: string }) {
@@ -505,8 +505,8 @@ export function Scorecard({ id }: { id: string }) {
         <dd>{s.runsFailed}</dd>
         <dt>Cost</dt>
         <dd>
-          {usd(s.cost.usd)}
-          {s.cost.perDone !== null && `, ${usd(s.cost.perDone)} per finished task`}
+          {usdFine(s.cost.usd, true)}
+          {s.cost.perDone !== null && `, ${usdFine(s.cost.perDone, true)} per finished task`}
           {s.cost.usd > 0 && !s.cost.billed && " (some calls unbilled)"} <span title="cost per day">{spark(s.daily.map((d) => d.costUsd))}</span>
         </dd>
       </dl>

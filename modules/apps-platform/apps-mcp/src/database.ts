@@ -29,14 +29,14 @@ export function put(dir: string, key: string, value: string): void {
   renameSync(tmp, `${dir}/${key}`);
 }
 
-/**
- * A random placeholder for each of the app's declared secrets that has no file in the vault yet: never one of the
- * `*_DATABASE_URL` secrets (provisionDatabase writes those with the app's own login). An existing file is left as it is,
- * never rotated. Returns the keys it wrote, so a caller can say what it generated.
- */
+/** The app's declared secrets with no file in the vault yet, except the `*_DATABASE_URL` ones (provisionDatabase writes those with the app's own login). */
+export const missingSecrets = (secretsDir: string, app: App): string[] =>
+  app.secrets.filter((k) => !k.endsWith("DATABASE_URL") && !existsSync(`${secretsDir}/${app.name}/${k}`));
+
+/** A random placeholder for each missing declared secret. An existing file is left as it is, never rotated. Returns the keys it wrote. */
 export function placeholders(secretsDir: string, app: App): string[] {
   const dir = `${secretsDir}/${app.name}`;
-  const wrote = app.secrets.filter((k) => !k.endsWith("DATABASE_URL") && !existsSync(`${dir}/${k}`));
+  const wrote = missingSecrets(secretsDir, app);
   for (const k of wrote) put(dir, k, randomBytes(24).toString("hex"));
   return wrote;
 }

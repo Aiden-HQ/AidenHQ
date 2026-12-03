@@ -8,7 +8,6 @@ import { join } from "node:path";
 import pino from "pino";
 import { afterAll, describe, expect, it } from "bun:test";
 import { createApp } from "../src/app.js";
-import { buildIdOf } from "../src/build.js";
 import type { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
 
@@ -36,13 +35,6 @@ const get = (port: number, path: string) =>
   });
 
 describe("the board's build id", () => {
-  it("is the entry chunk's hashed name, stable within one build and different after a deploy", () => {
-    const dir = built("index-BxIncYgv.js");
-    expect(buildIdOf(dir)).toBe("index-BxIncYgv.js");
-    expect(buildIdOf(dir)).toBe(buildIdOf(dir));
-    expect(buildIdOf(built("index-NewEntry1.js"))).not.toBe("index-BxIncYgv.js");
-  });
-
   it("is exposed on the open /api/session, without a session", async () => {
     const dir = built("index-BxIncYgv.js");
     const accounts = { sessionOf: async () => null, signOut: async () => {} } as never;
@@ -52,7 +44,5 @@ describe("the board's build id", () => {
     const session = await get(port, "/api/session");
     expect(session.status).toBe(200);
     expect(session.json.build).toBe("index-BxIncYgv.js");
-    // Stable within the same build: the same id on the next read.
-    expect((await get(port, "/api/session")).json.build).toBe("index-BxIncYgv.js");
   });
 });

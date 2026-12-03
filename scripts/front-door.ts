@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { DOOR_PORT } from "./edge.ts";
 import { LOG_ROTATION } from "./compiler/services.ts";
-import { signinOrigin } from "../services/board/src/signin-host.ts";
+import { signinOrigin } from "../kernel/sdk/src/vendor/signin-host.ts";
 
 export const ADMIN_PORT = 8446;
 const GATE_PORT = 3130; // scripts/edge.ts GATE_PORT: the gate on the host's loopback // the admin listener's public port (tailscale serve uses the same one)

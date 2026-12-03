@@ -1,8 +1,8 @@
 // A reboot and the consent that binds it (spec §6, §10, §11.11-12): need from the host's own flag, the quiet window in the instance's timezone (wraps midnight when it ends before it starts), a pending id over the boot ID,
 // kernel and package set, consent that expires 12 hours after it was granted, and a come-back proof that is the boot ID changing, never SSH answering.
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
+import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
 import { TIMEOUTS, type Connection } from "./ssh.ts";
 
 export const minutesOf = (hhmm: string) => {
@@ -46,92 +46,56 @@ export interface Consent {
   decided_at?: string;
 }
 
-/** Consent per machine in the data dir: the pending id a plan was raised for and when. Written from the plan (an unanswered card expires) and removed by the run that uses it, so a second approval of the same id is a fresh decision. */
+/** Consent per machine in the data dir: the pending id the kernel decided and when. The executor, scheduler and plan each hold a store and every call reads the file as it is now, so one's expiry drop is visible to the others and a re-filed approval starts its own 12 hours. Removed by the run that uses it, so a second approval of the same id is a fresh decision. */
 export class ConsentStore {
-  private readonly file: string;
-  private map: Record<string, Consent>;
+  private readonly file: JsonFile<Record<string, Consent>>;
   constructor(dir: string) {
-    this.file = join(dir, "reboot-consent.json");
-    mkdirSync(dirname(this.file), { recursive: true });
-    this.map = this.load();
+    this.file = jsonFile(join(dir, "reboot-consent.json"), {}, { corrupt: "reset" });
   }
-  /** The file as it is *now*: the executor, scheduler and plan each hold a store, and reading on every call is what makes one's expiry drop visible to the others and a re-filed approval start its own 12 hours. */
-  private load(): Record<string, Consent> {
-    try {
-      const v = JSON.parse(readFileSync(this.file, "utf8"));
-      return v && typeof v === "object" && !Array.isArray(v) ? v : {};
-    } catch { return {}; }
-  }
-  get(machine: string): Consent | undefined { return this.load()[machine]; }
-  /** A consent for the *same* pending id keeps its original time (a record left open ages out); a different id or one past 12 hours starts fresh. */
-  note(machine: string, pending: string, at = new Date()): Consent {
-    this.map = this.load();
-    const had = this.map[machine];
-    if (had && had.pending === pending && at.getTime() - Date.parse(had.granted_at) <= CONSENT_MS) return had;
-    this.map[machine] = { pending, granted_at: at.toISOString() };
-    this.save();
-    return this.map[machine]!;
-  }
+  get(machine: string): Consent | undefined { return this.file.read()[machine]; }
   /** The kernel's decision for a pending id, recorded when `execute` is called (after the kernel decided). Never written at plan time: an unanswered or rejected card, or a plan the kernel never runs, must authorise nothing
    * the scheduler could pick up. The same pending id and pin keeps its clock (a run deferred to a later window is the same decision). */
   decide(machine: string, pending: string, fingerprint: string, at = new Date(), prior?: Consent): Consent {
-    this.map = this.load();
-    const had = prior ?? this.map[machine];
-    if (had && had.pending === pending && had.decided_at && at.getTime() - Date.parse(had.decided_at) <= CONSENT_MS) {
-      this.map[machine] = { pending, granted_at: had.granted_at, decided_at: had.decided_at, fingerprint: had.fingerprint ?? fingerprint, ...(had.filed ? { filed: had.filed } : {}) };
-      this.save();
-      return this.map[machine]!;
-    }
-    this.map[machine] = { pending, granted_at: at.toISOString(), decided_at: at.toISOString(), fingerprint };
-    this.save();
-    return this.map[machine]!;
+    return this.file.update((map) => {
+      const had = prior ?? map[machine];
+      map[machine] = had && had.pending === pending && had.decided_at && at.getTime() - Date.parse(had.decided_at) <= CONSENT_MS
+        ? { pending, granted_at: had.granted_at, decided_at: had.decided_at, fingerprint: had.fingerprint ?? fingerprint, ...(had.filed ? { filed: had.filed } : {}) }
+        : { pending, granted_at: at.toISOString(), decided_at: at.toISOString(), fingerprint };
+    })[machine]!;
   }
 
   /** Re-arms a live decision's refile: a run that found its window closed leaves the decision standing, and clearing the "already filed" mark lets the scheduler file it once more when the window opens. The 12 hours are unchanged. */
   rearm(machine: string, pending: string): void {
-    this.map = this.load();
-    const c = this.map[machine];
-    if (!c || c.pending !== pending || c.filed === undefined) return;
-    const { filed: _filed, ...rest } = c;
-    this.map[machine] = rest;
-    this.save();
+    this.file.update((map) => {
+      const c = map[machine];
+      if (c && c.pending === pending && c.filed !== undefined) delete c.filed;
+    });
   }
 
   /** The decision a live consent rests on: same pending id and pinned host key, decided inside 12 hours, not yet spent. A deferred approved reboot is refiled for the next window without asking twice (§6). */
   decided(machine: string, pending: string, fingerprint: string, at = new Date()): Consent | undefined {
-    this.map = this.load();
-    const c = this.map[machine];
+    const c = this.get(machine);
     if (!c || c.pending !== pending || !c.decided_at) return undefined;
     if (c.fingerprint && fingerprint && c.fingerprint !== fingerprint) return undefined;
     if (at.getTime() - Date.parse(c.decided_at) > CONSENT_MS) return undefined;
     return c;
   }
   markFiled(machine: string, pending: string): void {
-    this.map = this.load();
-    const c = this.map[machine];
-    if (!c || c.pending !== pending || c.filed === pending) return;
-    this.map[machine] = { ...c, filed: pending };
-    this.save();
+    this.file.update((map) => {
+      const c = map[machine];
+      if (c && c.pending === pending) c.filed = pending;
+    });
   }
   drop(machine: string): void {
-    this.map = this.load();
-    if (!(machine in this.map)) return;
-    delete this.map[machine];
-    this.save();
+    this.file.update((map) => { delete map[machine]; });
   }
   check(machine: string, pending: string, at = new Date(), fingerprint?: string): { ok: true; consent: Consent } | { ok: false; reason: string } {
-    this.map = this.load();
-    const c = this.map[machine];
+    const c = this.get(machine);
     if (!c) return { ok: false, reason: "no consent is recorded for this reboot: it was dropped, or the record predates this run" };
     if (fingerprint && c.fingerprint && c.fingerprint !== fingerprint) return { ok: false, reason: "the host key was re-pinned after this consent was given: it authorises the machine it was decided for, not this one" };
     if (at.getTime() - Date.parse(c.decided_at ?? c.granted_at) > CONSENT_MS) return { ok: false, reason: `the consent expired (decided ${c.decided_at ?? c.granted_at}, more than 12 hours ago): the pending reboot is dropped and must be asked for again` };
     if (c.pending !== pending) return { ok: false, reason: "what the machine needs has changed since it was approved (a different boot ID, kernel or package set): this approval is for another reboot" };
     return { ok: true, consent: c };
-  }
-  private save(): void {
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.map, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
   }
 }
 
