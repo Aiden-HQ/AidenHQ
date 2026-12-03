@@ -15,7 +15,7 @@ import { promisify } from "node:util";
 import { serveExecutor, type Executor, type PlanRequest } from "@aidenhq/sdk/executor";
 import { CREDENTIAL_ARGS, disconnected, hasTrailer, identityEnv, inOrg, needOf, ownRepo, withFooter, withTrailer, type Gh } from "./git-auth.ts";
 import type { Actor, GitHubAccess, Op } from "../../connections/github-mcp/src/client.ts";
-import { approvedAt, HOLD_LABEL } from "./merge-gate.ts";
+import { approvedAt, HOLD_LABEL, REVIEWS_FIELDS } from "./merge-gate.ts";
 import { approvals } from "./approvals.ts";
 import { contextRank } from "./aidenhq-sdk/checks.ts";
 import { ASYNC_POLLS, ASYNC_POLL_MS, asyncPath, readAsync, requestKey, requestStore } from "./async-merge.ts";
@@ -131,7 +131,7 @@ const slugOf = (repo: unknown) => {
   return { slug: `${m[1]}/${m[2]}`, org: m[1]!, name: m[2]! };
 };
 
-const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision latestOpinionatedReviews(first: 30) { nodes { fullDatabaseId state authorCanPushToRepository author { __typename login } commit { oid } } } } } }`;
+const QUEUE_READ = `query($owner: String!, $repo: String!, $number: Int!) { repository(owner: $owner, name: $repo) { pullRequest(number: $number) { id state headRefOid baseRefName authorAssociation labels(first: 100) { nodes { name } } isInMergeQueue reviewDecision ${REVIEWS_FIELDS} } } }`;
 
 const IN_QUEUE = `query($id: ID!) { node(id: $id) { ... on PullRequest { isInMergeQueue } } }`;
 /** An accepted async merge request still being processed: nothing is wrong (ship asks again next round) and nothing is queued yet, so neither a hold nor done. */
