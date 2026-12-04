@@ -331,7 +331,7 @@ test("a checkpoint: an install before it hops through it by itself, and compile 
   mkdirSync(failedDir, { recursive: true });
   writeFileSync(join(failedDir, "state.json"), JSON.stringify({ failed: ["2026.11.3"] }));
   let f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
-  assert.deepEqual([f.ready?.release, f.ready?.by, f.hopRetry], ["2026.11.3", "auto-update", "2026.11.4"]);
+  assert.deepEqual([f.ready?.release, f.ready?.by, f.hopRetry], ["2026.11.3", "auto-update", "2026.11.3>2026.11.4"]);
   writeFileSync(join(failedDir, "state.json"), JSON.stringify({ ...f, ready: undefined }));
   f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
   assert.equal(f.ready, undefined, "once per newest release");

@@ -120,7 +120,7 @@ export type State = {
   events?: { id: string; text: string }[];
   /** The owner's Update now, kept until a check has run it: `tries` failed checks so far, the next not before `after`. */
   asking?: { release: string; by: string; tries: number; after: number };
-  /** The newest release a failed hop was retried for (once each). */
+  /** The failed hop retried and the newest release it was retried for (`<hop>><newest>`: once each). */
   hopRetry?: string;
   /** A release the owner asked for that lost its land to another change on main, and how many times (it is prepared again). */
   moved?: { release: string; n: number };
@@ -262,7 +262,9 @@ function hopCheck(kernelRepo: string, kernel: string, generations: string | unde
   catch (e) { if ((e as { status?: number }).status === 128) return; throw new Refused(`${what}: ${(e as Error).message}`); }
   if (!floor) return;
   if (!isAncestor(kernelRepo, floor.kernel, kernel)) throw new Refused(`${what}'s checkpoint ${floor.release} isn't in its kernel's history`);
-  const runs = runningRelease(generations, null)?.product ?? effectiveProduct(instance) ?? String(instance.product ?? "");
+  // A fork's commit isn't in the official repository: its pin there stands for it.
+  const ran = runningRelease(generations, null)?.product;
+  const runs = ran && spawnSync("git", ["--git-dir", kernelRepo, "cat-file", "-e", `${ran}^{commit}`]).status === 0 ? ran : String(instance.product ?? "");
   if (!isAncestor(kernelRepo, floor.kernel, runs)) throw new NeedsHop(`${what} needs ${floor.release} installed first`);
 }
 
@@ -416,7 +418,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
       // Graduated releases only, never said to the owner (a pre-release is still being tested). The candidate run adds that one tag.
       const newer = newerTags(d, cur.name);
       const stable = newer.length ? await stableReleases(d) : null;
-      const tags = newer.filter((t) => t.name === candidate || !!stable?.has(t.name));
+      const tags = newer.filter((t) => t.name === candidate || (!!stable?.has(t.name) && (!candidate || compareRelease(t.name, candidate) < 0)));
       if (candidate && !newer.some((t) => t.name === candidate)) s.error = `${plain(candidate, 40)} isn't a release tag newer than ${cur.name}`;
       for (const tag of tags) {
         try {
@@ -464,15 +466,17 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
     return s;
   }
   // A failed hop blocks every newer release, so the night retries it once per newest release that needs it: the hop itself when it
-  // never landed, else a re-apply of its landed pin (a new instance commit, which also lifts the failed pair's hold).
+  // never landed, else a re-apply of its landed pin (a new instance commit, which also lifts the failed pair's hold). Only after
+  // a failure on record, never after the owner's rollback.
   const night = !!s.auto && atNight(now, s.timezone), newestHop = [...hops][0];
-  const retry = night && !asked && !busy && !!newestHop && s.hopRetry !== newestHop;
   const failedA = !!a && (s.failed ?? []).includes(a.name);
+  const landedFailed = !a && !!cur && !!s.differs && s.last?.release === cur.name && s.last.outcome === "failed";
+  const retryKey = !newestHop ? "" : failedA ? `${a!.name}>${newestHop}` : landedFailed ? `${cur!.name}>${newestHop}` : "";
+  const retry = night && !asked && !busy && !!retryKey && s.hopRetry !== retryKey;
   const by = !a || busy ? null : asked && (asked.release === a.name || hops.has(asked.release)) ? String(asked.by).slice(0, 100)
     : night && (!failedA || retry) ? "auto-update" : null;
-  if (retry && ((failedA && by) || (!a && s.differs))) s.hopRetry = newestHop;
-  if (retry && !a && s.differs) {
-    try { s.ready = prepareMain(d, await verifyMain(d, text, pinProduct), text, "auto-update"); } catch (e) {
+  if (retry && landedFailed) {
+    try { s.ready = prepareMain(d, await verifyMain(d, text, pinProduct), text, "auto-update"); s.hopRetry = retryKey; } catch (e) {
       if (!(e instanceof Refused)) s.checkFailed = true;
       s.error = plain((e as Error).message);
     }
@@ -481,6 +485,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
   if (a && by) {
     try {
       s.ready = { ...prepare(d, a, text, next, by), ...(a.name === candidate ? { candidate: a.sha } : {}) };
+      if (retry && failedA) s.hopRetry = retryKey;
     } catch (e) {
       if (!(e instanceof Refused)) s.checkFailed = true;
       s.error = plain((e as Error).message);
