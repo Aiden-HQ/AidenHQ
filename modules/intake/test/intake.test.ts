@@ -231,6 +231,8 @@ test("day 0: once per source, an hour after its first item, at most 50 open conv
   due(s, T0 + 3600_000);
   due(s, T0 + 7200_000);
   assert.deepEqual(outbox(s).filter((o) => o.body.kind === "day0").map((o) => o.body.data), [{ connection: "google_workspace" }], "one wake per source");
+  due(s, T0 + 3600_000 + 3 * 86_400_000);
+  assert.equal(outbox(s).filter((o) => o.body.kind === "day0").length, 2, "a wake not taken within the log's retention is posted again");
 
   const tool = intakeTools({ store: s, judgment: createJudgment(s), now: () => T0, ctx: () => ctx(s), status: () => ({}) }).find((t) => t.name === "intake_day0")!;
   const caller = { agent: "inbox-agent", roles: [] };
@@ -243,6 +245,8 @@ test("day 0: once per source, an hour after its first item, at most 50 open conv
   assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE json_extract(refs, '$.data.day0') = 'ask'").get() as { n: number }).n, DAY0_MAX - 2);
   assert.equal(outbox(s).filter((o) => o.op === "notify").length, 1, "one line about the rest");
   await assert.rejects(tool.run({ connection: "google_workspace", found: 1, items: [item(99)] }, caller), /already taken/);
+  due(s, T0 + 30 * 86_400_000);
+  assert.equal(outbox(s).filter((o) => o.body.kind === "day0").length, 2, "a taken day 0 is never posted again");
   await assert.rejects(tool.run({ connection: "slack", found: 1, items: [item(99)] }, caller), /no day 0 waiting/);
 
   // An install that read its sources before day 0 existed files none for them.

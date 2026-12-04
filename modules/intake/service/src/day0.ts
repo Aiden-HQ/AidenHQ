@@ -9,6 +9,8 @@ import type { Store } from "./store.ts";
 
 export const DAY0_MAX = 50;
 const AFTER_MS = 3600_000;
+// A wake not taken within the event log's retention (the routine paused, a run that failed) has expired: it is posted again.
+const REWAKE_MS = 3 * 86_400_000;
 type State = { first: number; woke?: number; done?: number };
 const KEY = "day0:";
 const read = (store: Store, c: string) => { const v = store.get(KEY + c); return v ? (JSON.parse(v) as State) : undefined; };
@@ -34,13 +36,13 @@ export function init(store: Store, now: number) {
   });
 }
 
-/** Posts the wake for each connection whose first event is an hour old. */
+/** Posts the wake for each connection whose first event is an hour old, and again while it is not taken. */
 export function due(store: Store, now: number) {
   store.tx(() => {
     for (const { k, v } of store.db.prepare("SELECT k, v FROM meta WHERE k LIKE 'day0:%' AND k <> 'day0:init'").all() as { k: string; v: string }[]) {
       const s = JSON.parse(v) as State, c = k.slice(KEY.length);
-      if (s.woke || now - s.first < AFTER_MS) continue;
-      store.enqueue("event", `event:day0:${c}`, { connection: "intake", resource: "queue", kind: "day0", id: `day0:${c}`, data: { connection: c } }, now);
+      if (s.done || (s.woke && now - s.woke < REWAKE_MS) || now - s.first < AFTER_MS) continue;
+      store.enqueue("event", `event:day0:${c}:${now}`, { connection: "intake", resource: "queue", kind: "day0", id: `day0:${c}:${now}`, data: { connection: c } }, now);
       write(store, c, { ...s, woke: now });
     }
   });

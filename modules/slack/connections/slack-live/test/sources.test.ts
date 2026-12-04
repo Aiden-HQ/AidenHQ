@@ -193,28 +193,40 @@ describe("src_slack", () => {
     await gapSync(store, api, A, 380_000, undefined, undefined, forward);
     expect(sent).toHaveLength(1);
   });
-  it("gap sync posts news however late it is read, never a reply from behind the cursor's overlap", async () => {
-    const { store } = fakeStore();
+  it("gap sync posts news however late it is read: a row new to the store past the channel's history line, wherever it was found", async () => {
+    const { store, scopes, clock } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "seed", user: "U1" }];
-    const replies: any[] = [];
+    const replies: Record<string, any[]> = {};
+    const read: string[] = [];
     const api: Api = async (method, p) => {
       if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
       if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
-      if (method === "conversations.replies") return { ok: true, messages: replies };
+      if (method === "conversations.replies") return (read.push(p.ts!), { ok: true, messages: replies[p.ts!] ?? [] });
       return { ok: true, members: [], messages: [] };
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline: its line is the pass's start
+    expect(scopes.get("T1:channel:C1:from")?.cursor).toBe("110.000000");
     // Read 27 h later: a message 8 h after the cursor is still news.
     history.push({ ts: "30000.0", text: "while away", user: "U2" });
     await gapSync(store, api, A, 100_000_000, undefined, undefined, forward);
     expect(sent.map((e) => e.text)).toEqual(["while away"]);
-    // A thread under a newer parent whose stored reply is new to us but from before the cursor's overlap is not news.
-    history.push({ ts: "40000.0", text: "parent", user: "U2", reply_count: 2, latest_reply: "40001.0" });
-    replies.push({ ts: "40000.0", text: "parent", user: "U2" }, { ts: "5000.0", text: "old reply", user: "U3", thread_ts: "40000.0" }, { ts: "40001.0", text: "new reply", user: "U3", thread_ts: "40000.0" });
+    // A thread's replies: one from before the line is history; one never stored, though far behind the cursor, is news.
+    history.push({ ts: "40000.0", text: "parent", user: "U2", reply_count: 3, latest_reply: "40001.0" });
+    replies["40000.0"] = [{ ts: "40000.0", text: "parent", user: "U2" }, { ts: "105.0", text: "before connect", user: "U3", thread_ts: "40000.0" }, { ts: "5000.0", text: "missed reply", user: "U3", thread_ts: "40000.0" }, { ts: "40001.0", text: "new reply", user: "U3", thread_ts: "40000.0" }];
     sent.length = 0;
     await gapSync(store, api, A, 100_060_000, undefined, undefined, forward);
-    expect(sent.map((e) => e.text).sort()).toEqual(["new reply", "parent"]);
+    expect(sent.map((e) => e.text).sort()).toEqual(["missed reply", "new reply", "parent"]);
+    // The live workspace, back after an outage: its first pass checks the newest stored parents once, so a first reply to an old thread posted meanwhile is found.
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: "100.0" });
+    replies["100.0"] = [{ ts: "100.0", text: "seed", user: "U1" }, { ts: "100100.0", text: "late first reply", user: "U4", thread_ts: "100.0" }];
+    sent.length = 0;
+    clock.t = 0;
+    await gapSync(store, api, A, 100_060_000 + 3_600_000, undefined, undefined, forward, undefined, undefined, true);
+    expect(sent.map((e) => e.text)).toEqual(["late first reply"]);
+    read.length = 0;
+    await gapSync(store, api, A, 100_060_000 + 7_200_000, undefined, undefined, forward, undefined, undefined, true);
+    expect(read).not.toContain("100.0"); // once per start
   });
 });

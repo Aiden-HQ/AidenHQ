@@ -277,7 +277,9 @@ const tsAt = (ms: number) => (ms / 1000).toFixed(6);
 
 const THREAD_WATCH = 2000;
 const THREAD_SWEEP = 200;
-const sweptLive = new Set<string>();
+// The channels each store's live workspace has checked since this process started.
+const sweptLive = new WeakMap<SourceStore, Set<string>>();
+const RESTART_GAP_MS = 30 * 60_000;
 export const PASS_BUDGET_MS = 10 * 60_000;
 const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|access_denied/;
 // A thread Slack can't resolve doesn't make its channel unreadable: it is skipped, counted, and left out of the reconcile tombstones so its replies aren't taken for deleted.
@@ -318,7 +320,7 @@ export type KernelQueue = ReturnType<typeof kernelQueue>;
 
 
 /** The workspace with the live feed: the one slack-live's own bot token verified (`bot`), else what slack-mcp holds for it, else the primary. */
-const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
+export const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
 /** `w` as an extra workspace, or undefined for the bot's (the primary when there is no bot). Throws while slack-mcp doesn't know its domain (no link is guessed). */
 export const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | undefined => (homeOf(ws, bot) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
 
@@ -391,9 +393,9 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
 
-  // News goes to the event log like a live message, late: a row new to the store, past the channel's saved position (its cursor less the overlap), never baseline. The event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
-  const forwardNews = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean, floor: number) => {
-    if (!forward || baseline || r !== "new" || m.subtype === "tombstone" || !(Number(m.ts) > floor)) return;
+  // News goes to the event log like a live message, late: a row new to the store, past the channel's history line (never baseline). The event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
+  const forwardNews = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean) => {
+    if (!forward || baseline || r !== "new" || m.subtype === "tombstone") return;
     // A pairing code is a live credential: the warehouse row is blanked and the router mustn't see its raw text either; an unknown type may be a DM, so it is skipped too.
     if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
     const e = messageEvent(m, id, type, names.get(id), { ownerId, route, extra });
@@ -401,24 +403,23 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   };
 
   const names = new Map(convs.flatMap((c) => (c.name ? [[c.id, c.name] as const] : [])));
-  // `pos`: where this channel's reading resumed. `floor` (Slack seconds) is the oldest a new row may be and still be news; `baselineBefore` marks what a first pass writes as history (everything it found before it began).
-  type Pos = { floor: number; baselineBefore: number };
-  const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, pos: Pos, seen: Set<string>) => {
+  // `line`: the channel's history line (Slack seconds). A row at or before it is baseline; a row after it that is new to the store is news, wherever it was found (a late listing, a thread sweep, a retried thread).
+  const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, line: number, seen: Set<string>) => {
     for await (const m of pages(api, "conversations.replies", { channel: id, ts, ...(oldest ? { oldest } : {}) }, "messages")) {
       seen.add(m.ts);
       if (oldest && m.ts === ts && Number(ts) <= Number(oldest)) continue; // the parent comes back with every page
       const w = messageWrite(team, id, m, type);
-      const baseline = Number(m.ts) <= pos.baselineBefore;
+      const baseline = Number(m.ts) <= line;
       const r = await writeMessage(store, w.table, w.row, baseline, true);
       if (r !== "same") written++;
-      await forwardNews(id, type, m, r, baseline, pos.floor);
+      await forwardNews(id, type, m, r, baseline);
     }
   };
 
   // Threads an earlier pass couldn't read are retried every pass, whether or not their channel is due; a thread that still fails stays listed.
-  // A channel never synced has no position: nothing of it is news yet. `<scope>:from` is where its first pass began: a message
-  // dated before it is history even when Slack lists it late, inside the overlap.
-  const cursorFloor = (scope: string, cursor: string | null | undefined) => cursor ? Math.max(Number(cursor) - LATE_WINDOW_MS / 1000, Number(synced.get(`${scope}:from`)?.cursor ?? 0)) : Infinity;
+  // A channel's history line is saved as `<scope>:from` when a read starts with no cursor (its first, or after it was skipped):
+  // what existed then is history, even when Slack lists it late. A channel read before lines existed gets its cursor less the overlap.
+  const lineOf = (scope: string, cursor: string | null | undefined) => synced.get(`${scope}:from`)?.cursor ?? (cursor ? tsAt(Number(cursor) * 1000 - LATE_WINDOW_MS) : undefined);
   const due = new Set(todo.map((c) => c.id));
   const typeById = new Map(convs.map((c) => [c.id, c.type]));
   let retriedChannels = 0;
@@ -430,7 +431,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const left: string[] = [];
     for (const ts of st.cursor.split(",").filter(Boolean)) {
       try {
-        await readThread(id, typeById.get(id), ts, undefined, { floor: cursorFloor(`${chan}${id}`, synced.get(`${chan}${id}`)?.cursor), baselineBefore: 0 }, new Set());
+        await readThread(id, typeById.get(id), ts, undefined, Number(lineOf(`${chan}${id}`, synced.get(`${chan}${id}`)?.cursor) ?? Infinity), new Set());
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (PERMANENT.test(msg)) { // the channel is unreadable for good (left, archived): its pending threads are dropped, not retried forever
@@ -452,23 +453,22 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     try {
     const scope = `${chan}${id}`;
     const st = synced.get(scope) ?? { baselined: false, cursor: null };
-    const baseline = !st.baselined;
     const weekAgo = tsAt(now - BASELINE_DAYS * DAY);
-    // A message Slack lists late lands behind the cursor: each read starts LATE_WINDOW_MS before it (a row already written is "same", so only a late one is new and is posted).
-    const oldest = st.cursor && !reconcile ? tsAt(Number(st.cursor) * 1000 - LATE_WINDOW_MS) : weekAgo;
+    // A message Slack lists late lands behind the cursor: each read starts LATE_WINDOW_MS before it (a row already written is "same", so only a late one is new and is posted). The weekly reconcile reads the week, or from the cursor when that is older (a long outage).
+    const oldest = st.cursor ? tsAt(Math.min(Number(st.cursor) * 1000 - LATE_WINDOW_MS, reconcile ? Number(weekAgo) * 1000 : Infinity)) : weekAgo;
     let newest = st.cursor ?? oldest;
     const seen = new Set<string>();
     const threads = new Set<string>();
     const readFrom = tsAt(Date.now()); // messages newer than the reads began (live arrivals) aren't in `seen`, and aren't tombstoned
-    // A first pass is the baseline of what existed when it began: a message after that is news (new to the store, past readFrom), not history, and the cursor saved below is read from again next pass.
-    const pos: Pos = { floor: st.cursor ? cursorFloor(scope, st.cursor) : Number(readFrom), baselineBefore: baseline ? Number(readFrom) : 0 };
+    const line = st.cursor ? lineOf(scope, st.cursor)! : tsAt(now);
+    if (synced.get(`${scope}:from`)?.cursor !== line) await store.saveScope(`${scope}:from`, line);
     for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
       seen.add(m.ts);
       const w = messageWrite(team, id, m, type);
-      const isBaseline = Number(m.ts) <= pos.baselineBefore;
+      const isBaseline = Number(m.ts) <= Number(line);
       const r = await writeMessage(store, w.table, w.row, isBaseline, true);
       if (r !== "same") written++;
-      await forwardNews(id, type, m, r, isBaseline, pos.floor);
+      await forwardNews(id, type, m, r, isBaseline);
       if (Number(m.ts) > Number(newest)) newest = m.ts;
       if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
     }
@@ -477,11 +477,18 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const pendingKey = `${scope}:threads`;
     const pending = ((await store.scope(pendingKey)).cursor ?? "").split(",").filter(Boolean);
     for (const ts of pending) threads.add(ts);
-    // History lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread. On the weekly reconcile a bounded, rotating slice of the channel's stored parents is checked too (each read names the week as its `oldest`). The live workspace skips it (its socket delivers replies) except on the first cycle pass after the process starts: replies posted while slack-live was down are missed otherwise.
-    if (reconcile && (!live || !sweptLive.has(scope))) {
-      sweptLive.add(scope);
-      // Every stored root is checked, not only one with a reply already stored; newest first, so a busy channel's recent parents are covered first.
-      const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
+    // History lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread.
+    // Every stored root is a candidate, not only one with a reply already stored; newest first.
+    const parentsOf = async (limit: number) => (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, limit])).rows.map((r) => String(r.ts));
+    // The live workspace's socket delivers replies, except while slack-live was down: the first pass after a start that finds the
+    // channel unread for longer than a few passes checks its newest stored parents once.
+    const swept = sweptLive.get(store) ?? new Set<string>();
+    sweptLive.set(store, swept);
+    const restarted = live && !!st.cursor && !swept.has(scope) && now - at(id) > RESTART_GAP_MS;
+    if (restarted) for (const ts of await parentsOf(THREAD_SWEEP)) threads.add(ts);
+    // A polled workspace has no socket: the weekly reconcile checks a bounded, rotating slice of its stored parents.
+    if (reconcile && !live) {
+      const parents = await parentsOf(THREAD_WATCH);
       if (parents.length) {
         const sweepKey = `${scope}:sweep`;
         const n = Math.min(THREAD_SWEEP, parents.length);
@@ -493,7 +500,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const gone = new Set<string>();
     for (const ts of threads) {
       try {
-        await readThread(id, type, ts, oldest, pos, seen);
+        await readThread(id, type, ts, oldest, Number(line), seen);
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (!GONE_THREAD.test(msg)) throw err;
@@ -502,11 +509,11 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       }
     }
     if (gone.size || pending.length) await store.saveScope(pendingKey, [...gone].join(",")); // not done: retried next pass
+    if (live) swept.add(scope); // only once its threads were read: a failed pass sweeps again
     if (reconcile) {
       const ours = await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $5 AND channel_id = $1 AND NOT deleted AND ts > $2 AND ts < $4 AND (thread_ts IS NULL OR thread_ts = ts OR thread_ts = ANY($3))`, [id, weekAgo, [...threads].filter((t) => !gone.has(t)), readFrom, T]);
       for (const r of ours.rows) if (!seen.has(r.ts) && (await writeMessage(store, TOMBSTONE, tombstone(team, id, r.ts, type), false)) !== "same") written++;
     }
-    if (baseline) await store.saveScope(`${scope}:from`, tsAt(now));
     await store.saveScope(scope, newest, true);
     } catch (err) {
       // Only errors that won't go away are skipped; anything else (rate limits, network, the database) fails the pass,

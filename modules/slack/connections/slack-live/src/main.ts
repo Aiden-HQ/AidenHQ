@@ -27,7 +27,7 @@ import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { kv, openDb } from "@aidenhq/sdk/sqlite";
 import { SourceStore } from "@aidenhq/sdk/source-store";
-import { kernelQueue, primaryTeam, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
+import { homeOf, kernelQueue, primaryTeam, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
@@ -316,7 +316,7 @@ const http = createServer(async (req, res) => {
         return json(res, 200, Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!));
       }
     }
-    const server = buildServer(store, cfg, owner, caller && { key: caller.key }, () => botIdentity.team);
+    const server = buildServer(store, cfg, owner, caller && { key: caller.key }, async () => { const ws = await workspaces(5 * 60_000); const home = homeOf(ws, botIdentity.team); return ws.workspaces.map((w) => ({ team_id: w.team_id, ...(w.user_id ? { user_id: w.user_id } : {}), home: w.team_id === home })); });
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
