@@ -483,7 +483,11 @@ export function createApplyPlanner(h: {
     // The module side couldn't be read (a fetch or git read that failed): no answer yet, never a refusal, so the caller files again.
     if ("unread" in st && st.unread) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
-    const sides = tree && !bump && h.sides ? await h.sides(c).catch((e: Error) => { throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`); }) : undefined;
+    // A checkout that moved off the kernel's compiler mid-apply is retryable, never the instance's refusal (settings-change.ts Applying).
+    const sides = tree && !bump && h.sides ? await h.sides(c).catch((e: Error & { status?: number }) => {
+      if (e.status === 503) throw new Unread(`${e.message}; try again`);
+      throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`);
+    }) : undefined;
     const skills = sides ? skillLines(sides) : [];
     // A local skill an agent starts using: its whole text, for the reviewer (the diff carries it only when the skill itself
     // changed); the details' size limit refuses one too large to review.

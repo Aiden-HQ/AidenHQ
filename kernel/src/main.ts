@@ -87,6 +87,7 @@ import { createTaskIdentifier } from "./task-identifier.ts";
 import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
 import { applySides, checkoutMain, checkoutTree, createSettingsChanges } from "./settings-change.ts";
+import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { createCompileCheck } from "./compile-check.ts";
 import { appBuildOf, appService, dockerRun, ensureContextImage, ensureUploadedImage } from "./local-images.ts";
 import { noBox, remoteBuilder } from "./kube/cloudbuild.ts";
@@ -274,6 +275,10 @@ const localHost = () => catalog().some((m) => m.name === "codehost-local" && m.e
 // A module that replaced another carries its finished records along: they move to its kinds (kind-rename.ts).
 renameKinds(records.db, catalog(), registry());
 const baseRepos = { product: env("AIDENHQ_PRODUCT_REPO") || undefined, instance: env("AIDENHQ_INSTANCE_REPO") || undefined };
+// The product commit this process's compiler was loaded from. An apply detaches the checkout at its start, before the kernel
+// restarts: a settings compile compares this with the live checkout, and while they differ answers a retryable "an apply is
+// running" instead of compiling the new pin's manifests with the old compiler (settings-change.ts compileTree).
+const compilerStart = loadInputs(repo).revision;
 const repos = () => ({ ...baseRepos, agentsOrg: fleetOrg(), agentsOrgs: [fleetOrg(), ...(localHost() ? [LOCAL_ORG] : [])].filter((o): o is string => Boolean(o)) });
 /** Every code-host org the instance reaches (codehostRepos' list, by org): a connection need naming any other org is stale. */
 function codehostOrgs(): string[] {
@@ -300,7 +305,7 @@ const hostedApply = hostedRuntime(env) ? kubeApply({ base: hostApplyBase, stateD
 const applyHost = hostedApply ?? hostApplyBase;
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools() }),
+const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools(), startRevision: compilerStart }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
   preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)),
@@ -520,7 +525,7 @@ const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => mod
 const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b), repo));
 let appRepo: ReturnType<typeof createAppRepo> | undefined;
 const settingsChange = createSettingsChanges({
-  product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
+  product: repo, configDir, startRevision: compilerStart, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
   // ignore: a task that can't be read is unknown
   task: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined) as never,
   owner: async () => (ownerUser ||= String(((await cpJson("/api/cli-auth/me")) as { userId?: string }).userId ?? "")),
