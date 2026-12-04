@@ -104,7 +104,7 @@ export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY }
   w.records = {};
   let n = 0, due = false;
   const u = createUpdates({
-    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t) => lines.push(t),
+    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t, kind) => lines.push({ text: t, kind }),
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
     file: async (r) => { const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },

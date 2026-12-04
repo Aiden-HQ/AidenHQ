@@ -23,7 +23,10 @@ Steward) so news reaches them once, not once per task. Settings:
   decisions, cards and alerts, even when you last wrote from it.
 - `notify_fyi` (`send` or `mute`): FYI messages; decisions, results and alerts are never muted.
 
-Routine crew messages (done, fyi) go out as one digest at 9:00, 13:00 and 18:00 owner-local.
+Routine messages go out as one digest a day at 9:00 owner-local: a crew agent's done/fyi, and every kernel, board or runner
+notice that is a done, fyi or digest (routine, detector, backlog and release notices). A decision or alert always goes out at
+once, and so does the chief of staff's own message. An unchanged connection need is not listed again until its state changes or
+a day passes.
 
 The push test (onboarding's "Send a test") bypasses this routing on purpose: the board asks the kernel
 (`POST /v1/notify/test`) to send one fixed decision card, with two buttons that do nothing, to exactly the channel picked,

@@ -249,6 +249,19 @@ export function createConnectionState(o: {
     return { task: first, root, comments: Array.isArray(comments) ? comments : [] };
   }
 
+  /** Every confirmed need on a live connection, with the state key the digest uses to list an unchanged one once. */
+  const needRows = (): { key: string; line: string }[] => {
+    const live = Object.keys(o.connections());
+    const rows = q(`SELECT * FROM connection_state s WHERE ${CONFIRMED} AND module IN (${live.map(() => "?").join(", ")}) ORDER BY since`).all(now() - LASTING, ...live) as Row[];
+    const orgs = configuredOrgs();
+    return rows.filter((r) => !staleOrg(r, orgs)).map((r) => {
+      const named = r.account || (r.key.slice(`${r.module}:${r.cause}:`.length) || undefined);
+      const n = { cause: r.cause, ...(r.cause === "scope" ? { scope: named } : {}), ...(r.cause === "sso" || r.cause === "restricted" ? { org: named } : {}) };
+      const module = moduleOf(r.module);
+      return { key: r.key, line: `${o.label(module)}${r.account ? ` (${r.account})` : ""} isn't connected (${ownerWords(n)}): ${ownerLink(module, r.url)}` };
+    });
+  };
+
   return {
     /** A needs_owner answer for `who` on `connection`: records, routes, and returns the agent's fixed text. Never throws. */
     async hit(who: Identity, connection: string, need: Need): Promise<string> {
@@ -375,15 +388,13 @@ export function createConnectionState(o: {
 
     /** The owner's digest lines: every confirmed need on a connection that still exists (a recovered or removed one is simply absent). */
     needs(): string[] {
-      const live = Object.keys(o.connections());
-      const rows = q(`SELECT * FROM connection_state s WHERE ${CONFIRMED} AND module IN (${live.map(() => "?").join(", ")}) ORDER BY since`).all(now() - LASTING, ...live) as Row[];
-      const orgs = configuredOrgs();
-      return rows.filter((r) => !staleOrg(r, orgs)).map((r) => {
-        const named = r.account || (r.key.slice(`${r.module}:${r.cause}:`.length) || undefined);
-        const n = { cause: r.cause, ...(r.cause === "scope" ? { scope: named } : {}), ...(r.cause === "sso" || r.cause === "restricted" ? { org: named } : {}) };
-        const module = moduleOf(r.module);
-        return `${o.label(module)}${r.account ? ` (${r.account})` : ""} isn't connected (${ownerWords(n)}): ${ownerLink(module, r.url)}`;
-      });
+      return needRows().map((n) => n.line);
+    },
+
+    /** The same lines each with their state `key` (the row's connection, cause and scope or account): the digest lists an
+     * unchanged need once, not again every day it lasts, until its key changes or a day passes. */
+    needsState(): { key: string; line: string }[] {
+      return needRows();
     },
 
     /** Housekeeping, on a timer: old waits, rows of connections that no longer exist, and sso/restricted rows naming an org

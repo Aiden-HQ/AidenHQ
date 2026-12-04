@@ -15,7 +15,9 @@ import { silentReply } from "../sdk/src/model-text.ts";
 import type { Via } from "./relay.ts";
 import { ensureColumns } from "./schema.ts";
 
-export const KINDS = ["decision", "done", "fyi", "alert", "digest"] as const;
+/** `owner`: a routine notice batched into the owner channel's one daily digest (a release available/updated, a detector or backlog
+ * notice). `report`: the approvals digest, delivered at its own scheduled time (never batched or muted). */
+export const KINDS = ["decision", "done", "fyi", "alert", "digest", "owner", "report"] as const;
 /**
  * `reply`: a job's reply relayed to the channel the owner wrote from (relay.ts), headed by its agent and task. `head`: the
  * kernel's question for the owner from an agent waiting on `task` (escalate.ts), headed by that agent so their reply lands there.

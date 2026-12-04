@@ -42,7 +42,8 @@ test("a newer release is found and verified; by day nothing installs, and the ow
   const u = kernelSide(w, { lines });
   await u.tick(); await u.tick();
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /2026\.11\.3 is available\. It installs tonight between 2:00 AM and 5:00 AM \(Asia\/Dubai\)\. To install it now/);
+  assert.match(lines[0].text, /2026\.11\.3 is available\. It installs tonight between 2:00 AM and 5:00 AM \(Asia\/Dubai\)\. To install it now/);
+  assert.equal(lines[0].kind, "owner", "a release notice is a digest item, not a page");
 });
 
 test("the state reports the running generation apart from the followed pin", async () => {

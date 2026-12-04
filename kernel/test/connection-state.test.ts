@@ -163,6 +163,19 @@ test("an sso/restricted row with no org is never stale, even with orgs configure
   assert.deepEqual(w.db.prepare("SELECT task FROM connection_waits").all().map((r) => r.task), ["a"]);
 });
 
+test("needsState() gives each need its state key (connection, cause, scope or account) beside the line the owner reads", async () => {
+  const w = world(ownerChain(), { w1: [OWNER_COMMENT] });
+  await w.s.hit(w.who("w3"), "google", { cause: "not_connected", detail: "no account" });
+  const [need] = w.s.needsState();
+  assert.deepEqual(need, { key: "google:not_connected", line: "Google isn't connected (not connected): http://board.example/connect/google" });
+  // The same need keeps the same state key; a different cause is a different key the digest treats as a change.
+  await w.s.hit(w.who("w3"), "google", { cause: "not_connected" });
+  assert.deepEqual(w.s.needsState().map((n) => n.key), [ "google:not_connected" ]);
+  await w.s.hit(w.who("w3"), "google", { cause: "expired" });
+  assert.deepEqual(w.s.needsState().map((n) => n.key), ["google:expired"], "a different cause is a different key (the earlier need cleared)");
+  assert.deepEqual(w.s.needs(), w.s.needsState().map((n) => n.line), "needs() stays the plain list of lines");
+});
+
 test("needs() lists only confirmed needs: old enough, until a success clears them", async () => {
   const w = world({ r1: { id: "r1", identifier: "WOR-9", title: "Morning brief" } });
   await w.s.hit(w.who("r1"), "github", { cause: "not_connected", detail: "" });

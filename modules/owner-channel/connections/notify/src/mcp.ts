@@ -1,7 +1,7 @@
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { waitingDigest } from "./attention.js";
-import { KINDS, fence, notify, type Caller, type Deps } from "./notify.js";
+import { AGENT_KINDS, fence, notify, type Caller, type Deps } from "./notify.js";
 
 const json = (v: unknown) => ({ content: [{ type: "text" as const, text: JSON.stringify(v) }] });
 
@@ -14,7 +14,7 @@ export function buildServer(d: Deps, caller?: Caller): McpServer {
         "Message the owner. It reaches them once: with `task`, as your visible reply in that chat on the board, and on their phone (the channel they last wrote from in that chat, else their Slack DM or Telegram). **bold**, `code`, - bullets and task IDs render. kind: decision (a question for them; any message with questions is one; never held back by the limit: it reaches the owner directly only on a task they are talking to you on or on your part of their own task (task_join); otherwise the chief of staff settles it and its answer comes as a comment on your task, and from the chief of staff itself — that form's last addressee — a decision on a task another agent handed it is refused, so it stays on the task for the delegator: use task_wait for: delegator (a Fleet Steward owner-call task it holds keeps this route)), done (a finished result), fyi (news they needn't act on; they may mute these), alert (something is wrong now and needs them: one per dedupe_key an hour, so give each incident its own key and a new key when it gets worse), digest (a routine's one summary), report (a report the owner scheduled to receive at this time, e.g. a recipe or a recurring job: it always reaches them at once, with or without `actions`, and is never held for the digest). The same message (or the same dedupe_key, from any agent) within 10 minutes goes once. With `task` (your current chat, or another open task assigned to you that it is about), send one reply per turn, last; keep run notes for the log. At most 5 messages about one task between the owner's own messages there (and per UTC day): past that it returns reason \"limit\" and sends nothing, so batch updates.",
       // Strict: a misspelled field (e.g. "questions:") is an error the agent sees and fixes, not silently dropped.
       inputSchema: z.strictObject({
-        kind: z.enum(KINDS as [string, ...string[]]),
+        kind: z.enum(AGENT_KINDS as [string, ...string[]]),
         text: z.string().min(1).max(3000),
         task: z.string().regex(/^[A-Z][A-Z0-9]*-\d+$/).optional().describe("the chat (task identifier, e.g. WOR-123) this message is about: your name heads it and the owner's reply lands on that task. Pass your current task, or another open task assigned to you that it is about (e.g. your part of the owner's task)."),
         dedupe_key: z.string().min(1).max(200).optional().describe("one message per key: e.g. the Slack thread an alert is about (slack:<channel>:<thread_ts>). Another sender's message with the same key in the window is dropped."),
