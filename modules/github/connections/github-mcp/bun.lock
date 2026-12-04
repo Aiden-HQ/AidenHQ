@@ -5,7 +5,7 @@
     "": {
       "name": "github-mcp",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.30",
+        "@aidenhq/sdk": "0.5.32",
         "@modelcontextprotocol/sdk": "1.32.2",
         "pg": "8.23.1",
         "pino": "10.4.0",
@@ -23,7 +23,7 @@
     "body-parser": "2.4.0",
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.30", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-hnuhy3PTh1Rz2qe4FE4lRV0Z+VMx5TDV9wA4SdrKtCFIxq+q7ptQB3tSjZG+P9J3HfvKhKjgaicHQ23dJp+wQQ=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.32", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-4F+SIPYxdlIlM4ETREFdVG0BQHgmve2Nuat+qdyXa82CmAshn1bViG4XGKMC4r52YeJbxAW78/Kb6xiwxZmLXw=="],
 
     "@hono/node-server": ["@hono/node-server@2.1.6", "", { "peerDependencies": { "hono": "^4 || ^5.0.0-0" } }, "sha512-p/KH9MnfNcsm3sR6x4lNgm5j+QN4Et8srKredl9DZfXiyZ1UQ3aQ2YVpFLbqktYN5JI+DB+VZFKM2PqE5hLKjQ=="],
 

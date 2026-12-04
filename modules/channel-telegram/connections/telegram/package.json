@@ -14,7 +14,7 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.30",
+    "@aidenhq/sdk": "0.5.32",
     "pino": "10.4.0"
   },
   "devDependencies": {
