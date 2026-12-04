@@ -367,7 +367,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
     const identifier = named || undefined;
     const base = { kind, module: k.module, args: plan.args, targets, executor, policy: policy(k), card, requester, task, ...(identifier ? { identifier } : {}), ...(looked ? { identifier_checked: true } : {}), paths: planPaths(plan.paths) };
     if (plan.satisfied) return { base, satisfied: String(plan.satisfied.evidence) };
-    // `owner` (foreign authority: the owner decides after the reviewer) is the kernel's own apply planner's alone; a module
+    // `owner` (authority only the owner grants: he decides after the reviewer) is the kernel's own apply planner's alone; a module
     // executor's raise is a plain one, so it can never turn a reviewer's reject into an owner card.
     const raise = plan.raise && (plan.raise.tier === 1 || plan.raise.tier === 2) ? (kind === "kernel.apply" ? plan.raise : { tier: plan.raise.tier, ...(plan.raise.reason ? { reason: plan.raise.reason } : {}), ...(plan.raise.rule ? { rule: plan.raise.rule } : {}) }) : undefined;
     // The reason and rule shown: the strictest raise, the plan's on a tie.

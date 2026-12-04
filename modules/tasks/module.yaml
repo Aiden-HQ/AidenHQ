@@ -2,7 +2,7 @@ name: tasks
 requires: [ grading ] # task_delegate files rubrics with it (its network)
 roles:
   # wake: task_wait/task_handoff wait records (kernel idle.ts); flow-read: each task's state; memory: the agent's own memory; events: routine_events
-  # reads and acks the run's range; settings: self_change files the agent's change to itself (kernel settings-change.ts).
+  # reads and acks the run's range; settings: self_change files the agent's change to itself, change_settings the chief of staff's settings change (kernel settings-change.ts).
   requests: [ kernel.wake, kernel.flow-read, kernel.memory, kernel.events, kernel.settings ]
 description: "Task tools for every agent: read, create, delegate, comment on and close Paperclip tasks, as the calling agent."
 # A piece of work's journey (docs/design/flow-insights.md §2): one row per root task with its subtasks and every PR, from issue to deploy; done when the
@@ -33,10 +33,10 @@ connections:
       # advisor_ask, fanout_map (models.ts): model calls billed to the caller's run; they change nothing.
       # memory_*: the caller's own memory document, written by the kernel at once (runtime state, never a write record).
       # routine_events: an event routine run's events, for that run's own job only (the kernel binds it).
-      # self_change: written and filed by the kernel as a kernel.apply (its only record).
+      # self_change, change_settings (the chief of staff's): written and filed by the kernel as a kernel.apply (its only record).
       # coach_record: the kernel.fleet-audit role's (Fleet Steward); coach_due and coach_evidence are the fleet-steward module's.
-      read: [ task_current, task_get, task_search, task_list, task_team, task_comments, task_files, task_file_read, task_approvals, fleet_status, fleet_costs, fleet_catalog, handbook_list, handbook_read, advisor_ask, fanout_map, memory_note, memory_forget, memory_read, memory_rewrite, routine_events, self_change ]
-      named: [ memory_read, memory_rewrite, self_change ]
+      read: [ task_current, task_get, task_search, task_list, task_team, task_comments, task_files, task_file_read, task_approvals, fleet_status, fleet_costs, fleet_catalog, handbook_list, handbook_read, advisor_ask, fanout_map, memory_note, memory_forget, memory_read, memory_rewrite, routine_events, self_change, change_settings ]
+      named: [ memory_read, memory_rewrite, self_change, change_settings ]
       write: [ coach_record, task_create, task_delegate, task_route, task_join, task_schedule, task_stale, task_recurring, task_merge, task_update, task_pass_on, task_handoff, task_comment, task_file_upload, task_finish, task_wait, task_block, task_cancel, task_relay_owner_words, chat_open, app_request_from_owner, fleet_control ]
   # A summoned teammate's conversation (kernel/src/summon.ts): conversation_context reads its chat through the kernel; conversation_reply is the
   # kernel's signed, AI-reviewed conversation.reply write. Neither takes a channel: the kernel binds both to the task.

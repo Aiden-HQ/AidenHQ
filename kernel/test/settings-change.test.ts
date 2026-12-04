@@ -49,6 +49,7 @@ function setup() {
     filed: (task) => filed.some((f) => f.task === task),
     write: (w) => host.write(w),
     file: async (args, task, requester, owner) => (filed.push({ args, task, ...(requester ? { by: requester.key } : {}), ...(owner ? { owner } : {}) }), { id: "k-0000000000000001", tier: owner ? 2 : 1, state: owner ? "approved" : "review" }),
+    validate: async (module, settings) => (module === "kernel" && settings.timezone === "Mars/Base" ? { ok: false, errors: [{ field: "timezone", message: "no such timezone" }] } : { ok: true }),
     credentialAccount: async (c) => ("board" in c ? (c.board === "ahqu_owner" ? "acct-1" : undefined) : c.mcp.token === "mcp_owner" && c.mcp.resource === "https://board.example.com/mcp" ? "acct-1" : undefined),
   });
   const at = (sha) => YAML.parse(git(bare, "show", `${sha}:instance.yaml`));
@@ -115,7 +116,7 @@ test("on a team, the record's settings edit teams.<t>.defaults, a member's its e
     assert.throws(() => checkTyped(bad, src), /isn't a change|team|can't be/);
 });
 
-test("a teammate is renamed by the owner only, by the one name rule, into overrides.agents.<key>.name", () => {
+test("a teammate is renamed by the one name rule, into overrides.agents.<key>.name", () => {
   const compiled = { agents: { "chief-of-staff": { name: "Aiden", teammate: { job: "Chief of staff" } }, "open-loops": { name: "Tess", teammate: { job: "Follow-up chaser" } }, "reviewer-manager": { name: "Max", teammate: { job: "PR reviewer" } }, engineer: { name: "Engineer" } } };
   const src = { compiled, catalog: [] };
   const rename = (agent, value) => ({ kind: "agent", agent, field: "name", value });
@@ -127,7 +128,6 @@ test("a teammate is renamed by the owner only, by the one name rule, into overri
     [rename("engineer", "Nova"), /only a teammate is renamed/],
     [rename("open-loops", "N".repeat(25)), /1 to 24/],
   ]) assert.throws(() => checkTyped(ch, src), why);
-  assert.throws(() => checkTyped(rename("open-loops", "Nova"), { ...src, self: { key: "open-loops", roles: [] } }), /never renames/);
   const out = YAML.parse(planFiles([rename("open-loops", "Nova")], { read: (p) => (p === "instance.yaml" ? "product: x\n" : undefined), localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml"));
   assert.equal(out.overrides.agents["open-loops"].name, "Nova");
 });
@@ -292,11 +292,20 @@ test("the owner's every-agent skill list: checked against the compiled skills, w
   const src = { compiled: { agents: {}, skills: { "library.brand": {} } }, catalog: [] };
   checkTyped({ kind: "all_skills", add: ["library.brand"] }, src);
   assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.nope"] }, src), /there is no skill library\.nope/);
-  assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.brand"] }, { ...src, self: { key: "me", roles: [] } }), /owner's change/);
   const plan = (changes, text) => planFiles(changes, { read: (p) => (p === "instance.yaml" ? text : undefined), localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml");
   const on = plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\n");
   assert.deepEqual(YAML.parse(on).overrides, { all: { skills: { add: ["library.brand"] } } });
   assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", remove: ["library.brand"] }], on)), { product: "x" });
   // The first save on an instance whose overrides section is empty.
   assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\noverrides:\n  all:\n    skills:\n")).overrides.all.skills.add, ["library.brand"]);
+});
+
+test("the chief of staff's change_settings asks the module's own validate hook, as the board's save does", async () => {
+  const { apply, filed } = setup();
+  const aiden = { agent: "a0", key: "chief-of-staff", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: OTHER };
+  const tz = (value) => [{ kind: "setting", key: "timezone", value }];
+  await assert.rejects(apply.asAgent(aiden, OTHER, tz("Mars/Base"), "tasks", { tool: "change_settings" }), /timezone: no such timezone/);
+  await assert.rejects(apply.asAgent({ ...aiden, roles: [] }, OTHER, tz("Asia/Dubai"), "tasks", { tool: "change_settings" }), /chief of staff's/);
+  await apply.asAgent(aiden, OTHER, tz("Asia/Dubai"), "tasks", { tool: "change_settings", why: "the owner asked" });
+  assert.deepEqual([filed.at(-1).by, filed.at(-1).owner], ["chief-of-staff", undefined]);
 });
