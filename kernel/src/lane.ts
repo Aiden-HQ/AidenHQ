@@ -22,7 +22,7 @@ type PostAsAgent = (agent: string, task: string, job: string, body: string, kind
 /** The grants table as the lane reads it: each agent's chat task, and each app's owning agent (its Paperclip id) and app task. */
 type LaneGrants = { agents?: Record<string, Record<string, unknown>>; apps?: Record<string, { owner?: unknown; task?: unknown } | undefined> };
 /** The app intake's side the lane answers (app-access.ts): open viewer threads, and closing a thread's asks with its reply. */
-type Intake = { threads(): { app: string; viewer: string; open: string[] }[]; answer(app: string, viewer: string, request: string, reply: string): unknown };
+type Intake = { threads(): { app: string; viewer: string; open: string[] }[]; answer(app: string, viewer: string, requests: string[], reply: string): unknown };
 
 /** An app's owning agent and app task from the grants table, when that agent has a fast lane to answer in it. */
 function appTaskOf(g: LaneGrants, app: string): { owner: string; task: string } | undefined {
@@ -89,7 +89,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
     },
 
     /** One lane turn onto the agent's chat task: the owner's words first (when the lane received them), then its reply. */
-    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown; app?: unknown; request?: unknown }) {
+    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown; app?: unknown; requests?: unknown }) {
       const agent = typeof b.agent === "string" ? b.agent : "";
       const turn = typeof b.turn === "string" && TURN.test(b.turn) ? b.turn : "";
       const said = typeof b.owner_text === "string" ? neutral(b.owner_text.slice(0, 8000)).trim() : "";
@@ -121,11 +121,12 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
         out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
-      // The thread's asks are answered by this reply: the newest one the turn read and every older open one of that viewer.
-      if (thread && reply && typeof b.request === "string") {
+      // The thread's asks this reply answers: the ones the turn read.
+      const requests = Array.isArray(b.requests) ? b.requests.filter((r): r is string => typeof r === "string").slice(0, 50) : [];
+      if (thread && reply && requests.length) {
         const i = intake();
         if (!i) throw fail(503, "unavailable", "the app intake isn't open yet");
-        i.answer(app, thread[1]!, b.request, reply);
+        i.answer(app, thread[1]!, requests, reply);
       }
       const timed = answers || firstFor;
       if (!app && reply && timed && latency) {

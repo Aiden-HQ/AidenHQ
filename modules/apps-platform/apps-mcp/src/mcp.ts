@@ -193,7 +193,8 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
       const text = typeof r.body === "string" ? r.body : JSON.stringify(r.body);
       const from = cursor ?? 0;
       const next = from + QUERY_PAGE;
-      return `${name} GET ${path} -> ${r.status}\n${fenced(text.slice(from, next), `${name} app data`)}${next < text.length ? `\nmore: cursor ${next}` : ""}`;
+      const end = next < text.length ? `\nmore: cursor ${next}` : r.cut ? "\nThe app's answer was cut at 50,000 characters: narrow the query or use the app's own paging." : "";
+      return `${name} GET ${path} -> ${r.status}\n${fenced(text.slice(from, next), `${name} app data`)}${end}`;
     },
   );
 

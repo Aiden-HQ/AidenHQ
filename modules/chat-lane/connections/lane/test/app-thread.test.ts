@@ -56,7 +56,7 @@ describe("app threads", () => {
     expect(input).toContain("answering one person in your app tracker");
     expect(input).not.toContain("What did ann ask?");
     expect(input).not.toContain("Owner's note");
-    expect(exchanges).toEqual([{ agent: AGENT, turn: `a${ANN}-t1`, reply: "Nudged the reviewer on PR 7.", answers: "c3", app: "tracker", request: "req_000000000003" }]);
+    expect(exchanges).toEqual([{ agent: AGENT, turn: `a${ANN}-t1`, reply: "Nudged the reviewer on PR 7.", answers: "c3", app: "tracker", requests: ["req_000000000003"] }]);
     expect(telegram).toEqual([]);
   });
 });

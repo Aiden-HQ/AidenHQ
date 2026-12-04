@@ -22,7 +22,7 @@ export interface Chat {
   said(agent: LaneAgent, key: string, text: string, via: string): Promise<void>;
   /** A reply, posted as the agent under `key` (once per key); `answers`: the id of the newest owner comment the turn read;
    * `firstFor`: the same id on an acknowledgement, which only times the first reply and is not the answer. On an app thread,
-   * `answers` (the viewer's line) also answers that viewer's asks up to its request. */
+   * `answers` (a viewer's line) also answers the asks the viewer sent since the agent's last reply, up to that line. */
   reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string): Promise<void>;
 }
 
@@ -60,16 +60,22 @@ export function lineOf(agent: LaneAgent, c: Comment): ChatLine {
 }
 
 export function kernelChat(kernel: Kernel): Chat {
-  // A thread's reply names the request its `answers` line carries: kept from the history read the turn starts with.
-  const requests = new Map<string, string>();
+  // A thread's reply names the asks it answers: by each viewer line, the requests sent since the agent's last reply up to it,
+  // kept from the history read the turn starts with.
+  const requests = new Map<string, string[]>();
   return {
     async history(agent, since, limit) {
       const list = (await kernel("GET", `/v1/cp/read/api/issues/${encodeURIComponent(agent.chatTask)}/comments?order=desc&limit=${agent.thread ? THREAD_PAGE : limit}`)) as Comment[];
       let lines = (Array.isArray(list) ? list : []).filter((c) => !c.deletedAt).map((c) => lineOf(agent, c)).filter((l) => l.at >= since);
       if (agent.thread) {
-        lines = lines.filter((l) => l.viewer === agent.thread!.viewer).slice(0, limit);
-        for (const l of lines) if (l.request) requests.set(l.id, l.request);
+        lines = lines.filter((l) => l.viewer === agent.thread!.viewer).slice(0, limit).sort((a, b) => a.at - b.at);
         if (requests.size > 5000) requests.clear();
+        let since: string[] = [];
+        for (const l of lines) {
+          if (l.role === "agent") since = [];
+          else if (l.request) requests.set(l.id, (since = [...since, l.request]));
+        }
+        return lines;
       }
       return lines.sort((a, b) => a.at - b.at);
     },
@@ -79,8 +85,8 @@ export function kernelChat(kernel: Kernel): Chat {
     },
     async reply(agent, key, text, answers, firstFor) {
       const t = agent.thread;
-      const request = t && answers ? requests.get(answers) : undefined;
-      await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(request ? { request } : {}) });
+      const asks = t && answers ? requests.get(answers) : undefined;
+      await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
     },
   };
 }

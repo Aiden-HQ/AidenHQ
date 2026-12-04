@@ -171,7 +171,10 @@ export function makeLane(d: LaneDeps) {
 
   async function turn(agent: LaneAgent, x: { c?: Owed; wake?: string; key?: string } = {}): Promise<void> {
     const { c, wake } = x;
-    const history = await d.chat.history(agent, now() - HISTORY_MS, HISTORY);
+    const read = await d.chat.history(agent, now() - HISTORY_MS, HISTORY);
+    // A thread's continuation answers the ask it was owed for: the history ends at that ask, so a later one waits its own turn.
+    const upTo = agent.thread && c?.answers ? read.findIndex((l) => l.id === c.answers) : -1;
+    const history = upTo >= 0 ? read.slice(0, upTo + 1) : read;
     const asker = agent.thread ? "viewer" : "owner";
     const lastOwner = [...history].reverse().find((m) => m.role === asker);
     const last = [...history].reverse().find((m) => m.role !== "other");

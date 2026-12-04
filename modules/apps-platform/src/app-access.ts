@@ -352,6 +352,7 @@ export function createAppAccess(d: AppAccessDeps) {
         const cur = db.prepare("SELECT id, text FROM app_requests WHERE app = ? AND kind = 'feedback' AND status = 'open'").get(app) as { id: string; text: string } | undefined;
         if (cur) {
           db.prepare("UPDATE app_requests SET text = ? WHERE id = ?").run(String(Math.min((Number(cur.text) || 1) + 1, 1000)), cur.id);
+          d.requested?.(app, cur.id, "feedback"); // the same event id: the log keeps one, and one that never got there is sent now
           return { id: cur.id, status: "open" };
         }
         const id = insertRequest(app, who, role, "feedback", "1", null);
@@ -435,14 +436,17 @@ export function createAppAccess(d: AppAccessDeps) {
     },
 
     /**
-     * The owning agent's lane answered a viewer's thread: `request` (the newest ask it read) and every older open ask or action
-     * of that viewer on that app are answered with this reply. Only a request of that thread is accepted.
+     * The owning agent's lane answered a viewer's thread: the asks its turn read are answered with this reply. Only requests
+     * of that thread are accepted.
      */
-    answer(app: string, viewer: string, request: string, reply: string): { answered: number } {
-      const r = REQUEST_ID.test(request) ? (db.prepare("SELECT email, kind, rowid AS n FROM app_requests WHERE id = ? AND app = ?").get(request, app) as { email: string; kind: string; n: number } | undefined) : undefined;
-      if (!r || (r.kind !== "ask" && r.kind !== "action") || viewerOf(app, r.email) !== viewer) throw new AccessError(404, `no ask ${request} in this thread`);
-      const n = db.prepare("UPDATE app_requests SET status = 'answered', reply = ? WHERE app = ? AND email = ? AND kind IN ('ask', 'action') AND status = 'open' AND rowid <= ?").run(reply.trim().slice(0, 8000), app, r.email, r.n).changes;
-      return { answered: Number(n) };
+    answer(app: string, viewer: string, requests: string[], reply: string): { answered: number } {
+      let n = 0;
+      for (const request of requests) {
+        const r = REQUEST_ID.test(request) ? (db.prepare("SELECT email, kind FROM app_requests WHERE id = ? AND app = ?").get(request, app) as { email: string; kind: string } | undefined) : undefined;
+        if (!r || (r.kind !== "ask" && r.kind !== "action") || viewerOf(app, r.email) !== viewer) throw new AccessError(404, `no ask ${request} in this thread`);
+      }
+      for (const request of requests) n += Number(db.prepare("UPDATE app_requests SET status = 'answered', reply = ? WHERE id = ? AND status = 'open'").run(reply.trim().slice(0, 8000), request).changes);
+      return { answered: n };
     },
   };
 }

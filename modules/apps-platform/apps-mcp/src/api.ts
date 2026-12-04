@@ -122,7 +122,8 @@ export async function targetContainer(app: App, service: string, resolve: Resolv
 }
 
 interface ApiDeps { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }
-type ApiResult = { status: number; headers: ResponseHeaders; body: unknown };
+/** `cut`: the app's answer reached the body cap (the send script's too), so the end is missing. */
+type ApiResult = { status: number; headers: ResponseHeaders; body: unknown; cut?: boolean };
 
 /** `target`: where the request is sent from (platform.ts targetApi): the app's container, or hosted its pod's address. */
 export async function callApi(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown; role?: "admin" | "member" }, d: ApiDeps): Promise<ApiResult> {
@@ -172,7 +173,7 @@ export async function deliver(app: App, callerKey: string, req: { method: Method
     parsed = JSON.parse(text);
   // ignore: a body that isn't JSON stays text
   } catch {}
-  return { status: res.status, headers: responseHeaders, body: parsed };
+  return { status: res.status, headers: responseHeaders, body: parsed, ...(res.body.length >= BODY_CAP ? { cut: true } : {}) };
 }
 
 /** The one-shot request inside the app's network: reads the request JSON on stdin (never argv), prints only {status, headers, body}. */
