@@ -309,3 +309,11 @@ test("the chief of staff's change_settings asks the module's own validate hook, 
   await apply.asAgent(aiden, OTHER, tz("Asia/Dubai"), "tasks", { tool: "change_settings", why: "the owner asked" });
   assert.deepEqual([filed.at(-1).by, filed.at(-1).owner], ["chief-of-staff", undefined]);
 });
+
+test("an agent's effort is one its engine takes, by the one rule the board uses", () => {
+  const src = { compiled: { agents: { lead: { engine: "codex" }, rhea: { engine: "claude" } } }, catalog: [] };
+  const effort = (agent, value) => ({ kind: "agent", agent, field: "reasoning_effort", value });
+  checkTyped(effort("lead", "xhigh"), src);
+  checkTyped(effort("rhea", "max"), src);
+  assert.throws(() => checkTyped(effort("lead", "max"), src), /effort is one of low, medium, high, xhigh/);
+});

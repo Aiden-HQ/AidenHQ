@@ -14,6 +14,7 @@ import { urlSettingProblem } from "../sdk/src/url-setting.ts";
 import { hasBounds, numberProblem } from "../sdk/src/number-setting.ts";
 import { isRefusal, parseSchedule } from "../sdk/src/schedule.ts";
 import { teammateNameProblem } from "../sdk/src/teammate-name.ts";
+import { effortsOf } from "../sdk/src/efforts.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
@@ -187,6 +188,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't an agent field the board may change`);
       if (c.field === "heartbeat" && (a.team || a.member_of)) refuse(`${c.agent} is on a team: a team's agents have no heartbeat of their own`);
+      if (c.field === "reasoning_effort" && !effortsOf(a.engine).includes(String(c.value))) refuse(`${c.agent}'s effort is one of ${effortsOf(a.engine).join(", ")}`);
       if (c.field === "name") {
         if (!a.teammate || a.team || a.member_of) refuse(`${c.agent} isn't a teammate: only a teammate is renamed`);
         const bad = teammateNameProblem(c.value, String(c.agent), Object.fromEntries(Object.entries<Dict>(compiled?.agents ?? {}).map(([k, x]) => [k, { name: String(x.name ?? "") }])));

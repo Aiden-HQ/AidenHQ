@@ -64,7 +64,7 @@ number setting that declares none is any finite number (and, as before, not belo
    module authority diff on the card for a module turned on or off. What only the owner grants goes to his card after the
    reviewer (`owner-authority`, `apply-tier.ts`): a changed setting that declares `writers: [owner]` (autonomy, the spend
    limits, sign-in and exposure, `agent_signature`, `auto_update`, `backup_repository` in kernel/settings.json; a module may
-   declare its own, as google_send_needs_owner does), a grants override that gives an agent a tool it lacked, and a write
+   declare its own, as google_send_needs_owner and the GitHub trust scope, github_orgs and github_fleet_org, do), a grants override that gives an agent a tool it lacked, and a write
    check or the reviewer that stops running (both sides compiled, so a local module turned off counts). On approval the code host lands exactly that commit and the apply runs `ops/apply-config.sh`.
 6. An owner-decided change's task closes with its apply's outcome notice (one delivery, `notices.ts` `close`: done when it
    landed, cancelled with the output when it failed), so it never waits on the owner. The Settings and Code review pages show

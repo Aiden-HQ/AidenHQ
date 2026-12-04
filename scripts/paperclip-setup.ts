@@ -383,7 +383,8 @@ function writeCatalog() {
     roles: a.member_of ? [] : a.roles ?? [],
     mcp_servers: a.mcp_servers ?? [],
     tools: a.enabled_tools ?? {},
-    routines: Object.values<Obj>(cfg.routines ?? {}).filter((r) => r.agent === key).map((r) => r.title),
+    // Each routine's key and schedules as compiled: what a routine change (change_settings) names and keeps.
+    routines: Object.entries<Obj>(cfg.routines ?? {}).filter(([, r]) => r.agent === key).map(([k, r]) => ({ key: k, title: r.title, schedules: r.schedules ?? [] })),
     ...(a.teammate ? { teammate: { job: a.teammate.job, sample: a.teammate.sample, staff: a.teammate.staff, controls: a.teammate.controls } } : {}),
     // A member does its team's work with the team's roles (the router picks it): say so, or a reader takes `roles: []` for no right.
     ...(a.team ? { team: a.team.members } : {}), ...(a.member_of ? { member_of: a.member_of, team_roles: cfg.agents?.[a.member_of]?.roles ?? [] } : {}),

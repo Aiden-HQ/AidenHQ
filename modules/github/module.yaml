@@ -76,6 +76,7 @@ settings:
   github_fleet_org:
     title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
+    writers: [ owner ] # which repos agents trust and write to: an agent's change is the owner's card
   # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 90 days of history within the background rate reserve (src_github.velocity_coverage shows progress). An owner named here that isn't in github_orgs or the fleet org gets velocity data only: its issues, PRs and boards are not synced.
   github_warehouse_coverage:
     title: Warehouse coverage
@@ -86,6 +87,7 @@ settings:
     title: Trusted GitHub orgs
     default: []
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
+    writers: [ owner ] # trusted app builds and Tier 0 repo creation: an agent's change is the owner's card
 connections:
   github:
     setup: "Open its setup on the board (#/setup/github) and press Connect GitHub."

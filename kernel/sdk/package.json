@@ -52,6 +52,7 @@
     "./url-setting": "./dist/src/url-setting.js",
     "./number-setting": "./dist/src/number-setting.js",
     "./teammate-name": "./dist/src/teammate-name.js",
+    "./efforts": "./dist/src/efforts.js",
     "./face-kit": "./dist/src/face-kit.js",
     "./requested-parent": "./dist/src/requested-parent.js",
     "./vendor/needs": "./dist/src/vendor/needs.js",
