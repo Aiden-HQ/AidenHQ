@@ -259,3 +259,16 @@ test("a module installs by name@marketplace; the same bare name from another sou
   const taken = [...catalog, { name: "twin", marketplace: "other", enabled: true, chosen: true }];
   assert.throws(() => checkTyped({ kind: "module", name: "twin@acme", on: true }, { compiled: {}, catalog: taken }), /already installed from other/);
 });
+
+test("the owner's every-agent skill list: checked against the compiled skills, written to overrides.all.skills.add, emptied away", () => {
+  const src = { compiled: { agents: {}, skills: { "library.brand": {} } }, catalog: [] };
+  checkTyped({ kind: "all_skills", add: ["library.brand"] }, src);
+  assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.nope"] }, src), /there is no skill library\.nope/);
+  assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.brand"] }, { ...src, self: { key: "me", roles: [] } }), /owner's change/);
+  const plan = (changes, text) => planFiles(changes, { read: (p) => (p === "instance.yaml" ? text : undefined), localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml");
+  const on = plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\n");
+  assert.deepEqual(YAML.parse(on).overrides, { all: { skills: { add: ["library.brand"] } } });
+  assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", remove: ["library.brand"] }], on)), { product: "x" });
+  // The first save on an instance whose overrides section is empty.
+  assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\noverrides:\n  all:\n    skills:\n")).overrides.all.skills.add, ["library.brand"]);
+});

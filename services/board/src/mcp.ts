@@ -74,7 +74,7 @@ const link: Valid = (s, c) => Boolean(c.origin) && s.startsWith(`${c.origin}/`) 
 const STATES = ["pending", "approved", "rejected", "stale", "expired", "running", "used", "auto", "core", "on", "off", "dependency", "missing", "ok", "unknown", "none", "idle", "denied", "cancelled", "failed", "healthy", "unhealthy", "rolled_back", "review", "applied", "done", "working", "waiting", "open_link"];
 const REASONS = ["closed", "cancelled", "job_running", "job_queued", "job_held", "card_review", "card_owner", "owner_wait", "delegator_wait", "handback", "blocked", "agent_wait", "module_wait", "owner_task", "scheduled", "chat_turn", "backlog", "failed", "unpolled", "orphaned", "unknown", "history_expired"];
 const WHYS = ["card", "owner_wait", "delegator_wait", "handback", "failed", "stalled_wait", "unpolled", "orphaned", "unknown", "history_expired"];
-const CHANGE_KINDS = ["setting", "agent", "module", "routine", "rules", "handbook", "unfork", "pin", "marketplace", "grants"];
+const CHANGE_KINDS = ["setting", "agent", "module", "routine", "rules", "handbook", "unfork", "pin", "marketplace", "grants", "all_skills"];
 const UPDATES = ["comment", "status", "move", "stop", "hand_over", "schedule", "settle", "merge", "recurring"];
 /**
  * A string a result may carry bare, by its key: only when it is provably the board's own. An id or a time by its strict shape, an

@@ -1,0 +1,348 @@
+import { expect, it } from "bun:test";
+import { syncVelocity } from "../src/velocity.js";
+import type { SourceStore } from "@aidenhq/sdk/source-store";
+
+// The velocity pass against an in-memory store (keyed upserts that answer new / changed / same, like the real one) and a fake GitHub that
+// answers by query shape: what lands, with which baseline flag, that a replay is a no-op, that a malformed item is skipped and that a pass
+// the rate limit ends resumes from its saved place.
+function fake() {
+  const tables = new Map<string, Map<string, Record<string, any>>>();
+  const scopes = new Map<string, { baselined: boolean; cursor: string | null }>();
+  const issues: { repo: string; number: number; kind: string; source_updated_at: string }[] = [];
+  const store = {
+    scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
+    scopesByPrefix: async (p: string) => new Map([...scopes].filter(([k]) => k.startsWith(p)).map(([k, v]) => [k, { ...v, syncedAt: 0 }])),
+    saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
+    upsert: async (t: { name: string; key: string[] }, row: Record<string, any>, o: { baseline: boolean }) => {
+      const rows = tables.get(t.name) ?? tables.set(t.name, new Map()).get(t.name)!;
+      const key = t.key.map((k) => row[k]).join("/");
+      const cur = rows.get(key);
+      if (!cur) return (rows.set(key, { ...row, baseline: o.baseline }), "new");
+      if (Object.keys(row).every((k) => JSON.stringify(cur[k]) === JSON.stringify(row[k]))) return "same";
+      rows.set(key, { ...cur, ...row, ...(o.baseline ? {} : { baseline: false }) });
+      return "changed";
+    },
+    pool: {
+      query: async (sql: string, params: any[]) => {
+        if (sql.includes("FROM src_github.issue i")) {
+          const stat = tables.get("pr_stat") ?? new Map();
+          return { rows: issues.filter((i) => i.kind === "pr" && (params[0] as string[]).includes(i.repo.toLowerCase()) && i.source_updated_at >= params[1]
+            && !((stat.get(`${i.repo}/${i.number}`)?.source_updated_at ?? "") >= i.source_updated_at)).sort((a, b) => b.source_updated_at.localeCompare(a.source_updated_at)) };
+        }
+        if (sql.includes("FROM src_github.pr_stat s")) {
+          const checks = [...(tables.get("ci_check")?.values() ?? [])];
+          return { rows: [...(tables.get("pr_stat")?.values() ?? [])].filter((s) => (params[0] as string[]).includes(s.repo.toLowerCase()) && s.source_updated_at >= params[1]
+            && (checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha && c.status !== "completed")
+              || (s.state === "open" && !checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha)))).map((s) => ({ repo: s.repo, number: s.pr_number })) };
+        }
+        return { rows: [] };
+      },
+    },
+  };
+  return { store: store as unknown as SourceStore, tables, scopes, issues };
+}
+
+const pr = (number: number, updatedAt: string, extra: Record<string, any> = {}): any => ({
+  number, url: `https://github.com/o/a/pull/${number}`, title: `PR ${number}`, state: "MERGED", isDraft: false, createdAt: "2026-11-20T09:00:00Z", updatedAt, mergedAt: "2026-11-21T09:00:00Z", closedAt: "2026-11-21T09:00:00Z",
+  additions: 10, deletions: 2, changedFiles: 3, headRefOid: `head${number}`, baseRefName: "main", mergeCommit: { oid: `merge${number}` }, author: { login: "ann", __typename: "User", databaseId: 1 }, mergedBy: { login: "bob" },
+  labels: { nodes: [{ name: "port" }] }, fc: { totalCount: 2, nodes: [{ commit: { authoredDate: "2026-11-19T10:00:00Z", committedDate: "2026-11-19T10:05:00Z" } }] },
+  hc: { nodes: [{ commit: { oid: `head${number}`, statusCheckRollup: { contexts: { nodes: [
+    { __typename: "CheckRun", id: "CR77", name: "build", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-11-20T09:10:00Z", completedAt: "2026-11-20T09:20:00Z", checkSuite: { app: { name: "GitHub Actions" } } },
+    { __typename: "StatusContext", context: "ci/other", state: "SUCCESS", createdAt: "2026-11-20T09:11:00Z" }] } } } }] },
+  reviews: { nodes: [{ id: `RV${number}`, state: "APPROVED", submittedAt: "2026-11-20T12:00:00Z", author: { login: "bob", __typename: "User", databaseId: 2 }, commit: { oid: `head${number}` } }, { id: "RVP", state: "PENDING", submittedAt: null }] },
+  timelineItems: { nodes: [{ __typename: "ReviewRequestedEvent", id: `RR${number}`, createdAt: "2026-11-20T09:30:00Z", actor: { login: "ann" }, requestedReviewer: { __typename: "User", login: "bob" } },
+    { __typename: "MergedEvent", id: `M${number}`, createdAt: "2026-11-21T09:00:00Z", actor: { login: "bob" } }] },
+  ...extra,
+});
+const commitNode = (oid: string, committedDate: string, message: string) => ({ oid, message, messageHeadline: message.split("\n")[0], authoredDate: committedDate, committedDate, author: { email: oid === "c1" ? "ann@example.com" : "1+bob@users.noreply.github.com", user: { login: "ann" } }, associatedPullRequests: { nodes: oid === "c1" ? [{ number: 1 }] : [] } });
+
+/** What GitHub's parser would refuse outright: unbalanced braces, anything but fragment definitions after the operation (a stray `rateLimit` there is invalid), a spread of a fragment never defined. */
+function wellFormed(q: string) {
+  const bare = q.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  let depth = 0;
+  let end = -1;
+  for (const [i, ch] of [...bare].entries()) {
+    if (ch === "{" || ch === "(") depth++;
+    if (ch === "}" || ch === ")") depth--;
+    if (depth < 0) throw new Error(`unbalanced query: ${q}`);
+    if (depth === 0 && end < 0 && ch === "}") end = i;
+  }
+  if (depth !== 0) throw new Error(`unbalanced query: ${q}`);
+  const rest = bare.slice(end + 1).trim();
+  if (rest && !rest.startsWith("fragment ")) throw new Error(`text after the operation: ${rest.slice(0, 60)}`);
+  if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
+}
+
+function github(o: { walk?: (after: string | null) => any; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; deploys?: (after: string | null) => any; pushed?: string } = {}) {
+  const queries: string[] = [];
+  const repos = [
+    { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
+    { full_name: "o/old", archived: true, fork: false, pushed_at: "2026-01-01T00:00:00Z", default_branch: "main" },
+    { full_name: "o/fork", archived: false, fork: true, pushed_at: "2026-11-21T10:00:00Z", default_branch: "main" },
+  ];
+  const gh = {
+    account: async () => ({ user: false, projects: true }),
+    request: async (_org: string, _m: string, path: string, body?: any) => {
+      if (path.startsWith("/orgs/o/repos")) return repos;
+      if (path.startsWith("/repos/")) return repos.find((r) => `/repos/${r.full_name}` === path);
+      const q: string = body.query;
+      wellFormed(q);
+      queries.push(q);
+      if (o.limitOn?.(q)) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
+      if (o.errorOn?.(q)) return { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"] }] };
+      if (q.includes("contexts(first:100, after:")) return o.more!(q);
+      if (q.includes("pullRequests(first:")) return { data: { repository: { pullRequests: o.walk?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } } } };
+      if (q.includes("pullRequest(number:")) {
+        const data: any = {};
+        for (const [i, part] of q.split(/r\d+: repository/).slice(1).entries()) {
+          data[`r${i}`] = Object.fromEntries([...part.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, o.queue?.[Number(m[1])] ?? null]));
+        }
+        return { data, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
+      }
+      if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
+      if (q.includes("releases(first")) {
+        return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
+          releases: { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] },
+        }])) };
+      }
+      if (o.deploys) return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { deployments: o.deploys!(/after:"([^"]+)"/.exec(q)?.[1] ?? null) }])) };
+      return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
+        deployments: { pageInfo: { hasNextPage: false }, nodes: [{ id: "DEP3", environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt: "2026-11-21T09:12:00Z" } }] },
+      }])) };
+    },
+  };
+  return { gh: gh as any, queries };
+}
+
+const NOW = Date.parse("2026-11-22T00:00:00Z");
+
+it("velocity: a repo's first read lands 90 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
+  const { store, tables, scopes, issues } = fake();
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-06-01T00:00:00Z")] }); // #2 is older than 90 days: not part of the baseline
+  const { gh, queries } = github({ walk, queue: { 7: pr(7, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null }) } });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW, pass });
+
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/1"]);
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged", additions: 10, changed_files: 3, commit_count: 2, first_commit_authored_at: "2026-11-19T10:00:00Z", head_sha: "head1", base_ref: "main", merged_by: "bob", labels: ["port"], baseline: true });
+  expect(tables.get("pr_review")!.get("o/a/RV1")).toMatchObject({ reviewer: "bob", state: "approved", submitted_at: "2026-11-20T12:00:00Z" });
+  expect(tables.get("pr_review")!.size).toBe(1); // the pending review isn't submitted
+  expect([...tables.get("pr_event")!.values()].map((e) => e.kind)).toEqual(["review_requested", "merged"]);
+  expect(tables.get("pr_event")!.get("o/a/RR1")).toMatchObject({ subject: "bob", actor: "ann" });
+  expect(tables.get("ci_check")!.get("o/a/1/head1/run:CR77")).toMatchObject({ name: "build", conclusion: "success", started_at: "2026-11-20T09:10:00Z", completed_at: "2026-11-20T09:20:00Z", app: "GitHub Actions" });
+  expect(tables.get("ci_check")!.get("o/a/1/head1/status:ci/other")).toMatchObject({ status: "completed", conclusion: "success", completed_at: "2026-11-20T09:11:00Z" });
+  expect(tables.get("users")!.get("2")).toMatchObject({ handle: "bob" });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ author_login: "ann", author_email: "ann@example.com", pr_number: 1, is_revert: true, message_line: 'Revert "x"', baseline: true });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ author_email: null, is_revert: false }); // a noreply address is not an email
+  expect(tables.get("gh_release")!.get("o/a/REL9")).toMatchObject({ tag: "v1", target_sha: "c1", published_at: "2026-11-21T09:05:00Z" });
+  expect(tables.get("deployment")!.get("o/a/DEP3")).toMatchObject({ environment: "production", sha: "c1", state: "success", state_at: "2026-11-21T09:12:00Z" });
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ prs_done: true, baselined: true });
+  expect([...tables.get("coverage_repo")!.keys()]).toEqual(["o/a"]); // the archived repo and the fork aren't covered
+  expect(scopes.get("velocity:o/a")?.baselined).toBe(true);
+  expect(pass).toEqual({ total: 1, fetched: 1, finished: true });
+
+  // The same window again (repo pushed since, hour later): every write is a no-op.
+  const rewritten = await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 2 * 3_600_000 });
+  expect(rewritten).toBe(0);
+  expect(tables.get("repo_commit")!.size).toBe(2);
+
+  // A PR the issue sync saw change: one batched read, written live (not baseline); read again it is a no-op.
+  issues.push({ repo: "o/a", number: 7, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" }, { repo: "o/other", number: 1, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  queries.length = 0;
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3 * 3_600_000 });
+  expect(queries.filter((q) => q.includes("pullRequest(number:")).length).toBe(1);
+  expect(tables.get("pr_stat")!.get("o/a/7")).toMatchObject({ state: "open", baseline: false });
+  queries.length = 0;
+  expect(await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 4 * 3_600_000 })).toBe(0);
+  expect(queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
+});
+
+it("velocity: a malformed pull request is skipped and the rest land", async () => {
+  const { store, tables, issues } = fake();
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 8: { number: 8 }, 9: pr(9, "2026-11-21T20:00:00Z") } });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
+  issues.push({ repo: "o/a", number: 8, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" }, { repo: "o/a", number: 9, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const warnings: string[] = [];
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000, log: { info: () => undefined, warn: ((_f: object, m: string) => void warnings.push(m)) as any } });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/9"]);
+  expect(warnings).toContain("src_github velocity: a pull request was skipped");
+});
+
+it("velocity: a baseline the rate limit interrupts resumes from its saved place, and a coverage naming one repo reads only that repo", async () => {
+  const { store, tables, scopes } = fake();
+  const page = (after: string | null) => after
+    ? { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-10T00:00:00Z")] }
+    : { pageInfo: { hasNextPage: true, endCursor: "cur1" }, nodes: [pr(1, "2026-11-21T00:00:00Z")] };
+  let limit = true;
+  const { gh, queries } = github({ walk: page, limitOn: (q) => limit && q.includes("after:\"cur1\"") });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/1"]);
+  expect(pass).toMatchObject({ total: 1, fetched: 0, finished: false });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs).toMatchObject({ after: "cur1" });
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(false);
+
+  limit = false;
+  queries.length = 0;
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 900_000, pass });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/1", "o/a/2"]);
+  expect(queries.filter((q) => q.includes("pullRequests(first:")).length).toBe(1); // only the rest
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
+});
+
+const run = (id: string, status: string, conclusion: string | null) => ({ __typename: "CheckRun", id, name: id, status, conclusion, startedAt: "2026-11-21T09:00:00Z", completedAt: conclusion ? "2026-11-21T09:30:00Z" : null, checkSuite: { app: { name: "Actions" } } });
+const withContexts = (number: number, nodes: any[], pageInfo = { hasNextPage: false, endCursor: null as string | null }) => {
+  const p = pr(number, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null });
+  p.hc.nodes[0].commit.statusCheckRollup.contexts = { pageInfo, nodes };
+  return p;
+};
+
+it("velocity: more than a page of check contexts is read to the end, and a head with a check still running is read again until it settles", async () => {
+  const { store, tables, issues } = fake();
+  let node = withContexts(11, [run("A", "COMPLETED", "SUCCESS"), run("B", "IN_PROGRESS", null)], { hasNextPage: true, endCursor: "ctx1" });
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 11: node },
+    more: (q) => (expect(q).toContain('object(oid:"head11")'), { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("C", "COMPLETED", "FAILURE")] } } } } } }),
+  });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  issues.push({ repo: "o/a", number: 11, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  await syncVelocity(store, gh, "o", { now: NOW + 3_600_000 });
+  expect([...tables.get("ci_check")!.keys()].sort()).toEqual(["o/a/11/head11/run:A", "o/a/11/head11/run:B", "o/a/11/head11/run:C"]);
+  expect(tables.get("ci_check")!.get("o/a/11/head11/run:B")).toMatchObject({ status: "in_progress", conclusion: null });
+
+  // The PR itself didn't change, but B is still running: it is read again, and once B has finished it no longer is.
+  node = withContexts(11, [run("A", "COMPLETED", "SUCCESS"), run("B", "COMPLETED", "SUCCESS")]);
+  const again = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 11: node } });
+  await syncVelocity(store, again.gh, "o", { now: NOW + 2 * 3_600_000 });
+  expect(tables.get("ci_check")!.get("o/a/11/head11/run:B")).toMatchObject({ status: "completed", conclusion: "success" });
+  again.queries.length = 0;
+  await syncVelocity(store, again.gh, "o", { now: NOW + 3 * 3_600_000 });
+  expect(again.queries.some((q) => q.includes("pullRequest(number:"))).toBe(false);
+});
+
+it("velocity: two pull requests on one head each keep their checks, and a repo GitHub answers an error for isn't marked read", async () => {
+  const { store, tables, issues } = fake();
+  const both: Record<number, any> = { 21: withContexts(21, [run("A", "COMPLETED", "SUCCESS")]), 22: withContexts(22, [run("A", "COMPLETED", "SUCCESS")]) };
+  both[21].hc.nodes[0].commit.oid = both[22].hc.nodes[0].commit.oid = "shared";
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: both });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  issues.push(...[21, 22].map((number) => ({ repo: "o/a", number, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" })));
+  await syncVelocity(store, gh, "o", { now: NOW + 3_600_000 });
+  expect([...tables.get("ci_check")!.keys()].sort()).toEqual(["o/a/21/shared/run:A", "o/a/22/shared/run:A"]);
+
+  const broken = fake();
+  const failing = github({ errorOn: (q) => q.includes("pullRequests(first:") || q.includes("history(") });
+  await syncVelocity(broken.store, failing.gh, "o", { now: NOW });
+  expect(broken.tables.get("repo_commit")).toBeUndefined();
+  const state = JSON.parse(broken.scopes.get("velocity:o/a")!.cursor!);
+  expect(state.prs.done).toBeUndefined(); // an error is not an empty page: both reads are still due
+  expect(state.commits.through).toBeUndefined();
+});
+
+it("velocity: a baseline page whose pull request couldn't be read whole stays due, and lands once it can", async () => {
+  const { store, tables, scopes } = fake();
+  let broken = true;
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [withContexts(31, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" }), pr(32, "2026-11-21T00:00:00Z")] });
+  const { gh } = github({ walk, more: () => { if (broken) throw new Error("GitHub 502"); return { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("B", "COMPLETED", "SUCCESS")] } } } } } }; } });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/32"]); // the rest of the page landed
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
+  broken = false;
+  await syncVelocity(store, gh, "o", { now: NOW + 900_000 });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/31", "o/a/32"]);
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+});
+
+it("velocity: a named archived repo is covered, a recent push is read again, and an owner whose issues aren't synced still gets its new PRs", async () => {
+  const named = fake();
+  await syncVelocity(named.store, github().gh, "o", { coverage: ["o/old"], now: NOW });
+  expect([...named.tables.get("coverage_repo")!.keys()]).toEqual(["o/old"]);
+
+  const { store } = fake();
+  const hist = github({ pushed: "2026-11-21T23:50:00Z" });
+  await syncVelocity(store, hist.gh, "o", { now: NOW });
+  await syncVelocity(store, hist.gh, "o", { now: NOW + 600_000 }); // pushed 20 minutes ago: GraphQL may not have shown it yet
+  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(2);
+
+  const live = fake();
+  let updated = "2026-11-21T00:00:00Z";
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(61, updated)] }) });
+  await syncVelocity(live.store, g.gh, "o", { issuesSynced: false, now: NOW });
+  updated = "2026-11-22T00:30:00Z";
+  await syncVelocity(live.store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000 });
+  expect(live.tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z", baseline: false });
+});
+
+it("velocity: a PR GitHub errored on stays due while the rest of its batch lands, and an open PR with no check yet is read again", async () => {
+  const { store, tables, issues } = fake();
+  const noChecks = withContexts(41, []);
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 41: noChecks, 42: pr(42, "2026-11-21T20:00:00Z") },
+    queueErrors: [{ type: "INTERNAL", path: ["r0", "p42", "reviews"] }],
+  });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  issues.push(...[41, 42].map((number) => ({ repo: "o/a", number, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" })));
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/41"]);
+  g.queries.length = 0;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7_200_000 }); // 41 is current by the issue sync's clock, but has no check row
+  expect(g.queries.some((q) => q.includes("p41: pullRequest"))).toBe(true);
+});
+
+it("velocity: a deployment walk the pass can't finish saves its place and resumes there", async () => {
+  const { store, scopes } = fake();
+  const dep = (id: string) => ({ id, environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: null });
+  let blocked = true;
+  const g = github({ deploys: (after) => {
+    if (!after) return { pageInfo: { hasNextPage: true, endCursor: "d1" }, nodes: [dep("D1")] };
+    if (blocked) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
+    return { pageInfo: { hasNextPage: false }, nodes: [dep("D2")] };
+  } });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments).toMatchObject({ after: "d1", top: "2026-11-21T09:10:00Z" });
+  blocked = false;
+  g.queries.length = 0;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000 });
+  expect(g.queries.filter((q) => q.includes("deployments(")).length).toBe(1); // only the rest, from d1
+  expect(g.queries.find((q) => q.includes("deployments("))).toContain('after:"d1"');
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.through).toBeDefined();
+});
+
+it("velocity: a synced org the coverage no longer names still gets its pass, which drops the repos it held", async () => {
+  const { store, scopes } = fake();
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  expect(scopes.has("velocity:o/a")).toBe(true);
+  // The coverage now names only another owner: o is still synced, its pass covers nothing.
+  const quiet = { info: () => undefined, warn: () => undefined } as any;
+  const dropped: string[] = [];
+  (store as any).pool.query = async (sql: string, p: any[]) => (sql.startsWith("DELETE") && dropped.push(p[0]), { rows: [] });
+  const { syncPass } = await import("../src/sources.js");
+  const ran: string[] = [];
+  const spy = { account: gh.account, request: async (org: string, ...rest: any[]) => (ran.push(org), gh.request(org, ...(rest as [string, string, any])) ) };
+  (store as any).migrate = async () => undefined;
+  (store as any).run = async (_s: string, scope: string, fn: any) => fn({});
+  await syncPass(store, spy as any, ["o"], quiet, ["other/y"])();
+  expect(ran).toContain("o");
+  expect(dropped).toContain("velocity:o/a");
+});
+
+it("velocity: a coverage-only owner's live window starts where its baseline walk began, so a PR that changed mid-walk is read again", async () => {
+  const { store, tables } = fake();
+  let blocked = true;
+  const g = github({ walk: (after) => {
+    if (after === "cur1") {
+      if (blocked) throw Object.assign(new Error("rl"), { need: { cause: "rate_limited", until: "x" } });
+      return { pageInfo: { hasNextPage: false }, nodes: [pr(72, "2026-11-10T00:00:00Z")] };
+    }
+    // The newest page: #80 changed a few hours after the walk began (during the first pass's wait), and is read as the live window's page.
+    return { pageInfo: { hasNextPage: true, endCursor: "cur1" }, nodes: [pr(80, "2026-11-22T00:30:00Z")] };
+  } });
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW }); // the walk reads page 1, then stops
+  blocked = false;
+  tables.get("pr_stat")!.delete("o/a/80");
+  // Days later the walk finishes; its live window must reach back to when the walk began (NOW), not to this pass's time less the overlap.
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 5 * 86_400_000 });
+  expect(tables.get("pr_stat")!.get("o/a/80")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z" });
+});
