@@ -49,7 +49,11 @@ const USES: readonly (readonly [Use, string])[] = [
 ];
 
 /** Who uses it: each agent's access, and the destructive tools an agent is given by name (no others reach it). */
-export function WhoUses({ agents, grants, onChange, destructive, disabled }: { agents: AgentChoice[]; grants: Grants; onChange: (g: Grants) => void; destructive: string[]; disabled?: boolean }) {
+/** An agent as a picker shows it: its persona and its role, "Rhea (Researcher)"; a hidden agent has no role, so just its name. */
+const agentLabel = (a: { name: string; job?: string | null }) => (a.job ? `${a.name} (${a.job})` : a.name);
+
+/** `canWrite`: some tool is on that writes; without one, "Reads and reviewed writes" isn't offered and a write grant shows as Reads. */
+export function WhoUses({ agents, grants, onChange, destructive, disabled, canWrite = true }: { agents: AgentChoice[]; grants: Grants; onChange: (g: Grants) => void; destructive: string[]; disabled?: boolean; canWrite?: boolean }) {
   const set = (id: string, use: Use) => {
     const next = { ...grants };
     if (use === "off") delete next[id];
@@ -63,13 +67,13 @@ export function WhoUses({ agents, grants, onChange, destructive, disabled }: { a
         const g = grants[a.id];
         return (
           <li key={a.id} className="lc-who-row">
-            <span className="lc-who-name">{a.name}</span>
-            <Select value={(g?.access ?? "off") as Use} options={USES} disabled={disabled} aria-label={`What ${a.name} may do`} onChange={(v) => set(a.id, v)} />
+            <span className="lc-who-name">{agentLabel(a)}</span>
+            <Select value={(g?.access === "write" && !canWrite ? "read" : g?.access ?? "off") as Use} options={canWrite ? USES : USES.filter(([u]) => u !== "write")} disabled={disabled} aria-label={`What ${agentLabel(a)} may do`} onChange={(v) => set(a.id, v)} />
             {g && destructive.length > 0 && (
               <div className="lc-who-destructive">
                 <span className="lc-muted">Also may run, by name</span>
                 <Checks
-                  label={`Destructive tools ${a.name} may run`}
+                  label={`Destructive tools ${agentLabel(a)} may run`}
                   options={destructive}
                   value={g.destructive ?? []}
                   disabled={disabled}

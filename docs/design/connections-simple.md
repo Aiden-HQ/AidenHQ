@@ -52,7 +52,7 @@ For a system no module covers, Settings, Connections, **Add connection** (`#/set
 `services/board/web/src/AddConnection.tsx`) is one screen; the kernel keeps the list and the connector service serves it
 (`docs/superpowers/specs/2026-12-03-add-connection-design.md`). Top to bottom:
 
-1. **What it is.** A name (2 to 31 lower-case letters and digits, free of every module's name) and a kind: an MCP server
+1. **What it is.** A name (2 to 31 lower-case letters, digits and underscores, free of every module's name) and a kind: an MCP server
    address or a web API's base address.
 2. **How it signs in.** Sign in with the service (OAuth; "Bring your own client" fields only when the service asks for one),
    a key or token (header name and value, kept in the vault and never shown again), or none.

@@ -26,7 +26,7 @@ export interface Options {
 }
 
 /** A name the form may give a new connection; served ones (a module's too, e.g. `google_workspace`) route by ROUTE. */
-const NAME = /^[a-z][a-z0-9]{1,30}$/;
+const NAME = /^[a-z][a-z0-9_]{1,30}$/;
 const ROUTE = /^[a-z0-9_][a-z0-9_-]*$/;
 const CHANGED = "the connection changed since this call was checked; not sent";
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -148,7 +148,7 @@ export function createConnector(o: Options): HttpServer {
     if (!b?.name || !NAME.test(b.name) || !b.url || (b.kind !== "mcp" && b.kind !== "http")) return json(res, 400, { ok: false, error: "name, kind and url are required" });
     if (b.auth?.mode === "oauth") return json(res, 200, { ok: false, error: "sign in first" });
     // The kernel stages a Test's key in a file named for that test (never over a live connection's secret), and names it here.
-    if (b.auth?.mode === "header" && !(b.draft && /^[a-z][a-z0-9]{1,30}\.draft-[0-9a-f]{24}$/.test(b.draft))) return json(res, 400, { ok: false, error: "a header Test needs its draft" });
+    if (b.auth?.mode === "header" && !(b.draft && /^[a-z][a-z0-9_]{1,30}\.draft-[0-9a-f]{24}$/.test(b.draft))) return json(res, 400, { ok: false, error: "a header Test needs its draft" });
     const draft = b.draft ? join(o.stateDir, `${b.draft}.secret`) : "";
     const secret = draft ? readFile(draft) : "";
     const auth = b.auth?.mode === "header" && b.auth.header ? ({ mode: "header", header: b.auth.header, secret_file: draft } as const) : ({ mode: "none" } as const);

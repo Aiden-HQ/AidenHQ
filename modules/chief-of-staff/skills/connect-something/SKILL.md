@@ -9,7 +9,7 @@ The owner adds the connection on the board's **Add connection** form (Settings, 
 
 1. **Check first.** The owner may mean a service that already has a module (Slack, Google, Glean, GitHub, Telegram): then it is a Connect on Settings, Connections, not a new connection. Say so and link `#/settings/connections`.
 2. **Read what they gave you** and settle:
-   - `name`: one word of lower-case letters and digits that names the service (`notion`, `billing`).
+   - `name`: one word of lower-case letters, digits and underscores that names the service (`notion`, `billing`).
    - `kind`: `mcp` when they give an MCP server address or say "MCP"; `http` for a plain API (a base address and docs).
    - `url`: the https address they gave. Never invent one; if they gave none, leave it out.
    - `header`: only for a key or token they said goes in a named header (`X-Api-Key`); leave it out for sign-in with the service (OAuth), which is the default.
