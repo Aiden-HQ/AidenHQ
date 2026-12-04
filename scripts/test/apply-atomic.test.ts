@@ -17,10 +17,14 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 const NOT_LINUX = process.platform !== "linux" && "needs flock(1), absent on macOS";
-// CI runs this file as several suites on separate runners (TEST_SHARD=k/n: every n-th test in file order, each in exactly one).
+// CI runs this file as several suites on separate runners (TEST_SHARD=k/n), each test in exactly one: dealt out in file order
+// back and forth (1..n, then n..1), which spreads the slow tests more evenly than every n-th.
 const [SHARD, SHARDS] = (process.env.TEST_SHARD ?? "1/1").split("/").map(Number);
 let declared = 0;
-const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
+const test = ((name, ...rest) => {
+  const i = declared++, k = Math.floor(i / SHARDS) % 2 ? SHARDS - 1 - (i % SHARDS) : i % SHARDS;
+  return k === SHARD - 1 ? bunTest(name, ...rest) : undefined;
+}) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
