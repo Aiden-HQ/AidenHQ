@@ -225,7 +225,7 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
     // The module that declares it: a module's code works the tasks its own agents made (kernel modtasks.ts).
-    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {})
+    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
     max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),

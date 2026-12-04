@@ -1,4 +1,4 @@
-// The lane's tools: an MCP client per (agent, connection) calling the kernel's proxy with the lane's module token and the agent it speaks for (x-aidenhq-lane-agent; the kernel takes that agent's grants on its chat task, kernel/src/identity.ts laneCaller), so every call passes the normal grants check. Only the agent's `chat.tools` are offered; schemas come from tools/list and are cached.
+// The lane's tools: an MCP client per (agent, connection) calling the kernel's proxy with the lane's module token and the agent it speaks for (x-aidenhq-lane-agent; the kernel takes that agent's grants on its chat task, or with x-aidenhq-lane-app on that app's task, kernel/src/identity.ts laneCaller), so every call passes the normal grants check. Only the agent's `chat.tools` are offered; schemas come from tools/list and are cached.
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/streamableHttp.js";
 import type { LaneAgent } from "./config.js";
@@ -11,13 +11,13 @@ export function makeTools(token: string) {
   const schemas = new Map<string, { at: number; defs: ToolDef[] }>();
 
   const client = (agent: LaneAgent, connection: string): Promise<Client> => {
-    const k = `${agent.id}|${connection}`;
+    const k = `${agent.id}|${agent.thread?.app ?? ""}|${connection}`;
     let c = clients.get(k);
     if (!c) {
       const url = new URL(`/c/${connection}/mcp`, process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130");
       c = (async () => {
         const cl = new Client({ name: "fast-lane", version: "0.1.0" });
-        await cl.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}`, "x-aidenhq-lane-agent": agent.id } } }));
+        await cl.connect(new StreamableHTTPClientTransport(url, { requestInit: { headers: { authorization: `Bearer ${token}`, "x-aidenhq-lane-agent": agent.id, ...(agent.thread ? { "x-aidenhq-lane-app": agent.thread.app } : {}) } } }));
         return cl;
       })();
       c.catch(() => clients.delete(k));

@@ -14,6 +14,8 @@ export interface LaneAgent {
   prompt: string;
   tools: LaneTool[];
   telegramToken?: string;
+  /** An app thread (serve.ts appThreads): one viewer's asks in an app this agent owns, on that app's task (`chatTask`). */
+  thread?: { app: string; viewer: string };
 }
 
 const str = (v: unknown) => (typeof v === "string" ? v : "");

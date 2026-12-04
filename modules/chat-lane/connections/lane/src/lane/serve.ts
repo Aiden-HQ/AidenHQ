@@ -20,10 +20,41 @@ export async function telegramSend(token: string, chatId: string, text: string):
   }
 }
 
-/** Every few seconds, each lane agent's chat is checked for an owner message with no reply yet (written on the board, or left by a restart). */
-export function startScan(o: { lane: Lane; agents: () => Record<string, LaneAgent>; log: Log; everyMs?: number }) {
+/** An open app thread as the kernel lists it (GET /v1/channel/threads): the owning agent's id, the app, its app task and the viewer. */
+export interface OpenThread { agent: string; app: string; task: string; viewer: string }
+
+/**
+ * The app threads the lane answers: each one the kernel lists as open becomes a lane agent of its own (`<agent>~<app>~<viewer>`,
+ * the owning agent's settings on the app's task), kept while its turns or continuations run. `all` is what the lane schedules.
+ */
+export function appThreads(o: { agents: () => Record<string, LaneAgent>; list: () => Promise<OpenThread[]> }) {
+  const known = new Map<string, LaneAgent>();
+  return {
+    all: (): Record<string, LaneAgent> => ({ ...Object.fromEntries(known), ...o.agents() }),
+    /** The open threads now (their keys), each registered with its owning agent's current settings. */
+    async refresh(): Promise<string[]> {
+      const open: string[] = [];
+      for (const t of await o.list()) {
+        const base = Object.values(o.agents()).find((a) => a.id === t.agent);
+        if (!base) continue;
+        const key = `${base.key}~${t.app}~${t.viewer}`;
+        const { telegramToken: _, ...rest } = base;
+        known.set(key, { ...rest, key, chatTask: t.task, thread: { app: t.app, viewer: t.viewer } });
+        open.push(key);
+      }
+      return open;
+    },
+  };
+}
+
+/** Every few seconds, each lane agent's chat and each open app thread is checked for a message with no reply yet (written on the board, asked in an app, or left by a restart). */
+export function startScan(o: { lane: Lane; agents: () => Record<string, LaneAgent>; threads?: () => Promise<string[]>; log: Log; everyMs?: number }) {
+  const poke = (key: string) => {
+    if (!o.lane.busy(key)) void o.lane.poke(key).catch((e: Error) => o.log.warn({ agent: key, err: e.message }, "lane chat check failed"));
+  };
   const pass = () => {
-    for (const key of Object.keys(o.agents())) if (!o.lane.busy(key)) void o.lane.poke(key).catch((e: Error) => o.log.warn({ agent: key, err: e.message }, "lane chat check failed"));
+    for (const key of Object.keys(o.agents())) poke(key);
+    void o.threads?.().then((keys) => keys.forEach(poke), (e: Error) => o.log.warn({ err: e.message }, "app threads not listed"));
   };
   pass();
   return setInterval(pass, o.everyMs ?? 3000).unref();
