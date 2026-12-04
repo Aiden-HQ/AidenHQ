@@ -325,6 +325,8 @@ export class MeetingService {
     // The serialized reply (JSON escapes included) stays under the engine's cut, which drops a long reply's middle unannounced.
     let chunk = text.slice(offset, offset + maxChars);
     while (chunk.length > 100 && JSON.stringify(page(chunk), null, 2).length > SOURCE_PAGE_BUDGET) chunk = chunk.slice(0, Math.floor(chunk.length * 0.9));
+    // Never end a page on half a surrogate pair (an emoji split across two pages).
+    if (/[\uD800-\uDBFF]$/.test(chunk) && offset + chunk.length < text.length) chunk = chunk.slice(0, -1);
     return page(chunk);
   }
 
