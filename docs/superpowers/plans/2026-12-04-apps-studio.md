@@ -23,7 +23,7 @@ interface BuildRow {
   name: string;            // the app's name (kebab), stable from the first update
   title: string;           // "Velocity tracker"
   does?: string;           // one line
-  task: string;            // the App builder's request task identifier (e.g. WOR-123)
+  task?: string;           // the fleet App builder's request task (e.g. WOR-123); unset for a Claude build
   builder: "fleet" | "claude";
   stage: "plan" | "design" | "build" | "live";
   plan_url?: string;       // the Primer document
@@ -36,7 +36,7 @@ interface BuildRow {
 }
 ```
 
-- `GET /api/apps/<name>/shot` returns the latest `app_view`/`app_check` screenshot (PNG) or 404.
+- `GET /api/apps/<name>/shot` returns the newest `app_view` screenshot (PNG) or 404.
 - `AppRow.title` and `does` come from the app's registry entry (`title`, `description`; add `title` to the app template).
 
 ## Lane A: apps-mcp, agents, build guide
@@ -44,12 +44,18 @@ interface BuildRow {
 - `modules/apps-platform/apps-mcp`: a `builds` store beside the deploy store; tool `app_build_update` (merge-update of the
   fields above; callers: the app's owner, `app-maintainer`, `ui-designer`, and the owner MCP); `app_list` returns
   `builds`; a build whose app's first deploy is healthy stays with `stage: "live"` and drops from `builds` after 7 days.
-- Keep the newest screenshot per app from `app_view`/`app_check` (memory or the store's volume) and serve it to the board
-  route above (board server proxies, as it does for logs).
+- Keep the newest screenshot per app from `app_view` called with `screenshot: true` (memory or the store's volume) and serve
+  it to the board route above (board server proxies, as it does for logs). Only `app_view` produces a PNG: `app_check`
+  returns probe results and no image, so the live check is `app_check` plus `app_view` with `screenshot: true`.
 - Owner MCP (`/mcp`): expose `app_build_update` so the owner's Claude reports stages.
+- Claude builds: the build guide starts from the board's Build-in-Claude prompt (the owner's request text) and publishes the
+  plan, but it runs in the owner's own Claude session and files no App builder task. Such a build records no `task`: the
+  Studio shows the owner's request text and the latest stage note in the left pane with no composer, plus Continue in
+  Claude; the conversation is the owner's Claude session, and owner comments reach the builder there, not as task comments.
 - Grants: `ui-designer` gets `app_build_update`.
 - Handbooks: App builder "A new app" (create the record on taking the request; `plan_url` when published; stages as
-  children finish; Live after `app_check`; no waiting on plan approval: the designer starts at once, comments steer);
+  children finish; Live after `app_check` passes and the build guide has called `app_view` with `screenshot: true`; no
+  waiting on plan approval: the designer starts at once, comments steer);
   UI designer (post options as `designs` with an image each and `design_task`; the owner's pick arrives as their answer
   on that task; set `picked`); `modules/apps-platform/prompts/build-guide.md` (publish the plan to Primer, call
   `app_build_update` per stage, `builder: "claude"`).
@@ -62,7 +68,8 @@ interface BuildRow {
   prompt with its 3 steps inline), cards (builds first), Lately (builds + deploys), ideas.
 - Studio at `#/apps/<name>`: header (crumb, monogram, title, sub, stepper, primary), left the request task's thread
   (reuse the board's task thread and composer), right the stage pane:
-  - Plan: `<iframe>` of `plan_url` when it is the self-hosted Primer door; else title + Open in Primer.
+  - Plan: `<iframe>` of `plan_url` when it is the self-hosted Primer door (the board's CSP names that origin in `frame-src`);
+    else title + Open in Primer. When `task` is unset (a Claude build) the left pane shows the request text, no composer.
   - Design: `designs` as selectable cards; **Use this design** posts "Use this design: <name>" on `design_task` as the
     owner (existing comment API).
   - Build: the picked design image + `checks` as the 4-row checklist; PR link.
@@ -70,6 +77,8 @@ interface BuildRow {
     Logs, What it can do.
 - Gate: the Primer module door sends `frame-ancestors` with the board's origins (as `kernel/src/admin.ts` does for
   `/owner/message`) instead of refusing framing.
+- Board CSP: the board page's `SECURITY_HEADERS` in `services/board/src/app.ts` (today `default-src 'self'` with no
+  `frame-src`) adds `frame-src` naming the configured Primer door origin, so both policies allow the embed.
 - Lint: oxlint `no-restricted-globals`/`no-restricted-properties` for `prompt`, `alert`, `confirm` in board web.
 - Remove the old NewApp header buttons and the `window.prompt` in `build-in-claude.tsx` (keep `buildPrompt`).
 - Verify: screenshots at 1512, 1920, 2560 and 390, light and dark, compared with the mockup PNGs; attach to the PR.
