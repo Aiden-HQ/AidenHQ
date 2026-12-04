@@ -601,14 +601,29 @@ export class Workspace {
   }
 
   /**
-   * Every message id a thread holds, the one set the read and both write guards use: `threads.get` is Gmail's documented
-   * thread resource and `format=minimal` returns each message's id and labels. The read must never trust the `format=full`
-   * response, which answered a 16-message thread with 3 — and the guard must never take a search result for the thread,
-   * which Gmail's API cannot scope to one thread. Both sides read this list, so code and guard compare the same thing.
+   * Every message id a thread holds, the one set the read and both write guards use. `threads.get?format=minimal` is Gmail's
+   * documented thread resource; the reported 16-message thread showed it can answer a subset, and a Trashed message it omits is
+   * listed by `messages.list?q=thread:<id>` (Gmail answers that operator though its docs do not list it). The set is their
+   * union, so it is complete when either source is, and search rows are kept only for this thread.
    */
   private async threadMessageIds(threadId: string): Promise<string[]> {
+    const ids = new Set<string>();
+    try {
+      // A thread far past this many pages is not one an agent read; stopping keeps a repeated page token from looping forever.
+      for (let page = 0, pageToken: string | undefined; page < 20; page++) {
+        const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
+        for (const m of listed.messages ?? []) if (m.threadId === threadId) ids.add(m.id);
+        pageToken = listed.nextPageToken;
+        if (!pageToken) break;
+      }
+    } catch (err) {
+      // A search Gmail won't run (400) is no worse than not having this supplement: the documented thread resource still answers.
+      if (!(err instanceof GoogleApiError && err.status === 400)) throw err;
+    }
     const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
-    return messages.map((m) => m.id);
+    for (const m of messages) ids.add(m.id);
+    // Sorted, so the fingerprint and the page cuts are the same for the same set however each source orders its rows.
+    return [...ids].sort();
   }
 
   /**
@@ -625,39 +640,44 @@ export class Workspace {
     // The cursor names the exact id set its page was cut from: a reply that arrived (or a message removed) since then changes
     // the fingerprint, and the continuation is refused rather than resumed onto a set the caller never saw.
     const fingerprint = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16);
+    // Fetch the set, order it by the messages' own dates (Gmail's search answers newest first, the thread resource oldest), then
+    // cut pages in that order: every page is a chronological run, and together the pages are the whole thread.
+    const fetched: GmailMessage[] = [];
+    for (const messageId of ids) {
+      const m = await this.gmailMessage(messageId);
+      if (m) fetched.push(m);
+    }
+    fetched.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
     let start = 0;
     if (cursor !== undefined) {
       const [first, hash] = cursor.split(":", 2);
-      if (hash !== fingerprint || !first || !ids.includes(first)) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
-      start = ids.indexOf(first);
+      const at = fetched.findIndex((m) => m.id === first);
+      if (hash !== fingerprint || at < 0) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
+      start = at;
     }
-    // Size the page as main.ts sends it: pretty-printed JSON plus the reply's envelope (the untrusted notice, the account). A
-    // compact measurement undercounts and the engine then cuts ids the caller needs before its write.
-    const pageIds = (rows: GmailMessage[]) => rows.map((x) => x.id);
+    // Size a page as main.ts sends it: pretty-printed JSON plus the reply's envelope (the untrusted notice, the account). A compact
+    // measurement undercounts and the engine then cuts ids the caller needs before its write.
     const replyChars = (page: unknown[], shown: string[], next?: string) => REPLY_ENVELOPE + JSON.stringify({ thread_id: id, me: profile.emailAddress, message_ids: shown, messages: page, ...(next ? { next_cursor: next } : {}) }, null, 2).length;
-    const cursorAt = (i: number) => `${ids[i]}:${fingerprint}`;
-    const taken: GmailMessage[] = [];
-    let nextId = start;
-    let next: { next_cursor: string } | undefined;
-    while (nextId < ids.length) {
-      const m = await this.gmailMessage(ids[nextId]!);
-      nextId++;
-      if (!m) continue;
-      const rows = [...taken, m].map((x) => threadRow(x, maxCharsPerMessage));
-      if (taken.length && replyChars(rows, pageIds([...taken, m]), cursorAt(nextId)) > THREAD_REPLY_CHARS) {
-        nextId--;
-        next = { next_cursor: cursorAt(nextId) };
-        break;
-      }
-      // One message whose own row outgrows the page is still returned whole (its `truncated` names the cut), and the page
-      // continues at the next id so the cursor always advances.
-      taken.push(m);
-      next = nextId < ids.length ? { next_cursor: cursorAt(nextId) } : undefined;
+    const rows = (page: GmailMessage[]) => page.map((m) => threadRow(m, maxCharsPerMessage));
+    const cursorAt = (m: GmailMessage) => `${m.id}:${fingerprint}`;
+    let end = start;
+    while (end < fetched.length) {
+      const page = fetched.slice(start, end + 1);
+      if (end > start && replyChars(rows(page), page.map((m) => m.id), cursorAt(fetched[end]!)) > THREAD_REPLY_CHARS) break;
+      // One row can still outgrow a page on its own (a body at the cap): return it whole with `truncated` naming the cut and let
+      // the cursor continue at the next message, so a page always moves forward.
+      end++;
     }
-    taken.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
-    // `message_ids` is exactly the messages this page's bodies were returned for, never the whole thread: a caller that read only
-    // one page lacks the others, and the write guard refuses it instead of letting a permanent delete reach an unread message.
-    return { thread_id: id, me: profile.emailAddress, message_ids: taken.map((m) => m.id), messages: taken.map((m) => threadRow(m, maxCharsPerMessage)), ...(next ?? {}) };
+    const page = fetched.slice(start, end);
+    const next = end < fetched.length ? { next_cursor: cursorAt(fetched[end]!) } : {};
+    return {
+      thread_id: id,
+      me: profile.emailAddress,
+      // The ids whose bodies this page returned, never the whole thread: the guard refuses a caller that read only some pages.
+      message_ids: page.map((m) => m.id),
+      messages: rows(page),
+      ...next,
+    };
   }
 
   docsWrite(op: DocsOp) {
