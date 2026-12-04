@@ -2,7 +2,7 @@
 
 import { createHash } from "node:crypto";
 
-/** undefined: not gated (may merge); pass; wait: why not yet (or unreachable); `findings`: only open important findings remain, none running or queued: the author's to fix. */
+/** undefined: not gated (may merge); pass; wait: why not yet (or unreachable); `findings`: only open important findings remain, none running or queued: the author's to fix. A repo code review says it doesn't watch is undefined too: no review is coming, so the gate must not wait on one. */
 export type ReviewGate = (repo: string, number: number, head: string, live?: { base?: string; association?: string }) => Promise<undefined | { pass: true; /** the head's risk tier needs no review: it passed without one */ unreviewed?: true } | { wait: string; /** how each reason unblocks, for an agent or the merge card: ship never prints it */ unblock?: string; findings?: string; findingsKey?: string; /** some reason is an open finding (findings is set only when all are) */ hasFindings?: true; /** some reason is this PR's to act on (a failed or unposted review, the spend limit, a skip, a backlog PR), not a review still to come */ needsAction?: true }>;
 
 /** The reasons this PR's own to act on: a review past its retries or unposted, the spend limit, a skip, a backlog PR. A review still running or not started waits rather than wakes. */
@@ -27,8 +27,11 @@ export function createReviewGate(o: { gated: string[]; url: string; key: () => s
       return unreachable();
     }
     if (r.status >= 500) return unreachable();
-    const v = (await r.json().catch(() => ({}))) as { verdict?: string; requires_review?: boolean; reasons?: { code?: string; text?: string; unblock?: string }[] };
+    const v = (await r.json().catch(() => ({}))) as { verdict?: string; requires_review?: boolean; unwatched?: boolean; reasons?: { code?: string; text?: string; unblock?: string }[] };
     if (!r.ok) return { wait: `code review answered ${r.status}` };
+    // Code review says it doesn't watch the repo (an unlisted fork of the fleet org, say): no `aidenhq/review` status will ever come, so
+    // requiring one would wait forever. Only its confirmed answer counts, never a failed read or a repo still being listed.
+    if (v.unwatched === true) return undefined;
     // A head whose risk tier needs no review passes too, but says so: no mandatory review covered it (productMergeEligible).
     if (v.verdict === "pass") return v.requires_review === false ? { pass: true, unreviewed: true } : { pass: true };
     const reasons = (v.reasons ?? []).map((x) => String(x.text ?? "").slice(0, 600));

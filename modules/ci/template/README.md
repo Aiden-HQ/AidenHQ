@@ -6,3 +6,12 @@ An `apt install pkg=version` needs a line above it saying where the pin is dated
 distro's own pockets) or `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component); `pins.ts` fails
 without one and prints the line to add.
 Apps start from the apps platform's starter (`modules/apps-platform/starter/`).
+
+## Updating an app repo from the old template
+
+The template no longer runs a `code-review` job: the code review module reviews the fleet org's repos (and any repo
+`settings.code_review` lists) and writes the `aidenhq/review` status the merge gate reads. An app repo that required the old
+Actions check blocks on a check that will never report once it takes this template, so change its ruleset in the same pass:
+remove the required `code-review` check and, if the module reviews the repo, add `aidenhq/review` in its place. A repo outside
+the fleet org that isn't in `settings.code_review` gets no module review: list it there (or keep its own review job) before you
+remove the required check, or its merges lose the review they had.

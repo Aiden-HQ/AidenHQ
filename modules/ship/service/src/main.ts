@@ -65,12 +65,14 @@ const gh = async (method: string, path: string, body?: unknown, o?: { deadline?:
 const dataDir = dirname(stateFile);
 // The repos the loop watches (loop.ts watchSet): no other module's list is read.
 const entryRepos = () => [...(env.SHIP_PRODUCT_REPO ? [env.SHIP_PRODUCT_REPO] : []), ...Object.keys((raw().repos as Record<string, unknown>) ?? {})];
-const duties = (repo: string) => watchSet({ repos: [repo], settings: (r) => effective(raw(), r, scope()), tracked: () => false }).get(repo) ?? null;
+// Whether the loop still tracks a Dependabot task it filed on this repo (its loop.json): the same lookup for a configured repo and a
+// discovered one, so turning Ship and Dependabot off never strands an open task on a fleet repo.
+const tracked = (repo: string) => { try { return Object.keys(JSON.parse(readFileSync(join(dataDir, "loop.json"), "utf8"))[repo.toLowerCase()]?.dependabot ?? {}).length > 0; } catch { return false; } };
+const duties = (repo: string) => watchSet({ repos: [repo], settings: (r) => effective(raw(), r, scope()), tracked }).get(repo) ?? null;
 const repos = watchSet({
   repos: entryRepos(),
   settings: (repo) => effective(raw(), repo, scope()),
-  // Whether the loop still tracks a Dependabot task it filed on this repo (its loop.json).
-  tracked: (repo) => { try { return Object.keys(JSON.parse(readFileSync(join(dataDir, "loop.json"), "utf8"))[repo.toLowerCase()]?.dependabot ?? {}).length > 0; } catch { return false; } },
+  tracked,
 });
 const effects = shipEffects(kernel, { codeReview: "http://code-review:8098", key: token });
 const loop = startLoop({

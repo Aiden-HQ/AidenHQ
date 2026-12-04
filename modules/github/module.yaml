@@ -231,6 +231,8 @@ services:
         GITHUB_MAINTAINER_REPOS: "${settings.maintainer_repos}"
         # The listed repos (compile derives them: the Maintainer's and Ship's lists while each module is on; comma-separated): the code host merges and closes there as in the fleet org (plan.ts, merges.ts) and the change feed watches them.
         GITHUB_LISTED_REPOS: "${settings.listed_repos}"
+        # The repos code review watches by an entry of its own (compile derives them from settings.code_review; comma-separated): the change feed watches them too, so an outside-org repo listed only there still gets its snapshots and events. Never merge authority.
+        GITHUB_CODE_REVIEW_REPOS: "${settings.code_review_repos}"
         # Shared sources (src_github): the orgs it syncs (github_orgs plus the fleet org), and the velocity data's coverage (empty: every repo of those orgs; an owner named there that isn't synced gets its velocity data only, never its issues or boards).
         GITHUB_SYNC_ORGS: "${settings.github_sync_orgs}"
         GITHUB_WAREHOUSE_COVERAGE: "${settings.github_warehouse_coverage}"

@@ -1008,6 +1008,19 @@ test("a feed event on a new repo of the fleet's org gets it watched, and the sta
   assert.deepEqual(loop.repos, ["acme/app", "fleet/old", "fleet/velocity"], "and it joins the watch set, so sweeps and ticks reach it");
 });
 
+test("a refused fleet listing never holds the repos Ship already knows: they still get their first pass, and discovery is retried", async () => {
+  const passed = [];
+  let fails = 1;
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app"], pass: async (r) => { passed.push(r); return undefined; }, discover: async () => { if (fails-- > 0) throw new Error("github /internal/fleet: 502"); } };
+  let seq = 0;
+  const feed = followFeed(loop, { paused: () => false, now: () => 0, kernel: { call: async () => ({ events: [], next: ++seq, gap: false }) } });
+  feed.stop();
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["acme/app"], "the known repo is passed though discovery failed");
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), [], "discovery is not retried before RETRY_MS");
+});
+
 test("repos pass side by side: a slow repo's pass never holds another's, and an event during a pass passes that repo again", async () => {
   const passed = [];
   let release;

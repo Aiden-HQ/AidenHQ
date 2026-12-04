@@ -935,8 +935,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // Derived (not settable): the orgs the src_github sync covers, github_orgs plus the fleet org.
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
-  // Derived: the repos whose merges ask code review's verdict, for the github module's merge queue.
+  // Derived: the repos whose merges ask code review's verdict, for the github module's merge queue; and the repos code review watches by
+  // an entry of its own, for the change feed (its subscription is "*", which the feed reads as the managed repos alone).
   settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review, fleetOrg).join(",") : "";
+  settings.code_review_repos = enabled.includes("code-review") ? codeReviewRepos(settings.code_review).join(",") : "";
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
   settings.ship_enabled = enabled.includes("ship") ? "1" : "";
   // Derived: listed repos where fleet work may merge, close and push outside the agents org and product repo: the Maintainer's (maintainer_repos) and Ship's (ship.repos keys), each while its module is on. Code review's list isn't one: it never merges.
@@ -1649,6 +1651,12 @@ export function codeReviewGated(cr: unknown, fleetOrg = ""): string[] {
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
   const org = fleetOrg.toLowerCase();
   return [...c.repos.filter(gatesAny).map((e) => e.repo), ...(org ? [`${org}/*`, ...c.repos.filter((e) => !gatesAny(e) && e.repo.startsWith(`${org}/`)).map((e) => `!${e.repo}`)] : [])];
+}
+
+/** settings.code_review through code review's own parser: the repos it watches by an entry of its own, which the change feed watches too
+ * (its subscription is "*", which the feed reads as the managed repos alone). Never merge authority: listed_repos is that. */
+export function codeReviewRepos(cr: unknown): string[] {
+  return readCodeReview(JSON.stringify(cr ?? {})).repos.map((e) => e.repo);
 }
 
 /** Modules' setup fields: provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */

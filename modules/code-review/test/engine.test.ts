@@ -1483,6 +1483,36 @@ test("a repo of the fleet's scope an event names is watched from then on with th
   assert.deepEqual(w.started.map((s) => s.number), [7], "and its open PR is reviewed");
 });
 
+test("a queued review command on a repo the watch list doesn't show is kept until fleet discovery succeeds, then handled", async () => {
+  let up = false, admitted;
+  const fleet = (cfg) => ({ admit: () => false, discover: async () => { if (!up) throw new Error("github /internal/fleet: 502"); if (admitted) return; admitted = true; cfg.repos.push(readConfig(JSON.stringify({ repos: [{ repo: "acme/late" }] })).repos[0]); } });
+  const w = world({ repos: [], fleet });
+  w.pr(9, sha("9"), { repo: "acme/late" });
+  // The command arrives before discovery ever succeeds: the repo isn't watched yet, so it is kept, not dropped.
+  w.events.push({ resource: "acme/late", id: "comment:1", kind: "issue_comment.created", author: "alice", text: "aiden review", data: { number: 9, pr: true } });
+  await w.tick({ github: false });
+  assert.equal(w.started.length, 0, "nothing reviewed while the repo isn't listed");
+  // The next start's discovery succeeds: the repo is admitted, read whole (which reviews its open PR) and its kept command runs.
+  w.restart(); up = true; await w.tick({ github: false });
+  assert.ok(w.started.some((s) => s.number === 9), "the repo's PR is reviewed once the repo is watched");
+  const ran = w.started.length;
+  await w.tick({ github: false });
+  assert.equal(w.started.length, ran, "the kept command ran once, then was dropped, not run again");
+});
+
+test("a repo code review confirms it doesn't watch reports unwatched, but only after the watch list has been read whole", async () => {
+  // A fleet discovery that keeps failing: the list may still be short, so an unwatched repo says nothing that would let a gate skip it.
+  let down = true;
+  const failing = world({ repos: [], fleet: () => ({ admit: () => false, discover: async () => { if (down) throw new Error("github /internal/fleet: 502"); } }) });
+  await failing.tick({ github: false });
+  assert.notEqual(failing.engine.verdict("other/lib", 1, sha("1")).unwatched, true, "never unwatched before the list is read whole");
+  // A fleet that lists its repos: a repo outside it is confirmed unwatched.
+  const w = world({ repos: [], fleet: (cfg) => ({ admit: () => false, discover: async () => {} }) });
+  await w.tick({ github: false });
+  const v = w.engine.verdict("other/lib", 1, sha("1"));
+  assert.deepEqual([v.unwatched, v.requires_review], [true, false], "a repo outside the watch set is unwatched, no review to wait on");
+});
+
 test("the change feed drives it: a PR's event reconciles its repo from the feed's snapshot (no PR read), a comment is a command, a reply answers its finding, a close settles the findings", async () => {
   const w = gatedWorld();
   // The first look (this process's start) reads the repo whole; from here on only what the feed names is read.
