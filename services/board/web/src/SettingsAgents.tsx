@@ -116,11 +116,9 @@ export function AgentDetails({ a, data, reload }: { a: AgentSettings; data: Sett
         <Field title="Model" value={<code>{a.model ? modelShort(a.model) : "the runner's"}</code>} def={dflt("model", a.model, (v) => <code>{modelShort(String(v))}</code>)} filed={fModel}>
           {() => <Edit label="Model" current={a.model} item={(v) => ({ kind: "agent", agent: a.key, field: "model", value: v })} models={data.choices.models} />}
         </Field>
-        {a.efforts.length > 0 && (
-          <Field title="Effort" value={a.effort || "the model's default"} def={dflt("reasoning_effort", a.effort, String)} filed={fEffort}>
-            {() => <Edit label="Effort" current={a.effort} item={(v) => ({ kind: "agent", agent: a.key, field: "reasoning_effort", value: v })} options={a.efforts.map((x) => ({ value: x, label: x }))} />}
-          </Field>
-        )}
+        <Field title="Effort" value={a.effort || "the model's default"} def={dflt("reasoning_effort", a.effort, String)} filed={fEffort}>
+          {() => <Edit label="Effort" current={a.effort} item={(v) => ({ kind: "agent", agent: a.key, field: "reasoning_effort", value: v })} options={a.efforts.length ? a.efforts.map((x) => ({ value: x, label: x })) : undefined} />}
+        </Field>
       </Group>
       <Group title="When it works">
         {(a.canHeartbeat || a.heartbeatHours) && (
