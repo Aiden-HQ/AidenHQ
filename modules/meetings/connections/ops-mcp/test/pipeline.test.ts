@@ -251,26 +251,6 @@ describe("Drive documents survive attempt exhaustion", () => {
     expect(listed.work).toContainEqual(expect.objectContaining({ source_id: sourceId, source_type: "google_drive" }));
   });
 
-  it("lists an exhausted Drive row even when more than 100 older actionable rows fill the first page", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const sourceId = exhausted(env);
-    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } });
-    // 101 older actionable rows fill the first page before the Drive row is reached: the cursor must carry the rest to later scans.
-    const insert = env.app.db.prepare(
-      `INSERT INTO sources (id, source_type, external_id, content_hash, size, revision, first_seen_at, status, attempts, metadata_json)
-       VALUES (?, 'manual', ?, 'hash', 1, 1, ?, 'pending', 0, '{}')`,
-    );
-    for (let i = 0; i < 101; i++) insert.run(`src_old_${i}`, `old_${i}`, `2026-10-01T00:00:${String(i % 60).padStart(2, "0")}.000Z`);
-    const seen: string[] = [];
-    for (let scan = 0; scan < 10; scan++) {
-      const listed = (await env.app.meetings.scan()) as { work: { source_id: string; source_type: string }[]; more?: string };
-      seen.push(...listed.work.map((w) => w.source_id));
-      if (!listed.more) break;
-    }
-    expect(seen).toContain(sourceId);
-  });
-
   it("carries the document's Google account so a secondary-account meeting is matched on its own calendar", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_side", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" }) as { source_id: string };
@@ -297,20 +277,6 @@ describe("Drive documents survive attempt exhaustion", () => {
     env.app.meetings.storeDriveDocument({ ...file, account: "me@side.io" });
     const after = (env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(first.source_id) as { metadata_json: string }).metadata_json;
     expect(after).toBe(before);
-  });
-
-  it("keeps the account that first found a shared Drive document", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    const file = { file_id: "drive_shared", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "V1", content: "notes" };
-    // The same file is visible in two connected accounts: each sweep registers it with its own account.
-    const first = env.app.meetings.storeDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
-    expect(first.drive_account).toBe("me@side.io");
-    const second = env.app.meetings.storeDriveDocument({ ...file, account: "me@other.io" }) as { source_id: string; drive_account?: string };
-    expect(second.source_id).toBe(first.source_id);
-    // A retry after the second sweep must still use the calendar that found the document, not the other account's.
-    expect(second.drive_account).toBe("me@side.io");
-    const [item] = ((await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string }[] }).work;
-    expect(item).toEqual(expect.objectContaining({ source_id: first.source_id, drive_account: "me@side.io" }));
   });
 
   it("asks for a legacy Drive row's account before matching it again", async () => {

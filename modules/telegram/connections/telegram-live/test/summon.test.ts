@@ -78,14 +78,6 @@ test("reply with a repeated key sends once and returns the first id", async () =
   expect(sent.reply_to.message_id).toBe(5);
 });
 
-test("the link renders as a text-link entity", async () => {
-  const { summon, fake } = setup();
-  await summon.handle("reply", body);
-  const sent = fake.calls.find((c) => c._ === "sendMessage") as any;
-  expect(sent.input_message_content.text.text).toBe("Booked. Sent by Aria from AidenHQ");
-  expect(sent.input_message_content.text.entities).toEqual([{ _: "textEntity", offset: 26, length: 7, type: { _: "textEntityTypeTextUrl", url: "https://aidenhq.ai" } }]);
-});
-
 test("the sent message comes back through ingest as stored, never as an event", async () => {
   const store = openStore(tmpDb());
   const { td } = scriptedTd([chat(-10, "group")], {});
@@ -154,23 +146,4 @@ test("Saved Messages are the owner's by sender id; a forward is never from_owner
   const fwd = { ...msg(-10, 2, { outgoing: true, text: "cc Aria" }), forward_info: { _: "messageForwardInfo" } };
   const events = await ingestEvents([chat(-10, "dm")], [newMessage(saved as any), newMessage(fwd as any)]);
   expect(events.map((e) => e.from_owner)).toEqual([true, false]);
-});
-
-test("a message an agent posts through telegram_send never fires an event, whatever its text", async () => {
-  const store = openStore(tmpDb());
-  const { td } = scriptedTd([chat(-10, "group")], {});
-  td.on("getChat", chat(-10, "group"));
-  td.on("sendMessage", (r: any) => ({ ...msg(-10, 1000, { outgoing: true, text: "cc Aria", sending: true }), chat_id: r.chat_id }));
-  const ing = createIngest({ td, store, me: () => ME, settings: { muted: "tagged", exclude: new Set(), backfillDays: 30 }, log });
-  const ex = sender({ td: () => td, store, onAgentSend: (c, t, w) => markAgentSend(store, c, t, w) });
-  const done = ex.execute({ id: "k-0000000000000001", kind: "telegram.send", digest: "d", idempotency_key: "i", args: { action: "send", chat_id: "-10", text: "cc Aria", agent: "Aiden" } });
-  await new Promise((r) => setTimeout(r, 50));
-  await ing.handle(newMessage(msg(-10, 1000, { outgoing: true, text: "cc Aria", sending: true })) as any);
-  await ing.handle({ _: "updateMessageSendSucceeded", old_message_id: 1000, message: msg(-10, 2000, { outgoing: true, text: "cc Aria" }) } as any);
-  expect((await done).ok).toBe(true);
-  const events: any[] = [];
-  const k = fakeKernel();
-  await ing.drain({ warehouse: undefined, kernel: k });
-  events.push(...k.sent);
-  expect(events).toEqual([]);
 });

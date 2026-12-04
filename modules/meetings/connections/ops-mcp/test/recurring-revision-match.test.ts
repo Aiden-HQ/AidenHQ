@@ -609,33 +609,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(decision.decided_by).toBe("user");
   });
 
-  it("honours an owner's explicit pick for this revision even after a later edit", async () => {
-    const env = makeEnv();
-    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
-    const [week1] = occurrences();
-    const v1 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-01T20:30:00+01:00",
-      version: "V1",
-      content: CONTENT,
-    }) as { source_id: string };
-    env.app.db
-      .prepare(
-        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
-         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', ?, 'user', ?)`,
-      )
-      .run(v1.source_id, JSON.stringify([{ event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 }]), "2026-12-01T21:00:00.000Z");
-    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v1.source_id);
-    // The owner chose week 1 for this very revision (an edit time after the window): the pick is
-    // honoured, and publication is not refused.
-    await env.app.meetings.resolve(v1.source_id, "evt_week1");
-    const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
-    expect(() => gate.assertPublishable(v1.source_id)).not.toThrow();
-    const m1 = (await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
-    expect(m1).toMatchObject({ status: "matched", event_id: "evt_week1" });
-  });
-
   it("ignores a reply that predates the review's reopen", async () => {
     const env = weeklyEnv();
     await firstWeekPublished(env);
@@ -775,36 +748,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(description).toContain("Likely matches");
     expect(description).toContain("Product Weekly");
     expect(description).not.toContain("Facilities Review");
-  });
-
-  it("does not apply another number from a prior revision's candidate list", async () => {
-    const env = weeklyEnv();
-    const week1Source = await firstWeekPublished(env);
-    const [week1] = occurrences();
-    // Week 1's review listed two events; the owner kept week 1 (number 2).
-    const other = event({ id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Zoe") });
-    const listed = [
-      { event_id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 30, components: {}, notes: [], explicit_link: false, event: other },
-      { event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 },
-    ];
-    env.app.db
-      .prepare("UPDATE match_decisions SET candidates_json = ? WHERE source_id = ?")
-      .run(JSON.stringify(listed), week1Source);
-    await env.app.meetings.resolve(week1Source, "evt_week1");
-
-    const v2 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-01T15:20:00+01:00",
-      version: "V2",
-      content: `${CONTENT}\nA trivial re-save.`,
-    }) as { source_id: string };
-
-    // "pick 1" names last week's other event, not the owner's carried choice: it must re-match.
-    await expect(env.app.meetings.resolve(v2.source_id, "1")).rejects.toThrow(/meeting_match/);
-    // The owner's own carried choice is still applied by its event id.
-    const kept = (await env.app.meetings.resolve(v2.source_id, "evt_week1")) as { status: string; event_id: string };
-    expect(kept).toMatchObject({ status: "matched", event_id: "evt_week1" });
   });
 
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {

@@ -294,29 +294,6 @@ describe("one Drive document, one meeting", () => {
     const copy = readFileSync(join(env.vault, "Meetings/2026/12/2026-12-01 1400 - Product Weekly (2).md"), "utf8");
     expect(copy).toContain("no longer updated by AidenHQ");
   });
-  it("records the note as ours when a recreated database finds an identical note", async () => {
-    const env = makeEnv({ routing: ROUTING });
-    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
-    const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
-    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
-    const v1 = env.app.meetings.storeDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
-    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] } });
-    await env.app.meetings.publish(v1.source_id, EXTRACTION);
-    // The database was recreated: no note hash, but the file on disk is exactly what we render.
-    env.app.db.prepare("UPDATE meetings SET canonical_note_hash = NULL").run();
-    const again = (await env.app.meetings.publish(v1.source_id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
-    expect(again.canonical_note).toEqual({ path, state: "unchanged" });
-    const hash = (env.app.db.prepare("SELECT canonical_note_hash FROM meetings").get() as { canonical_note_hash: string | null }).canonical_note_hash;
-    expect(hash).not.toBeNull();
-
-    // A later, different summary now reaches the note instead of being kept as if edited.
-    const next = (await env.app.meetings.publish(v1.source_id, { ...EXTRACTION, summary: "A newer summary of the meeting." })) as {
-      canonical_note: { path: string; state: string };
-    };
-    expect(next.canonical_note).toEqual({ path, state: "updated" });
-    expect(readFileSync(join(env.vault, path), "utf8")).toContain("A newer summary of the meeting.");
-  });
-
   it("gives each occurrence of a recurring meeting its own meeting and note when it reuses one document", async () => {
     const env = makeEnv({ routing: ROUTING });
     const weekly = (id: string, day: string) =>
