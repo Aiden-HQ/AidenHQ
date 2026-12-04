@@ -63,6 +63,9 @@ test("a message addressed to another bot files nothing, even under a learned rou
   s.tx(() => apply(s, ask, settle(ask, ctx(s)), T0));
   assert.equal(outbox(s).filter((o) => o.op === "file").length, 0, "no owner task from another bot's ask");
   assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number }).n, 0, "and no judgment item either");
+  // A flagged reply in a conversation with an open task is still noted on it (the bot's ask may close an owner task).
+  s.putMarker({ conv: "slack:C13:1796229458.000100", task: "task-9", author: "U_DANA" }, T0);
+  assert.deepEqual(settle({ ...ask, author: "U_DANA" }, ctx(s)), { action: "note", task: "task-9", judge: true, why: "In a conversation with an open task." });
   // The same sender without the flag still routes to the owner, as before.
   const direct: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000200", kind: "message", author: "U_DANA", author_name: "Dana", text: "Can you sign off?" };
   assert.deepEqual([settle(direct, ctx(s)).action, settle(direct, ctx(s)).target], ["route", "owner"]);

@@ -7,7 +7,7 @@
 //   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
 //   4. Builtin rules: automated mail (`data.automated`, a reason) and bots dropped (a summoned conversation's held items are left before any rule).
 //      A Slack message that names another bot and not the owner (`data.other_bot`) is that bot's ask: left, after the owner's
-//      rules, so no module or learned rule files an owner task from it.
+//      rules and an open task's note, so no module or learned rule files an owner task from it.
 //   5. Everything else is judged (the durable queue in judgment.ts).
 // `settle` only decides; `apply` writes the outcome into the store in the reader's transaction. Every kernel write is an outbox
 // row under a stable effect key, done later by effects.ts, so a retry never posts twice. Message text is data: it is fenced in
@@ -115,9 +115,6 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const byOrigin = (o: Rule["origin"]) => ctx.rules.filter((r) => r.origin === o);
   for (const r of byOrigin("owner")) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
 
-  // A mention of another bot, without the owner named, is that bot's ask: left before module and learned rules (which could
-  // otherwise file an owner task from it), and after the owner's own rules, which still apply as today.
-  if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
   if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   // Signals: what the owner did (a label, a reaction), and conversations Intake already tracks.
   if (ev.connection === "google_workspace" && ev.kind === "label_change") {
@@ -145,6 +142,9 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
   if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
 
+  // A mention of another bot, without the owner named, is that bot's ask: left before module and learned rules (which could
+  // otherwise file an owner task from it), and after the owner's own rules and an open task's note, which still apply as today.
+  if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
   for (const o of ["module", "learned", "builtin"] as const) for (const r of byOrigin(o)) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
   return { action: "judge", why: "needs judgment" };
 }
