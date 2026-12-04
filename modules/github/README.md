@@ -43,7 +43,7 @@ as the signed-in owner or the App, background calls under the 20% rate reserve: 
 ids (a replay or an overlap re-read is a no-op), times are GitHub's own, and one item that doesn't parse is skipped and logged.
 
 **Coverage** is the setting `github_warehouse_coverage`: org or user names (every repo but forks and archived ones) and `owner/repo`
-entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 90
+entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 365
 days of baseline rows (`baseline = true`, never the event log), read in passes of at most 10 minutes: each repo's place is saved, so a
 rate-limit wait or a restart resumes where it stopped. `src_github.velocity_coverage` shows how far each repo is read, and
 `src_meta.ingest_run` (scope `velocity:<org>`) records each pass: `total` = covered repos, `fetched` = repos fully baselined.
@@ -59,7 +59,7 @@ rate-limit wait or a restart resumes where it stopped. `src_github.velocity_cove
 | `commits` | default-branch commit | `sha`, `author_login`, `author_email` (the commit's address as given, null for a noreply one), `authored_at`, `committed_at`, `pr_number` (GitHub's association), `is_revert` (message starts `Revert "` or says `This reverts commit`), `message_line`, `ai_tools` (AI tools named by a `Co-authored-by:` trailer or a "Generated with X" / "via X" line of the full message: claude, copilot, codex, cursor, gemini, devin, aider; the one list is `ai-markers.ts`; empty array when none). Read by `committed_at`: a commit merged in with an older date than the last read is only in `pr_stats`. |
 | `velocity_coverage` | covered repo | `prs_from`, `prs_done`, `commits_through`, `releases_through`, `deployments_through`, `baselined`, `pushed_at`. |
 
-Columns added later (`ai_tools`, `author_type`) are added to an existing warehouse at start; a repo whose saved place predates them (`rev` in its scope state, `READ_REV` in `velocity.ts`) starts its 90-day baseline again, which fills them on old rows (upserts, no change log, `velocity_coverage.baselined` false until it finishes). Bump `READ_REV` for the next such column.
+Columns added later (`ai_tools`, `author_type`) are added to an existing warehouse at start; a repo whose saved place predates them (`rev` in its scope state, `READ_REV` in `velocity.ts`) starts its 365-day baseline again, which fills them on old rows (upserts, no change log, `velocity_coverage.baselined` false until it finishes). Bump `READ_REV` for the next such column.
 
 Every view also carries `baseline`, `first_seen_at`, `ingested_at` (ours) and `seq`. People are matched by login and by an email the
 source gave (`commits.author_email`, `users.email`); an address is never guessed.
@@ -69,7 +69,7 @@ Ids are GitHub's node ids (review, check, release, deployment). Reads go as the 
 **Rate cost.** A PR's reviews, timeline, size and head checks are one GraphQL read, 20 PRs per query (about 1 point each query: GraphQL
 cost counts connections, not nodes). Commits are one query per pushed-to repo per read (up to 2 points per 100 commits); releases and
 deployments are 10 repos per query, hourly. The repo list is 1 REST call per 100 repos. For 200 repos and 2,000 PRs a week the steady
-cost is roughly 100-150 points and 100-300 REST calls an hour, and the 90-day baseline about 2,500 points once, spread over passes.
+cost is roughly 100-150 points and 100-300 REST calls an hour, and the 365-day baseline about 10,000 points once, spread over passes.
 
 **GitHub App permissions** (read): Pull requests, Checks, Commit statuses, Deployments, Contents (releases, commits), Metadata. The
 owner's sign-in (`repo`) already covers them.
