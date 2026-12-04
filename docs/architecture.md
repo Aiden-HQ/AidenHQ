@@ -82,7 +82,7 @@ type, open OAuth routes and decide rule are in [access](design/access.md#the-aid
   drift. Reads: `status` (start here: what needs the owner now), `tasks`, `get_task`, `approvals`, `fleet`, `modules`, `connect`
   (the board link that signs a service in; secrets and vendor OAuth never pass through the model), `apps`, `costs`, `teammates`.
   Writes: `ask` (message Aiden or an agent; waits up to `wait_seconds`, 20 by default, 50 at most, then says to read it later with
-  `get_task`), `create_task`, `update_task`, `decide` (cards by id plus the digest read), `change_settings` (every typed settings
+  `get_task`), `create_task`, `update_task`, `app_build_update` (the build record the Apps page shows, for an app built in Claude), `decide` (cards by id plus the digest read), `change_settings` (every typed settings
   change; returns at once with the record id, tier and state), `update`, plus the onboarding tools. The build tools let the owner's own Claude build an app or teammate in AidenHQ's format
   ([Build in Claude](design/build-in-claude.md)): `build_guide`, `build_kit` and `source_sample` (reads) and `propose_module` (a write: a
   local module as one card). Each module page adds an

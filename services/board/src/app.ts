@@ -32,7 +32,7 @@ import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, 
 import { FOR_OTHERS, RELAY_MARKER, closedIssue, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, mentionedAgents, withHandle, partsToClose, summaryOf, waitsOnItsOwn, type DeliveredFrom } from "./crew.js";
 import { AccountError, forwardedProto, type AccountSession, type KernelAuth } from "./kernel-auth.js";
 import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
-import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, assertFresh, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
+import { appShot, ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, assertFresh, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
 import { metricsText } from "./monitoring.js";
 import { isLive, kernelRecords, shownWait, type Approval, type Records, type SettingsCredential } from "./records.js";
 import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
@@ -2986,6 +2986,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       handle: async (m) => appsApi<{ logs: string }>(`/internal/apps/${m[1]}/logs?tail=100`, { auth: true, timeoutMs: 20_000 }).catch((e: Error) => { throw new HttpError(502, e.message); }),
     },
     {
+      // The owner's Claude reports its stages (MCP app_build_update); the update is refused when another builder holds the name.
+      method: "POST",
+      path: /^\/api\/apps\/builds$/,
+      handle: async (_m, body) => appsApi("/internal/builds", { auth: true, body: { ...(body as object), builder: "claude" } }).catch((e: Error) => { throw new HttpError(422, e.message.replace(/^refused: apps-mcp: (\{"error":")?/, "").replace(/"\}$/, "")); }),
+    },
+    {
       method: "GET",
       path: /^\/api\/build\/builders$/,
       handle: async () => {
@@ -3087,7 +3093,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // `node.login_url`: the apps' Tailscale node waiting for its one-time sign-in. A bearer secret, so only here behind the owner's sign-in, never in a notice.
         appsApi("/internal/status").then(
           // ignore: an apps node that can't be read shows no sign-in link
-          async (apps) => ({ apps, node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined) }),
+          async (apps) => ({
+            apps,
+            // ignore: builds that can't be read show no build cards
+            builds: await appsApi<unknown[]>("/internal/builds", { auth: true, timeoutMs: 5000 }).catch(() => []),
+            // ignore: an apps node that can't be read shows no sign-in link
+            node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined),
+          }),
           (e: Error) => ({ apps: [], error: e.message }),
         ),
     },
@@ -3695,6 +3707,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           if (bytes) return void res.writeHead(200, { ...SECURITY_HEADERS, "content-type": type, "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "cache-control": "private, max-age=300" }).end(bytes);
         }
         throw new HttpError(404, "no face");
+      }
+      // An app's newest app_view screenshot, for its Live stage: a PNG, drawn only as an <img>.
+      const shot = req.method === "GET" ? /^\/api\/apps\/([a-z][a-z0-9-]{1,30})\/shot$/.exec(path) : null;
+      if (shot) {
+        const png = await appShot(shot[1]!).catch((e: Error) => { throw new HttpError(502, e.message); });
+        if (!png) throw new HttpError(404, "no screenshot yet");
+        return void res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "image/png", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "private, no-cache" }).end(png);
       }
       // Live updates (events.ts): an event stream, behind the same gate.
       if (req.method === "GET" && path === "/api/events") {

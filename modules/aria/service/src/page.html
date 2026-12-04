@@ -83,6 +83,7 @@
         const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0;
         say(proposed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
       },
+      // A draft the tool refuses is not proposed; the page keeps what the owner typed so the field to fix stays visible (it says why).
       // A superseded draft's refusal no longer counts: a correction answered first must not be reported as refused.
       (e) => {
         if (rev !== sentRev) return;
