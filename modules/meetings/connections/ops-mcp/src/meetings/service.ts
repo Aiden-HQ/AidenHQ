@@ -461,7 +461,9 @@ export class MeetingService {
     const userChoice = staleUserDecision ? (existing?.chosen_event_id ?? undefined) : undefined;
 
     // A new revision of an already-matched file keeps its association.
-    const carried = this.carryForward(s, input.events);
+    // Carrying a delayed first write forward rests on the calendar's own answer that no occurrence
+    // fits this edit; an unavailable calendar returns no events and proves nothing.
+    const carried = this.carryForward(s, input.events, input.calendar_status === "ok");
     if (carried) {
       if (existing?.chosen_event_id && existing.chosen_event_id !== carried.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
       return carried;
@@ -718,15 +720,30 @@ export class MeetingService {
     if (titleDate !== undefined && titleDate !== editDate) {
       const byEdit = candidates.filter((c) => edited.has(c.event_id));
       if (byEdit.length > 0) return byEdit;
-      // A first revision: nothing was ever published for this file, so a later re-save cannot overwrite
-      // another occurrence. Let the source's own start hint stand when the edit time fits no occurrence —
+      // Nothing was ever published for this file yet, so a later re-save cannot overwrite another
+      // occurrence. Let the source's own start hint stand when the edit time fits no occurrence —
       // unless that occurrence already carries another file, which this title alone must not displace.
-      if (!s.previous_source_id) return candidates.filter((c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id));
+      if (!this.fileWasEverMatched(s)) return candidates.filter((c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id));
       return [];
     }
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
     if (!contradicts) return candidates;
     return candidates.filter((c) => edited.has(c.event_id));
+  }
+
+  /**
+   * Whether any revision of this file was ever matched to a meeting. A revision can be superseded
+   * before it is ever matched (a read while the calendar was unavailable), so `previous_source_id`
+   * alone does not mean the file has a published occurrence to protect.
+   */
+  private fileWasEverMatched(s: SourceRow): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) n FROM sources src JOIN match_decisions d ON d.source_id = src.id
+         WHERE src.source_type = ? AND src.external_id = ? AND src.id != ? AND d.status = 'matched'`,
+      )
+      .get(s.source_type, s.external_id, s.id) as { n: number };
+    return row.n > 0;
   }
 
   /**
@@ -749,10 +766,10 @@ export class MeetingService {
   /**
    * A Drive document first written long after its meeting (a "Notes by Gemini" export saved the next
    * day) matches on its title's start hint while its edit time fits no occurrence. Its later revisions
-   * keep that same gap, so the association carries forward while both hold: the revision's own title
-   * date still fits the occurrence, the predecessor was first matched the same way (its own edit time
-   * also landed outside the window), and no offered occurrence fits this revision's edit time — an edit
-   * that fits another occurrence is that meeting, never this one.
+   * keep that same gap, so a correction carries forward while all of these hold: the revision's own
+   * title date still fits the occurrence, it was edited on the same local day as the predecessor (a
+   * typo fix, not the next occurrence's notes), the predecessor was first matched the same way (its
+   * own edit time also landed outside the window), and no offered occurrence fits this edit time.
    */
   private delayedFirstWrite(s: SourceRow, meeting: MeetingRow, events: CalendarEvent[]): boolean {
     if (s.source_type !== "google_drive" || !s.previous_source_id) return false;
@@ -765,19 +782,23 @@ export class MeetingService {
     if (ev.startMs === undefined || ev.endMs === undefined || Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
     if (dateRulesOut(ev.dateHint, startMs, this.cfg.timezone)) return false;
     if (!fitsWindow(ev.startMs, startMs, endMs, this.cfg)) return false;
-    if (events.some((e) => fitsWindow(ev.endMs, Date.parse(e.start), Date.parse(e.end), this.cfg))) return false;
-    const prevMtime = this.evidence(prevSource, this.sources.metadata(prevSource), { title_guesses: [], people: [] }).endMs;
-    return prevMtime !== undefined && !fitsWindow(prevMtime, startMs, endMs, this.cfg);
+    // The same occurrences scoring will consider: an all-day or cancelled event cannot be this edit's meeting.
+    const anyone = events.some((e) => !e.all_day && e.status !== "cancelled" && fitsWindow(ev.endMs, Date.parse(e.start), Date.parse(e.end), this.cfg));
+    if (anyone) return false;
+    const prevEv = this.evidence(prevSource, this.sources.metadata(prevSource), { title_guesses: [], people: [] });
+    if (prevEv.endMs === undefined || fitsWindow(prevEv.endMs, startMs, endMs, this.cfg)) return false;
+    // A correction to the delayed write lands around it; notes for a later occurrence come on its own day.
+    return localParts(ev.endMs, this.cfg.timezone).date === localParts(prevEv.endMs, this.cfg.timezone).date;
   }
 
-  private carryForward(s: SourceRow, events: CalendarEvent[]): Record<string, unknown> | undefined {
+  private carryForward(s: SourceRow, events: CalendarEvent[], calendarOk: boolean): Record<string, unknown> | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
     if (!meeting) return undefined;
     // A new occurrence is a different meeting even though it shares the document and series.
-    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) && !this.delayedFirstWrite(s, meeting, events)) return undefined;
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) && !(calendarOk && this.delayedFirstWrite(s, meeting, events))) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
