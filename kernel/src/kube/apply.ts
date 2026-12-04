@@ -109,7 +109,8 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
         try { await start(changed); } catch (putBack) {
           const stopped = changed.map((w) => w.name).join(", ");
           const why = (x: unknown) => String((x as Error)?.message ?? x).slice(0, 300);
-          throw new Error(`stopping the module services failed (${why(e)}); ${stopped} left stopped, and putting them back failed (${why(putBack)})`);
+          // `stopped` is what resume must restore: the put-back left them at zero.
+          throw Object.assign(new Error(`stopping the module services failed (${why(e)}); ${stopped} left stopped, and putting them back failed (${why(putBack)})`), { stopped: changed });
         }
         throw e;
       }
