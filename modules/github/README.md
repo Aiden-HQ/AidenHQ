@@ -43,6 +43,9 @@ For delivery metrics (lead time, review wait, CI time, deploy frequency, change 
 covered repo, what a PR and a release leave behind. It is part of the one 15-minute sync pass (`connections/github-mcp/src/velocity.ts`),
 as the signed-in owner or the App, background calls under the 20% rate reserve: no second poller. Rows are upserts keyed by GitHub's
 ids (a replay or an overlap re-read is a no-op), times are GitHub's own, and one item that doesn't parse is skipped and logged.
+An item GitHub refuses to give whole (a field the sign-in can't read on one PR, a later page, a release or deployment connection) doesn't stall
+its repo: what it did give is written, the refusal is kept in that repo's place (`unread` in the scope cursor) and the walk goes on; an empty
+releases or deployments connection is read through, and a page that fails outright leaves the pass unfinished so the next one resumes it.
 
 **Coverage** is the setting `github_warehouse_coverage`: org or user names (every repo but forks and archived ones) and `owner/repo`
 entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 365

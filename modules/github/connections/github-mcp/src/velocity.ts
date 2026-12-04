@@ -147,12 +147,18 @@ const deploymentRow = (repo: string, d: any): Row => {
 };
 
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
+/** What a read couldn't give, kept in the repo's place so a skipped item is visible instead of silent; `tries` bounds its retries. */
+type Unread = { at: string; error: string; tries?: number; /** the page it was on, so the walk replays it (a null node hides which item it was) */ after?: string | null; /** a retried PR's rows are history only if its first read was a baseline one */ history?: boolean };
 type State = {
   rev?: number;
-  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string };
+  // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
+  // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
+  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
-  releases?: { through?: string; after?: string | null; top?: string };
-  deployments?: { through?: string; after?: string | null; top?: string };
+  // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
+  // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
+  releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
+  deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
   checked?: string;
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
@@ -160,6 +166,73 @@ type State = {
 const parseState = (c: string | null): State => { try { return c ? JSON.parse(c) : {}; } catch { return {}; } };
 const baselined = (s: State) => !!(s.prs?.done && s.commits?.through && s.releases?.through && s.deployments?.through);
 const coverageName = (e: string) => e.toLowerCase();
+
+/** How many times an item that can't be read is tried again before its place moves past it (it stays recorded either way). */
+const UNREAD_TRIES = 3;
+/** Past this many unread records a repo shortens the oldest ones' error text; it never drops a record, since that record is what gets an item read again. */
+const UNREAD_KEEP = 200;
+const UNREAD_SHORT = "unread (older diagnostic trimmed)";
+/** Keep an unread item in the repo's place by its PR number (or page index), with when and why it couldn't be read whole. */
+const remember = (into: Record<string, Unread>, key: string, error: string, o: { at: string; history?: boolean }) => {
+  const prev = into[key];
+  const tries = (prev?.tries ?? 0) + 1;
+  delete into[key];
+  // A live read stays live: once recorded as news, a later baseline re-record can't turn it into history.
+  into[key] = { at: o.at, error: error.slice(0, 200), tries, history: prev?.history === false ? false : (o.history ?? true) };
+  // Every record stays: a PR number is what gets it read again, and a page position is what replays its page, so evicting one would
+  // skip that item for good — including one past its tries, which `retry()` brings back once UNREAD_LATER has passed. Only the oldest
+  // records' long error text goes, so the scope stays small while every retry and its reason (trimmed) is still there.
+  const keys = Object.keys(into);
+  for (let i = 0; i < keys.length - UNREAD_KEEP; i++) {
+    const old = keys[i]!;
+    if (into[old]!.error !== UNREAD_SHORT) into[old] = { ...into[old]!, error: UNREAD_SHORT };
+  }
+  return tries;
+};
+/** How long a PR that stayed unread past its tries waits before it is tried again: never silently skipped for good. */
+const UNREAD_LATER = 6 * 3_600_000;
+/** An unread item still worth another read: a page position under its tries, a PR number each pass until its tries, then now and then. */
+const retry = (u: Unread | undefined, now: number) => !u || (u.tries ?? 1) <= UNREAD_TRIES || now - Date.parse(u.at) >= UNREAD_LATER;
+
+/** Connections under a PR node that its own row doesn't come from: a page error on one leaves that row whole. */
+export const PR_SUBPAGE = new Set(["reviews", "timelineItems", "hc"]);
+/** What a page's GraphQL errors say about each item: the text, and whether the item's own fields survived it (an error under `reviews`, say, leaves the row whole). */
+type ItemErrors = Map<number, { text: string; rowSafe: boolean; fields: string[] }>;
+
+/** Whether every error names one item of its page (`nodes[i]`, or a retry's `p<i>` alias), so the page's other items are still usable. */
+const namesEveryError = (errors: any): boolean => (Array.isArray(errors) ? errors : []).every((e) => {
+  const path = Array.isArray(e?.path) ? e.path : [];
+  return (path.includes("nodes") && Number.isInteger(path[path.indexOf("nodes") + 1])) || (path.length > 1 && /^p\d+$/.test(String(path[1])));
+});
+
+/**
+ * One page's GraphQL errors, by node index (a walk page's `nodes[i]`) or by the retry query's `p<i>` alias, and those that name no item.
+ * A batched query wraps each repository as `r<k>`: its `byRepo` map returns only that repository's items, so an error on `r0/p42`
+ * never marks the other repository's readable same-numbered pull request.
+ */
+export const pageErrors = (errors: any, subpage: Set<string> = PR_SUBPAGE, aliased = false): { items: ItemErrors; byRepo: Map<string, ItemErrors>; rest: string[] } => {
+  const items: ItemErrors = new Map();
+  const byRepo = new Map<string, ItemErrors>();
+  const rest: string[] = [];
+  for (const e of Array.isArray(errors) ? errors : []) {
+    const path = Array.isArray(e?.path) ? e.path : [];
+    const text = `${e?.type ?? "ERROR"}: ${String(e?.message ?? "").slice(0, 160)}`;
+    // A batched query's first path part is the repository alias (`r<k>`), then `p<i>` (a batch item); a retry's `p<i>` follows
+    // `repository`. A walk page names it `nodes[i]` instead.
+    const repo = /^r(\d+)$/.exec(String(path[0]))?.[1];
+    const alias = aliased ? /^p(\d+)$/.exec(String(path[1]))?.[1] : undefined;
+    const at = path.indexOf("nodes");
+    const index = alias !== undefined ? Number(alias) : at >= 0 && Number.isInteger(path[at + 1]) ? (path[at + 1] as number) : undefined;
+    if (index === undefined) { rest.push(text); continue; }
+    const field = alias !== undefined ? path[2] : path[at + 2];
+    const safe = subpage.has(String(field));
+    const into = repo !== undefined ? byRepo.get(repo) ?? byRepo.set(repo, new Map()).get(repo)! : items;
+    const cur = into.get(index);
+    // Every error counts: one on a row field makes the item unsafe even when a sub-page error came first.
+    into.set(index, { text: cur ? `${cur.text}; ${text}` : text, rowSafe: (cur?.rowSafe ?? true) && safe, fields: [...(cur?.fields ?? []), String(field ?? "")] });
+  }
+  return { items, byRepo, rest };
+};
 
 /** The coverage setting's entries (`org` or `owner/repo`), as the env carries them. */
 export const parseCoverage = (raw: string | undefined): string[] => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
@@ -258,18 +331,24 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
    * (a release, deployment or commit that happened while the re-read waited is news, and stays visible to `source_new`).
    */
   const history = (r: Repo, kind: "prs" | "commits" | "releases" | "deployments", createdAt: string | null | undefined, first: boolean) => {
-    const prior = states.get(r.full)!.prior?.[kind];
-    return first && !(prior && createdAt && Date.parse(createdAt) > Date.parse(prior));
+    const s = states.get(r.full)!;
+    const prior = s.prior?.[kind];
+    const after = !!prior && !!createdAt && Date.parse(createdAt) > Date.parse(prior);
+    // A kind whose first read was refused is still being baselined, so what a later walk of that window writes is history — unless a
+    // re-baseline's prior place says the row happened during the gap: that one is news.
+    if (kind !== "prs" && (s[kind] as { fresh?: boolean } | undefined)?.fresh) return !after;
+    return first && !after;
   };
   const over = () => Date.now() >= deadline;
   let cut = false;
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
   // `strict`: a read of one repo whose error would look like an empty answer (a null history or page) fails instead, so its place isn't saved past it.
-  const gql = async (query: string, strict = false): Promise<any> => {
+  // `items`: a page whose errors name single nodes (`nodes[i]`, a field the sign-in can't read on one PR) is still usable: the page's other items land and the caller records each errored node.
+  const gql = async (query: string, strict = false, items = false): Promise<any> => {
     const res = await gh.request(org, "POST", "/graphql", { query }, { deadline, partial: true });
     if (Array.isArray(res?.errors) && res.errors.length) {
       const error = JSON.stringify(res.errors[0]).slice(0, 300);
-      if (strict) throw new Error(`GitHub answered with errors: ${error}`);
+      if (strict && !(items && namesEveryError(res.errors))) throw new Error(`GitHub answered with errors: ${error}`);
       log?.warn({ org, error }, "src_github velocity: GitHub answered with errors");
     }
     return res;
@@ -301,21 +380,50 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: baselined(s),
     }, false);
   };
-  /** A pull request's rows into the store; one that doesn't map is skipped (logged), never failing the rest. */
-  // "skipped": the item itself doesn't map (nothing to retry); "retry": GitHub failed to give all of it (it stays due: in the queue, or its walk page).
-  const writePr = async (r: Repo, n: any, baseline: boolean): Promise<"ok" | "skipped" | "retry"> => {
+  /**
+   * A pull request's rows into the store; one that doesn't map, or whose pages GitHub refused, is written as far as it was read and recorded, never failing the rest.
+   * "skipped": the item itself doesn't map; "partial": its later pages couldn't be read, so what the first page gave is written (unless `keepDue`) and the place keeps the error.
+   */
+  /**
+   * The tables a refused sub-page owns: its rows aren't written from this read (they would overwrite a stored one with nulls), and the
+   * rest of the PR's rows are. An error under `reviews`, `timelineItems` or `hc` narrows to that table; a field inside one of those items
+   * (`author` of a review, `commit` of a check) narrows the same way; anything else is the PR's own row.
+   */
+  const refusedTables = (fields: string[]): Set<Table> => {
+    const tables = new Set<Table>();
+    for (const field of fields) {
+      if (field === "reviews") tables.add(PR_REVIEW);
+      else if (field === "timelineItems") tables.add(PR_EVENT);
+      else if (field === "hc") tables.add(CI_CHECK);
+      else if (["author", "commit", "submittedAt", "state", "id"].includes(field)) tables.add(PR_REVIEW);
+      else if (["actor", "createdAt", "requestedReviewer", "__typename"].includes(field)) tables.add(PR_EVENT);
+      else if (["statusCheckRollup", "contexts", "nodes", "checkSuite", "status", "conclusion"].includes(field)) tables.add(CI_CHECK);
+      else tables.add(PR_STAT);
+    }
+    return tables;
+  };
+  const writePr = async (r: Repo, n: any, baseline: boolean, o: { record?: (key: string, error: string, history?: boolean) => void; keepDue?: boolean; skip?: Set<Table> } = {}): Promise<"ok" | "skipped" | "partial"> => {
+    const { record, keepDue, skip } = o;
     let rows: Out[];
+    const key = String(n?.number ?? "unknown");
+    // A row read from a node whose own fields GitHub refused would overwrite the stored one with nulls: record it, write nothing, and retry it.
     try { rows = prRows(r.full, n); } catch (err) {
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request was skipped");
+      record?.(key, String(err), baseline);
       return "skipped";
     }
     try { await complete(r, n); } catch (err) {
       if (limited(err)) throw err;
-      log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's pages couldn't be read; it is read again");
-      return "retry";
+      log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's later pages couldn't be read; what the first page gave is written and the rest recorded");
+      record?.(key, String(err), baseline);
+      // A queue read leaves the row due (its stored `source_updated_at` stays older than the issue's), so the next pass reads it again; a baseline row is written now.
+      // What the first page gave is written, but never a refused sub-page's rows (they would overwrite the stored ones with nulls).
+      if (!keepDue) for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
+      return "partial";
     }
     rows = prRows(r.full, n); // again, now with every page
-    for (const x of rows) await put(x.table, x.row, baseline);
+    // A sub-page GitHub refused keeps its stored rows: only the tables this read could fill for the refused field are skipped.
+    for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
     return "ok";
   };
 
@@ -329,31 +437,48 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const byName = new Map(ready.map((r) => [r.full.toLowerCase(), r]));
       const names = [...byName.keys()];
       const queue = (await store.pool.query(
-        `SELECT i.repo, i.number FROM src_github.issue i LEFT JOIN src_github.pr_stat s ON s.repo = i.repo AND s.pr_number = i.number
+        `SELECT i.repo, i.number, i.source_updated_at FROM src_github.issue i LEFT JOIN src_github.pr_stat s ON s.repo = i.repo AND s.pr_number = i.number
          WHERE i.kind = 'pr' AND lower(i.repo) = ANY($1) AND i.source_updated_at >= $2 AND (s.pr_number IS NULL OR s.source_updated_at < i.source_updated_at)
-         ORDER BY i.source_updated_at DESC LIMIT ${QUEUE_LIMIT}`, [names, new Date(now - BASELINE_DAYS * DAY).toISOString()])).rows as { repo: string; number: number }[];
+         ORDER BY i.source_updated_at DESC LIMIT ${QUEUE_LIMIT}`, [names, new Date(now - BASELINE_DAYS * DAY).toISOString()])).rows as { repo: string; number: number; source_updated_at: string }[];
       // A recent PR whose head still has a check running, or an open one with no check yet, is read again (GitHub doesn't always touch the PR when CI starts or finishes), until its checks have settled.
       const running = (await store.pool.query(
-        `SELECT s.repo, s.pr_number AS number FROM src_github.pr_stat s WHERE lower(s.repo) = ANY($1) AND s.source_updated_at >= $2
+        `SELECT s.repo, s.pr_number AS number, s.source_updated_at FROM src_github.pr_stat s WHERE lower(s.repo) = ANY($1) AND s.source_updated_at >= $2
          AND (EXISTS (SELECT 1 FROM src_github.ci_check c WHERE c.repo = s.repo AND c.pr_number = s.pr_number AND c.head_sha = s.head_sha AND c.status <> 'completed')
            OR (s.state = 'open' AND NOT EXISTS (SELECT 1 FROM src_github.ci_check c WHERE c.repo = s.repo AND c.pr_number = s.pr_number AND c.head_sha = s.head_sha)))
-         ORDER BY s.source_updated_at DESC LIMIT ${RUNNING_LIMIT}`, [names, new Date(now - RUNNING_DAYS * DAY).toISOString()])).rows as { repo: string; number: number }[];
+         ORDER BY s.source_updated_at DESC LIMIT ${RUNNING_LIMIT}`, [names, new Date(now - RUNNING_DAYS * DAY).toISOString()])).rows as { repo: string; number: number; source_updated_at: string }[];
+      // A running PR's own last update, never the pass time: a baseline PR retried here must still compare as history, not turn into news.
       for (const q of running) if (!queue.some((x) => x.repo.toLowerCase() === q.repo.toLowerCase() && x.number === q.number)) queue.push(q);
       for (let i = 0; i < queue.length && !over(); i += PR_BATCH) {
         const batch = queue.slice(i, i + PR_BATCH).filter((q) => byName.has(q.repo.toLowerCase()));
-        const byRepo = new Map<string, number[]>();
-        for (const q of batch) byRepo.set(q.repo.toLowerCase(), [...(byRepo.get(q.repo.toLowerCase()) ?? []), q.number]);
+        const byRepo = new Map<string, { n: number; at: string }[]>();
+        for (const q of batch) byRepo.set(q.repo.toLowerCase(), [...(byRepo.get(q.repo.toLowerCase()) ?? []), { n: q.number, at: q.source_updated_at }]);
         const body = [...byRepo].map(([name, nums], k) => {
           const r = byName.get(name)!;
-          return `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${nums.map((n) => `p${n}: pullRequest(number:${Number(n)}){...PR}`).join(" ")} }`;
+          return `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${nums.map((x) => `p${x.n}: pullRequest(number:${Number(x.n)}){...PR}`).join(" ")} }`;
         }).join("\n");
         const res = await gql(`query{ ${body} rateLimit{cost remaining} } ${PR_FRAGMENT}`);
-        // An item GitHub errored on (its error path names it) is left as it was, so it stays due; the others in the batch land.
+        // A repo or the whole page errored: nothing in it is usable, so it stays due and the others in the batch land.
+        // An error that names one PR (`p<n>`) still lets that PR's readable rows land (`keepDue` leaves it due for the refused parts).
         const failed = new Set<string>((Array.isArray(res.errors) ? res.errors : []).map((e: any) => (Array.isArray(e?.path) ? e.path.slice(0, 2).join("/") : "")));
+        const bad = pageErrors(res.errors, PR_SUBPAGE, true);
         for (const [k, [name, nums]] of [...byRepo].entries()) {
-          for (const n of nums) {
-            if (failed.has(`r${k}`) || failed.has(`r${k}/p${n}`) || failed.has("")) continue;
-            await writePr(byName.get(name)!, res.data?.[`r${k}`]?.[`p${n}`] ?? null, false);
+          const r = byName.get(name)!;
+          const walk = (states.get(r.full)!.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
+          // A live read is never history: a later successful retry writes the row as news.
+          const items = bad.byRepo.get(String(k));
+          for (const { n, at } of nums) {
+            if (failed.has(`r${k}`) || failed.has("")) continue;
+            const refused = items?.get(n);
+            // A PR the baseline walk recorded before it could read stays history here: its retry landing through the issue queue is not
+            // news, unless the issue row changed since that first attempt (then the PR itself moved and this read is news).
+            const mark = walk.unread?.[String(n)];
+            const historical = mark?.history === true && !(mark.at && Date.parse(at) > Date.parse(mark.at));
+            const record = (key: string, error: string) => remember((walk.unread ??= {}), key, error, { at: iso(now), history: historical });
+            // This item's own row fields were refused, or the PR itself: nothing safe to write.
+            if (failed.has(`r${k}/p${n}`) && (!refused || !refused.rowSafe)) { record(String(n), refused?.text ?? "no content"); continue; }
+            if (refused) record(String(n), refused.text); // a refused sub-page is kept, the rest of the PR lands
+            const outcome = await writePr(r, res.data?.[`r${k}`]?.[`p${n}`] ?? null, historical ? history(r, "prs", res.data?.[`r${k}`]?.[`p${n}`]?.updatedAt, true) : false, { record, keepDue: true, skip: refused ? refusedTables(refused.fields) : undefined });
+            if (outcome === "ok" && !refused) delete walk.unread?.[String(n)];
           }
         }
       }
@@ -400,6 +525,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       } catch (err) {
         if (limited(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
+        cut = true; // its place is short of where the read failed: next pass resumes it, so this one isn't finished
       }
     }
 
@@ -414,15 +540,47 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const fetchPage = async (rs: Repo[], kind: "releases" | "deployments", afters: Map<string, string | null>) => {
         const q = rs.map((r, k) => `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${page(kind).replace("$AFTER", afters.get(r.full) ? JSON.stringify(afters.get(r.full)) : "null")} }`).join("\n");
         const res = await gql(`query{ ${q} rateLimit{cost remaining} }`);
-        return rs.map((r, k) => ({ r, conn: res.data?.[`r${k}`]?.[kind] as { nodes?: any[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } | undefined }));
+        // An error on the repo (`r<k>`) or its whole connection is that repo's: recorded and stepped past, the batch's others land.
+        // An error on one node leaves the rest of the page usable: that node is recorded and not written (a stored row keeps its values).
+        const refused = new Map<string, string>();
+        const items = new Map<string, ItemErrors>();
+        for (const e of Array.isArray(res.errors) ? res.errors : []) {
+          const path = Array.isArray(e?.path) ? e.path : [];
+          const k = /^r(\d+)$/.exec(String(path[0]))?.[1];
+          if (!k || !rs[Number(k)]) continue;
+          const full = rs[Number(k)]!.full;
+          const text = `${e?.type ?? "ERROR"}: ${String(e?.message ?? "").slice(0, 160)}`;
+          // `r<k>` or `r<k>/<connection>` refuses the repo or its whole connection; deeper (`…/nodes/<i>/…`) names one item.
+          const at = path.indexOf("nodes");
+          const index = at >= 0 ? Number(path[at + 1]) : NaN;
+          if (!Number.isInteger(index)) { if (!refused.has(full)) refused.set(full, text); continue; }
+          const list = items.get(full) ?? items.set(full, new Map()).get(full)!;
+          const cur = list.get(index);
+          list.set(index, { text: cur ? `${cur.text}; ${text}` : text, rowSafe: false, fields: [...(cur?.fields ?? []), ""] });
+        }
+        return rs.map((r, k) => {
+          const repo = res.data?.[`r${k}`];
+          return { r, conn: repo?.[kind] as { nodes?: any[]; pageInfo?: { hasNextPage?: boolean; endCursor?: string } } | undefined, read: !!repo, error: refused.get(r.full), items: items.get(r.full) };
+        });
       };
       for (const kind of ["releases", "deployments"] as const) {
         const pending = new Map<string, Repo>(batch.map((r) => [r.full, r]));
         const afters = new Map<string, string | null>();
         const newest = new Map<string, string>();
-        for (const r of batch) { // resume a walk an earlier pass left part-way
+        // A page an earlier pass walked past (an item it couldn't read) is read again once its own wait has passed: a refusal that
+        // cleared isn't lost for good, and replaying its rows is a no-op. Every skipped page keeps its own cursor and wait.
+        const redo = new Map<string, string | null>(); // repo -> the replay cursor this pass reads from
+        const redoing = new Set<string>();
+        for (const r of batch) {
           const at = states.get(r.full)![kind];
-          if (at?.after) afters.set(r.full, at.after);
+          const ready = Object.entries(at?.redo ?? {}).filter(([, v]) => now - Date.parse(v.at) >= UNREAD_LATER);
+          if (ready.length) {
+            const first = ready[0]![1];
+            redoing.add(r.full);
+            redo.set(r.full, first.after);
+            afters.set(r.full, first.after);
+          }
+          if (!redoing.has(r.full) && at?.after) afters.set(r.full, at.after); // resume a walk an earlier pass left part-way
           if (at?.top) newest.set(r.full, at.top);
         }
         while (pending.size && !over()) {
@@ -432,29 +590,115 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             log?.warn({ kind, err: String(err).slice(0, 200) }, "src_github velocity: a releases/deployments read failed");
             break;
           }
-          for (const { r, conn } of results) {
+          for (const { r, conn, read, error, items } of results) {
             const s = states.get(r.full)!;
             const through = s[kind]?.through;
-            const stop = through && kind === "deployments" ? Date.parse(through) - DEPLOYMENT_OVERLAP : now - BASELINE_DAYS * DAY;
-            if (!conn) { pending.delete(r.full); continue; } // a repo GitHub wouldn't answer for: left as it was, tried again next hour
+            // A replayed page is one an earlier walk skipped: its rows keep the baseline-ness of the walk that skipped them, and it is
+            // read from the start of the window, not the hourly overlap (the skipped item can be older than the overlap).
+            const replay = redoing.has(r.full) ? s[kind]?.redo?.[`page:${afters.get(r.full) ?? "start"}`] : undefined;
+            // What a replayed page writes keeps the baseline-ness of the walk that skipped it; a fresh first read is history. A row newer
+            // than the page's own boundary was created since it was skipped (a replay reads the page again from the top): that one is news.
+            const pageFirst = replay ? replay.history === true : !through;
+            // A row created after the page was skipped landed while its replay waited: that one is news, the page's own rows stay history.
+            const first = (createdAt: string | null | undefined) => pageFirst && !(!!replay && !!createdAt && createdAt > replay.at);
+            const stop = through && kind === "deployments" && !replay ? Date.parse(through) - DEPLOYMENT_OVERLAP : now - BASELINE_DAYS * DAY;
+            const start = `page:${afters.get(r.full) ?? "start"}`;
+            /** This page was read whole: its replay entry (if any) is done with. */
+            const done = () => {
+              if (replay && s[kind]?.redo?.[start]) { delete s[kind]!.redo![start]; if (!Object.keys(s[kind]!.redo!).length) delete s[kind]!.redo; }
+            };
+            const record = (key: string, text: string) => remember(((s[kind] ??= {}).unread ??= {}), key, text, { at: iso(now) });
+            if (error || conn === null) {
+              // A connection GitHub refused or won't resolve isn't an empty one: recorded, and stepped past rather than retried forever.
+              record("connection", error ?? "NOT_FOUND: the repository's connection is null");
+              // A repo still walking its first window keeps the place it reached (after) when it has read a page, so a later pass resumes
+              // there instead of a short `through` hiding the pages it never read. One that hasn't read anything, or already has a place,
+              // is stepped past: the refusal is recorded and the hourly walk reads it again.
+              if (!through && !newest.get(r.full)) {
+                // The first read was refused: stepped past so the repo can baseline, and a later walk of the window is history, not
+                // news, until that walk reaches the end (which clears `fresh`).
+                s[kind] = { ...s[kind], through: iso(stop), fresh: true };
+              } else if (!through) {
+                // Pages were read: keep the cursor it reached (the refused page is read again) rather than claim the window is covered.
+                cut = true;
+                s[kind] = { ...s[kind], top: newest.get(r.full) };
+              }
+              // A replay the connection refused again restarts its own wait: the passes in between read the newest page, not this one.
+              if (replay && s[kind]?.redo?.[start]) s[kind]!.redo![start] = { ...replay, at: iso(now) };
+              pending.delete(r.full);
+              await save(r);
+              continue;
+            }
+            if (!conn) {
+              // A repo GitHub didn't answer for this page (its `repository` is null with no error): leave its place as it was and try next hour.
+              if (!read) { pending.delete(r.full); continue; }
+              // An empty connection is a read answer: mark it through from the start of the window, nothing to page.
+              pending.delete(r.full);
+              s[kind] = { ...s[kind], through: through ?? iso(stop) };
+              done();
+              continue;
+            }
             let reachedOld = false;
-            for (const node of conn?.nodes ?? []) {
+            let failed = false;
+            for (const [i, node] of (conn?.nodes ?? []).entries()) {
               if (Date.parse(node?.createdAt) < stop) { reachedOld = true; continue; }
+              const err = items?.get(i);
+              if (err) { record(`page:${afters.get(r.full) ?? "start"}#${i}`, err.text); failed = true; continue; } // recorded, not written: the stored row keeps its values
               let row;
               try { row = kind === "releases" ? releaseRow(r.full, node) : deploymentRow(r.full, node); } catch (err) {
                 log?.warn({ repo: r.full, kind, err: String(err).slice(0, 200) }, "src_github velocity: an item was skipped");
+                record(`page:${afters.get(r.full) ?? "start"}#${i}`, String(err));
+                failed = true;
                 continue;
               }
-              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, history(r, kind, node.createdAt, !through)); // a failed write ends the pass before the place is saved
+              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, history(r, kind, node.createdAt, first(node.createdAt))); // a failed write ends the pass before the place is saved
               if (!newest.get(r.full) || node.createdAt > newest.get(r.full)!) newest.set(r.full, node.createdAt);
             }
-            if (reachedOld || !conn.pageInfo?.hasNextPage) {
+            // A page with an unread node is replayed from its own cursor (what landed is a no-op then), up to UNREAD_TRIES; after that the
+            // walk goes past it and the record stays in the repo's place, so nothing is lost silently.
+            const key = `page:${afters.get(r.full) ?? "start"}`;
+            const unread = (s[kind] ??= {}).unread ?? {};
+            // The connection answered, so an earlier refusal of it is done with.
+            for (const x of Object.keys(unread)) if (!x.startsWith("page:")) delete unread[x];
+            s[kind] = { ...s[kind], unread };
+            const pageKeys = Object.keys(unread).filter((x) => x.startsWith(`${key}#`));
+            const tries = failed ? Math.max(0, ...pageKeys.map((x) => unread[x]!.tries ?? 1)) : 0;
+            // The replay is the next pass's, not this one's: this repo's `after` stays where it was, so it resumes on the same page.
+            if (failed && tries < UNREAD_TRIES) { cut = true; pending.delete(r.full); await save(r); continue; }
+            // A page read whole clears its records and its replay; one walked past after its tries keeps them, with its own place to
+            // read again later, so the skipped item stays visible and recoverable.
+            if (!failed) { for (const x of Object.keys(unread)) if (x.startsWith(`${key}#`)) delete unread[x]; }
+            if (failed) {
+              // Written every time this page fails, a replay that failed again included: its wait restarts, so the passes in between read
+              // the newest page instead of this one, and the refused item is tried again only after UNREAD_LATER.
+              const history0 = !through || replay?.history === true;
+              (s[kind] ??= {}).redo ??= {};
+              s[kind]!.redo![key] = { after: afters.get(r.full) ?? null, at: iso(now), history: history0 };
+            } else done();
+            if (reachedOld || !conn.pageInfo?.hasNextPage || !!replay) { // a replay is this repo's page for the pass: its own cursor, not the walk's
               pending.delete(r.full);
               const seen = newest.get(r.full);
-              s[kind] = { through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)) };
+              // The window's first read is still in progress while a page is walked past or unread: what its pages write stays history.
+              // Reaching the end with nothing skipped completes it, so what comes later is live again. A skipped page alone doesn't keep
+              // the window fresh: its own replay entry already carries the baseline flag its rows are written with.
+              const fresh = !!(s[kind]?.fresh && (failed || conn.pageInfo?.hasNextPage));
+              // A replay is this repo's page for the pass, not its walk: it must not move the walk's place. Advancing `through` to the
+              // replayed page, or dropping a part-walked `after`, would hide the pages between them from every later overlap walk.
+              const next: NonNullable<State[typeof kind]> = replay
+                ? {
+                  ...(through ? { through } : {}), ...(s[kind]?.after !== undefined ? { after: s[kind]!.after } : {}), ...(s[kind]?.top ? { top: s[kind]!.top } : {}),
+                  ...(fresh ? { fresh: true } : {}), ...(Object.keys(unread).length ? { unread } : {}), ...(s[kind]?.redo ? { redo: s[kind]!.redo } : {}),
+                }
+                : {
+                  through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)),
+                  ...(fresh ? { fresh: true } : {}), ...(Object.keys(unread).length ? { unread } : {}),
+                  ...(s[kind]?.redo ? { redo: s[kind]!.redo } : {}),
+                };
+              s[kind] = next;
             } else {
               afters.set(r.full, conn.pageInfo.endCursor ?? null);
-              s[kind] = { ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full) };
+              // The rest of the place (a `fresh` first read, its `through`) is kept: only the cursor moves.
+              s[kind] = { ...s[kind], ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full), ...(Object.keys(unread).length ? { unread } : {}) };
               await save(r);
             }
           }
@@ -471,30 +715,103 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
     for (const r of repos) {
       const s = states.get(r.full)!;
-      if (s.prs?.done) continue;
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
+      /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
+      const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
+      // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
+      const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now)).slice(0, WALK_PAGE);
+      if (again.length && !over()) {
+        try {
+          const body = again.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PR}`).join(" ");
+          const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PR_FRAGMENT}`, true, true);
+          const page = pageErrors(one.errors, PR_SUBPAGE, true);
+          for (const [i, [k]] of again.entries()) {
+            const n = one.data?.repository?.[`p${i}`];
+            const err = page.items.get(i);
+            if (!n) { record(k, err?.text ?? "no content"); continue; }
+            // A field the row itself is made from came back refused: writing it would null the stored one, so it is only recorded.
+            if (err && !err.rowSafe) { record(k, err.text); continue; }
+            // The kind of the first read decides: a retried baseline PR lands as history, a live one stays news — unless it moved after
+            // the baseline's attempt, which is a change since and belongs to `source_new`.
+            const mark = walk.unread?.[k];
+            const historical = mark?.history !== false && !(mark?.at && n.updatedAt && Date.parse(n.updatedAt) > Date.parse(mark.at));
+            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: err ? refusedTables(err.fields) : undefined });
+            if (outcome === "ok" && !err) delete walk.unread![k]; // read whole now; a later page that failed is recorded by writePr
+            else if (err) record(k, err.text);
+          }
+          await save(r);
+        } catch (err) {
+          if (limited(err)) throw err;
+          log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
+          cut = true;
+        }
+      }
+      // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for
+      // the items that already landed), before the walk moves on. Each skipped page keeps its own wait.
+      // The live window starts at the baseline's own start: its newest-updated page overlaps what the walk read, where a body written
+      // during the walk can't turn that row into news. So a replay only has to reach back far enough to read a skipped page again.
+      const due = walk.done ? Object.entries(walk.replay ?? {}).filter(([, v]) => now - Date.parse(v.at) >= UNREAD_LATER) : [];
+      if (walk.done && !due.length) continue;
+      const replaying = walk.done === true;
+      let replayFailed = false;
+      // The page whose replay this is: it is the entry cleared when the replay reads through to the end, wherever that ends.
+      const replayKey = replaying ? due[0]![0] : undefined;
+      if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
       while (!walk.done) {
-        if (over()) { cut = true; break; }
+        if (over()) { cut = true; replayFailed = replaying; break; }
         let res;
         try {
-          res = await gql(prPage(r, walk.after), true);
+          res = await gql(prPage(r, walk.after), true, true);
         } catch (err) {
           if (limited(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
+          cut = true; // the page is read again next pass, so this pass isn't finished
+          if (replaying) { replayFailed = true; walk.done = true; } // the baseline is still done: live reads must not stop for a replay
           break;
         }
         const conn = res.data?.repository?.pullRequests;
+        const bad = pageErrors(res.errors).items;
         let old = !conn;
-        let retry = false;
-        for (const n of conn?.nodes ?? []) {
-          if (n?.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          if ((await writePr(r, n, history(r, "prs", n?.updatedAt, true))) === "retry") retry = true;
+        let replay = false;
+        let skipped = false;
+        for (const [i, n] of (conn?.nodes ?? []).entries()) {
+          const unread = bad.get(i);
+          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
+          if (!n) {
+            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+            skipped = true;
+            continue;
+          }
+          // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
+          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
+          // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
+          // news, while the page's original rows stay history.
+          const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
+          const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
+          if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
+          // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
+          if (unread && outcome === "ok") record(String(n.number), unread.text);
         }
-        if (retry) { await save(r); break; } // the page is read again next pass (what landed is a no-op then)
-        if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did
-        else walk.after = conn.pageInfo.endCursor;
+        if (replay) { await save(r); break; } // the same page is read again next pass
+        const last = `page:${walk.after ?? "start"}`;
+        // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
+        if (!skipped) {
+          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith(`${last}#`)) delete walk.unread![k];
+          // A replayed page clears only once it is walked to the end (or past the baseline's boundary): a newer item can push the one it
+          // skipped onto the next page, so a clean page that still has a next one keeps its replay until the rest is read too.
+          if (walk.replay && (old || !conn?.pageInfo?.hasNextPage)) {
+            delete walk.replay[replayKey ?? last];
+            if (!Object.keys(walk.replay).length) delete walk.replay;
+          }
+        } else (walk.replay ??= {})[last] = { after: walk.after ?? null, at: iso(now), history: true };
+        if (old || !conn?.pageInfo?.hasNextPage) {
+          walk.done = true;
+          walk.live ??= walk.began;
+        } else walk.after = conn.pageInfo.endCursor;
         await save(r);
       }
+      if (replayFailed && !walk.done) walk.done = true; // a replay that couldn't read its page leaves a done repo done, with the replay kept
     }
 
     // 5. An owner whose issues aren't synced (a coverage naming repos of an org the instance doesn't otherwise read) has no issue rows to say which PRs changed:
@@ -507,16 +824,34 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const from = iso(Date.parse(s.prs.live ?? started) - LIVE_OVERLAP);
         let after: string | null = null;
         let whole = false;
+        let skippedAny = false;
         try {
           while (!over()) {
-            const conn: any = (await gql(prPage(r, after), true)).data?.repository?.pullRequests;
+            const res = await gql(prPage(r, after), true, true);
+            const conn: any = res.data?.repository?.pullRequests;
+            const bad = pageErrors(res.errors).items;
             let old = !conn;
-            let retry = false;
-            for (const n of conn?.nodes ?? []) {
-              if (n?.updatedAt && n.updatedAt < from) { old = true; continue; }
-              if ((await writePr(r, n, false)) === "retry") retry = true;
+            const record = (key: string, error: string) => remember((s.prs!.unread ??= {}), key, error, { at: iso(now), history: false });
+            let nulled = false;
+            let pageGap = false;
+            for (const [i, n] of (conn?.nodes ?? []).entries()) {
+              const unread = bad.get(i);
+              // A null node hides which PR it was: the page is replayed a few times, then walked past so the PRs after it still land. A
+              // walked-past one keeps the live window's start where it was, so that page is read again next pass rather than its PR lost.
+              if (!n) {
+                if (record(`page:${after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) nulled = true;
+                else skippedAny = true;
+                pageGap = true;
+                continue;
+              }
+              if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; } // its row's own field is missing: keep the stored one
+              if (n.updatedAt && n.updatedAt < from) { old = true; continue; }
+              const outcome = await writePr(r, n, false, { record, skip: unread ? refusedTables(unread.fields) : undefined });
+              if (unread && outcome === "ok") record(String(n.number), unread.text);
             }
-            if (retry) break;
+            if (nulled) { cut = true; break; }
+            // This page read whole: its own null-node records are done with, so the saved place stops reporting a gap that has landed.
+            if (!pageGap) for (const k of Object.keys(s.prs!.unread ?? {})) if (k.startsWith(`page:${after ?? "start"}#`)) delete s.prs!.unread![k];
             if (old || !conn?.pageInfo?.hasNextPage) { whole = true; break; }
             after = conn.pageInfo.endCursor;
           }
@@ -524,8 +859,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (limited(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
         }
-        if (whole) s.prs.live = started;
-        else cut = true;
+        if (whole && !skippedAny) s.prs.live = started;
+        else cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }
     }
   } catch (err) {
