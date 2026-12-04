@@ -596,11 +596,12 @@ switchErrOf() {
 
 # Every line from here into the log file (appended), so no pipe can end the apply; a follower copies the new lines to
 # whoever started it, and when it dies (GNU tail preferred: uutils tail and tee 0.10 have panicked on a pipe) only that
-# copy stops. It holds no apply lock and ends with this shell.
+# copy stops. It holds no apply lock and ends with this shell: it checks for that every 0.1 s (`-s`; new lines wake it at
+# once), since whoever started the apply waits for the follower's end of the pipe, and tail's default is a whole second.
 logTo() {
   local at me="$BASHPID" # this shell's, read here: inside the `&` below it would be the follower's own
   : >> "$1"; at="$(wc -c < "$1")"
-  "$(command -v gnutail || echo tail)" -c "+$((at + 1))" -f --pid="$me" "$1" 9>&- 2>/dev/null &
+  "$(command -v gnutail || echo tail)" -c "+$((at + 1))" -f -s 0.1 --pid="$me" "$1" 9>&- 2>/dev/null &
   exec >> "$1" 2>&1
 }
 
