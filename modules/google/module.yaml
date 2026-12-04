@@ -32,7 +32,7 @@ contributes:
         - https://www.googleapis.com/auth/drive.file
         - https://mail.google.com/
       before_connect: |
-        **What happens next.** Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy its full address, come back here and paste it into the box that appears.
+        **What happens next.** Google opens in a new tab and asks you to allow access. If it says **Google hasn't verified this app** (your own app, so expected), press **Advanced**, then **Go to AidenHQ (unsafe)**. When you have allowed access, {callback_note}
 
         **If Google shows an error instead:** *access_denied* or *This app is blocked*: [redo the audience step](#/setup/google?step=audience). *redirect_uri_mismatch* or *invalid_client*: [redo the client step](#/setup/google?step=client). *API not enabled*: [redo the enable step](#/setup/google?step=enable).
       steps: |
