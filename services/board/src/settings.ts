@@ -278,7 +278,7 @@ export function settingsView(s: Sources) {
       /** Whether a heartbeat may be turned on (compile refuses one for an Engineer or a session, or one without the tools). */
       canHeartbeat: a.profile !== "engineer" && a.profile !== "session" && !a.team && !a.member_of && HEARTBEAT_TOOLS.every((t) => a.enabled_tools?.paperclip_tasks?.includes(t)),
       teammate: Boolean(a.teammate?.job),
-      // Only an engine that takes an effort shows the setting; an engine without efforts, none.
+      // An engine without a fixed list (opencode: its model variants) gets a free-text field.
       efforts: effortsOf(a.engine) ?? [],
       department: a.department ?? { id: "general", name: "General", order: 1_000 },
       ...(a.profile === "engineer" ? { maxParallel: a.max_parallel ?? 1 } : {}),
