@@ -1,9 +1,10 @@
 import { expect, it } from "bun:test";
-import { scopeIssues } from "../src/sources.js";
-import { setup } from "./scope-issues-kit.js";
+import { scopeIssues, sourceHealth } from "../src/sources.js";
+import { H, setup } from "./scope-issues-kit.js";
 
-// /internal/sources' two scope lists (sources.ts scopeIssues) against real Postgres SQL (PGlite): a scope whose newest pass is
-// `status = 'retired'` is in neither, and a re-added scope whose newest pass is a normal failure returns to both.
+// /internal/sources' two scope lists (sources.ts scopeIssues) and its per-source health (sourceHealth) against real Postgres SQL
+// (PGlite): a scope whose newest pass is `status = 'retired'` or only has `status = 'gap'` markers is in neither, a gap is not a
+// good pass, and a re-added scope whose newest pass is a normal failure returns to both.
 
 it("a retired scope is in neither list; the same scope failing again returns to both", async () => {
   const { run, deps } = await setup();
@@ -72,4 +73,62 @@ it("a re-added scope starts fresh: failures and short passes from before its ret
   const out = await scopeIssues(deps);
   expect(out.failing.map((r) => r.scope)).toEqual([]);
   expect(out.short.map((r) => r.scope)).toEqual([]);
+});
+
+it("a gap marker is not a source: a name whose only rows are gaps is not in sourceHealth at all", async () => {
+  const { run, deps } = await setup();
+  // The phantom `gmail_feed` shape: Drive page-token gaps under a name that has no pass and no schema.
+  await run("account:acme", 30, { source: "gmail_feed", status: "gap", detail: "Drive rejected the changes page token" });
+  await run("account:acme", 25, { source: "gmail_feed", status: "gap", detail: "Drive rejected the changes page token" });
+  expect(await sourceHealth(deps)).toEqual([]);
+
+  // A real scope of the same name keeps the source reported; the gap-only scope adds nothing to it.
+  await run("org:live", 3, { source: "gmail_feed", total: 5, fetched: 5 });
+  expect(await sourceHealth(deps)).toEqual([{ source: "gmail_feed", last_ok: expect.any(Date), failing: false }]);
+});
+
+it("a real failure, then a gap: the gap neither clears it nor refreshes the last good pass", async () => {
+  const { run, deps } = await setup();
+  // Failed every pass for over a day, then a gap, then nothing: still failing in both reads.
+  await run("org:dead", 30, { error: "boom" });
+  await run("org:dead", 2, { error: "boom" });
+  await run("org:dead", 1, { status: "gap", detail: "feed gap" });
+  expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: null, failing: true }]);
+  expect((await scopeIssues(deps)).failing.map((r) => r.scope)).toEqual(["org:dead"]);
+
+  // A good pass, then a gap: `last_ok` is the good pass's time, not the gap's.
+  await run("org:ok", 10, { total: 5, fetched: 5 });
+  await run("org:ok", 1, { status: "gap", detail: "feed gap" });
+  const [gmailRow] = await sourceHealth(deps);
+  const lastOk = new Date(gmailRow!.last_ok as Date).getTime();
+  expect(lastOk).toBeGreaterThan(Date.now() - 11 * H);
+  expect(lastOk).toBeLessThan(Date.now() - 9 * H);
+});
+
+it("a gap is never the scope's last good pass: failures after a good pass still count through a later gap", async () => {
+  const { run, deps } = await setup();
+  // Good pass, two failures, then a gap: the gap is not the last good pass, so the streak still counts from the good one.
+  await run("org:after", 40, { total: 5, fetched: 5 });
+  await run("org:after", 30, { error: "boom" });
+  await run("org:after", 20, { error: "boom" });
+  await run("org:after", 1, { status: "gap", detail: "feed gap" });
+  // A scope with only gap rows has no pass at all: in neither list.
+  await run("org:marker", 30, { status: "gap", detail: "feed gap" });
+  await run("org:marker", 2, { status: "gap", detail: "feed gap" });
+  // Two short finished passes with a later gap: the gap is not a pass, so they are still its last two finished passes.
+  await run("org:short", 30, { total: 10, fetched: 8 });
+  await run("org:short", 20, { total: 10, fetched: 8 });
+  await run("org:short", 1, { status: "gap", detail: "feed gap" });
+
+  const out = await scopeIssues(deps);
+  expect(out.failing.map((r) => r.scope)).toEqual(["org:after"]);
+  // `since` is the good pass at 40 hours ago, not the gap at one hour: the gap neither resets the streak nor becomes one.
+  expect(new Date(out.failing[0]!.since as Date).getTime()).toBeLessThan(Date.now() - 39 * H);
+  expect(out.short.map((r) => r.scope)).toEqual(["org:short"]);
+
+  // The gap then a good pass is the recovery: the scope reports normally again.
+  await run("org:after", 0.5, { total: 5, fetched: 5 });
+  const recovered = await scopeIssues(deps);
+  expect(recovered.failing.map((r) => r.scope)).toEqual([]);
+  expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: expect.any(Date), failing: false }]);
 });
