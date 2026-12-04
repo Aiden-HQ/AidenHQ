@@ -12,13 +12,13 @@ const canon = (v: unknown): string => JSON.stringify(sorted(JSON.parse(JSON.stri
 const sorted = (v: any): any => (Array.isArray(v) ? v.map(sorted) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, sorted(v[k])])) : v);
 
 /** Differing agent fields. Metadata is compared whole (agents may edit their own); adapterConfig only on the keys setup writes, since Paperclip adds its own. */
-export function agentDrift(body: Obj, row: Obj) {
+function agentDrift(body: Obj, row: Obj) {
   const want: Obj = { ...body, ...RECORD_ADAPTER };
   return Object.keys(want).filter((k) => (k === "adapterConfig" ? Object.entries<unknown>(want.adapterConfig).some(([c, v]) => canon(row.adapterConfig?.[c]) !== canon(v)) : canon(row[k]) !== canon(want[k])));
 }
 
 /** Differing routine fields and triggers: a configured schedule missing, disabled (unless `gated`: the kernel switches a routine with `needs`, kernel/src/routine-needs.ts) or off in cron/timezone, or any enabled trigger the compiled form no longer names (schedule by label, the one webhook by `webhookLabel`). Variables compare only the fields setup writes. */
-export function routineDrift(body: Obj, row: Obj, schedules: Obj[], webhookLabel?: string, gated = false) {
+function routineDrift(body: Obj, row: Obj, schedules: Obj[], webhookLabel?: string, gated = false) {
   const pick = (v: Obj) => ({ name: v.name, type: v.type, required: v.required, defaultValue: v.defaultValue });
   const fields = Object.keys(body).filter((k) => (k === "variables" ? canon((row.variables ?? []).map(pick)) !== canon(body.variables.map(pick)) : canon(row[k]) !== canon(body[k])));
   const triggers: string[] = [];
@@ -36,13 +36,13 @@ const obsoleteTriggers = (triggers: Obj[], schedules: Obj[], webhookLabel?: stri
 const webhookOf = (row: Obj, label: string) => (row.triggers ?? []).find((t: Obj) => t.kind === "webhook" && t.label === label);
 
 /** The last line of every routine setup creates: holds its compiled key so a lost one is found again. */
-export const routineMarker = (key: string) => `<!-- aidenhq:routine:${key} -->`;
+const routineMarker = (key: string) => `<!-- aidenhq:routine:${key} -->`;
 const MARKER = /(?:^|\n)<!-- aidenhq:routine:([a-z0-9][a-z0-9_-]*) -->$/;
 export const markedKey = (row: Obj) => MARKER.exec(String(row.description ?? ""))?.[1];
-export const markedDescription = (description: unknown, key: string) => [String(description ?? "").trimEnd(), routineMarker(key)].filter(Boolean).join("\n\n");
+const markedDescription = (description: unknown, key: string) => [String(description ?? "").trimEnd(), routineMarker(key)].filter(Boolean).join("\n\n");
 
 /** `gated`: the routine has `needs`, so the kernel alone turns its schedules on and off; setup creates them off. */
-export interface RoutinePlan { key: string; title: string; body: Obj; status: string; schedules: Obj[]; gated: boolean; webhook?: { label: string; secret: boolean } }
+interface RoutinePlan { key: string; title: string; body: Obj; status: string; schedules: Obj[]; gated: boolean; webhook?: { label: string; secret: boolean } }
 
 /** A compiled routine (config/paperclip.yaml `routines.<key>`) run as agent `agentId`. `hasSecret(name)`: whether this host holds a webhook trigger's secret, else it is rotated; secret names are compiled per module and routine (webhookSecrets), so no routine can take another's. */
 export function routinePlan(key: string, r: Obj, agentId: string, hasSecret: (name: string) => boolean): RoutinePlan {
@@ -183,7 +183,7 @@ export async function resumeQuietStart({ api, plans, live, quiet, step }: { api:
   return settled;
 }
 
-export interface AgentPlan { key: string; name: string; agent?: Row; body: Obj; instructions: string }
+interface AgentPlan { key: string; name: string; agent?: Row; body: Obj; instructions: string }
 
 /** Brings each planned agent's record and handbook to its plan, writing only differences (one handbook GET per existing agent: the list carries no hash). Returns key → current row. */
 export async function syncAgents({ api, companyId, rows, plans, step }: { api: Api; companyId: string; rows: Row[]; plans: AgentPlan[]; step: Step }): Promise<Record<string, Row>> {

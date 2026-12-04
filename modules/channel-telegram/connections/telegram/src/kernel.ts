@@ -1,4 +1,4 @@
-// The kernel's channel routes (spec §2.5), with this module's own token (its connection's service key). This channel holds no
+// The kernel's channel routes, with this module's own token (its connection's service key). This channel holds no
 // Paperclip key: owner messages, decisions and reads all go through the kernel, which stamps them as this channel's.
 import { channelClient, type OwnerMessage } from "@aidenhq/sdk/channel-client";
 import { KernelError, kernelClient as baseClient } from "@aidenhq/sdk/kernel-client";

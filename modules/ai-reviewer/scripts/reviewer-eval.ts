@@ -59,7 +59,7 @@ export function contentKey(root = MODULE) {
   walk(root);
   return h.digest("hex").slice(0, 32);
 }
-export const readReceipts = (file = RECEIPTS): Record<string, { at: string; passed: number; total: number }> => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return {}; } };
+const readReceipts = (file = RECEIPTS): Record<string, { at: string; passed: number; total: number }> => { try { return JSON.parse(readFileSync(file, "utf8")); } catch { return {}; } };
 export function recordReceipt(content: string, r: { passed: number; total: number }, file = RECEIPTS) {
   mkdirSync(dirname(file), { recursive: true });
   writeFileSync(`${file}.tmp`, JSON.stringify({ ...readReceipts(file), [content]: { at: new Date().toISOString(), ...r } }, null, 1));

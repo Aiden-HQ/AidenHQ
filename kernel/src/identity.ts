@@ -81,7 +81,7 @@ export function laneCaller(mod: Identity, agent: string, agents: Record<string, 
 }
 
 /** A kernel-admitted job as its row says (admission.ts): who, on what, and the authority frozen when it was admitted. */
-export type AdmittedJob = { agent: string; task: string; state: string; identifier: string; authority: { profile?: string; tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[]; model?: string; scope?: string } };
+type AdmittedJob = { agent: string; task: string; state: string; identifier: string; authority: { profile?: string; tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[]; model?: string; scope?: string } };
 
 export function createIdentity({ grants, connections, jobcaps, modules = () => ({}), secret, job = () => undefined, now = Date.now }: {
   grants: () => Record<string, Grant>; connections: () => Record<string, Connection>; jobcaps: () => Record<string, Jobcap>;

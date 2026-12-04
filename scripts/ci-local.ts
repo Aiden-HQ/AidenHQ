@@ -15,7 +15,7 @@ const base = args.includes("--base") ? args[args.indexOf("--base") + 1]! : "orig
 const git = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 const lines = (s: string) => s.split("\n").filter(Boolean);
 
-export function changedFiles(mergeBase: string) {
+function changedFiles(mergeBase: string) {
   return [...new Set([...lines(git("diff", "--name-only", mergeBase)), ...lines(git("ls-files", "--others", "--exclude-standard"))])];
 }
 

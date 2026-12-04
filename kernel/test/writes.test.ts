@@ -1,4 +1,4 @@
-// Records for every write (spec §5.2-§5.4), end to end through the proxy: a fixture module with a write kind and an executor
+// Records for every write, end to end through the proxy: a fixture module with a write kind and an executor
 // served by the SDK (the twin), a conn.tool write and a destructive tool, and a record's review (the kernel's review loop).
 import { test } from "node:test";
 import assert from "node:assert/strict";

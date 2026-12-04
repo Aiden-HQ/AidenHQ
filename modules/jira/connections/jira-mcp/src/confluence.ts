@@ -18,7 +18,7 @@ const SUMMARY_BUDGET_MS = 10 * 60_000;
 export const CONFLUENCE_PROMPT_VERSION = "confluence-summary-v1";
 
 /** A 400, 413 or 422 the provider pinned to this page's input or output (the request's own fields unnamed); a shared field's rejection is not. */
-export function isDocumentRefusal(err: unknown): boolean {
+function isDocumentRefusal(err: unknown): boolean {
   if (err instanceof ModelError) return err.kind === "other" && [400, 413, 422].includes(err.status) && !SHARED_FIELD.test(String(err.param ?? ""));
   return /^the summary was cut off/.test(String((err as Error)?.message ?? err));
 }

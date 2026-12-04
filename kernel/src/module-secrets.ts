@@ -11,19 +11,19 @@ import type { SetupField } from "./admin.ts";
 import { httpError as fail } from "./http.ts";
 
 /** A whole map pasted through save_secret is at most this much (the brief's 64 KB). */
-export const MAP_MAX = 64 * 1024;
+const MAP_MAX = 64 * 1024;
 /** A field's cap on its value: its declared `maxLength` (a page's secret_maps fields), else 300. */
-export const fieldCap = (name: string | undefined, fields: SetupField["fields"]) => fields?.find((x) => x.name === name)?.maxLength ?? 300;
+const fieldCap = (name: string | undefined, fields: SetupField["fields"]) => fields?.find((x) => x.name === name)?.maxLength ?? 300;
 /**
  * The longest JSON text that holds one entry of a map secret, so every field at its declared ceiling still gets through: each
  * character of every field JSON-escaped (two characters, a newline's `\n`), plus the entry's own keys and punctuation.
  */
 export const entryMax = (fields: SetupField["fields"]) => 2 * (fields ?? []).reduce((n, f) => n + (f.maxLength ?? 300), 0) + 1024;
 /** A pasted secret's cap: 300, or 64 KB for a map whose fields declare their own caps (a key). An entry is bounded by its fields. */
-export const valueCap = (f: SetupField) => (f.fields?.length ? MAP_MAX : 300);
+const valueCap = (f: SetupField) => (f.fields?.length ? MAP_MAX : 300);
 
 /** An https URL with nothing that could carry a credential: no user, password, query or fragment. */
-export const bareAddress = (v: string) => {
+const bareAddress = (v: string) => {
   if (!URL.canParse(v)) return false;
   const u = new URL(v);
   return u.protocol === "https:" && !u.username && !u.password && !u.search && !u.hash && !v.includes("?") && !v.includes("#");

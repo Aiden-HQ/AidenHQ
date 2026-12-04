@@ -58,7 +58,7 @@ export type IdentityToken = Brand<string, "IdentityToken">;
 
 /** A shared app's host in the compiled config. */
 /** `host`: the upstream's address when it isn't this host's loopback (hosted: the app's or module service's Service). */
-export interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string }
+interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string }
 /** The site a request is for: a shared app's host, a preview of one (`parent`: the live app), or a door (`door`). */
 export type Site = HostSite & { parent?: string; door?: true };
 /** config/gate.json, as scripts/edge.ts compiles it (my_apps, auth_url and hosts are always written). */
@@ -102,13 +102,13 @@ export interface GateConfig {
   previews?: { file: string; ports: [number, number] };
 }
 export interface Account { role: "admin" | "user"; disabled: boolean; name: string }
-export interface AppRoles { default?: string; roles?: Record<string, string> }
-export interface AccountState { accounts: Map<string, Account>; apps: Record<string, AppRoles> }
+interface AppRoles { default?: string; roles?: Record<string, string> }
+interface AccountState { accounts: Map<string, Account>; apps: Record<string, AppRoles> }
 interface Signer { key: KeyObject; kid: string }
 export interface IdentityClaims { iss: string; aud: string; sub: string; kind: string; email: VerifiedEmail; name?: string; role: string; idp?: string; iat: number; exp: number }
 type KeyLookup = (kid: string) => Promise<KeyObject | undefined>;
 /** The board's answer for an app's Access page (modules/apps-platform/src/app-access.ts, in the kernel). */
-export interface AccessPageData {
+interface AccessPageData {
   app: string;
   host: string;
   default: string;
@@ -117,7 +117,7 @@ export interface AccessPageData {
   log: { at: string; subject: string; before: string | null; after: string | null; by: string; asked_by: string | null; request_id: string | null }[];
 }
 /** One of the visitor's in-app requests, as the board lists them. */
-export interface RequestRow { at: string; text: string; status: string; reply?: string | null }
+interface RequestRow { at: string; text: string; status: string; reply?: string | null }
 /** The board's JSON answers the gate reads fields of. */
 interface BoardReply { error?: string; code?: unknown; token?: unknown; requests?: RequestRow[] }
 /** A refusal (or a redirect to sign-in): the status and a short text. */
@@ -223,7 +223,7 @@ export function mint({ key, kid }: Signer, claims: IdentityClaims): IdentityToke
 }
 
 /** Thrown when the gate can't trust any keys (never loaded, or the last good load is too old): the request gets a 503. */
-export class KeysUnavailable extends Error {}
+class KeysUnavailable extends Error {}
 
 /**
  * The team's signing keys by kid, cached; refetched hourly or on an unknown kid (rate-limited). Fails closed: once the
@@ -270,7 +270,7 @@ export async function verifyToken(token: string, { issuer, aud, key, alg = "RS25
 }
 
 /** A Set-Cookie without any Domain attribute: host-only (a preview's cookies never reach a sibling host). */
-export const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
+const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
 export const hostOf = (req: IncomingMessage) => String(req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
 /** Only Better Auth's cookies (for the auth listener), "" when there are none. */
 const authCookies = (req: IncomingMessage) => cookies(req).filter((c) => AUTH_COOKIE.test(cookieName(c))).join("; ");
@@ -332,7 +332,7 @@ export function upstreamHeaders(req: IncomingMessage, token: IdentityToken, { up
  * alone reaches (`socket`, `fromTunnel`): anything on the host's loopback reaches 127.0.0.1:<port> and could name any address
  * there. Elsewhere, absent or not an IP: "" (no header; the board counts the gate's socket address and bans nothing).
  */
-export function clientIp(req: IncomingMessage, fromTunnel: boolean) {
+function clientIp(req: IncomingMessage, fromTunnel: boolean) {
   if (!fromTunnel) return "";
   const v = String(req.headers["cf-connecting-ip"] ?? "").trim().replace(/^::ffff:/, "");
   return isIP(v) ? v : "";
@@ -361,7 +361,7 @@ const ROLE = /^[a-z][a-z0-9-]{1,30}$/;
  * Roles arrive resolved by the board (one it doesn't know is already `blocked`). Throws on anything malformed (the gate then
  * refuses with a 503).
  */
-export function parseAccounts(text: string): AccountState {
+function parseAccounts(text: string): AccountState {
   const doc = JSON.parse(text) as { accounts?: unknown; apps?: unknown } | null;
   const list = doc?.accounts;
   if (!Array.isArray(list)) throw new Error("accounts.json: no accounts list");
@@ -384,12 +384,12 @@ const STYLE = `<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;ma
 const utc = (at: unknown) => { const t = Date.parse(String(at)); return Number.isFinite(t) ? `<time datetime="${new Date(t).toISOString()}">${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC</time>` : ""; };
 const html = (title: string, body: string) => `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(title)}</title>${STYLE}</head><body>${body}</body></html>\n`;
 /** The my-apps page: the apps this visitor may open, with their role; the apps they admin link to their Access page. */
-export function myAppsPage(email: string, apps: { host: string; app: string; role: string }[]) {
+function myAppsPage(email: string, apps: { host: string; app: string; role: string }[]) {
   const items = apps.map((a) => `<li><a href="https://${esc(a.host)}/">${esc(a.app)}</a> <span class="muted">${esc(a.role)}</span>${a.role === "admin" ? ` · <a class="muted" href="${ACCESS_PATH}?app=${encodeURIComponent(a.app)}">Access</a>` : ""}</li>`).join("");
   return html("My apps", `<h1>My apps</h1><p>Signed in as ${esc(email)}.</p>${items ? `<ul>${items}</ul>` : "<p>No apps are shared with you yet.</p>"}`);
 }
 /** One app's Access page (its admins only): the roles, the default, who has which role, and the last changes. */
-export function accessPage(p: AccessPageData) {
+function accessPage(p: AccessPageData) {
   const app = esc(p.app);
   const hidden = `<input type="hidden" name="app" value="${app}">`;
   const options = (pick: string, omit: string[] = []) => p.roles.filter((r) => !omit.includes(r.name)).map((r) => `<option value="${esc(r.name)}"${r.name === pick ? " selected" : ""}>${esc(r.name)}</option>`).join("");
@@ -404,7 +404,7 @@ export function accessPage(p: AccessPageData) {
 <h2>Changes</h2><table>${p.log.map(change).join("") || `<tr><td class="muted">None yet.</td></tr>`}</table>`);
 }
 /** The visitor's own in-app requests on this app, with the agent's reply. */
-export function requestsPage(app: string, rows: RequestRow[]) {
+function requestsPage(app: string, rows: RequestRow[]) {
   const row = (r: RequestRow) => `<tr><td class="muted">${utc(r.at)}</td><td>${esc(String(r.text).slice(0, 300))}</td><td>${esc(r.status)}</td><td>${esc(r.reply ?? "")}</td></tr>`;
   return html(`${app}: your requests`, `<p><a href="/">Back to ${esc(app)}</a></p><h1>Your requests</h1>${rows.length ? `<table><tr><th>When</th><th>Request</th><th>Status</th><th>Reply</th></tr>${rows.map(row).join("")}</table>` : "<p>None yet.</p>"}`);
 }
@@ -414,7 +414,7 @@ const PREVIEW_HOST = /^pr-([1-9][0-9]{0,5})\.(.+)$/;
  * A preview host's site, or undefined: its parent must be a compiled app host (whose Access audience it takes), and the previews file (apps-mcp's, re-read
  * when it changes; absent = none) must name the preview with a port in the compiled band. Throws when the file is unreadable.
  */
-export function previewSites(): (cfg: GateConfig, host: string) => Site | undefined {
+function previewSites(): (cfg: GateConfig, host: string) => Site | undefined {
   let text: string | undefined, map: Record<string, unknown> = {};
   return (cfg, host) => {
     const pv = cfg.previews;
@@ -444,7 +444,7 @@ const DOOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
  * A door host's site, or undefined: <name>.<base> where apps-mcp's doors file (re-read when it changes; absent = none) names
  * the app with a port the gate may use. Throws when the file is unreadable.
  */
-export function doorSites(): (cfg: GateConfig, host: string) => Site | undefined {
+function doorSites(): (cfg: GateConfig, host: string) => Site | undefined {
   let text: string | undefined, map: Record<string, unknown> = {};
   return (cfg, host) => {
     const d = cfg.doors;

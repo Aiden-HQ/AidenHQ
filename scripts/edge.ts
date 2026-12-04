@@ -11,26 +11,25 @@ export const DOOR_PORT = 8447; // the module door: the board's host on this port
 export const hasFrontDoor = (gate?: { hosts?: Record<string, { door?: boolean; origin?: string }> }) =>
   Object.values(gate?.hosts ?? {}).some((h) => h.door && h.origin?.endsWith(`:${DOOR_PORT}`));
 // cloudflared's way to the gate: a unix socket only the two mount, so the gate trusts CF-Connecting-IP there and nowhere else (anything on host loopback reaches GATE_URL).
-export const GATE_SOCKET = "/run/gate/gate.sock";
+const GATE_SOCKET = "/run/gate/gate.sock";
 export const GATE_SOCKET_URL = `unix:${GATE_SOCKET}`;
 const SOCKET_MOUNT = `\${AIDENHQ_DATA_DIR:-./data}/gate/socket:${dirname(GATE_SOCKET)}`;
-export const BOARD_ORIGIN = "http://127.0.0.1:3121";
-export const ADMIN_ORIGIN = "http://127.0.0.1:3120";
+const BOARD_ORIGIN = "http://127.0.0.1:3121";
+const ADMIN_ORIGIN = "http://127.0.0.1:3120";
 export const AUTH_PORT = 3129; // the kernel's sign-in listener: sign-in (password mode) and app access (both modes); apps-mcp reserves it too
 /** The test-user canary's listener: its own address, never the gate's port, the front door's socket or the tailnet. */
 export const TEST_LISTENER_PORT = 3132;
 /** The canary browser network's bridge gateway, the only address the test listener binds (ops/vm/canary-net.sh); its own subnet, never the CI runners' or computers'. */
 export const TEST_LISTENER_ADDRESS = "10.231.6.1";
-export const TEST_NETWORK = "aidenhq-canary";
-export const AUTH_URL = `http://127.0.0.1:${AUTH_PORT}`;
-export const ACCOUNTS_FILE = "/accounts/accounts.json"; // the kernel's account map (email, role, disabled), mounted read-only
-export const AUTH_SECRET_FILE = "/secrets/auth_listener"; // gate_board_secret in the gate: X-AidenHQ-Gate to 3129 (sign-in, app access)
+const AUTH_URL = `http://127.0.0.1:${AUTH_PORT}`;
+const ACCOUNTS_FILE = "/accounts/accounts.json"; // the kernel's account map (email, role, disabled), mounted read-only
+const AUTH_SECRET_FILE = "/secrets/auth_listener"; // gate_board_secret in the gate: X-AidenHQ-Gate to 3129 (sign-in, app access)
 export const LOGINS = ["access", "password", "header-jwt"];
 export const IDENTITY_KEY_FILE = "/secrets/identity_key"; // the vault's identity/gate.pem in the gate: it mints app identity tokens
 export const PREVIEWS_FILE = "/previews/previews.json"; // apps-mcp's running previews (data/previews), mounted read-only
-export const DOORS_FILE = "/previews/doors.json"; // apps-mcp's door apps and their loopback ports, beside the previews file
+const DOORS_FILE = "/previews/doors.json"; // apps-mcp's door apps and their loopback ports, beside the previews file
 const PREVIEWS_MOUNT = `\${AIDENHQ_DATA_DIR:-./data}/previews:${dirname(PREVIEWS_FILE)}:ro`;
-export const sslipBase = (ip: unknown) => `${String(ip).replaceAll(".", "-")}.sslip.io`;
+const sslipBase = (ip: unknown) => `${String(ip).replaceAll(".", "-")}.sslip.io`;
 export const PREVIEW_PORTS = [39100, 39399]; // modules/apps-platform/apps-mcp/src/registry.ts PREVIEW_PORTS
 // cloudflared 2026.10.7 (multi-arch index), pinned by digest.
 const CLOUDFLARED_IMAGE = "cloudflare/cloudflared:2026.10.7@sha256:4955524aeaa379e154023d5a027c250f7b35041a2e7e950cf13f144bc9b9c5ba";
@@ -251,7 +250,7 @@ interface Door { publicIp?: string; adminUrl?: string; boardUrl?: string; appsHo
  * The kernel admin listener's paths (kernel/src/admin.ts ROUTES, minus `/` and `/approvals`, which only redirect to the board)
  * plus the platform's ops routes: on a hosted instance's one host, these go to the kernel and the rest to the board.
  */
-export const KERNEL_PATHS = ["/healthz", "/readyz", "/setup", "/auth/sign-in", "/auth/oidc", "/auth/totp", "/auth/set-password", "/auth/enrol", "/auth/password", "/auth/sign-out", "/owner", "/updates", "/.well-known/oauth-authorization-server", "/oauth2", "/oauth", "/v1/ops"];
+const KERNEL_PATHS = ["/healthz", "/readyz", "/setup", "/auth/sign-in", "/auth/oidc", "/auth/totp", "/auth/set-password", "/auth/enrol", "/auth/password", "/auth/sign-out", "/owner", "/updates", "/.well-known/oauth-authorization-server", "/oauth2", "/oauth", "/v1/ops"];
 export const GATEWAY_PORT = 8080;
 
 /**
@@ -382,7 +381,7 @@ export function adminProof(board: string, admin: string, get: (url: string) => P
 }
 
 /** Setup's proof that cloudflare exposure answers through the tunnel, via answers only this instance's origin gives (Cloudflare's certificate answers even with the tunnel down): board API 401 without sign-in, the admin sign-in page answers for this board, My apps and the module door send a visitor to sign in. */
-export async function waitForTunnel(o: { board: string; admin: string; myApps: string; door?: string }, seconds = 300) {
+async function waitForTunnel(o: { board: string; admin: string; myApps: string; door?: string }, seconds = 300) {
   const until = Date.now() + seconds * 1000;
   // ignore: an unreachable edge reads as a failed check
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);

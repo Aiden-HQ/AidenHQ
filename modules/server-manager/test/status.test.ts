@@ -1,4 +1,4 @@
-// The status row (spec §8) and the read pass that fills it: a sanitized row per machine, built from a recorded read, with no
+// The status row and the read pass that fills it: a sanitized row per machine, built from a recorded read, with no
 // address, user name, key or package list; and the check tool itself, driven by the same stand-in ssh the transport test uses.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -70,7 +70,7 @@ test("§10 a changed host key's row keeps the fingerprint the host presented, wh
 test("a failure's row keeps the state and says nothing else; its detail never reaches the shared row", () => {
   const row = rowOf(machine, { ok: false, state: "host-key-changed", detail: "the host key of vm-one changed" }, "2026-11-27T10:00:00Z");
   assert.deepEqual(row, { name: "vm-one", distro: null, state: "host-key-changed", pending: null, security: null, security_known: null, reboot_needed: null, disk: null, updated_at: "2026-11-27T10:00:00Z" });
-  // §8: the shared row carries the controlled state only. A vault key's name or a connection detail stays in the direct answer.
+  // The shared row carries the controlled state only. A vault key's name or a connection detail stays in the direct answer.
   const detail = "vm-one: the key \"vm-one-key\" has no private key in the Sign-ins panel";
   const pub = publishRow(machine, { ok: false, state: "unsupported", detail }, "2026-11-27T10:00:00Z");
   assert.equal(pub.state, "unsupported");
@@ -179,7 +179,7 @@ test("server_manager_check reads a host, records its row, and files nothing", as
   assert.deepEqual([out.checked[0].pending, out.checked[0].security, out.checked[0].reboot_needed], [3, 3, true]);
   assert.deepEqual(out.checked[0].disk, { root_free_gb: 17.58, boot_free_gb: 0.41 });
   assert.deepEqual(out.checked[0].services, ["cron.service", "nginx.service", "ssh.service", "systemd-journald.service"]);
-  // §4: the run reports the fingerprint it pinned (and that it was the first pin), so the owner can compare it.
+  // The run reports the fingerprint it pinned (and that it was the first pin), so the owner can compare it.
   assert.equal(out.checked[0].fingerprint, "SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA");
   assert.equal(out.checked[0].first_pinned, true);
   assert.match(out.checked[0].security_note, /backported/);

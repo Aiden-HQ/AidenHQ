@@ -27,7 +27,7 @@ const kindOf = (c: SettingChange) => c.kind;
 const agentOf = (c: SettingChange) => ("agent" in c ? c.agent : undefined);
 
 /** A line diff (longest common subsequence), good enough for handbooks of a few hundred lines. */
-export function lineDiff(a: string, b: string): { t: " " | "+" | "-"; s: string }[] {
+function lineDiff(a: string, b: string): { t: " " | "+" | "-"; s: string }[] {
   const x = a ? a.split("\n") : [];
   const y = b ? b.split("\n") : [];
   const n = x.length, m = y.length;

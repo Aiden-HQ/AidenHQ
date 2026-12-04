@@ -1126,7 +1126,7 @@ test("ship's decision from its list read: no PR or check read, the branch rules 
 
 // The ordinary publish path (`github.push` / `github.pr`) leases its push on the branch's head, read under the branch lock: an
 // approval card whose box bundle was planned before a later push landed carries the older commit and must be refused as
-// ship-head-moved, never force the branch back over the newer one (issue #1775: PR #1746 was rewound to a pre-fix commit).
+// ship-head-moved, never force the branch back over the newer one: a PR was rewound to a pre-fix commit).
 test("a publish whose bundle carries H cannot rewind a branch at F, a child of H: it is refused as ship-head-moved and F stays", async (t) => {
   const { ws, origin, H, F, run, call, calls } = await setup(t);
   // The task's workspace box is at F (the fix, pushed), holding the bundle of H (the plan's older read).

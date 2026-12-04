@@ -16,7 +16,7 @@ import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 
 /** The kernel's event log with the module's own token (telegram_token). */
-export type KernelEvents = Pick<ReturnType<typeof kernelEvents>, "post" | "scope">;
+type KernelEvents = Pick<ReturnType<typeof kernelEvents>, "post" | "scope">;
 
 export type SourceEvent = {
   connection: "telegram_account";
@@ -44,7 +44,7 @@ export type Settings = { muted: "tagged" | "all"; exclude: Set<number>; backfill
 const EDIT_SEQ = "edit_seq";
 
 /** What ingest keeps of a chat: TDLib's chat object, kept current from its updates. */
-export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
+type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
 
 /** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (rows only, no event). */
 type Mode = "live" | "reconcile" | "backfill";

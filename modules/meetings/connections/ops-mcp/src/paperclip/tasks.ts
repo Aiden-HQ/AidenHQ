@@ -3,9 +3,9 @@ import { nowIso, sha256 } from "../util/ids.js";
 import type { Logger } from "../util/log.js";
 import type { IssueComment, IssueRef, PaperclipApi } from "./api.js";
 
-export type TaskKind = "action" | "meeting_review" | "conflict";
+type TaskKind = "action" | "meeting_review" | "conflict";
 
-export interface ExternalTaskRow {
+interface ExternalTaskRow {
   marker: string;
   kind: TaskKind;
   issue_id: string | null;
@@ -23,7 +23,7 @@ export interface TaskOutcome {
   state: "created" | "existing" | "pending_create";
 }
 
-export interface TaskDraft {
+interface TaskDraft {
   title: string;
   provenance: { label: string; value: string }[];
   reason: string;

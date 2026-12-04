@@ -50,7 +50,7 @@ interface Summary {
   loops: { runId: string; agentId: string | null; calls: number; usd: number; first: string; last: string }[];
 }
 type GroupRow = LedgerMetrics & { a: string | null; b: string | null; first: string | null; last: string | null };
-export type LedgerFilter = { agentId?: string; model?: string };
+type LedgerFilter = { agentId?: string; model?: string };
 
 /** A group's figures; ms is the mean latency of its ok calls that timed themselves (null: none did). */
 export interface Metrics {
@@ -75,7 +75,7 @@ function rollup<T>(cells: T[], key: (c: T) => string, m: (c: T) => LedgerMetrics
 }
 
 export type Bucket = "hour" | "day";
-export interface LedgerRange {
+interface LedgerRange {
   from: string;
   to: string;
   bucket: Bucket;
@@ -105,9 +105,9 @@ export function ledgerRange(q: URLSearchParams, now = Date.now()): LedgerRange {
 }
 
 /** What the ledger shows of a task. */
-export type TaskNames = { identifier: string | null; title: string | null; status: string | null };
+type TaskNames = { identifier: string | null; title: string | null; status: string | null };
 
-export interface LedgerDeps {
+interface LedgerDeps {
   report: CostReport;
   /** The owner's timezone: the overview's "today" and "yesterday" are their days, as the install's day limit counts. */
   timezone?: string;
@@ -190,7 +190,7 @@ export async function ledgerSummary(d: LedgerDeps, r: LedgerRange, now = Date.no
 
 /* ----------------------------------------------------------------------------- insights */
 /** A run with this many calls or more is taken as looping. */
-export const LOOP_CALLS = 150;
+const LOOP_CALLS = 150;
 /** Tasks looked up in Paperclip for status: the costliest ones in the range. */
 const TASK_SAMPLE = 80;
 /** A forecast needs at least this much ledger history behind its run-rate. */
@@ -211,7 +211,7 @@ export function forecast(a: { monthToDate: number; windowUsd: number; windowMs: 
  * What caching saved: cached input tokens × (the model's list price for fresh input minus its list price for cached input). List
  * prices only (the gateway's catalog of OpenRouter's /models, USD per million tokens); routing can bill more than list, so it is an estimate. Models with no cached price are left out.
  */
-export function cacheSavings(models: { model: string; cached: number }[], catalog: CatalogModel[] | null | undefined) {
+function cacheSavings(models: { model: string; cached: number }[], catalog: CatalogModel[] | null | undefined) {
   if (!catalog?.length) return null;
   const byId = new Map(catalog.map((m) => [m.id, m]));
   let saved = 0;

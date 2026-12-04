@@ -9,7 +9,7 @@ import { siblingAudio, wavDurationMs } from "./audio.js";
 import { parseFilename, transcriptToText } from "./parse.js";
 import type { SourceRow, SourceStore } from "./store.js";
 
-export interface ScanReport {
+interface ScanReport {
   registered: SourceRow[];
   unchanged: number;
   ignored: number; // new files older than ignore_before

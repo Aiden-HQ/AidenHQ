@@ -31,7 +31,7 @@ const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
 const PROMISE = /\b(on it|follow up|get back to you|working on (it|this)|looking into (it|this))\b/i;
 
-export interface LaneDeps {
+interface LaneDeps {
   store: LaneStore;
   chat: Chat;
   agents: () => Record<string, LaneAgent>;
@@ -46,7 +46,7 @@ export interface LaneDeps {
   now?: () => number;
 }
 
-export function systemPrompt(agent: LaneAgent, d: Pick<LaneDeps, "timezone" | "ownerName">, wakes: { due_at: number; note: string }[], now: number, memory: string): string {
+function systemPrompt(agent: LaneAgent, d: Pick<LaneDeps, "timezone" | "ownerName">, wakes: { due_at: number; note: string }[], now: number, memory: string): string {
   return [
     fillMemory(agent.prompt.trim(), memory),
     "## This chat (fast lane)",

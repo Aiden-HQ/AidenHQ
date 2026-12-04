@@ -315,7 +315,7 @@ describe("Gmail writes", () => {
   });
 
   it("reads and untrashes the reported 16-message thread when only the search has every id", async () => {
-    // Mirrors #2718: threads.get answers 3 of 16 (as `full` and as `minimal`), and only messages.list has all 16. The read must
+    // threads.get answers 3 of 16 (as `full` and as `minimal`), and only messages.list has all 16. The read must
     // return every message and gmailUntrash must accept the same 16 ids, so the union — not either source alone — is the set.
     const ids = Array.from({ length: 16 }, (_, i) => `m${i + 1}`);
     const partial = ids.filter((_, i) => i === 0 || i === 7 || i === 15);

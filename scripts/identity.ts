@@ -4,9 +4,9 @@ import type { KeyObject } from "node:crypto";
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const ISSUERS = { gate: "aidenhq-gate", apps: "aidenhq-apps" };
+const ISSUERS = { gate: "aidenhq-gate", apps: "aidenhq-apps" };
 
-export const kidOf = (publicKey: KeyObject) => createHash("sha256").update(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url")).digest("base64url").slice(0, 16);
+const kidOf = (publicKey: KeyObject) => createHash("sha256").update(Buffer.from(publicKey.export({ format: "jwk" }).x!, "base64url")).digest("base64url").slice(0, 16);
 
 export function ensureIdentityKeys(secretsDir: string) {
   const dir = join(secretsDir, "identity");

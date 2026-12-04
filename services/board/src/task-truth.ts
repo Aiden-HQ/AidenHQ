@@ -79,7 +79,7 @@ export function milestonesOf(w: Waterfall | null): Milestone[] {
   return out.sort((a, b) => a.at.localeCompare(b.at));
 }
 
-export interface RunLine {
+interface RunLine {
   id: string;
   seconds: number;
   /** What woke the run, in Agent Activity's words; absent when the kernel has no wake for it. */

@@ -58,7 +58,7 @@ const keyOf = (f: Final) => JSON.stringify({ reason: f.reason, important: f.impo
 type StatusRow = { repo: string; sha: string; pr: number; want: string | null; filed: string | null; write: string | null; sent: string | null; due: number };
 /** A post refused by something other than a decision (stale after a restart, a failed GitHub call, a rate limit) is filed again
  * after this, doubling each time (2 to 32 minutes), up to POST_TRIES times while its PR is open. */
-export const POST_RETRY = 2 * 60_000;
+const POST_RETRY = 2 * 60_000;
 /** A refused post's notice that couldn't be filed waits this long, doubling up to the cap, while its pull request is open. */
 const NOTICE_RETRY = 60_000;
 const NOTICE_RETRY_CAP = 15 * 60_000;
@@ -76,7 +76,7 @@ const MANDATORY_ATTEMPTS = 4;
 const WRITERS = new Set(["admin", "maintain", "write"]);
 
 export type Kind = "auto" | "command" | "oneoff";
-export type Moment = "open" | "push";
+type Moment = "open" | "push";
 export type Status = "queued" | "running" | "done" | "skipped" | "failed";
 export type RunRow = {
   id: string; repo: string; number: number; head: string; base: string; engine: string; model: string; effort: string;
@@ -119,7 +119,7 @@ export type RunRow = {
   notice: "pending" | "sent" | "failed" | null; notice_tries: number; notice_due: number | null; notice_write: string | null;
 };
 /** A repo review: its commit is resolved when it is asked for; once it ended it holds its verdict and report. */
-export type BatchRow = {
+type BatchRow = {
   id: string; repo: string; sha: string; options: string; combo: string; status: "running" | "done"; verdict: string | null;
   report: string | null; report_url: string | null; report_version: number | null; report_why: string | null; created: number; ended: string | null; author: string;
   /** The commit has deepsec set up (any `.deepsec/` file): deepsec scans, and no setup branch is read. */
@@ -138,7 +138,7 @@ const PLAN_MODEL = "role:default", PLAN = "code-review-plan";
 /** Tree runs running at once: each fetches its snapshot before it waits for one of the kernel's check computers (the fixed check pool's
  * size), so more would only hold snapshots to wait. */
 const TREE_RUNNING = 32;
-export const NO_CODE = "skipped: no ";
+const NO_CODE = "skipped: no ";
 const BOX_SETUP = /^\.deepsec\/(deepsec\.config\.ts|generated-matchers\.ts|data\/[A-Za-z0-9_.-]+\/INFO\.md)$/;
 /** A deepsec setup PR asked for and not on the code host yet (refused, or still with the AI reviewer) is asked for again after this. */
 const SETUP_RETRY = 24 * 3600_000;
@@ -213,7 +213,7 @@ CREATE TABLE IF NOT EXISTS replies (repo TEXT NOT NULL, number INTEGER NOT NULL,
 export const DATA_VERSION = 3;
 
 type Log = (msg: string, f?: Record<string, unknown>) => void;
-export type EngineDeps = {
+type EngineDeps = {
   db: DatabaseSync; config: () => Config; source: PrSource; runner: ReviewRunner; poster: Poster;
   codehost: CodeHost; catalog: () => Option[]; publisher: Publisher;
   /** The active model provider (main.ts reads it from the kernel each tick): a repo review's options and their models are fitted to

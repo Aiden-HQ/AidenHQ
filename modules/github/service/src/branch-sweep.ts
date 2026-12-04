@@ -7,7 +7,7 @@
 import { withBranch } from "./branch-lock.ts";
 
 type Json = any;
-export const BRANCHES_QUERY = `query($owner: String!, $repo: String!, $after: String, $openAfter: String) {
+const BRANCHES_QUERY = `query($owner: String!, $repo: String!, $after: String, $openAfter: String) {
   repository(owner: $owner, name: $repo) {
     id deleteBranchOnMerge defaultBranchRef { name }
     refs(refPrefix: "refs/heads/", first: 100, after: $after) {
@@ -21,7 +21,7 @@ export const BRANCHES_QUERY = `query($owner: String!, $repo: String!, $after: St
   }
 }`;
 
-export type SweepView = {
+type SweepView = {
   deleteOnMerge: boolean; defaultBranch: string;
   branches: { name: string; tip: string; closed: { number: number; head: string; fork: boolean }[] }[];
   open: { head: string; base: string; fork: boolean }[];

@@ -39,7 +39,7 @@ export function agentByKey(agents: Agent[], key: string): Agent | undefined {
 const when = (i: Issue) => i.lastActivityAt ?? i.updatedAt;
 const newest = (a: { updatedAt: string }, b: { updatedAt: string }) => b.updatedAt.localeCompare(a.updatedAt);
 
-export function taskRow(i: Issue, state: TaskRow["state"], agents: Agent[], updatedAt = when(i)): TaskRow {
+function taskRow(i: Issue, state: TaskRow["state"], agents: Agent[], updatedAt = when(i)): TaskRow {
   const from = i.createdByAgentId ? (agents.find((a) => a.id === i.createdByAgentId)?.name ?? null) : i.createdByUserId ? "You" : null;
   return { identifier: i.identifier, title: i.title, state, updatedAt, from };
 }
@@ -63,7 +63,7 @@ export function historyPage(closed: Issue[], offset: number, chatLabelId: string
   };
 }
 
-export interface ProfileInputs {
+interface ProfileInputs {
   agent: Agent;
   agents: Agent[];
   routines: Routine[];

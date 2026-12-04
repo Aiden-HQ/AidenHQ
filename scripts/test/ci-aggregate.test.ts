@@ -1,4 +1,4 @@
-// `.github/workflows/ci.yml`'s aggregate: a cancelled run posts no red `ci-required` (issue #1935: its jobs are `cancelled`, not
+// `.github/workflows/ci.yml`'s aggregate: a cancelled run posts no red `ci-required`: its jobs are `cancelled`, not
 // failed), a failed or skipped suite is judged as the gate script says, and the PR title is the `title` workflow's alone.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";

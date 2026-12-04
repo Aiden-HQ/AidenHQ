@@ -22,7 +22,7 @@ type Json = any;
 type Gh = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
 /** The default branch as the list read has it. */
 export type Main = { name: string; oid?: string; rollup: Json };
-export type LoopOptions = {
+type LoopOptions = {
   /**
    * The repos to watch, owner/name: `all` for the ones ship works, `dependabot` for a repo ship doesn't work, where only the
    * Dependabot duty runs (no rounds, no recoveries). `dependabot`: which bumps get an Engineer task: `all` once their

@@ -5,7 +5,7 @@ import { clockWords, isRefusal, nextRuns, parseSchedule, type ScheduleSpec } fro
 import { clockFormat } from "./time-format";
 import { runTime } from "./util";
 
-export const SCHEDULE_EXAMPLES = ["every weekday at 8am", "every Monday at 9:00", "every 2 hours"];
+const SCHEDULE_EXAMPLES = ["every weekday at 8am", "every Monday at 9:00", "every 2 hours"];
 
 /**
  * The owner's typed schedule as the structured spec the board saves, plus their own phrase. The parser here is the same one the
@@ -13,7 +13,7 @@ export const SCHEDULE_EXAMPLES = ["every weekday at 8am", "every Monday at 9:00"
  * board keeps it only when it parses to the same crons, so a saved repeat still reads "every 2 hours … between 09:00 and 17:00"
  * instead of the raw step cron. Null when the text can't be read (the preview shows why).
  */
-export type TypedSchedule = ScheduleSpec & { words: string };
+type TypedSchedule = ScheduleSpec & { words: string };
 export function specFromWords(text: string, zone: string, defaultTime?: number): TypedSchedule | null {
   const p = parseSchedule(text, clockFormat(), { defaultTime });
   if (isRefusal(p) || !knownZone(zone)) return null;
@@ -21,7 +21,7 @@ export function specFromWords(text: string, zone: string, defaultTime?: number):
 }
 
 /** Whether the browser knows the zone (a half-typed "Europe/" throws in Intl). */
-export function knownZone(zone: string): boolean {
+function knownZone(zone: string): boolean {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: zone });
     return true;

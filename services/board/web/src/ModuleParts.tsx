@@ -8,7 +8,7 @@ import { StatusDot, Switch, type StatusTone } from "./ui";
 import { plural } from "./format";
 
 /** The installed modules whose setup flow isn't done, and the unfinished ones whose next step is pairing. */
-export function useSetupState(): { needed: Set<string>; pairing: Set<string> } {
+function useSetupState(): { needed: Set<string>; pairing: Set<string> } {
   const list = useFlows() ?? [];
   return useMemo(
     () => ({
@@ -25,7 +25,7 @@ export function useSetupNeeded(): Set<string> {
 }
 
 /** What an enabled but unpaired module's action says: pair the phone, then its setup is done. */
-export const PAIR_ACTION = "Pair your phone";
+const PAIR_ACTION = "Pair your phone";
 
 /**
  * The unfinished flows whose next step is pairing: saved secrets and every sign-in behind them are done, so pairing is all

@@ -7,7 +7,7 @@ import { ask, DEFAULT_MODEL, spend, VisionUnavailable, visionVerdict } from "./m
 import { readRun, saveReport } from "./report.ts";
 import type { Capture, Improvement, Motion, MotionRow, PageKind, Report } from "./types.ts";
 
-export type ReviewOptions = {
+type ReviewOptions = {
   model?: string; effort?: "low" | "medium" | "high"; taste?: string; refs?: string; top?: number; brand?: string; maxUsd?: number;
   base?: string; key?: string; concurrency?: number;
 };

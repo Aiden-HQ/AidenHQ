@@ -2,9 +2,9 @@
 // the whole feed (web_view caps a page at 20 KB), so the scanner keeps it in the warehouse, where Security Watch joins its CVE ids to the findings.
 import { capText, tableDdl, type SourceStore, type Table } from "@aidenhq/sdk/source-store";
 
-export const FEED_URL = "https://radar.cloudflare.com/security/zero-wire/rss";
+const FEED_URL = "https://radar.cloudflare.com/security/zero-wire/rss";
 
-export const ZEROWIRE: Table = {
+const ZEROWIRE: Table = {
   name: "zerowire_entry",
   key: ["guid"],
   cols: { guid: "text", title: "text", url: "text", published: "timestamptz", summary: "text", cves: "text[]", exploitation: "text" },

@@ -14,13 +14,13 @@ type Brand<T, B extends string> = T & { readonly __brand: B };
  * A CI job's attribution from GitHub's signed OIDC token (claims and signature checked): only verifyGithubOidc() makes
  * one. What the job sends itself (the head sha) is never part of it.
  */
-export type VerifiedCiClaims = Brand<{ repo: string; pr: number; runId: string; attempt: string }, "VerifiedCiClaims">;
+type VerifiedCiClaims = Brand<{ repo: string; pr: number; runId: string; attempt: string }, "VerifiedCiClaims">;
 export type KeyLookup = (kid: string) => Promise<KeyObject | undefined>;
 
 export const CI_KIND = "ci-code-review";
 export const CI_PREFIX = "ahqci_";
-export const CI_AUDIENCE = "aidenhq-gateway";
-export const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
+const CI_AUDIENCE = "aidenhq-gateway";
+const GITHUB_ISSUER = "https://token.actions.githubusercontent.com";
 const SKEW_S = 60;
 
 /**

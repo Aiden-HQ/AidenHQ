@@ -25,7 +25,7 @@ export type Question = { question: string; options: string[]; multi?: boolean | 
 export type Via = "telegram" | "slack" | "whatsapp" | "push" | "board";
 /** A card newly waiting for the owner (the kernel's): the transport that takes it fetches its tokens (GET /v1/channel/cards?card=<id>). */
 export type Card = { id: string; identifier: string; sentence: string; url: string };
-export interface NotifyArgs {
+interface NotifyArgs {
   kind: Kind;
   text: string;
   task?: string | undefined; // the chat (task identifier) this is about: its agent's name heads it; the reply lands there
@@ -151,7 +151,7 @@ export const order = (transports: string[], via: Via | undefined, kind: Kind, si
 };
 
 /**
- * A task identifier (WOR-123) as the board route link every channel resolves against the board's own address, so each one is a
+ * A task identifier as the board route link every channel resolves against the board's own address, so each one is a
  * link without the writer knowing a URL. Code spans and existing links stay as written.
  */
 export const linkTasks = (text: string) =>
@@ -388,7 +388,7 @@ const digestParts = (text: string, to: string): string[] => {
  * batch lands, not just the head of a truncated body. */
 export const sendDigest = async (d: Pick<Deps, "send" | "transports">, text: string): Promise<boolean | "off"> => {
   let down = false;
-  // Link task IDs before measuring: a `WOR-123` becomes `[WOR-123](#/t/WOR-123)`, so a part that fits unlinked can run past the
+  // Link task IDs before measuring: a task identifier becomes a Markdown link to its page, so a part that fits unlinked can run past the
   // channel's ceiling once linked (Telegram truncates past 3,500) while the batch is still marked delivered. Linking first is safe:
   // linkTasks leaves an existing link as written.
   const linked = linkTasks(text);

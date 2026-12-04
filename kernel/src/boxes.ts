@@ -23,7 +23,7 @@ import { trashAway } from "./trash.ts";
 
 const RENEW_MS = 5 * 60_000; // the launcher's lease is 15 minutes
 /** A session job's token outlives any session; it still dies with its job (identity.ts whoami re-reads the job row). */
-export const SESSION_TOKEN_TTL_MS = 365 * 24 * 3600_000;
+const SESSION_TOKEN_TTL_MS = 365 * 24 * 3600_000;
 /** Where a job's workspace lives under the work dir: a session's in the standing box's sessions folder, any other job's in tasks. */
 const workRoot = (cfg: Pick<SandboxConfig, "workDir">, profile: string) => join(cfg.workDir, profile === "session" ? "sessions" : "tasks");
 
@@ -52,7 +52,7 @@ export function mentionedRepos(text: string): string[] {
 }
 
 /** An engineer job's clones: the repos its task names that its dispatcher's clone grant covers (codehost.ts bundle). */
-export type Clones = {
+type Clones = {
   text: (task: string) => Promise<string>;
   /** Whether `module`'s codehost grant lets it clone `repo` (checked here so a token naming no repo never reaches GitHub). */
   may: (module: string, repo: string) => boolean;
@@ -105,7 +105,7 @@ const HANDOFF_BRANCHES = 5;
 /** Jobs one Codex session serves on a task before the next starts fresh (its handbook is frozen for the session). */
 const MAX_SESSION_JOBS = 20;
 /** The in-box `aidenhq`'s exit code when the kernel or the code host can't answer now (a 5xx, or unreachable). */
-export const CLONE_UNAVAILABLE = 75;
+const CLONE_UNAVAILABLE = 75;
 
 export type BoxExec = (box: Box, argv: string[]) => Promise<{ code: number; out: string }>;
 export const dockerExec: BoxExec = (box, argv) => new Promise((ok) => {
@@ -141,7 +141,7 @@ export const dockerInspect: BoxInspect = (box) => new Promise((ok) => {
  * `# <epoch>` line per sample, then `ps`'s header and one row per process. */
 export const SAMPLE_FILE = ".memory-samples.txt", SAMPLE_STOP = ".memory-samples.stop";
 /** Process rows kept per sample, quoted in failure text, and samples retained: a kill can land between ticks, so the sample before it must survive. */
-export const SAMPLE_TOP = 10, SAMPLE_QUOTE = 3, SAMPLE_KEEP = 3;
+const SAMPLE_TOP = 10, SAMPLE_QUOTE = 3, SAMPLE_KEEP = 3;
 /**
  * The per-run sampler, one `sh` loop in the box: every `every` seconds it atomically appends (temp+rename) a sample of the top `top`
  * processes by RSS to `out/SAMPLE_FILE`, keeping the last `keep`. `pgid` per line tells a shared box's sessions apart. It stops at the
@@ -225,7 +225,7 @@ export function readSampler(dir: string, quote = SAMPLE_QUOTE): string[] | undef
   return body?.length ? body : undefined;
 }
 /** The task's files in the control plane, and a way to attach one (as the owner: the control plane takes an agent key's writes only inside a run). */
-export type Attachments = {
+type Attachments = {
   list: (task: string) => Promise<{ originalFilename?: string; byteSize?: number }[]>;
   add: (task: string, name: string, type: string, data: Buffer) => Promise<void>;
 };

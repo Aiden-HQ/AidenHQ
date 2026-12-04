@@ -1,4 +1,4 @@
-// The board's page structure, as axe reads it (issue #1870): a tablist holds only tabs, the Modules page has a main landmark
+// The board's page structure, as axe reads it: a tablist holds only tabs, the Modules page has a main landmark
 // with the tile grid under an h2 (never an h3 straight under the h1), and the Agents list carries no table roles, so no
 // aria-level sits on a role="row" outside a treegrid and every cell is a direct child of its row.
 import { afterEach, describe, expect, it, vi } from "bun:test";

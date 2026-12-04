@@ -14,7 +14,7 @@ import { factWriter, iso } from "./factlog.ts";
 import { httpError as fail } from "./http.ts";
 
 /** Posts a comment as an agent once per `job` (outcomes.ts `post`, kind `lane`): the agent's own words, which wake nobody. */
-export type PostAsAgent = (agent: string, task: string, job: string, body: string) => Promise<{ id: string }>;
+type PostAsAgent = (agent: string, task: string, job: string, body: string) => Promise<{ id: string }>;
 
 const TURN = /^[A-Za-z0-9_-]{1,59}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;

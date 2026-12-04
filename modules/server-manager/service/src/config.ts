@@ -1,9 +1,9 @@
-// The servers this module maintains: settings.servers_machines as the instance holds it (a JSON list), each entry's defaults and rules (spec §9). One reader serves the page, the validate hook and the scheduler.
+// The servers this module maintains: settings.servers_machines as the instance holds it (a JSON list), each entry's defaults and rules. One reader serves the page, the validate hook and the scheduler.
 // Nothing here holds or echoes a key: an entry names a key (`key`), the value lives only in the servers_keys vault map, read by the SSH transport at connect time.
 
 export const WEEKDAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
 export type Weekday = (typeof WEEKDAYS)[number];
-export type RebootPolicy = "auto" | "ask";
+type RebootPolicy = "auto" | "ask";
 
 export interface Machine {
   name: string;
@@ -34,9 +34,9 @@ export const DEFAULTS = {
 };
 
 export const MACHINE_FIELDS = ["name", "address", "port", "user", "key", "enabled", "expected_fingerprint", "security_minutes", "weekly_day", "weekly_time", "reboot_policy", "quiet_start", "quiet_end"] as const;
-export const REQUIRED_FIELDS = ["name", "address", "user", "key"] as const;
+const REQUIRED_FIELDS = ["name", "address", "user", "key"] as const;
 
-// The patterns are module.yaml's and spec §9's, one shape each; `address` never carries a user or a URL, so the SSH target is
+// The patterns are module.yaml's, one shape each; `address` never carries a user or a URL, so the SSH target is
 // always built as user@address with -p port.
 const NAME = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const ADDRESS = /^[A-Za-z0-9.:[\]-]{1,253}$/;

@@ -29,7 +29,7 @@ export function slackAnswer(json: Record<string, unknown>): Record<string, unkno
 
 /** The draft tool: a draft in the owner's own Drafts & Sent. Only its documented arguments pass, so it stays a draft. */
 export const DRAFT_TOOL = "slack_send_message_draft";
-export const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];
+const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];
 
 const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);
 

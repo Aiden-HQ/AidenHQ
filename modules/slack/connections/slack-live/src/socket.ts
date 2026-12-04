@@ -28,7 +28,7 @@ interface Deps {
   log: Logger;
 }
 
-export function ingressLine(msgType: string, body: unknown): Record<string, string> | undefined {
+function ingressLine(msgType: string, body: unknown): Record<string, string> | undefined {
   if (msgType !== "events_api") return undefined;
   const b = body as { event?: Record<string, string>; event_id?: string } | null;
   const ev = b?.event;

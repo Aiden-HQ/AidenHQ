@@ -48,9 +48,9 @@ const SETTING = /\$\{settings\.([A-Za-z0-9_]+)\}/g;
 /** Team's own pages under #/team/ (the board's parseRoute): no teammate takes one of these keys. */
 const TEAM_PAGES = new Set(["hire", "agents", "modules", "m"]);
 const CHAT_FIELDS = ["model", "reasoning", "tools", "deadline_s", "telegram"];
-export const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
+const CHAT_DEFAULTS = { model: "role:chat", reasoning: "low", deadline_s: 8, telegram: false };
 // A tool whose name says it deletes (Jira's camelCase too) must be tagged `destructive`; `write` never grants one, only naming it does.
-export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
+const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 /** Write tools incl. destructive (untrusted and handbook checks treat both as writes). */
 export const writeTools = (c: Obj) => [...(c?.tools?.write ?? []), ...(c?.tools?.destructive ?? [])];
 /** Tools a read shorthand reaches: `read` less those also tagged `named`. */
@@ -100,7 +100,7 @@ function selectorOf(at: string, s: Obj, settings: Obj, ev?: Obj): Omit<Selector,
 }
 
 /** An event routine (`event: <selector>`, kernel/src/events.ts): read by its own agent via routine_events, never a webhook; a schedule must not leave the 3-day log (events.ts RETENTION) unread between runs. */
-export const EVENT_SUFFIX = "New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above.";
+const EVENT_SUFFIX = "New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above.";
 const RETENTION_MINUTES = 3 * 24 * 60;
 function eventRoutine(key: string, r: Obj, paperclip: Obj, settings: Obj) {
   const e = r.event;
@@ -186,10 +186,10 @@ export const OPS_NETWORKS: Record<string, string> = { ci: "aidenhq-ci" };
 const legacyOf = (name: string) => ({ links: LEGACY_LINKS[name]?.to, secrets: LEGACY_SECRETS[name], hostEnv: LEGACY_HOST_ENV[name], opsNetwork: OPS_NETWORKS[name] });
 
 /** Renamed connections: a saved instance override of the old name carries over with a warning. */
-export const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
+const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
 
 /** Removed spend settings: an instance or module still setting one fails compile naming the replacement (spendGone). */
-export const SPEND_GONE = "is gone: one install limit, spend_day_usd / spend_month_usd, and settings.task_usd per task";
+const SPEND_GONE = "is gone: one install limit, spend_day_usd / spend_month_usd, and settings.task_usd per task";
 
 /** An agent's `chat:` block, checked, with defaults; every lane tool must be one of its own granted tools. */
 export function chatBlock(key: string, c: Obj, tools: Obj) {
@@ -231,12 +231,12 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
     ...(a.member_of !== undefined ? { member_of: a.member_of, repos: a.repos ?? [] } : {}),
   };
 }
-export const RECIPE_GROUPS = ["start-your-day", "code", "follow-ups", "meetings", "week"];
+const RECIPE_GROUPS = ["start-your-day", "code", "follow-ups", "meetings", "week"];
 const RECIPE_SAMPLE_MAX = 400;
 const MODULE_KINDS = ["recipe"];
 
 /** A recipe (`kind: recipe`): exactly one routine and nothing of its own beyond `needs`/`uses`/`web_search`; it runs as an existing agent with only the tools in `uses` (recipeTools). Official recipes require a sample of what they send. */
-export function recipeShape(name: string, def: Obj, tier: string) {
+function recipeShape(name: string, def: Obj, tier: string) {
   const at = `module ${name}`;
   if (def.kind == null) {
     for (const k of ["needs", "uses", "web_search", "group", "sample"]) if (def[k] != null) fail(`${at}: ${k} is a recipe's (kind: recipe)`);
@@ -259,7 +259,7 @@ export function recipeShape(name: string, def: Obj, tier: string) {
 }
 
 /** A recipe routine's tools (kernel admission): `uses` against what the agent holds; a listed tool the agent lacks fails, `connection?` drops when it holds nothing there. */
-export function recipeTools(key: string, uses: Obj, agent: string, held: Obj, conns: Obj): Record<string, string[]> {
+function recipeTools(key: string, uses: Obj, agent: string, held: Obj, conns: Obj): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [raw, g] of Object.entries<any>(uses)) {
     const c = raw.replace(/\?$/, "");
@@ -287,7 +287,7 @@ export const webhookSecrets = (module: string, routine: string) => `${module}_${
 
 const ENGINE_FIELDS = ["kind", "bin", "live_input", "label", "effort_key", "model_prefix", "gateway", "box", "state", "reset", "seed", "default", "tools"];
 const relPath = (p: string) => typeof p === "string" && p && !p.split("/").includes("..") && !/^\/\//.test(p);
-/** A module's `providers.engine` (spec §3.3.1): engine kinds the runner runs in the job's agent computer (only `box: true` runs); the rest is data the runner reads. `tools: code` connections are typed files the kernel generates per task (kernel/src/codemode.ts). `tree` is the checkout the module is applied from. Returns config/engines.json entries by kind. */
+/** A module's `providers.engine`: engine kinds the runner runs in the job's agent computer (only `box: true` runs); the rest is data the runner reads. `tools: code` connections are typed files the kernel generates per task (kernel/src/codemode.ts). `tree` is the checkout the module is applied from. Returns config/engines.json entries by kind. */
 export function engineEntries(name: string, def: Obj, root: string, productDir: string, tree: { name: "product" | "instance" | "sources"; dir: string } = { name: "product", dir: productDir }) {
   const out: Obj = {};
   for (const e of [def.providers?.engine ?? []].flat()) {
@@ -311,7 +311,7 @@ export function engineEntries(name: string, def: Obj, root: string, productDir: 
 
 const PROVIDER_FIELDS = ["id", "label", "adapter", "signin", "default"];
 /** A module's `providers.models`: each an `adapter` file the kernel loads into its gateway (exports createAdapter: kernel/src/gateway/providers.ts) plus a `signin`; `default: true` is the pick when none was chosen. Returns config/providers.json by id. */
-export function providerEntries(name: string, def: Obj, root: string, productDir: string) {
+function providerEntries(name: string, def: Obj, root: string, productDir: string) {
   const out: Obj = {};
   for (const p of [def.providers?.models ?? []].flat()) {
     const where = `module ${name}: model provider ${p?.id}`;
@@ -325,7 +325,7 @@ export function providerEntries(name: string, def: Obj, root: string, productDir
 }
 
 const JOBCAP_FIELDS = ["id", "connection", "tools", "prompt", "tool_timeout_s", "read_url", "read_secret"];
-/** A module's `jobcaps:` (spec §3.1): what a runner job may read of a connection via kernel /c/<connection>/mcp (kernel/src/proxy.ts). `read_url`/`read_secret` (optional, never on a connector-served connection) bridge to a module service's MCP endpoint (the kernel resolves the container address and forwards the vault file as bearer). Returns config/jobcaps.json by id. */
+/** A module's `jobcaps:`: what a runner job may read of a connection via kernel /c/<connection>/mcp (kernel/src/proxy.ts). `read_url`/`read_secret` (optional, never on a connector-served connection) bridge to a module service's MCP endpoint (the kernel resolves the container address and forwards the vault file as bearer). Returns config/jobcaps.json by id. */
 export function jobcapEntries(name: string, def: Obj) {
   const out: Obj = {};
   for (const j of def.jobcaps ?? []) {
@@ -372,7 +372,7 @@ function requireDocs(name: string, file: string, def: Obj) {
   if (untitled.length) fail(`module ${name}: settings ${untitled.join(", ")} need a title: in module.yaml (a few words: the label the board and teammates' cards show)`);
 }
 
-export interface NumberBounds { min?: number; max?: number; whole?: boolean; exclusiveMin?: boolean }
+interface NumberBounds { min?: number; max?: number; whole?: boolean; exclusiveMin?: boolean }
 export function numberBounds(d: Obj | undefined): NumberBounds | undefined {
   if (!d) return undefined;
   const b: NumberBounds = { ...(typeof d.min === "number" ? { min: d.min } : {}), ...(typeof d.max === "number" ? { max: d.max } : {}), ...(d.whole === true ? { whole: true } : {}), ...(d.exclusiveMin === true ? { exclusiveMin: true } : {}) };
@@ -410,7 +410,7 @@ function settingDefs(file: string, def: Obj) {
 }
 
 /** modules/marketplace.json: the modules this product ships. A remote source belongs in a third-party marketplace (instance.yaml marketplaces:). */
-export function readMarketplace(productDir: string) {
+function readMarketplace(productDir: string) {
   const file = join(productDir, "modules", "marketplace.json");
   if (!existsSync(file)) fail("modules/marketplace.json is missing");
   const m = JSON.parse(readFileSync(file, "utf8"));
@@ -440,7 +440,7 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     if (def.name !== name) fail(`modules/${name}/module.yaml: name is ${def.name}, expected ${name}`);
     out.set(name, { name, root, def, marketplace: OFFICIAL, tier: "official" });
   }
-  // An official module the instance runs from its own fork (spec §6.9b): the fork's tree on the official folder, at a computed tier that is never official.
+  // An official module the instance runs from its own fork: the fork's tree on the official folder, at a computed tier that is never official.
   const parse = (t: string) => YAML.parse(t);
   const forks = forksOf(instance).filter((x) => x.target !== "kernel" && out.has(x.target));
   // An official module is part of the product: the product pin moves it, never a per-module sha.
@@ -505,7 +505,7 @@ function resolveEnabled(all: Map<string, Obj>, wanted: string[]) {
 /** Where agent-built repos live, one org per enabled code host, the org for new repositories first. */
 const codehostOrgs = (enabled: Obj, settings: Obj) => [...(enabled.includes("github") && settings.agents_org ? [{ org: settings.agents_org, host: "github" }] : []), ...(enabled.includes("codehost-local") ? [{ org: "local", host: "local" }] : [])];
 
-export function productsOf(v: unknown): Record<string, string[]> {
+function productsOf(v: unknown): Record<string, string[]> {
   if (!v || typeof v !== "object" || Array.isArray(v)) fail("projects: a map of a product's name to its repos (owner/name)");
   const out: Record<string, string[]> = {};
   const seen = new Map<string, string>();
@@ -530,7 +530,7 @@ export function productsOf(v: unknown): Record<string, string[]> {
 }
 
 /** Settings this release removed, now fixed in code: an instance still setting one fails compile naming the key. */
-export const REMOVED_SETTINGS: Record<string, string> = {
+const REMOVED_SETTINGS: Record<string, string> = {
   check_computers_max: "a fixed 32 check computers",
   heartbeat_hours: "a fixed 4 hours (an agent's own `heartbeat: <hours>` stays)",
   fleet_ops_interval_minutes: "a fixed 10 minutes",
@@ -575,7 +575,7 @@ function ciReview(settings: Obj, codeReview: unknown) {
   return { orgs: [settings.agents_org].filter(Boolean), review, tiers };
 }
 
-/** The owner-data scrub's literals (spec §6.9a), comma-separated: owner and company names, instance name, every org, and every host and email an instance setting holds. The upstream-filing tool drops the upstream's own org and host. */
+/** The owner-data scrub's literals, comma-separated: owner and company names, instance name, every org, and every host and email an instance setting holds. The upstream-filing tool drops the upstream's own org and host. */
 const COMMON_WORDS = new Set(["the", "and", "for", "inc", "ltd", "llc", "labs", "lab", "company", "corp", "group", "team", "work", "home", "personal", "admin", "user", "mail", "info"]);
 function ownerTerms(own: Obj, settings: Obj, declared: Obj) {
   const terms = new Set<string>();
@@ -1089,7 +1089,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       // "Repeats: …" names the board's own recurring tasks (services/board recurring.ts): setup never takes one for a module's.
       if (String(r.title).startsWith("Repeats: ")) fail(`routine ${key}: a title starting "Repeats: " is the board's, for the owner's recurring tasks`);
       routineTitles.add(r.title);
-      // `when: { forks: true }`: only while instance.yaml runs a fork (§6.9b); `when: { module: <name> }`: only while that module is enabled; otherwise no routine, no run.
+      // `when: { forks: true }`: only while instance.yaml runs a fork; `when: { module: <name> }`: only while that module is enabled; otherwise no routine, no run.
       if (when != null && JSON.stringify(when) !== '{"forks":true}' && !(typeof when.module === "string" && Object.keys(when).length === 1)) fail(`routine ${key}: when must be { forks: true } or { module: <name> }`);
       if (when?.forks && !forksOf(instance).length) continue;
       if (when?.module && !enabled.some((n) => n === when.module)) continue;
@@ -1148,7 +1148,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     localBuilds.push(...gen.localBuilds);
     stateDirs.push(...gen.stateDirs);
     stateFiles.push(...gen.stateFiles);
-    // data_version (§6.4.1): the apply snapshots the module's data when it changes (ops/lib/generations.sh).
+    // data_version: the apply snapshots the module's data when it changes (ops/lib/generations.sh).
     if (def.data_version != null && !(Number.isInteger(def.data_version) && def.data_version >= 0)) fail(`module ${name}: data_version is a whole number, 0 or more`);
     if (raw.services?.data === true) dataModules[name] = { data_version: def.data_version ?? 0 };
   }
@@ -1456,7 +1456,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (x.secret_map != null && !ownSecret(String(x.module), String(x.secret_map))) fail(`module ${x.module}: board.reach ${x.id}: secret_map ${x.secret_map} isn't a \`setup:\` secret of ${x.module}`);
   }
 
-  // Prompt contributions (§3.1 `prompts`): each crew agent's handbook gets sections whose `when` holds and `unless` doesn't, after the kernel's own, ordered first/normal/last, then module, then id; an Engineer gets those its entry's `when` admits; after overrides (which may set heartbeat or image).
+  // Prompt contributions: each crew agent's handbook gets sections whose `when` holds and `unless` doesn't, after the kernel's own, ordered first/normal/last, then module, then id; an Engineer gets those its entry's `when` admits; after overrides (which may set heartbeat or image).
   const prompts = enabled.flatMap((n) => promptEntries(n, all.get(n)!.def, all.get(n)!.root)).sort(promptOrder);
   if (new Set(prompts.map((p) => p.id)).size !== prompts.length) fail("two prompts share an id");
   paperclip.prompts = Object.fromEntries(prompts.map((p) => [p.id, { file: p.file, ...(p.lane ? { lane: true } : {}) }]));
@@ -1548,7 +1548,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (sessionEngines.size > 1) fail(`session agents share one standing box, so one engine: got ${[...sessionEngines].sort().join(", ")}`);
   // config/gateway.json (re-read per call): CI review and spend limits; prices come from OpenRouter.
   const gateway = { ...(enabled.includes("ci") ? { ci: ciReview(settings, settings.code_review) } : {}), timezone: settings.timezone, install_day_usd: settings.spend_day_usd, install_month_usd: settings.spend_month_usd, task_usd: settings.task_usd };
-  // Last: nothing may be left dangling (spec §5.7.1): every agent engine, grant, jobcap, role, requires, join, share, reviewer and write floor names something an enabled module declares.
+  // Last: nothing may be left dangling: every agent engine, grant, jobcap, role, requires, join, share, reviewer and write floor names something an enabled module declares.
   const dangling = danglingBindings(enabledDefs, { reviewer: instance.reviewer, writes: instance.writes });
   if (dangling.length) fail(`refusing: ${dangling.map((d) => `${d.owner} (${d.binding}) names ${d.missing}, which no enabled module provides`).join("; ")}`);
   const reviewer = reviewerSlot(enabledDefs, instance.reviewer);
@@ -1598,8 +1598,8 @@ export function codeReviewGated(cr: unknown): string[] {
   return c.repos.filter(gatesAny).map((e) => e.repo);
 }
 
-/** Modules' setup fields (spec §6.10): provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
-export function setupSecrets(defs: Obj, generated: Obj) {
+/** Modules' setup fields: provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */
+function setupSecrets(defs: Obj, generated: Obj) {
   const out: Obj[] = [];
   for (const [module, def] of Object.entries<Obj>(defs)) {
     for (const p of [def.secrets?.provided ?? []].flat()) {
@@ -1625,7 +1625,7 @@ export function setupSecrets(defs: Obj, generated: Obj) {
 
 const CODEHOST_SCHEMA = JSON.parse(readFileSync(new URL("../kernel/schemas/codehost.json", import.meta.url), "utf8"));
 /** The fact types the kernel itself records (docs/design/flow.md): a module may name them in a stage, never declare them. */
-export const KERNEL_FACT_TYPES = ["record.filed", "record.decided", "record.held", "record.claimed", "record.landed", "record.failed", "gate.would_block",
+const KERNEL_FACT_TYPES = ["record.filed", "record.decided", "record.held", "record.claimed", "record.landed", "record.failed", "gate.would_block",
   "job.queued", "job.held", "job.started", "job.ended", "task.created", "task.status_changed", "task.assignee_changed", "task.blocked_changed", "task.commented", "task.labeled",
   "wake.opened", "wake.bound", "wake.dropped", "check.ended", "deploy.applied", "pr.deployed", "finish.verdict"];
 const FACT_TYPE = /^[a-z][a-z0-9_]*\.[a-z][a-z0-9_]*$/;
@@ -1659,7 +1659,7 @@ function flowDecls(name: string, def: Obj, declared: Obj) {
       return { name: s.name, label: s.label, from: s.from, to: s.to, ...(s.start ? { start: s.start } : {}), ...(s.where ? { where: s.where } : {}) };
     });
   }
-  // `journeys:` (docs/design/flow-insights.md §2): an ordered path of a subject's facts. A phase naming a disabled module's facts is absent (no code host, no PR phases); the end is always a declared fact.
+  // `journeys:`: an ordered path of a subject's facts. A phase naming a disabled module's facts is absent (no code host, no PR phases); the end is always a declared fact.
   let journeys: Obj[] | undefined;
   if (def.journeys != null) {
     const ident = (v: unknown) => /^[a-z][a-z0-9_]{0,40}$/.test(String(v));
@@ -1720,7 +1720,7 @@ const CONNECTOR_AUTH_KEY = "connections_auth_token";
 const connectorServed = (def: Obj, x: Obj) => typeof x?.connection === "string" && def.connections?.[x.connection]?.remote != null;
 
 /** A module's sign-in and setup pairing, which the kernel's /v1/signin/<module> forwards the board's Connect to (kernel/src/board-api.ts): its sign-in service with `<module>_auth_token`, its pair_url service with `<module>_pair_token`. The board holds neither key. */
-export function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | undefined {
+function signinOf(name: string, def: Obj): { auth?: Obj; pair?: Obj } | undefined {
   const c = def.contributes ?? {};
   const flows = [c["board.setup_flows"] ?? []].flat();
   const signin = [...[c["board.signins"] ?? []].flat(), ...flows].find((x: Obj) => typeof x?.status_url === "string");
@@ -1839,7 +1839,7 @@ export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj 
 }
 
 /** `providers.connector: { url, auth }`: the shared connector the kernel calls (/c/<connection>/mcp, /discover, /tools) with its service key; compiled into the kernel's modules.json as `connector`. One module, the core `connections`, provides it. */
-export function connectorProvider(defs: Obj) {
+function connectorProvider(defs: Obj) {
   const all = Object.entries(defs).filter(([, d]) => d.providers?.connector != null);
   if (all.length > 1) fail(`modules ${all.map(([n]) => n).join(", ")} all provide the connector: one at a time`);
   if (!all.length) return undefined;
@@ -1852,8 +1852,8 @@ export function connectorProvider(defs: Obj) {
   return { url: String(p.url), auth_secret: String(p.auth) };
 }
 
-/** The reviewer slot (spec §3.3): the instance's `reviewer.primary`, else the only enabled module with a reviewer provider; two without a binding is an error. `reviewer.panel` names nothing the kernel calls yet. */
-export function reviewerSlot(defs: Obj, binding: Obj = {}) {
+/** The reviewer slot: the instance's `reviewer.primary`, else the only enabled module with a reviewer provider; two without a binding is an error. `reviewer.panel` names nothing the kernel calls yet. */
+function reviewerSlot(defs: Obj, binding: Obj = {}) {
   const all = Object.entries(defs).filter(([, d]) => d.providers?.reviewer);
   const name = binding?.primary ?? (all.length > 1 ? fail(`modules ${all.map(([n]) => n).join(", ")} all provide a reviewer: name one as the instance's reviewer.primary`) : all[0]?.[0]);
   if (!name) return undefined;
@@ -1867,7 +1867,7 @@ export function reviewerSlot(defs: Obj, binding: Obj = {}) {
 }
 
 /**
- * A module's checks (spec §3.5): `[{id, at: write.filed | task.rubric, kinds?, post?, auth?}]`. task.rubric compiles to { module, at, url: post, auth_secret: auth } (config/kernel/checks.json): the kernel files a rubric for a task a module filed with one (modtasks.ts).
+ * A module's checks: `[{id, at: write.filed | task.rubric, kinds?, post?, auth?}]`. task.rubric compiles to { module, at, url: post, auth_secret: auth } (config/kernel/checks.json): the kernel files a rubric for a task a module filed with one (modtasks.ts).
  * write.filed (`kinds`) compiles to { module, at, kinds }: the kernel runs it in process on every filing of those kinds (kernel/src/writes.ts filedRaises) and refuses the filing when it has none.
  * `validate: { post, auth, mode? }` checks a settings change or pasted secret before filing (kernel/src/module-validate.ts), compiled as `<module>.validate`, `at: validate`.
  */
@@ -1903,8 +1903,6 @@ export function checkEntries(name: string, def: Obj) {
   return out;
 }
 
-/** The most a check job's model token may spend (USD); its time ceiling is the launcher's (MAX_CHECK_MIN). */
-export const MAX_CHECK_USD = 100;
 const JUDGED_SPEC = ["repo", "judge_commit", "subject_commit", "cases_from", "policy_hash"];
 export function checkJobs(name: string, def: Obj, root: string) {
   const out: Obj = {};
@@ -1967,7 +1965,7 @@ function moduleRev(root: string) {
   walk(root);
   return h.digest("hex").slice(0, 32);
 }
-/** A module's write kinds (spec §5.2; kernel/schemas/writes.json) under `<module>.<kind>`: floor (raised by the instance's `writes.<kind>.floor`, never lowered), panel flag, card templates, args schema, executor and routed tools (write/destructive tools of its own connections, each in at most one kind). */
+/** A module's write kinds (kernel/schemas/writes.json) under `<module>.<kind>`: floor (raised by the instance's `writes.<kind>.floor`, never lowered), panel flag, card templates, args schema, executor and routed tools (write/destructive tools of its own connections, each in at most one kind). */
 export function writeKinds(name: string, def: Obj, root: string, instanceWrites: Obj = {}, taken: Obj = {}, modules: string[] = [], endpoints: string[] = []) {
   const out: Obj = {};
   const entries = Object.entries<Obj>(def.writes ?? {});
@@ -2039,7 +2037,7 @@ export function teammateOf(raw: unknown, where: string): { job: string; sample: 
 
 /** Why a shipped face file can't be served (inside the agent's own folder, at most 200 KB, a plain PNG or a script-free SVG), or undefined. */
 const SVG_BANNED: [RegExp, string][] = [[/<script/i, "<script"], [/<foreignObject/i, "<foreignObject"], [/<!ENTITY/i, "<!ENTITY"], [/javascript:/i, "javascript:"], [/\son[a-z]+\s*=/i, "an on…= handler"], [/@import/i, "@import"], [/href\s*=\s*(?!["']?#)/i, "an href not starting #"], [/url\(\s*(?!["']?#)/i, "url( not starting #"]];
-export function faceFileProblem(agentDir: string, face: string, key: string): string | undefined {
+function faceFileProblem(agentDir: string, face: string, key: string): string | undefined {
   // The key names the copy (config/faces/<key>.<ext>): a plain key, so the copy stays inside the faces folder.
   if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(key)) return `agent key ${key} can't name a face file (lowercase letters, digits and -)`;
   const file = join(agentDir, face);
@@ -2084,7 +2082,7 @@ function compileTeammates(agents: Obj, enabled: string[], faces: Record<string, 
 const deptName = (departments: Obj[], id: string) => String((departments.find((d) => d.id === id) ?? departments.find((d) => d.id === "general"))?.name ?? "General").trim();
 
 /** A third-party agent's module.yaml entry as browse lists it (sources.ts browseMarketplaces): undefined unless it declares a teammate, checked with the third-party caps (D3): name at most 24 characters on one line, description cut to 300, kit face only (a file is never read). */
-export function browseTeammate(meta: Obj, where: string) {
+function browseTeammate(meta: Obj, where: string) {
   if (meta.teammate === undefined) return undefined;
   const raw = meta.teammate && typeof meta.teammate === "object" ? { ...meta.teammate } : meta.teammate;
   if (raw && typeof raw === "object" && raw.face !== undefined && (typeof raw.face === "string" || faceKitProblem(raw.face))) delete raw.face;
@@ -2125,7 +2123,7 @@ function catalogTeammates(name: string, root: string, def: Obj, agents: Obj, dep
 }
 
 /** Teams (instance.yaml `teams.<name>`, kernel/src/team-routing.ts): the template agent (`<module>.<agent>`) becomes the team record (keeps key, roles, routines, description; never runs); each member becomes a real agent with a permanent key and a copy of the template with team `defaults` then its own fields, no roles of its own (its job gets the record's at admission). */
-export function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
+function expandTeams(instance: Obj, paperclip: Obj, warnings: string[]) {
   for (const [team, t] of Object.entries<Obj>(instance.teams ?? {})) {
     const [module, key] = String(t?.template ?? "").split(".");
     const tpl = paperclip.agents[key ?? ""];
@@ -2270,8 +2268,8 @@ function cappedFile(instanceDir: string, path: string, warnings: string[], fix: 
 }
 
 const PROMPT = { fields: ["id", "file", "order", "when", "unless", "lane"], order: ["first", "normal", "last"], tests: ["tools", "tools_any", "roles", "modules", "fields"] };
-/** A module's `prompts:` (spec §3.1): [{id, file, order, when, unless, lane}]. `file` is prompts/<name>.md used verbatim past optional frontmatter. `when`/`unless` test `tools` (every `connection.tool` granted), `tools_any`, `roles`, `modules` (enabled) and `fields` (`true` = set and not false, else equal): every `when` must hold, no `unless`. `lane: true` also gives it to the fast chat lane. */
-export function promptEntries(name: string, def: Obj, root: string): Obj[] {
+/** A module's `prompts:`: [{id, file, order, when, unless, lane}]. `file` is prompts/<name>.md used verbatim past optional frontmatter. `when`/`unless` test `tools` (every `connection.tool` granted), `tools_any`, `roles`, `modules` (enabled) and `fields` (`true` = set and not false, else equal): every `when` must hold, no `unless`. `lane: true` also gives it to the fast chat lane. */
+function promptEntries(name: string, def: Obj, root: string): Obj[] {
   return [def.prompts ?? []].flat().map((p) => {
     const bad = Object.keys(p ?? {}).find((f) => !PROMPT.fields.includes(f)) ?? ["when", "unless"].flatMap((k) => Object.keys(p[k] ?? {}).filter((t) => !PROMPT.tests.includes(t)).map((t) => `${k}.${t}`))[0];
     if (bad || !/^[a-z0-9][a-z0-9-]*$/.test(p.id ?? "") || !PROMPT.order.includes(p.order ?? "normal") || !/^prompts\/[a-z0-9-]+\.md$/.test(p.file ?? "") || !existsSync(join(root, p.file))) fail(`module ${name}: prompt ${p?.id}: ${bad ? `unknown ${bad} (fields: ${PROMPT.fields.join(", ")}; tests: ${PROMPT.tests.join(", ")})` : "needs an id (a-z, 0-9, -), a prompts/<name>.md file that exists and an order of first, normal or last"}`);
@@ -2283,7 +2281,7 @@ export function promptEntries(name: string, def: Obj, root: string): Obj[] {
 }
 /** A module's skills (`skills/<name>/SKILL.md`, Codex format): [{id: <module>.<name>, file, summary}]. Agents that list one get it (effectiveSkills); the engine reads it natively from the job's engine home, never the handbook. */
 /** A module's skills; `check: false` (a disabled module) lists their ids only, its SKILL.md text read and checked once it is on. */
-export function skillEntries(name: string, root: string, check = true): { id: string; file: string; summary: string; tools: string[] }[] {
+function skillEntries(name: string, root: string, check = true): { id: string; file: string; summary: string; tools: string[] }[] {
   const dir = join(root, "skills");
   return (existsSync(dir) ? readdirSync(dir, { withFileTypes: true }) : []).filter((d) => d.isDirectory() && existsSync(join(dir, d.name, "SKILL.md"))).map((d) => {
     const file = join(dir, d.name, "SKILL.md");
@@ -2306,7 +2304,7 @@ export function skillEntries(name: string, root: string, check = true): { id: st
 const RETIRED_SKILLS = new Set(["chief-of-staff.ideas", "agent-builder.hiring"]);
 
 /** An agent's skills: (its `skills:` ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
-export function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
+function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
   /** `saved`: an override the owner wrote earlier, where a skill this release retired is dropped rather than failing the upgrade. */
   const list = (v: unknown, where: string, saved = false): string[] => {
     if (v == null) return [];
@@ -2322,13 +2320,13 @@ export function effectiveSkills(key: string, def: Obj, override: Obj | undefined
   const remove = new Set(list(override?.remove, "skills.remove", true));
   return [...new Set([...list(def.skills, "skills"), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
 }
-export const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
+const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
 const granted = (a: Obj, x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false;
 const holds = (t: Obj, a: Obj, enabled: string[]) => [...(t.tools ?? []).map((x: string) => granted(a, x)), ...(t.tools_any ? [t.tools_any.some((x: string) => granted(a, x))] : []), ...(t.roles ?? []).map((r: string) => (a.roles ?? []).includes(r)), ...(t.modules ?? []).map((m: string) => enabled.includes(m)), ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a[f] != null && a[f] !== false : a[f] === v))];
-export const promptApplies = (p: Obj, a: Obj, enabled: string[]) => holds(p.when, a, enabled).every(Boolean) && !holds(p.unless, a, enabled).some(Boolean);
+const promptApplies = (p: Obj, a: Obj, enabled: string[]) => holds(p.when, a, enabled).every(Boolean) && !holds(p.unless, a, enabled).some(Boolean);
 
 /** instance.yaml `outcomes:`: at most 7 standing goals `{id, outcome, done, owner}` (id a-z, 0-9, -; owner an agent key). */
-export function outcomesOf(list: Obj, agents: Obj) {
+function outcomesOf(list: Obj, agents: Obj) {
   const out = [list ?? []].flat();
   if (out.length > 7) fail(`instance.yaml outcomes: at most 7 (has ${out.length}): keep the few the fleet works toward`);
   const ids = new Set();

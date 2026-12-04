@@ -109,7 +109,7 @@ export interface SetupField { secret: string; label: string; pattern: string; he
  * A board.signins contribution (modules/board/schemas/signins.json), with its base URL (the kernel's /v1/signin/<id>) and the
  * board's key there. `fields`: the per-install values its Connect asks for first.
  */
-export interface SignInPoint { id: string; label: string; connect: string; callback: string; mode: "redirect" | "device" | "qr"; disconnect: boolean; phone: boolean; redirect: Redirect; namedHost: boolean; alsoLoopback: boolean; missing: string; stopped: string; fields: SetupField[]; url: string; token: string }
+interface SignInPoint { id: string; label: string; connect: string; callback: string; mode: "redirect" | "device" | "qr"; disconnect: boolean; phone: boolean; redirect: Redirect; namedHost: boolean; alsoLoopback: boolean; missing: string; stopped: string; fields: SetupField[]; url: string; token: string }
 
 /** The compiled board.signins, each signed in through the kernel's /v1/signin/<id> (which holds the module's key); none without the kernel. */
 export function signInPoints(file: string, kernel: { url: string; token: string } | undefined): SignInPoint[] {
@@ -134,7 +134,7 @@ function internalConfig(env: NodeJS.ProcessEnv): Config["internal"] {
   return { port, hosts, token };
 }
 
-export function lanConfig(env: NodeJS.ProcessEnv): Config["lan"] {
+function lanConfig(env: NodeJS.ProcessEnv): Config["lan"] {
   const hosts = hostList(env.BOARD_LAN_HOSTS ?? "aidenhq.local");
   return { port: Number(env.BOARD_LAN_PORT ?? 3121), hosts, url: (env.BOARD_LAN_URL || `http://${hosts[0]}`).replace(/\/+$/, "") };
 }

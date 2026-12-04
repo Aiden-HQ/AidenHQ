@@ -1,4 +1,4 @@
-// The module's validate hook (module.yaml `validate:`): the kernel posts a settings change and a pasted/cleared key here before anything is saved (spec §7, §9): a whole settings.servers_machines list is checked entry by entry,
+// The module's validate hook (module.yaml `validate:`): the kernel posts a settings change and a pasted/cleared key here before anything is saved: a whole settings.servers_machines list is checked entry by entry,
 // and a clear of one servers_keys key is refused while a machine still names it (a clear can't be read back; the kernel fails closed when this hook can't be asked).
 // A written key value is only shape-checked by the kernel; key material is never read, logged or echoed here, only a key's NAME in the list.
 import { listProblems, savedUsersOfKey } from "./config.ts";
@@ -9,10 +9,10 @@ export interface ValidateInput {
   value?: string;
   key?: string;
 }
-export type FieldError = { field: string; message: string };
+type FieldError = { field: string; message: string };
 export type Validation = { ok: true } | { ok: false; errors: FieldError[] };
 
-export const KEYS_SECRET = "servers_keys";
+const KEYS_SECRET = "servers_keys";
 
 export function validate(input: ValidateInput, saved?: string): Validation {
   const errors: FieldError[] = [];

@@ -6,7 +6,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { Store, TakePairCode } from "./store.js";
 
-export type PairLog = { info: (fields: { chatId: number; reason?: TakePairCode | "limited" | "group" }, message: string) => void };
+type PairLog = { info: (fields: { chatId: number; reason?: TakePairCode | "limited" | "group" }, message: string) => void };
 
 type PairStore = Pick<Store, "ownerChat" | "pairedAt" | "setOwnerChat" | "putPairCode" | "takePairCode">;
 

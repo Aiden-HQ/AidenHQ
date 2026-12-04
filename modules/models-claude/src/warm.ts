@@ -4,7 +4,7 @@ import { createInterface } from "node:readline";
 import { SYSTEM } from "./envelope.ts";
 
 export type Shape = { model: string; effort?: string; schema?: string; maxOutput: number };
-export const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
+const shapeKey = (s: Shape) => `${s.model}\u0000${s.effort ?? ""}\u0000${s.schema ?? ""}\u0000${s.maxOutput}`;
 export const claudeEnv = (s: Shape) => ({ CLAUDE_CODE_MAX_OUTPUT_TOKENS: String(s.maxOutput) });
 
 /** `claude -p` reading one stream-json message: no tools, no MCP, no settings, no session kept; never --bare (it ignores a plan login). */
@@ -30,7 +30,7 @@ export function proc(child: ChildProcessWithoutNullStreams, now: number): Proc {
 }
 
 /** A warm process older than this is not used (it is replaced): a login refreshed since is read fresh by the next one. */
-export const WARM_MAX_MS = 30 * 60_000;
+const WARM_MAX_MS = 30 * 60_000;
 
 export function createWarm(spawn: (s: Shape) => ChildProcessWithoutNullStreams, now: () => number) {
   let shape: Shape | undefined;

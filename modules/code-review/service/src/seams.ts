@@ -1,6 +1,6 @@
 // The code-review service's three seams, each a small interface the engine is written against: where PRs come from (github-mcp's
 // internal read), what runs a review (the kernel's credential-free check job) and what posts it (the github module's poster). main.ts wires the real ones; tests use fakes.
-export type ComboRef = { engine: string; model: string; effort: string; /** a skill option's, from the catalog */ harness?: string; skills?: { skill: string; args: string; also?: string[]; uncommitted?: boolean; tree?: string | false }[]; tools?: string[]; /** an engine option's own spend cap (deepsec), from the catalog */ max_cost_usd?: number };
+type ComboRef = { engine: string; model: string; effort: string; /** a skill option's, from the catalog */ harness?: string; skills?: { skill: string; args: string; also?: string[]; uncommitted?: boolean; tree?: string | false }[]; tools?: string[]; /** an engine option's own spend cap (deepsec), from the catalog */ max_cost_usd?: number };
 
 export type Finding = {
   id: string; severity: "important" | "nit" | "pre_existing"; path: string; line: number; end_line?: number;
@@ -37,7 +37,7 @@ export type PullRequest = {
   /** The association was raised to COLLABORATOR from the author's write access (a private org member): a caller's raw read can't confirm it. */
   elevated?: boolean;
 };
-export type PrFile = { path: string; previous?: string; additions: number; deletions: number };
+type PrFile = { path: string; previous?: string; additions: number; deletions: number };
 /** A PR conversation comment; its body is a stranger's text. */
 export type PrComment = { id: string; number: number; author: string; body: string; created_at: string };
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
@@ -136,7 +136,7 @@ export type Ack = {
   review?: string;
 };
 export type Status = { repo: string; number: number; head: string; reason: string; important: number; partial?: true };
-export type PostNeed = { cause: string; org?: string; url?: string; scope?: string };
+type PostNeed = { cause: string; org?: string; url?: string; scope?: string };
 export type Unsafe = { id: string; why: string; line?: number };
 
 export type Posted = {
@@ -174,7 +174,7 @@ export interface CodeHost {
   /** Asks for the deepsec setup PR (codehost.setup): github files its own Tier 1 write, on a new branch off the default branch's head, and closes an earlier setup PR. */
   setup(b: { repo: string; files: Record<string, string> }): Promise<unknown>;
 }
-export type ReportIn = { repo: string; title: string; content: string; versionNote: string };
+type ReportIn = { repo: string; title: string; content: string; versionNote: string };
 export type ReportOut = { state: "pending" | "done" | "refused"; write: string; documentId?: string; url?: string; version?: number; why?: string };
 export interface Publisher {
   file(r: ReportIn): Promise<ReportOut>;

@@ -54,7 +54,7 @@ export function scorecard(f: Facts, agentId: string, now = Date.now(), tz = "UTC
   };
 }
 
-export interface FleetSummary {
+interface FleetSummary {
   window: "24h" | "7d";
   /** Tasks finished in the window, and applies, PRs, merges and deploys that landed. */
   shipped: { tasks: { identifier: string; title: string; agent: string; link: string }[]; landed: { id: string; action: string; target: string; task: string }[] };

@@ -135,7 +135,7 @@ Answer only this JSON: {"areas": [{"name": "...", "include": ["src/api/", "READM
   }
 }
 
-export function blobsOf(listing: string, want: Set<string>) {
+function blobsOf(listing: string, want: Set<string>) {
   const out: Record<string, string> = {};
   for (const l of listing.split("\0")) {
     const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(l);

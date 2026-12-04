@@ -13,7 +13,7 @@ import { ago } from "./util";
 import "./team.css";
 
 /** The roster's teammates (an agent with a `teammate:` block), Aiden first. */
-export const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.key && a.teammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
+const teammatesOf = (roster: RosterAgent[]) => roster.filter((a) => a.key && a.teammate).sort((a, b) => Number(b.key === "chief-of-staff") - Number(a.key === "chief-of-staff"));
 
 /** One line on what a teammate is doing: what needs you, what it works on, or how long it has been idle. */
 export function statusLine(a: RosterAgent, needs: number): string {

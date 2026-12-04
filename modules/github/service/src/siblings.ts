@@ -1,7 +1,7 @@
 // The task's other PRs already merged into a change's base, for the AI reviewer (reviewer@1 `siblings`, rendered by the kernel's siblings.ts). Candidates: the PRs this code host opened for the same task (pr-tasks.json), less the change's own. A sibling counts only as GitHub's own merge commit into exactly this base, present on the base in the cache clone; its files and later base changes are read there by git. Unread stays undefined ("not read", never "unchanged"); a failed or too-slow read leaves that sibling out, never failing the plan.
 
 /** The most candidates read for one change, and how long all the reads may take. */
-export const MAX_CANDIDATES = 10;
+const MAX_CANDIDATES = 10;
 export const DEADLINE_MS = 10_000;
 
 /** The PRs pr-tasks.json names for task `identifier`, as {repo, number}, less a merge card's own (`own`: `repo#n`, repo in lower case). */

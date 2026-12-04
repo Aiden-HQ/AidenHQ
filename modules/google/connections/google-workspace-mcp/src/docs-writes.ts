@@ -10,13 +10,13 @@ export type DocsOp =
   | { op: "batch_update"; document: string; requests: Record<string, unknown>[]; write_mode?: "EDIT" | "SUGGEST"; revision_id?: string };
 /** Google's batchUpdate reply: created suggestion ids, each request's reply, and the comment state after the call. */
 type BatchUpdateReply = { replies?: unknown[]; suggestionResponses?: Record<string, unknown>; commentUpdateState?: unknown };
-export type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
+type SectionBlock = { text: string; namedStyle?: "HEADING_1" | "HEADING_2" | "NORMAL"; bullet?: boolean };
 export type Cell = string | number | boolean | null;
 export type SheetsOp =
   | { op: "create"; title: string; values?: Cell[][]; tabs?: string[] }
   | { op: "update"; spreadsheet: string; range: string; values: Cell[][] }
   | { op: "append"; spreadsheet: string; range: string; values: Cell[][] };
-export type SlideInput = { title: string; body?: string };
+type SlideInput = { title: string; body?: string };
 export type SlidesOp = { op: "create"; title: string; slides: SlideInput[] } | { op: "append"; presentation: string; slides: SlideInput[] };
 /** A file's bytes uploaded as they are; convert (default true) asks Google's importer to make a native Doc from them. */
 export type DriveCreateOp = { name: string; content: string; mime_type: string; convert?: boolean; parent_id?: string };
@@ -129,7 +129,7 @@ function googleStyle(style: SectionBlock["namedStyle"]): string {
  * paragraph the run lands in front of never leaks its list or heading into the new text. An empty bullet is its newline alone, which still takes a bullet. Bullets go last: they only
  * strip leading tabs, and the blocks hold none, so the indexes computed here stay exact.
  */
-export function sectionRequests(index: number, blocks: SectionBlock[], tabId: string): { requests: unknown[]; end: number } {
+function sectionRequests(index: number, blocks: SectionBlock[], tabId: string): { requests: unknown[]; end: number } {
   const range = (startIndex: number, endIndex: number) => ({ startIndex, endIndex, tabId });
   const spans: { start: number; end: number; block: SectionBlock }[] = [];
   let at = index;
@@ -170,7 +170,7 @@ function widthOf(values: Cell[][]): number {
   return width;
 }
 
-export function checkShape(range: string, values: Cell[][]): void {
+function checkShape(range: string, values: Cell[][]): void {
   const width = widthOf(values);
   const m = A1_RECT.exec(range);
   if (!m) throw new Error(`range must be a tab-qualified rectangle like 'Tab'!A1:C3, got ${range}`);
@@ -224,7 +224,7 @@ async function put(g: GoogleClient, id: string, range: string, values: Cell[][])
   return r.updatedRange;
 }
 
-export const presentationIdFrom = (input: string) => /\/presentation\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
+const presentationIdFrom = (input: string) => /\/presentation\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
 
 export async function slidesWrite(g: GoogleClient, o: SlidesOp): Promise<Record<string, unknown>> {
   type Deck = { presentationId: string; slides?: { objectId: string }[]; layouts?: { layoutProperties?: { name?: string } }[] };

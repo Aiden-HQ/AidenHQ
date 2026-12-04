@@ -7,7 +7,7 @@ import { agoLabel } from "./util";
 import { usd } from "./format";
 import "./flow.css";
 
-// The Flow page (#/insight/flow/<tab>, docs/design/flow-insights.md §4): where time goes between an issue and its deploy. Tabs share one
+// The Flow page (#/insight/flow/<tab>): where time goes between an issue and its deploy. Tabs share one
 // period and one journey (a module declares each: a piece of work's by default, a PR's). Timeline: one row per item, its phases as
 // coloured blocks, loops folded into rounds, idle hatched. The other tabs draw the kernel's insights over the picked journey (GET
 // /v1/flow summary). The kernel computes everything; this only draws.
@@ -41,7 +41,7 @@ const ALL_AUTHORS = AUTHORS.map(([k]) => k);
 
 /** How an item reads: a piece of work by its task's identifier, a PR (or any other subject) by its key, `acme/widgets#12`. */
 export const nameOf = (x: { subject: string; identifier: string | null }) => (x.subject.startsWith("task:") ? x.identifier ?? x.subject.slice(5, 13) : x.subject.slice(x.subject.indexOf(":") + 1));
-/** A linked PR or issue, short: `PR #12`, `issue #7`. */
+/** A linked PR or issue, short: `PR #<n>`. */
 const linkName = (subject: string) => `${subject.startsWith("pr:") ? "PR" : subject.slice(0, subject.indexOf(":"))} #${subject.split("#")[1] ?? ""}`;
 
 const tabOf = (): Tab => {
@@ -193,7 +193,7 @@ interface Ctx {
 }
 
 /** Nothing recorded yet: Flow fills in as work happens. */
-export function FlowEmpty() {
+function FlowEmpty() {
   return <EmptyState>{EMPTY}</EmptyState>;
 }
 
@@ -308,7 +308,7 @@ function Links({ x }: { x: JourneyItem }) {
  * slow cells stand out), every header sorts. Sorting is over the loaded rows; the kernel's sort picks which rows load. The author
  * column shows only for items that have one (PRs), the links column for items that hold PRs or an issue.
  */
-export function ItemTable({ items, phases, color, onTask, label, truncated }: { items: JourneyItem[]; phases: { name: string; label: string }[]; color: (p: string) => string; onTask: (t: string) => void; label: string; truncated: boolean }) {
+function ItemTable({ items, phases, color, onTask, label, truncated }: { items: JourneyItem[]; phases: { name: string; label: string }[]; color: (p: string) => string; onTask: (t: string) => void; label: string; truncated: boolean }) {
   const [sort, setSort] = useState<{ key: string; dir: 1 | -1 } | null>(null);
   const [shown, setShown] = useState(PAGE);
   const secs = (x: JourneyItem, ph: string) => {
@@ -832,7 +832,7 @@ function ItemDialog({ id, onClose }: { id: string | null; onClose: () => void })
 
 type Span = { key: string; kind: "stage" | "idle"; label: string; who: string; start: number; end: number | null; open: boolean };
 
-export function WaterfallView({ w }: { w: Waterfall }) {
+function WaterfallView({ w }: { w: Waterfall }) {
   const spans: Span[] = [
     ...w.stages.map((x, i): Span => ({ key: `s${i}`, kind: "stage", label: x.label, who: x.actor ?? "unknown", start: Date.parse(x.start), end: x.end ? Date.parse(x.end) : null, open: !x.end })),
     ...w.idle.map((x, i): Span => ({ key: `i${i}`, kind: "idle", label: `idle: ${x.blocked_on ? `blocked on ${x.blocked_on}` : words(x.reason)}`, who: x.holder ?? "", start: Date.parse(x.start), end: x.end ? Date.parse(x.end) : null, open: !x.end })),

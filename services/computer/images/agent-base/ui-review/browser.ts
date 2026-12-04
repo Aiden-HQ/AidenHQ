@@ -24,7 +24,7 @@ const freePort = () => new Promise<number>((ok, no) => {
 const sleep = (ms: number) => new Promise((ok) => setTimeout(ok, ms));
 
 let stopping = false;
-export type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
+type Launched = { cdp: string; port: number; browser: Browser; guard: Guard; blocked(): Blocked[]; close(): Promise<void> };
 
 /** Starts Chrome with a CDP port (to <out>/browser.json) and the guard in `mode` on every target (blocked requests to <out>/blocked.jsonl). `session` is the storage state every context starts with. `politeness` throttles requests to other origins to `rps` per second across all contexts. */
 export async function launch(o: { mode: Mode; port?: number; out?: string; politeness?: { origin: string; rps: number }; session?: StorageState | null }): Promise<Launched> {
@@ -72,7 +72,7 @@ export const initScript = (frozenAt: string) => `(() => {
   } catch {}
 })();`;
 
-export const LOADING = "[aria-busy=true], [data-loading], [class*=skeleton], [role=progressbar]";
+const LOADING = "[aria-busy=true], [data-loading], [class*=skeleton], [role=progressbar]";
 
 /** Readiness, never network idle (polling pages never idle): loaded, fonts in, no fetch/XHR in flight, no visible LOADING indicator, no DOM change or new resource for `quiet` ms; at most `cap` ms. Returns whether it settled and how many indicators remained. */
 export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ settled: boolean; loading: number }> {

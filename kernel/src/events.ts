@@ -1,4 +1,4 @@
-// The event log (docs/superpowers/specs/2026-11-30-intake-events-design.md §1). Every source posts batches of what it ingests
+// The event log. Every source posts batches of what it ingests
 // (POST /v1/events); each accepted event is appended once to data/kernel/events.db, which a worker owns (events-store.ts). Every
 // reader reads that one log through one selector (kernel/sdk/src/selector.ts), limited at read time to the connections it is
 // granted and the resources each source says the owner approved (PUT /v1/events/scope):
@@ -26,20 +26,20 @@ import type { Connection, Grant as AgentGrant } from "./identity.ts";
  * names that entry point as the source owns it (`slack:bot`, `gmail:<account>:<address>`). All three are kept only from a module
  * the summon path says attests its connection (role kernel.attest-owner), silently dropped from any other. `author_name`: the
  * sender's display name. */
-export type EventData = Record<string, string | number | boolean | null | (string | number)[]>;
+type EventData = Record<string, string | number | boolean | null | (string | number)[]>;
 export type SourceEvent = { connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; deleted?: true; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
 export type LoggedEvent = SourceEvent & { seq: number; at: string; held?: true };
 /** A routine reader (grants.json `routine_events[<Paperclip routine id>]`): its compiled key, its assignee, what it reads, live or scheduled. */
-export type RoutineReader = { key: string; agent: string; selector: Selector; live: boolean };
+type RoutineReader = { key: string; agent: string; selector: Selector; live: boolean };
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
-export type EventsConnection = Connection & { events?: { reads?: string[] } };
-export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+type EventsConnection = Connection & { events?: { reads?: string[] } };
+type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
+type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
 export const BATCH_EVENTS = 500, BATCH_BYTES = 1_000_000, QUEUE_EVENTS = 10_000, QUEUE_BYTES = 16_000_000, RETRY_AFTER_S = 2, INACTIVE_RETRY_S = 5;
-export const PAGE_SCAN = 5_000, PAGE_EVENTS = 200, PAGE_BYTES = 256_000, WAITING_SCAN = 50_000;
+const PAGE_SCAN = 5_000, PAGE_EVENTS = 200, PAGE_BYTES = 256_000, WAITING_SCAN = 50_000;
 export const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_MATCHED_BYTES = 120_000, RUN_SCAN_ROWS = 500_000, RANGE_TRIES = 3;
 export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
 /** How long a live routine's fired range waits for a run's job row (three times the dispatcher's 5-minute deferral cap), so a task
@@ -48,7 +48,7 @@ export const JOB_GRACE_MS = 15 * 60_000;
 /** The least time between two `/run` refusals for the same live range: Paperclip says an earlier run is still open, so the next try is a minute away. */
 export const RUN_REFUSED_MS = 60_000;
 /** The release key of a held event handed back to the routines (events-store.ts: code readers skip it). */
-export const REOFFER = "reoffer";
+const REOFFER = "reoffer";
 /** The legacy event router's tables (before the event log). A kernel that finds them moves them aside once (`<name>_legacy_router`)
  * at activation: their rows stay on disk for a manual import, and nothing reads them. */
 /** How long a reader's gap flag stays: the Fleet Steward reports a gap seen within this day. */

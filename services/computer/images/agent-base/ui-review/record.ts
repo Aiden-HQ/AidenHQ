@@ -8,8 +8,8 @@ import { type Mode, pageOf } from "./guard.ts";
 import { runStep } from "./repro.ts";
 import type { Motion, Step } from "./types.ts";
 
-export const CLIP_SECONDS = 120;
-export const CLIP_BYTES = 4_000_000;
+const CLIP_SECONDS = 120;
+const CLIP_BYTES = 4_000_000;
 const FS_LIMIT = 3_800_000;
 const FPS = 5;
 const MAX_CLIPS = 12;

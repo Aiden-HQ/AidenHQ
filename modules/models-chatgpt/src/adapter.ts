@@ -119,7 +119,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
         }
         const seen = new Set<string>();
         const list = rows
-          .filter((m) => typeof m.slug === "string" && m.slug && !/^hid(e|den)$/i.test(String(m.visibility ?? "")) && !String(m.slug).endsWith("-pro")) // ChatGPT's backend refuses -pro (Hermes #52492)
+          .filter((m) => typeof m.slug === "string" && m.slug && !/^hid(e|den)$/i.test(String(m.visibility ?? "")) && !String(m.slug).endsWith("-pro")) // ChatGPT's backend refuses -pro
           .sort((x, y) => rank(x.priority) - rank(y.priority))
           .filter((m) => !seen.has(m.slug as string) && seen.add(m.slug as string))
           .map((m): CatalogModel => {

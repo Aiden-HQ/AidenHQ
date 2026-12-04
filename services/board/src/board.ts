@@ -14,7 +14,7 @@ export const NOTICE_MARKER = "<!-- aidenhq-notice -->";
 /** Whether a comment carries one of our markers. */
 export const hasMarker = (body: string, marker: string) => body.includes(marker);
 /** A kernel wake notice (wakes.ts wakeNotice, a session's wait or timer): posted with the owner's key, never the owner's words. */
-export const WAKE_MARKER = "<!-- aidenhq-wake";
+const WAKE_MARKER = "<!-- aidenhq-wake";
 /** A comment the board or the kernel wrote on the system's behalf: shown as a system note, never as the owner's words. */
 export const isSystemNote = (body: string) => hasMarker(body, NOTICE_MARKER) || hasMarker(body, WAKE_MARKER);
 export const BRIEF_LABEL = "daily-brief";
@@ -83,7 +83,7 @@ const withFace = (a: Agent, describe: Record<string, string>) => {
   return { seed: keyOf(a) ?? a.id, ...(face ? { face } : {}), ...(role ? { role } : {}) };
 };
 
-export function assigneeKey(issue: Issue, list: Assignee[]): string | null {
+function assigneeKey(issue: Issue, list: Assignee[]): string | null {
   if (issue.assigneeAgentId) return list.some((a) => a.key === issue.assigneeAgentId) ? issue.assigneeAgentId : null;
   return issue.assigneeUserId ? "me" : null;
 }
@@ -187,7 +187,7 @@ export const onMyDay = (i: { assigneeAgentId?: string | null; assigneeUserId?: s
 /** A task Agent work shows: anything but the brief and the owner's settings tasks. */
 export const isWork = (i: Issue) => !isBrief(i) && !isSettings(i);
 
-export interface BoardInput {
+interface BoardInput {
   open: Issue[];
   closed: Issue[];
   placements: Map<string, Placement>;

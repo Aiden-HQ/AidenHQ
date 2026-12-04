@@ -1,4 +1,4 @@
-// channel-telegram: the owner's Telegram (spec §3.3.4 channel@1). The owner's chat comes in through the bot (long polling) and
+// channel-telegram: the owner's Telegram (channel@1). The owner's chat comes in through the bot (long polling) and
 // goes to the kernel as owner messages; and it is a transport of the owner's router (owner-channel): the kernel sends it one
 // owner message at a time (POST /transport/send, send.ts), an approval card among them, shown with this channel's
 // single-use decision tokens (approvals.ts). This service holds only the bot token and its own kernel token: no control-plane key,

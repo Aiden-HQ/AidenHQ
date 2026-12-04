@@ -1,4 +1,4 @@
-// K3 accounts (spec §2.1, §2.6; lean 3a, 3g): Better Auth on data/kernel/auth/auth.db, and the kernel is the only process that
+// K3 accounts: Better Auth on data/kernel/auth/auth.db, and the kernel is the only process that
 // opens it. Admins sign in on the admin listener (127.0.0.1:3120) with email, password and TOTP; a session counts only when it
 // is a ready admin's (TOTP enrolled, not disabled). Here too (from the board, 3g):
 // - the gate-facing sign-in surface (signin.ts on 127.0.0.1:3129): Better Auth's sign-in steps for the my-apps host, and the
@@ -99,7 +99,7 @@ export function readGate(file: string, doorsFile?: string): GateInfo | undefined
  * An app host the gate serves: one of gate.json's, or (with previews) a preview of one, `pr-<n>.<host>`, as
  * modules/apps-platform/gate/gate.ts derives it. Whether that preview runs is the gate's to check.
  */
-export function isAppHost(g: GateInfo | undefined, host: string): boolean {
+function isAppHost(g: GateInfo | undefined, host: string): boolean {
   if (!g) return false;
   if (g.appHosts.includes(host)) return true;
   const m = /^pr-[1-9][0-9]{0,5}\.(.+)$/.exec(host);
@@ -135,7 +135,7 @@ const sameState = (a: string, b: string) => (a === "" && b === "") || safeEqual(
 const tooLarge = () => new AccountError(413, "too large");
 const dateOf = (v: string | number) => new Date(typeof v === "number" ? v : String(v));
 
-export interface AccountsOptions {
+interface AccountsOptions {
   /** data/: the accounts file is data/kernel/auth/auth.db (":memory:" in tests). */
   dataDir: string;
   /** Host headers Better Auth answers to: the admin listener's and the sign-in listener's. */
@@ -186,7 +186,7 @@ export async function openAccounts(o: AccountsOptions) {
   const db = openAuthDb(dbPath);
   // Module UI sessions (the board's): the token's hash, the admin listener's session it came from, the module and its origin.
   db.exec("CREATE TABLE IF NOT EXISTS ui_session (hash TEXT PRIMARY KEY, parent_id TEXT NOT NULL, module TEXT NOT NULL, origin TEXT NOT NULL)");
-  // First-run setup's single-use token (/setup, spec §6.10): its hash only, at most one row.
+  // First-run setup's single-use token (/setup): its hash only, at most one row.
   db.exec("CREATE TABLE IF NOT EXISTS setup_token (hash TEXT NOT NULL, expires INTEGER NOT NULL)");
   const https = (req: Pick<IncomingMessage, "headers">) => forwardedProto(req) === "https";
   /**

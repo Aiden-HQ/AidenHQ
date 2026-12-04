@@ -16,7 +16,7 @@ const BRANCHES = obj({
 const CHANGES = (head: boolean) => obj({ prs: { type: "array", minItems: 1, maxItems: 30, items: obj({ repo: REPO, number: { type: "integer", minimum: 1 }, ...(head ? { head: { type: "string", pattern: "^[0-9a-f]{40}$" } } : {}) }, head ? ["repo", "number", "head"] : ["repo", "number"]) } }, ["prs"]);
 const CARD = { target: "{{target}}", sentence: "{{sentence}}", details: "{{diff}}" };
 
-export const LOCAL_ACTIONS: { action: "push" | "pr" | "merge" | "close" | "create_repo"; args: Schema }[] = [
+const LOCAL_ACTIONS: { action: "push" | "pr" | "merge" | "close" | "create_repo"; args: Schema }[] = [
   { action: "push", args: BRANCHES },
   { action: "pr", args: BRANCHES },
   { action: "merge", args: CHANGES(true) },
@@ -28,7 +28,7 @@ export const LOCAL_ACTIONS: { action: "push" | "pr" | "merge" | "close" | "creat
  * The kinds the kernel registers for codehost-local, by kind id. The kernel calls `host.ts`'s plan and execute directly (kernel/src/writes.ts `inProcess`).
  * `module: "codehost-local"` routes a `codehost.<action>` naming a `local/*` repo here (kernel/src/codehost.ts `routeKind`) and grants an Engineer job the kinds it may ask for (kernel/src/admission.ts CODEHOSTS).
  */
-export function localKinds(): Record<string, Kind> {
+function localKinds(): Record<string, Kind> {
   return Object.fromEntries(LOCAL_ACTIONS.map(({ action, args }) => [
     `codehost-local.${action}`,
     { module: "codehost-local", floor: 0, tools: [], args, card: CARD } as Kind,

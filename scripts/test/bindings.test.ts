@@ -1,4 +1,4 @@
-// Replace as one transaction (spec §5.7.1): virtual capabilities, conflicts, and the refusal of any dangling binding.
+// Replace as one transaction: virtual capabilities, conflicts, and the refusal of any dangling binding.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { danglingBindings } from "../compiler/bindings.ts";

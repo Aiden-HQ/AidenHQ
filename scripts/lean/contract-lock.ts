@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// The kernel's contract lock (spec §3.3.5): kernel/contract.lock.json lists every public contract with a lifecycle state; this derives the list from code and fails on a difference.
+// The kernel's contract lock: kernel/contract.lock.json lists every public contract with a lifecycle state; this derives the list from code and fails on a difference.
 //   --check [--base <git ref>]   code vs lock (with --base, also the lock vs that ref's)
 //   --write                      regenerate fingerprints; keeps states, new entries start `experimental`
 // States: stable (never removed or changed), experimental (may change), obsolete (+ `remove_after` date or null; removable once passed), removed (tombstone: must be gone from code).

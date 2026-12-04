@@ -1,7 +1,7 @@
 import { createHmac } from "node:crypto";
 import { GitHubRefused } from "./github.js";
 
-// The owner-data scrub (spec §6.9a): an upstream issue is public, so nothing naming the owner, their hosts or accounts may leave. Two layers: the instance's own literals (compile's owner_terms) and classes of data no product issue needs (emails, IPs outside loopback/documentation/backplane ranges, control-plane and chat ids, credentials).
+// The owner-data scrub: an upstream issue is public, so nothing naming the owner, their hosts or accounts may leave. Two layers: the instance's own literals (compile's owner_terms) and classes of data no product issue needs (emails, IPs outside loopback/documentation/backplane ranges, control-plane and chat ids, credentials).
 // scrubText rewrites matches; anything it can't reach (entities, tags, look-alikes) still refuses the whole write.
 
 export const SECRETS: [string, RegExp][] = [
@@ -32,7 +32,7 @@ const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"'
 /** The text as GitHub renders it, for matching: entities decoded, comments, tags and format characters dropped, NFKC folded, Markdown escapes and emphasis removed. */
 export function rendered(text: string): string {
   let t = text;
-  for (let i = 0; i < 3; i++) // nested entities (&amp;#65;) decode in a few rounds
+  for (let i = 0; i < 3; i++) // nested entities (a numeric entity inside an entity) decode in a few rounds
     t = t.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi, (m, d, h, n) => (d ? String.fromCodePoint(Math.min(+d, 0x10ffff)) : h ? String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)) : (ENTITIES[n.toLowerCase()] ?? m)));
   return t
     .replace(/<!--[\s\S]*?(?:-->|$)/g, "")

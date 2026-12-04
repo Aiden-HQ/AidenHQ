@@ -33,8 +33,8 @@ export interface HistoryRow {
   after?: string | null;
   before?: string | null;
 }
-export interface HandbookDirs { modules?: string; instance?: string }
-export interface HandbookInput {
+interface HandbookDirs { modules?: string; instance?: string }
+interface HandbookInput {
   key: string;
   /** The agent's module (metadata.module), and whether it is a local one (metadata.tier: the instance's modules/<module>/). */
   module: string;

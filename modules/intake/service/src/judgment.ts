@@ -1,4 +1,4 @@
-// The judgment queue (spec §3): items the rules left to the agent, durable until the agent's outcome commits.
+// The judgment queue: items the rules left to the agent, durable until the agent's outcome commits.
 //   1. Queued rows wait until their conversation has been quiet for COALESCE_MS, then go out in batches of at most
 //      BATCH_ITEMS items or BATCH_BYTES (a conversation's rows stay together).
 //   2. Each batch is announced by one small wake event on Intake's own connection (`intake`, resource `queue`, kind

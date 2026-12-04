@@ -10,14 +10,14 @@
 import { request } from "node:http";
 import type { Resolver } from "./net.ts";
 
-export type BoardApiDecl = { url: string; auth_secret: string };
+type BoardApiDecl = { url: string; auth_secret: string };
 /** A module's sign-in targets (config/kernel modules.json `signin`): its sign-in service, and its pairing service. */
 export type SigninDecl = { auth?: BoardApiDecl; pair?: BoardApiDecl };
 const MAX = 4_000_000;
 /** What the board's sign-ins call on a sign-in service (services/board/src/mcpauth.ts, google.ts). */
-export const SIGNIN_PATH = /^\/auth\/(status|check|scopes|start|finish|device|device\/cancel|device\/secret|phone|disconnect|primary)$/;
+const SIGNIN_PATH = /^\/auth\/(status|check|scopes|start|finish|device|device\/cancel|device\/secret|phone|disconnect|primary)$/;
 /** What a setup flow calls on its pairing service (services/board/src/setup-flows.ts). */
-export const PAIR_PATH = /^\/(pair|setup\/app)$/;
+const PAIR_PATH = /^\/(pair|setup\/app)$/;
 
 type Answer = { status: number; body: string };
 const said = (status: number, error: string): Answer => ({ status, body: JSON.stringify({ error }) });

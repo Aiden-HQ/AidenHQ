@@ -5,7 +5,7 @@ type Case = { diff: string; deletions?: Deletion[]; lockfilePad?: number; files?
 // A planted case stays small on disk (a case file over the diff size cap would make its own PR unreviewable): a changed
 // file may give `padTo` instead of its full text, and the text is padded with spaces to exactly that many characters.
 // Two files with the same text and `padTo` are byte-identical, as the app starter's two lockfile copies are.
-export const padFile = ({ padTo, ...f }: CaseFile) => (padTo === undefined ? f : { ...f, text: (f.text + " ".repeat(padTo)).slice(0, padTo) });
+const padFile = ({ padTo, ...f }: CaseFile) => (padTo === undefined ? f : { ...f, text: (f.text + " ".repeat(padTo)).slice(0, padTo) });
 // A diff may hold `@@LOCKFILE_PAD@@` and give `lockfilePad` (a count): that many added default-registry package-lock.json
 // entries go there, so a case can carry a lockfile far over the diff cap and still be a small file. Each is a transitive
 // dependency of the app's own devDependency (vite), as a real lockfile's bulk is: the reviewer reads every line of it now.

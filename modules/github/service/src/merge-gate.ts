@@ -12,7 +12,7 @@ import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks,
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
-export type NamedCheck = { name?: string; kind?: "run" | "status"; rank?: number; ok?: boolean; success?: boolean; pending?: boolean; skipped?: boolean; status?: string | null; at?: string };
+type NamedCheck = { name?: string; kind?: "run" | "status"; rank?: number; ok?: boolean; success?: boolean; pending?: boolean; skipped?: boolean; status?: string | null; at?: string };
 export type Verdict = Awaited<ReturnType<ReviewGate>>;
 
 /** The one product-merge eligibility rule (owner, 2026-11-23), used when planning (plan.ts) and again right before the merge (merges.ts): the product repo, `ci-required` successful on this exact head, and code review's real pass (an ungated repo or a wait is not one). Eligible, a product merge skips the AI reviewer. */
@@ -107,7 +107,7 @@ export function mergeMethod(repo: Json) {
 /** What to do next with a PR. The merge queue's records use `merge`, `done`, `wait` and `fail`; the rest are ship's. */
 export type Action = "wait" | "repair" | "fix_ci" | "fix_review" | "approve" | "enqueue" | "merge" | "done" | "stall" | "fail";
 /** Ship's view of an adopted PR, which only ship knows: `queue`: its branch merges through the merge queue (mergePath); `approve`: ship may post the App's approval now (its `approve` setting and code review's pass for this head, ship's call); `required`: the check names the target branch's rules require (requiredChecks), plus code review's `aidenhq/review` status on a repo it gates (the caller adds it, whatever the ruleset says): only those are judged, none required is green; a red review status is a fix_review, one not reported yet a wait; `checks`: every check on the head, every page. */
-export type ShipContext = { queue: boolean; approve: boolean; /** The review ids ship's approve write made as the App on this PR (approvals.ts): only those App approvals count. */ mine?: string[]; required: string[]; checks: NamedCheck[]; /** The open PR whose head branch this PR's base is (a stack): it waits on that PR. */ stackedOn?: number; /** Members' review comments nobody has answered (member-comments.ts): open like findings. */ comments?: boolean };
+type ShipContext = { queue: boolean; approve: boolean; /** The review ids ship's approve write made as the App on this PR (approvals.ts): only those App approvals count. */ mine?: string[]; required: string[]; checks: NamedCheck[]; /** The open PR whose head branch this PR's base is (a stack): it waits on that PR. */ stackedOn?: number; /** Members' review comments nobody has answered (member-comments.ts): open like findings. */ comments?: boolean };
 
 /** The runs that judged a head: the gate's skipped or cancelled runs judged nothing (gateJudgedNothing), and any name's skip (a retarget's run that didn't plan the job) never replaces an earlier real result of that name. */
 function judgedRuns<T extends NamedCheck>(checks: T[]): T[] {
@@ -117,7 +117,7 @@ function judgedRuns<T extends NamedCheck>(checks: T[]): T[] {
 }
 
 /** A required name's newest run that actually judged the head, never a gate that skipped or was cancelled (gateJudgedNothing). A name whose every run is like that has no judgement (undefined): the caller waits rather than read a superseded pass or a cancellation's red as this head's result. */
-export function judgedCheck<T extends NamedCheck>(checks: T[], name: string): T | undefined {
+function judgedCheck<T extends NamedCheck>(checks: T[], name: string): T | undefined {
   const same = checks.filter((c) => c.name === name);
   // A gate that skipped or was cancelled is dropped before the newest of its kind is taken, so the next-newest real run stands in; a check run and a status sharing a name stay separate judgements (headChecks) and the worst counts.
   const judged = headChecks(judgedRuns(same));
@@ -221,7 +221,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
       const advisory = (c: NamedCheck) => c.kind === "status" && c.name === CODE_REVIEW_STATUS && !review;
       const held = headChecks(ship.checks).filter((c) => !advisory(c));
       if (held.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
-      // GitHub works out the merge state a few seconds after the head's last check lands and reads BLOCKED meanwhile (#2073: a stall 4 s after `ci-required` passed, cleared 18 s later): a wait, judged again. Every report on the head counts (all pages, superseded runs too), code review's status only where the branch requires it.
+      // GitHub works out the merge state a few seconds after the head's last check lands and reads BLOCKED meanwhile (a stall 4 s after `ci-required` passed, cleared 18 s later): a wait, judged again. Every report on the head counts (all pages, superseded runs too), code review's status only where the branch requires it.
       const landed = Math.max(0, ...ship.checks.filter((c) => !advisory(c)).map((c) => Date.parse(c.at ?? "") || 0));
       if (Date.now() - landed < SETTLE_MS) return { do: "wait", why: "GitHub is still working out whether it can merge" };
       // Any other rule (conversations to resolve, signed commits, a deployment) is one ship doesn't handle: a visible stall.

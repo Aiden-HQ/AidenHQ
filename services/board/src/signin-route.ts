@@ -23,7 +23,7 @@ export interface Route {
   why: string;
 }
 
-export interface RouteInput {
+interface RouteInput {
   redirect: Redirect;
   /** The vendor refuses an IP address as a redirect host (Slack, HubSpot): its callback is signinOrigin(board). */
   namedHost?: boolean;

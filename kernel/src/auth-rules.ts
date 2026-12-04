@@ -26,7 +26,7 @@ export type Listener = "admin" | "signin";
 export type Log = { info: (o: object, m: string) => void; warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
 
 /** What each listener lets through to Better Auth; everything else is a 404 (admin routes, sign-up, backup codes, trust-device...). */
-export const EXPOSED: Record<Listener, Set<string>> = {
+const EXPOSED: Record<Listener, Set<string>> = {
   admin: new Set(["POST /sign-in/email", "POST /sign-out", "GET /get-session", "POST /reset-password", "POST /two-factor/enable", "POST /two-factor/verify-totp", "POST /change-password",
     // The OAuth authorization server for the owner's MCP clients (oauthProvider below); /oauth2/consent only from the kernel's consent page.
     "GET /.well-known/oauth-authorization-server", "GET /oauth2/authorize", "POST /oauth2/token", "POST /oauth2/register", "POST /oauth2/revoke", "POST /oauth2/consent"]),
@@ -38,7 +38,7 @@ export const EXPOSED: Record<Listener, Set<string>> = {
  * listener, the front door on the admin listener. Trusted only beside that proxy's shared secret (GATE_HEADER with
  * gate_board_secret, EDGE_HEADER with edge_board_secret). X-Forwarded-For and CF-Connecting-IP are never read here.
  */
-export const CLIENT_IP_HEADER = "x-aidenhq-client-ip";
+const CLIENT_IP_HEADER = "x-aidenhq-client-ip";
 export const GATE_HEADER = "x-aidenhq-gate";
 export const EDGE_HEADER = "x-aidenhq-edge";
 const LISTENER_HEADER = "x-aidenhq-listener";
@@ -52,7 +52,7 @@ export function secretIs(given: string | string[] | undefined, secret: string | 
 }
 
 /** A proxy-named address, if it is one: no IPv4-mapped prefix, no zone, lowercase; else "". */
-export function ipOr(v: unknown): string {
+function ipOr(v: unknown): string {
   const ip = String(v ?? "").trim().toLowerCase().replace(/^::ffff:(?=\d+\.\d+\.\d+\.\d+$)/, "");
   return !ip.includes("%") && isIP(ip) ? ip : "";
 }
@@ -157,7 +157,7 @@ const UNNAMED = { free: 2, maxMs: 5 * 60_000, busyMs: 10_000, ceiling: 10, hourM
  * names, so a forged or varied login makes no new bucket. Only host processes reach that loopback listener (Engineer jobs
  * are network-jailed), and it decides which limits apply, never who is signed in.
  */
-export function tailnetPeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
+function tailnetPeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
   if (listener !== "admin" || req.headers[EDGE_HEADER] !== undefined) return "";
   const peer = String(req.socket?.remoteAddress ?? "").replace(/^::ffff:/, "");
   if (peer !== "127.0.0.1" && peer !== "::1") return "";
@@ -172,7 +172,7 @@ export function tailnetPeer(req: Pick<IncomingMessage, "headers" | "socket">, li
  * Tailscale-User-Login. Anything else on the host's loopback could name an address too, as with the tailnet peer: it decides
  * which limits apply, never who is signed in.
  */
-export function cloudflarePeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
+function cloudflarePeer(req: Pick<IncomingMessage, "headers" | "socket">, listener: Listener): string {
   if (listener !== "admin") return "";
   const peer = String(req.socket?.remoteAddress ?? "").replace(/^::ffff:/, "");
   if (peer !== "127.0.0.1" && peer !== "::1") return "";
@@ -187,7 +187,7 @@ const ALERTS_PER_HOUR = 5;
 /** The steps a ban refuses: signing in and claiming a link. Open sessions keep working. */
 const BAN_STEPS = new Set(["/sign-in/email", "/two-factor/verify-totp", "/reset-password"]);
 
-export interface AuthCoreOptions {
+interface AuthCoreOptions {
   db: DatabaseSync;
   secret: string;
   /** Host headers Better Auth answers to. */

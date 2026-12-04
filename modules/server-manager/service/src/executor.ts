@@ -1,7 +1,7 @@
-// The two typed write kinds, as the kernel calls them (executor@1, spec §3, §6): `server-manager.patch` and `server-manager.reboot`. `plan` reads the host and proposes the exact set; `execute` re-derives it and
-// refuses when the record's hash no longer matches (§11.1). One connection per machine, closed in a finally; no key on a command line or in a record.
+// The two typed write kinds, as the kernel calls them (executor@1): `server-manager.patch` and `server-manager.reboot`. `plan` reads the host and proposes the exact set; `execute` re-derives it and
+// refuses when the record's hash no longer matches. One connection per machine, closed in a finally; no key on a command line or in a record.
 // A reboot on an "ask me first" machine raises to Tier 2 in `plan` (the owner decides, not the reviewer), bound to a pending id over boot ID, kernel and package set; `execute` re-derives it and refuses a mismatch.
-// A write a run cannot finish is reported to the owner's agent as a task (§13), never retried blind.
+// A write a run cannot finish is reported to the owner's agent as a task, never retried blind.
 import { readMachines, type Machine } from "./config.ts";
 import { hashOf, runPatch, StalePatch, type PatchArgs, type PatchOutcome } from "./execute.ts";
 import { ConsentStore, inWindow, pendingId, readRebootState, rebootAndProve, RebootLocked } from "./reboot.ts";
@@ -52,7 +52,7 @@ async function planPatch(d: ExecutorDeps, m: Machine, mode: "security" | "full",
     if ("unsupported" in facts) throw Object.assign(new Error(`${m.name}: ${facts.unsupported}`), { code: "unsupported" });
     const readout = readoutOf(facts);
     const list = exactList(readout.upgradable, readout.security, mode);
-    // §11.3's guard runs at plan time too, so the card already says the disk is short; an estimate the host did not print is a refusal (estimateCommand says why it takes no lock).
+    // The disk guard runs at plan time too, so the card already says the disk is short; an estimate the host did not print is a refusal (estimateCommand says why it takes no lock).
     if (list.length) {
       const downloaded = downloadEstimate((await c.exec(estimateCommand(list.map(word)))).stdout);
       if (downloaded == null) throw Object.assign(new Error(`${m.name}: apt printed no download estimate for this plan, so the space the run needs is unknown`), { code: "disk_unknown" });
@@ -65,7 +65,7 @@ async function planPatch(d: ExecutorDeps, m: Machine, mode: "security" | "full",
 
 export function createExecutor(d: ExecutorDeps): Executor {
   const consent = new ConsentStore(d.stateDir);
-  // When a run's `apt-get update` moves the set, this side files the replacement record (§11.1): the kernel's re-plan ran before the refresh. It is held until it answers so the outcome can name it, one per machine and mode
+  // When a run's `apt-get update` moves the set, this side files the replacement record: the kernel's re-plan ran before the refresh. It is held until it answers so the outcome can name it, one per machine and mode
   // so a moving index can't chain, and never *awaited* from the run: the replacement's execute queues behind the run that filed it, so waiting would deadlock.
   const filing = new Map<string, Promise<{ ok: true; id: string } | { ok: false; why: string }>>();
   // One write per machine at a time in this process: a patch and a reboot on one host must not overlap (dpkg lock, boot ID race). A second write waits, then re-derives everything.
@@ -103,10 +103,10 @@ export function createExecutor(d: ExecutorDeps): Executor {
       }
       if (req.kind === "server-manager.reboot") {
         const m = machineOf(d.machines(), a.machine);
-        // §6: consent is bound to what the host needs now, and the id is what an approval authorises.
+        // Consent is bound to what the host needs now, and the id is what an approval authorises.
         const st = await withConnection(d.transport(), target(m), d.keys(), (c, pin) => readRebootState(c).then((s) => ({ s, pin })));
         const id = pendingId(st.s);
-        // Consent is *not* written here (§6): only the kernel's decision that a record runs (`execute`, below) is a consent the scheduler may act on; an unanswered or rejected card leaves none.
+        // Consent is *not* written here: only the kernel's decision that a record runs (`execute`, below) is a consent the scheduler may act on; an unanswered or rejected card leaves none.
         const args = { machine: m.name, fingerprint: st.pin.fingerprint, pending_id: id, quiet_window: { start: m.quiet_start, end: m.quiet_end }, reboot_policy: m.reboot_policy };
         const card = {
           target: m.name,
@@ -114,7 +114,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
           changes: `Restarts ${m.name}. A reboot is done only when its boot ID changes, checked within 900 s.`,
           details: `Kind server-manager.reboot. Machine ${m.name}, pinned host key ${st.pin.fingerprint}. Pending reboot ${id.slice(0, 12)}… over boot ID ${st.s.boot_id.slice(0, 8)}…, running kernel ${st.s.kernel}${st.s.kernel_awaiting ? `, awaiting boot ${st.s.kernel_awaiting}` : ""}. ${st.s.reboot_pkgs.length ? `Packages that asked: ${st.s.reboot_pkgs.slice(0, 8).map((p) => `${p.name}=${p.version}`).join(", ")}.` : ""}`,
         };
-        // "Ask me first": the owner decides, never the AI reviewer (§6). A window not yet open still raises (execute rechecks it at reboot, §11.12); a decision already on record for this pending id and pin is that approval, so the refile resumes it.
+        // "Ask me first": the owner decides, never the AI reviewer. A window not yet open still raises (execute rechecks it at reboot); a decision already on record for this pending id and pin is that approval, so the refile resumes it.
         const live = consent.decided(m.name, id, st.pin.fingerprint);
         return m.reboot_policy === "ask" && !live
           ? { args, targets: { machine: { name: m.name, pending_id: id } }, card, raise: { tier: 2, reason: `${m.name} is set to ask before it reboots: the owner decides this one`, rule: "reboot-consent" } }
@@ -131,9 +131,9 @@ export function createExecutor(d: ExecutorDeps): Executor {
         // A record is for one reboot policy: a machine switched to "ask me first" since is not one it may reboot on its own, and one switched to "auto" is not one an approval can still be riding.
         if (args.reboot_policy !== m.reboot_policy) return { ok: false, text: `${m.name}: its reboot policy changed since this record was filed, so nothing was installed. File a new record.` };
         try {
-          // One run per machine across both kinds (§12): taken before the connection, so a second write waits and re-derives against the state the first left.
+          // One run per machine across both kinds: taken before the connection, so a second write waits and re-derives against the state the first left.
           const out = await oneAtATime(m.name, () => withConnection(d.transport(), target(m), d.keys(), async (c, pin) => {
-            // §10: a pin that changed since the record was filed is a different identity; an older approval never patches the host behind a new key (a re-pin is what allows a new record).
+            // A pin that changed since the record was filed is a different identity; an older approval never patches the host behind a new key (a re-pin is what allows a new record).
             if (pin.fingerprint !== args.fingerprint) {
               await warn(m.name, `${m.name} presented a different host key`, `${m.name}: this patch's record named ${args.fingerprint}, and the host presented ${pin.fingerprint}. Nothing ran.`, `server-manager:host-key:${m.name}`);
               return { ok: false, machine: m.name, mode: args.mode, fingerprint: pin.fingerprint, hash: args.hash, installed: [], held: [], before: [], after: [], stopped: [], restarted: [], boot_id_before: "", boot_id_after: "", reboot_needed: false, unattended_upgrades: false, disk: { root_free_gb: null, boot_free_gb: null }, needed_gb: 1, refused: "host-key-changed", detail: `the host key changed since this record was filed (filed ${args.fingerprint}, presented ${pin.fingerprint}): nothing ran. Only the owner's re-pin gets past it.` };
@@ -142,7 +142,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
           }));
           if (out.ok) {
             const text = patchText(out);
-            // §6, §11.11: a reboot the run needed files its own record now (Tier 0 inside the window on an "auto" machine, the owner's Tier 2 card on "ask me first"), from the boot ID this run left, so its pending id is derived against a patched, unrebooted host.
+            // A reboot the run needed files its own record now (Tier 0 inside the window on an "auto" machine, the owner's Tier 2 card on "ask me first"), from the boot ID this run left, so its pending id is derived against a patched, unrebooted host.
             if (out.reboot_needed) {
               const task = await d.taskFor(m.name).catch(() => "");
               await d.file("server-manager.reboot", { machine: m.name }, task || undefined)
@@ -158,7 +158,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
           return { ok: false, text: patchText(out) };
         } catch (e) {
           if (e instanceof StalePatch) {
-            // §11.1: stop and file a new record for what the last read showed. The kernel's re-plan reads the index as it was; only this run's `apt-get update` sees the new version, so the replacement is filed from here on the machine's holder task.
+            // Stop and file a new record for what the last read showed. The kernel's re-plan reads the index as it was; only this run's `apt-get update` sees the new version, so the replacement is filed from here on the machine's holder task.
             const key = `${m.name}:${args.mode}`;
             let filed = filing.get(key);
             if (!filed) {
@@ -199,13 +199,13 @@ export function createExecutor(d: ExecutorDeps): Executor {
         const m = machineOf(d.machines(), a.machine);
         const args = a as unknown as { machine: string; fingerprint: string; pending_id: string; quiet_window: { start: string; end: string }; reboot_policy: "auto" | "ask" };
         if (args.reboot_policy !== m.reboot_policy) return { ok: false, text: `${m.name}: its reboot policy changed since this record was filed (${args.reboot_policy} → ${m.reboot_policy}), so nothing was rebooted. File a new record.` };
-        // §6: the kernel's decision authorises this reboot, so consent is written here once the record is decided and claimed, not by `plan`. On an "ask me first" machine only a Tier 2 record is that decision; a lower tier may resume one already on record for this pending id and pin (the window refile), never make one.
+        // The kernel's decision authorises this reboot, so consent is written here once the record is decided and claimed, not by `plan`. On an "ask me first" machine only a Tier 2 record is that decision; a lower tier may resume one already on record for this pending id and pin (the window refile), never make one.
         const live = consent.decided(m.name, args.pending_id, args.fingerprint);
         if (m.reboot_policy === "ask" && rec.tier !== 2 && !live) {
           return { ok: false, text: `${m.name}: this machine asks before it reboots, and no owner decision for this reboot is on record, so nothing was rebooted.` };
         }
         consent.decide(m.name, args.pending_id, args.fingerprint, new Date(), live);
-        // §10: a changed host key refuses the run first. Both kinds share the machine's queue (§12), so a reboot never starts while a patch on the host is installing.
+        // A changed host key refuses the run first. Both kinds share the machine's queue, so a reboot never starts while a patch on the host is installing.
         return oneAtATime(m.name, () => withConnection(d.transport(), target(m), d.keys(), async (c, pin) => {
           if (args.fingerprint !== pin.fingerprint) {
             return refuse(m.name, `${m.name} presented a different host key`, `server-manager:host-key:${m.name}`, {
@@ -213,7 +213,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
               text: `${m.name}: the host key changed since the record was filed (filed ${args.fingerprint}, presented ${pin.fingerprint}): nothing ran. Only the owner's re-pin gets past it.`,
             });
           }
-          // §11.12: state is read first and the clock sampled after, so consent, window and reboot are judged by a time taken once the reads are done. The final read takes the dpkg lock non-blocking: an active package writer is a refusal.
+          // State is read first and the clock sampled after, so consent, window and reboot are judged by a time taken once the reads are done. The final read takes the dpkg lock non-blocking: an active package writer is a refusal.
           let st: Awaited<ReturnType<typeof readRebootState>>;
           try {
             st = await readRebootState(c, { lock: true });
@@ -227,12 +227,12 @@ export function createExecutor(d: ExecutorDeps): Executor {
             const said = `this approval was for another reboot (what the host needs now hashes to ${id.slice(0, 12)}…, the record to ${args.pending_id.slice(0, 12)}…)`;
             return refuse(m.name, `a reboot approval no longer matches on ${m.name}`, `server-manager:consent-mismatch:${m.name}:${args.pending_id.slice(0, 12)}`, { body: `${m.name}: ${said}, so nothing was rebooted.`, text: `${m.name}: ${said}: nothing was rebooted.` });
           }
-          // §6: consent expires 12 h after the decision (not the plan); recheck before the reboot, for the machine the decision was for.
+          // Consent expires 12 h after the decision (not the plan); recheck before the reboot, for the machine the decision was for.
           const granted = consent.check(m.name, args.pending_id, now, args.fingerprint);
           if (!granted.ok) {
             return refuse(m.name, `a reboot consent was dropped on ${m.name}`, `server-manager:consent-expired:${m.name}:${args.pending_id.slice(0, 12)}`, `${m.name}: ${granted.reason}`);
           }
-          // §11.12: the window is rechecked just before the reboot. Outside it the approval is neither spent nor failed: it stays live (12 h at most) and the scheduler files a fresh record when the window opens (§6).
+          // The window is rechecked just before the reboot. Outside it the approval is neither spent nor failed: it stays live (12 h at most) and the scheduler files a fresh record when the window opens.
           if (!inWindow(args.quiet_window.start, args.quiet_window.end, now, d.timeZone())) {
             // Not `markFiled` (the scheduler's "already filed for this pending id" guard): marking here would stop the very refile this deferral is for. The decision alone bounds it. `rearm` clears the
             // once-per-window mark, else `rebootDue` would refuse every later window and the approved reboot would never be filed.

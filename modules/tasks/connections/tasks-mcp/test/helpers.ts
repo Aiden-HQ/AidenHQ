@@ -85,7 +85,6 @@ await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const mcp = `http://127.0.0.1:${server.address().port}/mcp`;
 // The servers never hold the test process open.
 for (const s of [front, kernel, server]) s.unref();
-export const frontUrl = url(front);
 
 /** A caller assertion as the kernel signs it. */
 export function assertion({ agent = "me", key = "", name = "", roles = [], task, run, aud = "tasks", exp = Math.floor(Date.now() / 1000) + 60 } = {}) {

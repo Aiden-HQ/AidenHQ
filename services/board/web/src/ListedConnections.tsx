@@ -12,8 +12,8 @@ import type { AgentChoice, Grants, ListedConnection, RefreshResult, SaveBody } f
 import { Banner, Button, Dialog, Disclosure, Section, StatusDot, Switch, Tile, TileGrid, type StatusTone } from "./ui";
 import "./listed-connections.css";
 
-export type SignInState = { state: string; configured: boolean; since: string; detail?: string; offer?: boolean } | null;
-export type ListedView = { ready: boolean; agents: AgentChoice[]; connections: ListedConnection[]; signIns: Record<string, SignInState> };
+type SignInState = { state: string; configured: boolean; since: string; detail?: string; offer?: boolean } | null;
+type ListedView = { ready: boolean; agents: AgentChoice[]; connections: ListedConnection[]; signIns: Record<string, SignInState> };
 
 /** The listed connections, read now and again whenever a sign-in lands or the owner saves. */
 export function useListed(): [ListedView | null, () => void] {

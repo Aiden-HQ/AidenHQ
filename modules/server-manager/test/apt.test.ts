@@ -1,4 +1,4 @@
-// The one adapter, on recorded fixtures (spec §5, §14): Ubuntu LTS, Debian stable and one unsupported host. Each answer is
+// The one adapter, on recorded fixtures: Ubuntu LTS, Debian stable and one unsupported host. Each answer is
 // asserted from the text a real host printed, never from a live machine: the upgradable set, the security set, the reboot flag
 // and the running services. Names here are stand-ins for a package's; nothing in this file names a real host or a key.
 import { test } from "node:test";
@@ -87,7 +87,7 @@ test("the effective unattended-upgrades setting wins over the unit's state; the 
   assert.equal(parseAptConfig("garbage\n").size, 0);
 });
 
-// §11.3 — the estimate's source, on real apt output. `apt-get -s` prints the plan and no bytes: not on a full upgrade, not on
+// The estimate's source, on real apt output. `apt-get -s` prints the plan and no bytes: not on a full upgrade, not on
 // `install --only-upgrade`, not with `-qq`. `apt-get --print-uris`, the same words with the flag swapped, prints `Need to get`.
 // Both blocks in the fixture are verbatim apt 2.8.4 (Ubuntu 24.04) output, so this fails if either stops being what apt prints.
 test("§11.3 the estimate comes from --print-uris: the recorded -s output carries none, and --print-uris carries the bytes", () => {
@@ -129,7 +129,7 @@ test("anything else is unsupported, with the reason, and nothing is read", () =>
 test("an Ubuntu interim release and a Debian testing host are refused, not guessed at", () => {
   assert.ok("unsupported" in detect({ ID: "ubuntu", VERSION_ID: "24.10", VERSION_CODENAME: "oracular" }));
   assert.ok("unsupported" in detect({ ID: "debian", VERSION_ID: "13", VERSION_CODENAME: "testing" }));
-  // forky is testing today, not a released stable: reading it as stable would run apt on a host §5 does not support.
+  // forky is testing today, not a released stable: reading it as stable would run apt on a host the spec does not support.
   assert.ok("unsupported" in detect({ ID: "debian", VERSION_ID: "14", VERSION_CODENAME: "forky" }));
   assert.ok("unsupported" in detect({ ID: "alpine" }));
   assert.deepEqual(detect({ ID: "ubuntu", VERSION_ID: "22.04", VERSION_CODENAME: "jammy" }), { family: "ubuntu-lts" });

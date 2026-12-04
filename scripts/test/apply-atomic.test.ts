@@ -1,4 +1,4 @@
-// The apply as one generation (spec §5.7.2): validate before anything restarts, snapshot the touched modules' data (§6.4.1),
+// The apply as one generation: validate before anything restarts, snapshot the touched modules' data,
 // health after the switch, one auto-revert to the last known good with that data put back, the failed pair held off until
 // main moves, and ops/rollback.sh restoring the data an older generation needs. Each test builds a product and an instance repo
 // (local bare origins) whose product carries the real apply scripts and fakes for everything they call: compile, the
@@ -335,7 +335,7 @@ test("a first apply seeds the running pair as the last known good, validates, sw
   assert.match(board, /\/board:\/generations:ro$/, `the mirror's directory, not the file: ${board}`);
 });
 
-// AidenHQ#2295: three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
+// three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
 // reclaim them (the only prunes ran at the end of a successful switch). The reclaim now runs after EVERY apply: on a refused
 // apply it still runs the builder and image prunes and the one-off sweep, records what it freed on the generation, and leaves
 // the apply refused (exit 1) exactly as before.
@@ -390,7 +390,7 @@ test("generation artifacts keep the current pin, the LKG and the two before it, 
   const window = new Set([current, lkg, ...gens.filter((g) => g.n < lkg).slice(-2).map((g) => g.n), gens.at(-1).n]);
   for (const g of gens) for (const f of artifacts(g.n)) assert.equal(present(f), window.has(g.n), `${f} (generation ${g.n}, ${g.health})`);
   // Spelled out: the seeded refused generations 1 and 4 are outside the window and their logs, baselines and local-builds
-  // copies are gone (the leak AidenHQ#2295: nothing used to remove them); the newer generations' files are kept.
+  // copies are gone (the leak: nothing used to remove them); the newer generations' files are kept.
   for (const n of [1, 4]) for (const f of artifacts(n)) assert.ok(!present(f), `pruned: ${f}`);
   for (const n of [6, lkg, current]) for (const f of artifacts(n)) assert.ok(present(f), `kept: ${f}`);
 });
@@ -500,7 +500,7 @@ test("a revert refuses a cloudflare hostname that is not a DNS name instead of w
   assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/signin\.acme\.com$/m);
 });
 
-// Code review on #2321: the failed path called revertTo as the left side of `||`, and errexit is off inside a function
+// The failed path called revertTo as the left side of `||`, and errexit is off inside a function
 // called that way. A ledger write that could not land (the `pending` mark the revert records between the child's switch and
 // the kernel restart) was therefore skipped, and the kernel was restarted without it, so an interrupted revert could be
 // read as a completed one. The revert keeps errexit of its own (as switchOver does in main()) and its status is captured:
@@ -530,7 +530,7 @@ test("a ledger write that fails mid-revert stops the revert instead of being ski
   assert.ok(revert.recovered_at, "a later apply found it unsettled");
   assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
   assert.equal(w.head("prod"), g[0].product, "the revert's switch itself completed on the last known good; only its ledger write stopped it");
-  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
+  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed.
   assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
 });
@@ -616,7 +616,7 @@ test("a failed runner daemon-reload fails the switch instead of marking the gene
   assert.match(w.calls().slice(before.length), /daemon-reload/, "the retry reloads although the file already matches");
 });
 
-// AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
+// the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
 // 2026.11.30.1 on ran it inside the switch's `set -e` subshell. A `shred -u` that cannot remove the vault copy (root-owned
 // after a restore, or a read-only vault dir) exited 1 and took the whole upgrade down; the key was already safe, so the
 // switch must print a NOTICE and carry on, leaving the vault copy where it is.
@@ -640,7 +640,7 @@ test("a vault recovery key the apply user cannot remove leaves the generation go
   assert.match(log, /generation 2 is good: the last known good/);
 });
 
-// AidenHQ#544: the switch recorded only `the switch failed (exit 1)`, so fleet_generation_status, the ApplyFailed alert and
+// the switch recorded only `the switch failed (exit 1)`, so fleet_generation_status, the ApplyFailed alert and
 // the card outcome named no step. The ERR trap in the switch's subshell records the failing command in the log and in the
 // generation's reason, on one bounded line (both are an alert label and a card outcome).
 test("a failed switch step is named in the generation's reason and the switch log", async () => {

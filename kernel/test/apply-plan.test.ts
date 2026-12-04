@@ -56,7 +56,7 @@ test("a release bump files kernel.apply, planned from the code host's read: the 
   assert.deepEqual(r.args, { ...BUMP, files: ["instance.yaml"] });
   assert.deepEqual([r.tier, r.state, r.rule], [1, "review", null]);
   assert.match(r.card.details, /<<<PRODUCT_COMMITS\nProduct commits the pin move brings, already on the product's main \(code's account, not the change under review\):\nProduct upgrade aaaaaaaaa → bbbbbbbbb, adding these commits:\nbbbbbbb feat: something \(#1\)\nPRODUCT_COMMITS>>>/);
-  // The reviewer gets the same roll-up as its own field, so it shows it apart from the diff a finding may quote (issue #1639).
+  // The reviewer gets the same roll-up as its own field, so it shows it apart from the diff a finding may quote.
   assert.equal(r.context?.productCommits, "<<<PRODUCT_COMMITS\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\nProduct upgrade aaaaaaaaa → bbbbbbbbb, adding these commits:\nbbbbbbb feat: something (#1)\nPRODUCT_COMMITS>>>");
   assert.ok(r.card.details.includes(r.context!.productCommits!), "the card's copy is the same text the reviewer removes");
   assert.equal(k.h.lands.length, 0, "nothing lands before the reviewer");
@@ -72,7 +72,7 @@ test("a release bump files kernel.apply, planned from the code host's read: the 
 });
 
 test("a pin move of thousands of commits plans under DETAILS_MAX: the roll-up caps, says how many more, links the compare, and stays byte-identical for the reviewer", async () => {
-  // 2,000 subjects, ~50 characters each: ~100k characters, more than the 80k cap the raw log would blow (issue #2271).
+  // 2,000 subjects, ~50 characters each: ~100k characters, more than the 80k cap the raw log would blow.
   const lines = Array.from({ length: 2_000 }, (_, i) => `bbbbbbb feat: product change number ${i} with a subject that fills a line`);
   const k = kernel({ log: async () => lines.join("\n"), productRepo: "Aiden-HQ/AidenHQ" });
   const r = await k.writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });

@@ -42,7 +42,7 @@ const removeFrozen = (stateDir: string, kind: string, agent: string, task: strin
 };
 
 /** The fraction of each filesystem used (as `df` and the DiskSpaceLow rule count it), the fullest one. */
-export const diskUsed = (paths: string[]) => maxOf(paths.map((p) => { try { const s = statfsSync(p); return 1 - s.bavail / s.blocks; } catch { return 0; } }));
+const diskUsed = (paths: string[]) => maxOf(paths.map((p) => { try { const s = statfsSync(p); return 1 - s.bavail / s.blocks; } catch { return 0; } }));
 
 export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, log = () => {}, now = Date.now, used = () => diskUsed([workDir, stateDir, "/"]), stopping = () => false }: {
   db: DatabaseSync; workDir: string; stateDir: string;
@@ -169,7 +169,7 @@ export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, l
   };
 }
 
-export const RUNTIME_DAYS = 7;
+const RUNTIME_DAYS = 7;
 
 /**
  * Paperclip makes a codex home per agent and skill set (`<company>/codex-home/skill-runtimes/<agent>/<hash>`: sessions and

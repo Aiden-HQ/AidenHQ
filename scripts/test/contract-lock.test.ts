@@ -1,4 +1,4 @@
-// The kernel's contract lock (spec §3.3.5): code, lock and the base lock must agree.
+// The kernel's contract lock: code, lock and the base lock must agree.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

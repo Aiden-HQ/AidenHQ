@@ -1,7 +1,7 @@
 import { type GoogleClient, GoogleApiError, GoogleAuthError } from "./google.js";
 
-export type ShareRole = "reader" | "commenter" | "writer";
-export type ShareType = "user" | "group" | "domain" | "anyone";
+type ShareRole = "reader" | "commenter" | "writer";
+type ShareType = "user" | "group" | "domain" | "anyone";
 
 /** A share: grant access to a file the app created, or remove a grant. Removal is `op: "remove"` (or role "none" at the tool, which maps here). */
 export type ShareOp =
@@ -23,7 +23,7 @@ export interface ShareInput {
 const FILES = "https://www.googleapis.com/drive/v3/files";
 
 /** A Drive, Docs or Sheets link's file id (`/d/<id>`), a `?id=` link's, or the id itself. */
-export function fileIdFrom(input: string): string {
+function fileIdFrom(input: string): string {
   return /\/d\/([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? /[?&#]id=([A-Za-z0-9_-]+)/.exec(input)?.[1] ?? input.trim();
 }
 

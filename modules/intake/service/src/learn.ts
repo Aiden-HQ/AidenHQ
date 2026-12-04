@@ -1,4 +1,4 @@
-// Learned rules and owner corrections (spec §3 "Rules").
+// Learned rules and owner corrections.
 // - Learned: when the agent's last LEARN_RUN decisions on one narrow key (a sender, or a channel, with its connection) within
 //   LEARN_WINDOW_MS are identical and no owner rule covers the key, Intake files an `intake.rule` write. The AI reviewer checks
 //   it with the items it would have matched; the executor activates it only on a finished approval (never a fail-open one),
@@ -13,10 +13,10 @@ import type { Kernel } from "./effects.ts";
 import { keysOf } from "./rules.ts";
 import type { Match, Store } from "./store.ts";
 
-export const LEARN_RUN = 20, LEARN_WINDOW_MS = 14 * 864e5, CANCEL_WINDOW_MS = 48 * 3600_000;
+const LEARN_RUN = 20, LEARN_WINDOW_MS = 14 * 864e5, CANCEL_WINDOW_MS = 48 * 3600_000;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
-export function matchOf(key: string): Match {
+function matchOf(key: string): Match {
   const [connection, field, ...rest] = key.split("|");
   const v = rest.join("|");
   return field === "author" ? { connection: connection!, author: [v] } : { connection: connection!, resource: [v] };
@@ -24,9 +24,9 @@ export function matchOf(key: string): Match {
 const STALE_PROPOSAL_MS = 24 * 3600_000;
 const actionOf = (outcome: string) => (outcome === "nothing" ? "drop" : outcome === "owner" ? "route:owner" : outcome.startsWith("agent:") ? `route:${outcome.slice(6)}` : undefined);
 
-export type RuleArgs = { key: string; name?: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
+type RuleArgs = { key: string; name?: string; match: Match; action: string; evidence: { at: string; kind: string; from: string; text: string }[] };
 
-export function dueProposals(store: Store, now: number): RuleArgs[] {
+function dueProposals(store: Store, now: number): RuleArgs[] {
   const q = (sql: string) => store.db.prepare(sql);
   const keys = q("SELECT DISTINCT key FROM decisions WHERE at >= ?").all(now - LEARN_WINDOW_MS) as { key: string }[];
   const out: RuleArgs[] = [];

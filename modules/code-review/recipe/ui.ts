@@ -22,7 +22,7 @@ import { readSmall, run, stopped } from "./proc.ts";
 import { toolEnv } from "./tools.ts";
 import { pack, type UiReport } from "./ui-review.ts";
 
-export interface UiSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string }
+interface UiSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string }
 type Capture = UiReport["captures"][number];
 
 const PORT = 8080, APP_WAIT_MS = 180_000;
@@ -54,7 +54,7 @@ async function startApp([pm, ...via]: string[], ws: string, env: Record<string, 
 }
 
 /** The shots the review reads of one page's captures (ui-review review.ts `pick`): 390, 1512 and 2560 light and 1512 dark, each its first; else its narrowest and widest. */
-export function shotsFor(caps: Capture[]): string[] {
+function shotsFor(caps: Capture[]): string[] {
   const first = (w: number, theme: string) => caps.find((c) => c.width === w && c.theme === theme && (c.state ?? "default") === "default")?.shots?.[0];
   const picked = [first(390, "light"), first(1512, "light"), first(2560, "light"), first(1512, "dark")].filter((s): s is string => !!s);
   if (picked.length) return picked;

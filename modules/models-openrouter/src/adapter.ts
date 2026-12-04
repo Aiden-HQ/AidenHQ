@@ -11,7 +11,7 @@ export const UPSTREAM = "https://openrouter.ai/api/v1";
 // One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
 // (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there. OpenRouter takes the list in
 // the same `provider` object as `zdr`.
-export const IGNORED_UPSTREAMS = ["sail-research"];
+const IGNORED_UPSTREAMS = ["sail-research"];
 export const PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },

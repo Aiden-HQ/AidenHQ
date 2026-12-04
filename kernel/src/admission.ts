@@ -1,4 +1,4 @@
-// Admission (spec §4.2a): a dispatcher module asks for a job on a wake it claimed; the kernel admits it in one SQLite
+// Admission: a dispatcher module asks for a job on a wake it claimed; the kernel admits it in one SQLite
 // transaction (the wake still claimed by this module, no live job on the task, a free computer among the agent jobs'
 // (settings.computers_max) and the agent's max_parallel, the task's spend cap and the install's limits not used up), freezing the job's authority from its profile and grants at
 // that instant (the job row's `authority`), and only then gets it a computer and starts it (`launch`, boxes.ts). A grant
@@ -25,7 +25,7 @@ const PLATFORM_FILERS = ["kernel.architect", "kernel.fleet-audit"];
 /** The computer image a profile's jobs run in when the agent names none (`image:` wins). */
 const IMAGE: Record<Profile, string> = { crew: "agent-base", engineer: "engineer", check: "engineer", session: "session" };
 /** The role that makes a session job's writes run at once (tier.ts `session`): it holds only on a profile-`session` authority. */
-export const SESSION_ROLE = "kernel.session";
+const SESSION_ROLE = "kernel.session";
 /** Live agent jobs that take a computer from the pool (settings.computers_max): a session idles in the one standing box, bounded by its agent's max_parallel instead. */
 export const agentJobsLive = (db: DatabaseSync) => (db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running') AND profile IS NOT 'session'").get() as { n: number }).n;
 
@@ -55,7 +55,7 @@ export type Authority = {
 };
 
 /** The active provider as admission reads it, before its transaction: its state, how it bills, its engine and (a plan) its catalog's ids. */
-export type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string | EngineByProfile; routes: Route[]; catalog: string[] };
+type ActiveProvider = { state: ProviderState; billing: "metered" | "plan"; engine: string | EngineByProfile; routes: Route[]; catalog: string[] };
 
 /** The engine a plan runs a job of this profile on: its own for the profile, else its default (one engine for every profile). */
 export const engineFor = (e: string | EngineByProfile, profile?: Profile) => (typeof e === "string" ? e : (profile && e[profile]) || e.default);

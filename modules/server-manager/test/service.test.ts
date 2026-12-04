@@ -1,4 +1,4 @@
-// The service's MCP connection (spec §3, §9): it answers the page's read tools and serves the view, and the caller check refuses a
+// The service's MCP connection: it answers the page's read tools and serves the view, and the caller check refuses a
 // call with no assertion. The service is started only for a live instance; here the handle is built in-process, as code-review's
 // and ship's tests build theirs. The keys in the test are generated, never stored.
 import { test } from "node:test";
@@ -107,7 +107,7 @@ test("a malformed value never reaches a tool: the machine list stays empty when 
 });
 
 test("the three write tools are the owner's own actions: an agent's call is refused before anything runs", async () => {
-  // §9: a patch, a reboot and a host-key reset verify the caller came from the owner's signed-in session, not an agent's
+  // A patch, a reboot and a host-key reset verify the caller came from the owner's signed-in session, not an agent's
   // assertion. The view route sends kind: "owner" with no agent; an agent's call carries its key. An agent is refused before the
   // service even looks at the machine or files anything.
   const filed: { kind: string; args: Record<string, unknown>; machine: string }[] = [];

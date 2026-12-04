@@ -1,4 +1,4 @@
-// Releases (spec §6.4, §6.8): instance.yaml `release: { name, source, sha }` pins a tested set from the distro repo, read at that sha as releases/<name>.json. It supplies the kernel sha and prebuilt images; the official modules are the product commit's own modules/.
+// Releases: instance.yaml `release: { name, source, sha }` pins a tested set from the distro repo, read at that sha as releases/<name>.json. It supplies the kernel sha and prebuilt images; the official modules are the product commit's own modules/.
 // `product:` is the release's kernel, or a commit descending from it on the official kernel repo's main with product CI green on exactly that commit (ciRefusal; an unreadable CI status refuses: nothing runs unverified). Then no release images are pulled and apply builds every image from the checkout. A release file's `marketplace` and `modules` are never read; a release name is display, only its sha resolves.
 //   node scripts/compiler/release.ts <instance.yaml>     the apply's check: prints the resolved release; exit 2 refused
 import { execFileSync } from "node:child_process";
@@ -98,7 +98,7 @@ export function readRelease(instance: Dict, f: Fetch, kernelUrl = KERNEL_URL, ru
 }
 
 /** The instance as it runs with its release: without an obsolete `aidenhq` marketplace entry. */
-export function withRelease(instance: Dict, r: Resolved | null): Dict {
+function withRelease(instance: Dict, r: Resolved | null): Dict {
   if (!r) return instance;
   const marketplaces = (Array.isArray(instance.marketplaces) ? instance.marketplaces : []).filter((m) => !(isMap(m) && m.name === OFFICIAL));
   const { marketplaces: _m, ...rest } = instance;

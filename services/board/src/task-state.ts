@@ -23,7 +23,7 @@ export type TaskStates = {
 };
 
 /** The most ids one read takes (the kernel refuses more). */
-export const MAX_IDS = 200;
+const MAX_IDS = 200;
 /** The open tasks' read is shared this long: every board list asks for it. */
 const OPEN_FRESH_MS = 2_000;
 
@@ -92,7 +92,7 @@ export const isActive = (s: StateRow | null | undefined) =>
   Boolean(s && s.kind !== "done" && (s.kind === "working" || s.attention.length > 0 || s.reason === "job_queued" || s.reason === "job_held"));
 
 /** What a row's `ref` names, in a few words, from what the board already has: a card's sentence, a blocker's identifier, how a job ended. */
-export interface RefSources {
+interface RefSources {
   /** A task id's identifier. */
   identifier(task: string): string | undefined;
   /** A pending card by its kernel record id (`k-…`). */

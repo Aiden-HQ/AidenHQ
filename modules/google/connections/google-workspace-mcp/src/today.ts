@@ -2,7 +2,7 @@
 // (OWNER_TIMEZONE, the instance `timezone` setting), never the server's.
 import { renderInZone, type NormalizedEvent } from "./workspace.js";
 
-export type TodayEvent = { id: string; start: string; end: string; /** `start` in the owner's own zone (`today`'s `timezone`); absent on an all-day event, which is a date. */ owner_start: string; title: string; all_day: boolean; /** The meeting's video-call URL, else the event's calendar page; http(s) only, absent when the event has neither. */ url?: string };
+type TodayEvent = { id: string; start: string; end: string; /** `start` in the owner's own zone (`today`'s `timezone`); absent on an all-day event, which is a date. */ owner_start: string; title: string; all_day: boolean; /** The meeting's video-call URL, else the event's calendar page; http(s) only, absent when the event has neither. */ url?: string };
 
 const httpUrl = (u?: string) => {
   try {

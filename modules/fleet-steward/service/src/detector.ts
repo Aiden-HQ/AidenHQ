@@ -125,7 +125,7 @@ const PR_OPEN_MS = 60 * MIN; // a pull request the fleet published open this lon
 
 type PrRow = { repo: string; number: number; opened_at: string; draft: boolean; ready_at?: string | null; preview_url?: string };
 /** The open PRs the fleet published that nobody merged within the allowance. A draft is not overdue; the allowance runs from `ready_at` (where known), else `opened_at`. */
-export function stalePrs(rows: PrRow[], t: number): { key: string; reason: string }[] {
+function stalePrs(rows: PrRow[], t: number): { key: string; reason: string }[] {
   return rows
     .filter((x) => !x.draft && age(x.ready_at ?? x.opened_at, t) > PR_OPEN_MS)
     .map((x) => ({ key: `${x.repo}#${x.number}`, reason: `${x.repo}#${x.number} open ${mins(age(x.opened_at, t))}${x.ready_at ? ` (ready ${mins(age(x.ready_at, t))} ago)` : ""} without merging${x.preview_url && /^https?:\/\//.test(x.preview_url) ? ` (preview: ${x.preview_url})` : ""}` }));
@@ -138,7 +138,7 @@ const slug = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^a-z0-9_-]+
 /** A routine's title for a line an agent reads: its own words, minus anything but letters, digits and light punctuation, at most 60. */
 const plain = (v: unknown) => String(v ?? "").replace(/[^\w .:-]+/g, " ").trim().slice(0, 60);
 
-export function qualityFindings(apps: QualityRow[], openKeys: string[]): Incident[] {
+function qualityFindings(apps: QualityRow[], openKeys: string[]): Incident[] {
   const out: Incident[] = [];
   for (const a of apps) {
     if (a.state === "unknown") {
@@ -164,7 +164,7 @@ const STUCK_TRANSITION_MS = 15 * MIN;
 const HARD_FAIL = new Set(["failed", "timeout"]);
 
 /** Active routines whose next fire (by Paperclip's cron) is overdue past the grace: the fire never happened. A coalesced or skipped fire still advances it. */
-export function missedFires(routines: RoutineRow[], t: number): Incident[] {
+function missedFires(routines: RoutineRow[], t: number): Incident[] {
   const out: Incident[] = [];
   for (const r of routines.filter((x) => x.status === "active")) {
     const late = (r.triggers ?? []).filter((x) => x.kind === "schedule" && x.enabled !== false && x.nextRunAt && age(x.nextRunAt, t) > MISSED_GRACE_MS);
@@ -174,7 +174,7 @@ export function missedFires(routines: RoutineRow[], t: number): Incident[] {
 }
 
 /** The routines (by id) whose newest FAILS finished jobs all hard-failed; `since[id]` is when it was last found paused, so a resume counts only newer jobs. */
-export function failingRoutines(jobs: JobRow[], since: Record<string, string> = {}): { routine: string; failures: number }[] {
+function failingRoutines(jobs: JobRow[], since: Record<string, string> = {}): { routine: string; failures: number }[] {
   const by = new Map<string, JobRow[]>();
   for (const j of jobs) if (j.routine && j.ended_at && !["running", "admitted", "cancelled", "lost"].includes(j.state) && !(since[j.routine] && j.ended_at <= since[j.routine]!)) by.set(j.routine, [...(by.get(j.routine) ?? []), j]);
   const out: { routine: string; failures: number }[] = [];
@@ -415,7 +415,7 @@ type StateRow = { task: string; identifier: string | null; since: string; reason
 const UNEXPLAINED = ["unpolled", "orphaned", "unknown", "history_expired", "failed"];
 type IdleItem = { task: string; identifier: string | null; reason: string; blocked_on?: string };
 
-export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reason: string }[] {
+function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reason: string }[] {
   const ident = new Map(rows.map((r) => [r.task, r.identifier ?? r.task]));
   const items: IdleItem[] = rows.map((r) => ({ task: r.task, identifier: r.identifier, reason: r.reason, ...(r.reason === "blocked" && r.ref ? { blocked_on: ident.get(r.ref.slice(5)) ?? r.ref.slice(5) } : {}) }));
   const out: { key: string; reason: string }[] = [];
@@ -438,7 +438,7 @@ export function mergeDeadlocks(rows: StateRow[], t: number): { key: string; reas
 }
 
 /** Tasks the merge queue holds for code review's verdict (a `module_wait` with reason `code_review`, no job running, queued or held) over REVIEW_GATE_MS: a review run is bounded at 45 minutes, so the verdict will not change by itself (a post parked, a run never queued). */
-export function reviewGateStalls(rows: StateRow[], t: number): { key: string; reason: string; since: string }[] {
+function reviewGateStalls(rows: StateRow[], t: number): { key: string; reason: string; since: string }[] {
   return rows
     .filter((r) => r.reason === "module_wait" && r.ref === "code_review" && age(r.since, t) > REVIEW_GATE_MS)
     .map((r) => ({ key: r.task, since: r.since, reason: `task ${r.identifier ?? r.task}: its PR has waited ${mins(age(r.since, t))} on code review's verdict with no job on the task` }));
@@ -461,7 +461,7 @@ export async function unresumedWaits(rows: StateRow[], t: number, comments: (tas
 }
 
 /** Agents with tasks held on capacity whose oldest hold is over QUEUE_MS while computers sit idle (fewer running jobs than the kernel's `capacity`). A fleet at capacity raises nothing. */
-export function capacityQueues(rows: StateRow[], running: number, capacity: number, t: number): { key: string; reason: string }[] {
+function capacityQueues(rows: StateRow[], running: number, capacity: number, t: number): { key: string; reason: string }[] {
   const idle = capacity - running;
   if (idle <= 0) return [];
   const by = new Map<string, StateRow[]>();
@@ -480,7 +480,7 @@ export function reviewStalls(records: (WorkRecord & { id?: string; kind?: string
     .map((x) => ({ key: slug(x.id), reason: `card ${slug(x.id)} (${slug(x.kind)}) on task ${slug(x.identifier ?? x.task)} has been with the AI reviewer for ${mins(age(x.created_at, t))} with no decision`, ...(x.task ? { task: x.task } : {}) }));
 }
 
-export function pingPong(jobs: JobRow[], t: number): { task: string; agents: string[]; n: number }[] {
+function pingPong(jobs: JobRow[], t: number): { task: string; agents: string[]; n: number }[] {
   const by = new Map<string, JobRow[]>();
   for (const j of jobs) if (j.task && j.started_at && age(j.started_at, t) < PING_PONG.spanMs) by.set(j.task, [...(by.get(j.task) ?? []), j]);
   const out: { task: string; agents: string[]; n: number }[] = [];
@@ -496,7 +496,7 @@ export function pingPong(jobs: JobRow[], t: number): { task: string; agents: str
   return out;
 }
 
-export function duplicateTasks(issues: IssueRow[]): { key: string; ids: string[] }[] {
+function duplicateTasks(issues: IssueRow[]): { key: string; ids: string[] }[] {
   const by = new Map<string, IssueRow[]>();
   for (const i of issues.filter((x) => !exempt(x) && x.assigneeAgentId)) {
     const title = String(i.title ?? "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
@@ -511,7 +511,7 @@ export const exempt = (i: Pick<IssueRow, "identifier" | "originKind">): boolean 
 const category = (j: JobRow) => (j.timed_out || j.state === "timeout" ? "timeout" : j.state === "failed" && j.exit ? `failed-exit-${j.exit}` : j.state);
 
 /** The newest run of three or more jobs of one task that ended the same way within 30 minutes of each other, the newest within the last hour (a loop still going). */
-export function repeatedFailures(jobs: JobRow[], t: number): { task: string; category: string; n: number }[] {
+function repeatedFailures(jobs: JobRow[], t: number): { task: string; category: string; n: number }[] {
   const by = new Map<string, number[]>();
   for (const j of jobs) {
     if (!j.task || ["running", "done", "cancelled"].includes(j.state) || !j.ended_at) continue;
@@ -530,10 +530,10 @@ export function repeatedFailures(jobs: JobRow[], t: number): { task: string; cat
 
 const SHARED_FAIL = { n: 3, windowMs: 30 * MIN, lookups: 30 }; // the same failure on n distinct tasks within windowMs is one component's outage
 
-export const normalizeError = (e: string): string =>
+const normalizeError = (e: string): string =>
   e.toLowerCase().replace(/[0-9a-f]{8}-[0-9a-f-]{27}|\b[0-9a-f]{7,}\b|[a-z]{2,5}-\d+|\d+/g, (m) => (/^[1-5]\d\d$/.test(m) ? m : "#")).replace(/\s+/g, " ").trim().slice(0, 160);
 
-export function groupFailures(hits: { component: string; error: string; id: string; name: string }[]) {
+function groupFailures(hits: { component: string; error: string; id: string; name: string }[]) {
   const by = new Map<string, { component: string; error: string; tasks: Map<string, string> }>();
   for (const h of hits) {
     const error = normalizeError(h.error);
@@ -544,7 +544,7 @@ export function groupFailures(hits: { component: string; error: string; id: stri
   return [...by.values()];
 }
 
-export function rejectLoops(records: WorkRecord[], t: number): { task: string; identifier: string | null; target: string; n: number; last: string }[] {
+function rejectLoops(records: WorkRecord[], t: number): { task: string; identifier: string | null; target: string; n: number; last: string }[] {
   const by = new Map<string, { task: string; identifier: string | null; target: string; n: number; last: string }>();
   for (const r of records) {
     if (!r.judged || !r.task || !r.decided_at || age(r.decided_at, t) > REJECT_LOOP.windowMs) continue;
@@ -563,7 +563,7 @@ export function rejectLoops(records: WorkRecord[], t: number): { task: string; i
 const ownerWords = (c: CommentRow) => c.authorType === "user" && !c.deletedAt && !internalNote(c);
 
 /** Owner-assigned todos untouched for 3 days, ranked (priority, then age), for the morning brief; a snoozed task is not listed until its date. */
-export function rankFollowups(issues: IssueRow[], t: number, top = 10, snoozed: Record<string, string> = {}) {
+function rankFollowups(issues: IssueRow[], t: number, top = 10, snoozed: Record<string, string> = {}) {
   const weight: Record<string, number> = { critical: 4, urgent: 4, high: 3, medium: 2, low: 1 };
   return issues
     .filter((i) => i.status === "todo" && i.assigneeUserId && !i.assigneeAgentId && !exempt(i) && age(i.updatedAt, t) >= STALE_FOLLOWUP_MS && !(Date.parse(snoozed[i.identifier ?? i.id] ?? "") > t))
@@ -576,7 +576,7 @@ export function rankFollowups(issues: IssueRow[], t: number, top = 10, snoozed: 
 type FlowStage = { name: string; n: number; work_p75?: number; wait_p75?: number; work_p50?: number; wait_p50?: number; waits?: Record<string, number> };
 const p75 = (s: FlowStage) => (s.work_p75 ?? 0) + (s.wait_p75 ?? 0);
 const waitShare = (s: FlowStage) => { const w = Object.values(s.waits ?? {}).reduce((a, b) => a + b, 0); const work = (s.work_p50 ?? 0) * s.n; return w + work > 0 ? w / (w + work) : 0; };
-export function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
+function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   const prev = new Map(before.map((s) => [s.name, s]));
   return now.filter((s) => {
     const b = prev.get(s.name);
@@ -1014,7 +1014,7 @@ export async function staleFollowups(d: { kernel: KernelClient; kv: Pick<Kv, "ge
 
 /** The owner-triage recheck's bounds (skill owner-triage, "The recheck pass"): each run takes this many open owner tasks, each
  * untouched this long; `prReadsMs` bounds the slice's code-host reads. */
-export const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
+const RECHECK = { batch: 20, untouchedMs: 2 * DAY_MS, pages: 20, prReadsMs: 90_000 } as const;
 const RECHECKED = "owner_rechecked";
 const NOT_ASKS = new Set(["report", "daily-brief", "chat", "settings-change", "recurring"]);
 const PR_LINK = /https:\/\/github\.com\/([\w.-]+)\/([\w.-]+)\/pull\/(\d{1,7})\b/g;
@@ -1033,7 +1033,7 @@ function acceptedReviews(title: string): ((state: string) => boolean) | undefine
 const MERGED_SECTION = /(?:^|\n)## Merged from /;
 
 /** The next slice of the owner's open tasks to recheck: held by the owner (no agent on it), untouched for 48 hours, least recently checked first (never checked first of all), then oldest. A task's check time is the Steward's own record, kept off the task, so a check never counts as a touch. */
-export function pickRecheck(issues: IssueRow[], checked: Record<string, string>, t: number, n: number = RECHECK.batch) {
+function pickRecheck(issues: IssueRow[], checked: Record<string, string>, t: number, n: number = RECHECK.batch) {
   const when = (i: IssueRow) => Date.parse(checked[i.id] ?? "") || 0;
   return issues
     .filter((i) => i.assigneeUserId && !i.assigneeAgentId && !exempt(i) && !(i.labels ?? []).some((l) => NOT_ASKS.has(String(l?.name ?? ""))) && age(i.updatedAt, t) >= RECHECK.untouchedMs)

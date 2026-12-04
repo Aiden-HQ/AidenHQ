@@ -8,12 +8,12 @@ import { DOOR_PORT } from "./edge.ts";
 import { LOG_ROTATION } from "./compiler/services.ts";
 import { signinOrigin } from "../kernel/sdk/src/vendor/signin-host.ts";
 
-export const ADMIN_PORT = 8446;
+const ADMIN_PORT = 8446;
 const GATE_PORT = 3130; // scripts/edge.ts GATE_PORT: the gate on the host's loopback // the admin listener's public port (tailscale serve uses the same one)
-export const EDGE_SECRET_FILE = "/run/secrets/edge_board_secret"; // compose secret edge_board_secret, read per request
+const EDGE_SECRET_FILE = "/run/secrets/edge_board_secret"; // compose secret edge_board_secret, read per request
 const fail = (m: string): never => { throw new Error(m); };
 
-export function publicIPv4Problem(ip: unknown) {
+function publicIPv4Problem(ip: unknown) {
   const o = String(ip ?? "").split(".");
   if (o.length !== 4 || o.some((x) => !/^(0|[1-9]\d{0,2})$/.test(x) || Number(x) > 255)) return `${ip} is not an IPv4 address`;
   const [a, b] = o.map(Number) as [number, number];
@@ -25,7 +25,7 @@ export function publicIPv4Problem(ip: unknown) {
 
 export const publicUrls = (ip: string | undefined) => ({ board: `https://${ip}`, admin: `https://${ip}:${ADMIN_PORT}` });
 
-export function detectPublicIPv4() {
+function detectPublicIPv4() {
   let route!: string;
   try { route = execFileSync("ip", ["-4", "-j", "route", "get", "1.1.1.1"], { encoding: "utf8" }); } catch { fail("no IPv4 default route (ip route get 1.1.1.1 failed)"); }
   const ip = JSON.parse(route)[0]?.prefsrc;
@@ -138,7 +138,7 @@ ${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
 }
 
 /** Whether both sites answer over a verified certificate within `seconds`, with a real answer behind Caddy (board not a 502-504, admin /healthz ok). */
-export async function waitForCertificate(ip: string | undefined, seconds = 180) {
+async function waitForCertificate(ip: string | undefined, seconds = 180) {
   const until = Date.now() + seconds * 1000;
   // ignore: an unreachable door reads as a failed check
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);

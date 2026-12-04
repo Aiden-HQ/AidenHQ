@@ -5,7 +5,7 @@
 import { closeSync, constants, fstatSync, openSync, readSync, readdirSync } from "node:fs";
 import { extname, join } from "node:path";
 
-export const OUT_DIR = join(".aidenhq", "out");
+const OUT_DIR = join(".aidenhq", "out");
 const MAX_BYTES = 10 * 1024 * 1024; // the control plane's limit for one file
 const MAX_FILES = 20;
 const TYPES: Record<string, string> = { md: "text/markdown", html: "text/html", txt: "text/plain", csv: "text/csv", json: "application/json", yaml: "text/plain", yml: "text/plain", log: "text/plain", pdf: "application/pdf", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp" };

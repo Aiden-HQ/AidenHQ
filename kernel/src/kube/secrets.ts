@@ -59,7 +59,7 @@ export async function syncRuntime({ kube, namespace, name, dir, staticKeys }: { 
 const b64 = (text: string) => Buffer.from(text).toString("base64");
 
 /** One key of a Secret written through (the merge patch is awaited): its new `resourceVersion`, the version this write committed. */
-export async function patchKey({ kube, namespace, secret, key, text }: { kube: Kube; namespace: string; secret: string; key: string; text: string }): Promise<string> {
+async function patchKey({ kube, namespace, secret, key, text }: { kube: Kube; namespace: string; secret: string; key: string; text: string }): Promise<string> {
   if (!KEY.test(key) || key === "." || key.startsWith("..") || key.length > 253) throw new Error(`${key} is not a Secret key`);
   const r = await kube.request<{ metadata?: { resourceVersion?: string } }>("PATCH", `/api/v1/namespaces/${namespace}/secrets/${secret}`, { data: { [key]: b64(text) } }, "application/merge-patch+json");
   // A module the chart made no state Secret for (the apply makes one per module compile says saves state) is refused here, loudly.

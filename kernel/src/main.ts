@@ -264,7 +264,7 @@ let replay: (r: never) => Promise<{ ok: boolean; text: string }> = async () => (
 // The fleet org (setting github_fleet_org, compiled into the modules file as repos.fleet_org), read on each call: the one
 // GitHub org @agents grants and a bare create_repo resolve to. Unset: none (@agents names only `local`, when it is on).
 const fleetOrg = () => modulesFile().repos?.fleet_org || undefined;
-// With codehost-local enabled (the compiled catalog), its org `local` is an agents org too (docs/design/codehost-local.md §2).
+// With codehost-local enabled (the compiled catalog), its org `local` is an agents org too.
 const localHost = () => catalog().some((m) => m.name === "codehost-local" && m.enabled === true);
 // A module that replaced another carries its finished records along: they move to its kinds (kind-rename.ts).
 renameKinds(records.db, catalog(), registry());
@@ -349,7 +349,7 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 // owner-channel's notify (notify.ts).
 // What the kernel has for the owner at take time: each card newly waiting for them (routed once, like any decision) and the approvals digest.
 // The approvals digest is its own once-a-day report (21:00 owner-local): kind `report` so the owner channel delivers it at once,
-// never folding it into the routine morning digest (AidenHQ#2684's open call keeps it as is).
+// never folding it into the routine morning digest.
 const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "report" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
 const toOwner = (kind: "alert" | "done" | "owner") => (text: string) => notify.queue({ kind, text });
@@ -404,7 +404,7 @@ const once = (fn: () => void, ms: number) => timers.push(setTimeout(fn, ms).unre
 /** `fn` every `ms`; a failed pass is logged as "<what> failed". */
 const loop = (what: string, fn: () => Promise<unknown>, ms: number) => every(() => void fn().catch((e) => log(`${what} failed`, { err: errText(e) })), ms);
 every(sendNotices, 5_000);
-// Facts are kept 400 days (docs/design/flow.md §8).
+// Facts are kept 400 days.
 every(() => { try { facts.prune(); } catch (e) { log("facts prune failed", { error: String((e as Error).message) }); } }, 864e5);
 // A drain ends the wake inbox's control-plane reads at once (the poll in flight stops at its next read; the next kernel polls).
 // A write (a reopen, an unblock) already sent is never cut mid-flight (it may have landed); none starts once the drain has.
@@ -723,7 +723,7 @@ const fleetOps = createFleetOps({
   db: records.db, owner: ownerApi, log,
   roles: (id) => (grantsTable().agents?.[id] as { roles?: string[] } | undefined)?.roles ?? [],
   services: () => Object.values(modulesFile().services ?? {}).flat(),
-  // A task by its id or its identifier (WOR-12): the job rows carry both.
+  // A task by its id or its identifier: the job rows carry both.
   running: (task) => (records.db.prepare("SELECT id FROM jobs WHERE state = 'running' AND (task = ? OR identifier = ?) ORDER BY id").all(task, task) as { id: string }[]).map((r) => r.id),
   stop: (job) => jobs.stopRunning({ job }, "fleet-steward"),
   note: (j, body) => outcomes.post(j, { kind: "notice", body }),
