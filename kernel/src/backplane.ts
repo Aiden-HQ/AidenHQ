@@ -125,6 +125,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/channel/owner-message", auth: "module" },
   { method: "POST", path: "/v1/channel/stop", auth: "module" },
   { method: "POST", path: "/v1/channel/exchange", auth: "module" },
+  { method: "GET", path: "/v1/channel/threads", auth: "module" },
   { method: "POST", path: "/v1/answers/claim", auth: "module|board" },
   { method: "POST", path: "/v1/answers/release", auth: "module|board" },
   { method: "GET", path: "/v1/cp/read/*", auth: "module|board" },
@@ -1241,6 +1242,11 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
             if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${mod} may not write lane exchanges (role kernel.lane)`);
             if (!lane) throw fail(503, "unavailable", "the lane is off");
             return send(res, 200, await lane.exchange(mod, await json(req)));
+          }
+          case "GET /v1/channel/threads": {
+            if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${mod} may not read app threads (role kernel.lane)`);
+            if (!lane) throw fail(503, "unavailable", "the lane is off");
+            return send(res, 200, { threads: lane.threads() });
           }
           case "GET /v1/cp/read/*": {
             if (!isChannel(modules().modules?.[mod]) && !w.roles.includes("kernel.cp-read")) throw fail(403, "forbidden", `${mod} has no read access to the control plane (role kernel.cp-read)`);

@@ -1,0 +1,36 @@
+// The page's own line to the app's agent, same origin through the gate (so the viewer is verified, never claimed). Off the
+// platform the path doesn't exist: these reject, and feedback() does nothing.
+const ASK = "/.aidenhq/ask"
+const POLL_MS = 2000
+
+export type Answer = { status: "open" | "answered" | "done" | "declined"; reply: string | null }
+
+async function post(body: unknown): Promise<{ id: string }> {
+  const r = await fetch(ASK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) })
+  if (!r.ok) throw new Error(`the agent couldn't take that (${r.status})`)
+  return r.json()
+}
+
+/** Free text to the app's agent; read its answer with reply(id). */
+export const ask = (text: string) => post({ text })
+
+/** One of the app's declared actions (registry `actions`), inputs by name. */
+export const act = (name: string, inputs: Record<string, string> = {}) => post({ action: name, inputs })
+
+/** Waits for the agent's answer to ask() or act(): resolves when it is no longer open, or with status "open" at the timeout. */
+export async function reply(id: string, { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Answer> {
+  const end = Date.now() + timeoutMs
+  for (;;) {
+    const r = await fetch(`${ASK}/${encodeURIComponent(id)}`)
+    if (!r.ok) throw new Error(`no answer to read (${r.status})`)
+    const a: Answer = await r.json()
+    if (a.status !== "open" || Date.now() >= end) return a
+    await new Promise((ok) => setTimeout(ok, POLL_MS))
+  }
+}
+
+/** Call after the server stored what people sent into the app's own intake: the app's agent wakes and reads it through the app. Only the fact travels, never the text. */
+export function feedback(): void {
+  // ignore: the signal is best effort
+  void fetch(ASK, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ kind: "feedback" }) }).catch(() => {})
+}

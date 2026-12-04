@@ -26,7 +26,7 @@ import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
 import { branchNameOf, branchOf, checkProposal, ProposalRefused, proposalHash } from "./module-proposal.ts";
 import { APPS_MOVE, type Requester } from "./records.ts";
-import { APPS_FILE, appsOf, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
+import { APPS_FILE, appsOf, convertFeedback, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
 import type { Validation } from "./module-validate.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
@@ -869,31 +869,35 @@ export function createSettingsChanges(d: SettingsDeps) {
     return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
   }
   /**
-   * A leftover apps.yaml moved into modules (scripts/compiler/apps-move.ts): written by the code host on a branch named for that
-   * apps.yaml's text and main's head, filed as a kernel.apply on the kernel task `task` gives it (one per text), tiered like any
-   * instance change. Nothing while the instance has no apps.yaml, while an apply on that task is open, landed or rejected, or
-   * when one already failed on this same main (an apply that failed because main moved is filed again on the new main).
+   * A leftover apps.yaml moved into modules, and local modules' `feedback_to` converted (scripts/compiler/apps-move.ts): written
+   * by the code host on a branch named for the change and main's head, filed as a kernel.apply on the kernel task `task` gives it
+   * (one per change), tiered like any instance change. Nothing while there is nothing to move, while an apply on that task is
+   * open, landed or rejected, or when one already failed on this same main (one that failed because main moved is filed again).
    */
   async function moveApps({ task, filed }: { task: (t: { title: string; description: string; source: string; role: string; quiet: true }) => Promise<{ id: string }>; filed: (task: string) => { state: string; branch: string }[] }) {
     const repo = d.instanceRepo();
     if (!repo) return undefined;
     const names = appsOf((await d.main([APPS_FILE])).texts.get(APPS_FILE)).map((e) => String(e.name));
-    const { base, texts } = await d.main([APPS_FILE, "instance.yaml", ...names.flatMap((n) => [`modules/${n}/module.yaml`, `modules/${n}-app/module.yaml`])]);
+    const localPaths = sources().catalog.filter((m) => m.tier === "local").map((m) => `modules/${m.name}/module.yaml`);
+    const { base, texts } = await d.main([...new Set([APPS_FILE, "instance.yaml", ...localPaths, ...names.flatMap((n) => [`modules/${n}/module.yaml`, `modules/${n}-app/module.yaml`])])]);
     const apps = texts.get(APPS_FILE);
-    if (apps === undefined) return undefined;
-    const key = blobSha(apps).slice(0, 12);
-    const t = await task({ title: "Move apps.yaml into modules", source: `kernel:apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in the instance's apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and removes apps.yaml: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes once the apply lands." });
-    const branch = `settings/apps-move-${key}-${base.slice(0, 12)}`;
-    if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
     // Local modules as main has them (the manifests just read), every other module from the catalog: what compile sees on that main.
     const locals = [...texts].flatMap(([p, t]) => { const n = /^modules\/([^/]+)\/module\.yaml$/.exec(p)?.[1]; return n ? [{ name: n, tier: "local", kind: (YAML.parse(t) ?? {}).kind }] : []; });
     const modules = [...sources().catalog.filter((m) => m.tier !== "local").map((m) => ({ name: String(m.name), tier: m.tier, kind: m.kind })), ...locals];
-    const moved = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), modules });
+    const moved = apps === undefined ? new Map<string, string | null>() : moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), modules });
+    // Every local module as the move leaves it, its `feedback_to` converted.
+    const after = new Map([...new Set([...texts.keys(), ...moved.keys()])].flatMap((p): [string, string][] => { const t = moved.has(p) ? moved.get(p) : texts.get(p); return /^modules\/[^/]+\/module\.yaml$/.test(p) && typeof t === "string" ? [[p, t]] : []; }));
+    for (const [p, t] of convertFeedback(after)) moved.set(p, t);
+    if (!moved.size) return undefined;
+    const key = blobSha([...moved].map(([p, t]) => `${p}\n${t ?? ""}`).join("\n")).slice(0, 12);
+    const t = await task({ title: "Upgrade the instance's apps", source: `kernel:apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in a leftover apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and converts an app's `feedback_to` into the routine on its `app.feedback` event that wakes the agent it named: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes once the apply lands." });
+    const branch = `settings/apps-move-${key}-${base.slice(0, 12)}`;
+    if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
     // instance.yaml's untouched lines keep their own spacing (its writer for every settings change), so the card's diff is the move.
     const files = new Map([...moved].map(([p, t]) => [p, p === "instance.yaml" && t !== null && texts.has(p) ? yamlText(YAML.parseDocument(t), texts.get(p)!) : t]));
-    const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
+    const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: ${apps === undefined ? "convert feedback_to into app.feedback routines" : "move apps.yaml into modules"}\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
     const r = await d.file({ repo, branch, sha }, t.id, APPS_MOVE);
-    d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });
+    d.log?.("apps upgrade filed", { record: r.id, tier: r.tier, apps: names.length, files: moved.size });
     return r;
   }
   return Object.assign(apply, { asAgent, ownerTask, moveApps, proposeModule, head: async () => (await d.main([])).base,
