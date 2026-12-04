@@ -311,8 +311,10 @@ const securityPrs = createSecurityPrs({
   issue: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); if (r.status === 404) return undefined; if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`); return r.json() as never; },
   agents: () => grantsTable().agents ?? {}, listed: () => modulesFile().repos?.security_prs ?? {}, agentsOrgs: () => repos().agentsOrgs ?? [],
 }).refusal;
+const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
 const writes = createWrites({
   records, registry, connections, secret, resolver, reviews, onTask, log, replay: (r) => replay(r as never), repos, securityPrs,
+  appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined),
   sign: signer(modulesFile),
   // A write a module or the kernel files on a named task records that task's identifier (there is no job row to take it
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
@@ -335,7 +337,6 @@ const writes = createWrites({
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
 // Apps as callers (app-principal.ts): their `calls:`, owner and app task from the grants table, read on every call.
-const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
 const appPrincipal = createAppPrincipal({ db: records.db, apps: appGrants });
 const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appTasks: appGrants, appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined), connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
   notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
@@ -1353,7 +1354,7 @@ every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e) => 
 // Hosted names its own address (none by default: the pod has no such bridge).
 const appsAddr = env("AIDENHQ_APPS_TOOLS_LISTEN", hosted ? "" : "10.231.7.1:3133");
 let appsBound = false;
-const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.get(id), log });
+const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.current(id), log });
 const appsCheck = () => {
   try { appPrincipal.prune(); } catch (e) { log("app credentials not pruned", { err: errText(e) }); }
   if (!appsBound && appsAddr && Object.values(appGrants()).some((g) => Object.keys(g?.calls ?? {}).length)) { appsBound = true; listen(appsAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : void appsListener(req, res))); }

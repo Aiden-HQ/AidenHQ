@@ -25,8 +25,8 @@ export type Connection = { url: string; auth_secret: string; module: string; ret
   remote?: Record<string, unknown>;
   /** A listed connection's revision (listed-connections.ts): bumped by every owner change, bound into each write's record. */
   revision?: number };
-/** The tools of a connection an app may call: its manifest's `app` list, else its reads (a tool that reads the caller's agent is listed off there). */
-export const appTools = (c: Connection | undefined): Set<string> => new Set(c ? (c.tools.app ?? c.tools.read) : []);
+/** The tools of a connection an app may call: its manifest's `app` list, else all its tools (a connection with a tool that reads the caller's agent lists the rest there). */
+export const appTools = (c: Connection | undefined): Set<string> => new Set(c ? (c.tools.app ?? [...c.tools.read, ...c.tools.write, ...c.tools.destructive]) : []);
 /** A read a job may hold on a connection (config/jobcaps.json): its tools. */
 export type Jobcap = { connection: string; tools: string[] };
 export type Identity = {

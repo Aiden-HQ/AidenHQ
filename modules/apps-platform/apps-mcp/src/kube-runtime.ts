@@ -18,7 +18,7 @@ import { IDENTITY_SCRIPT } from "./checks.js";
 import type { Kube, KubeObject } from "./kube.js";
 import { objectPath } from "./kube.js";
 import type { ComposeJson } from "./policy.js";
-import { APPS_TOOLS_NET } from "./principal.js";
+import { APPS_TOOLS_NET, APPS_TOOLS_PORT, callsConnections } from "./principal.js";
 import type { App } from "./registry.js";
 import { runCommand, SERVICE } from "./run.js";
 import type { Container, Runtime } from "./runtime.js";
@@ -79,7 +79,8 @@ type RenderAt = { app?: string; internet?: boolean };
 export class Refused extends Error {}
 
 /** An app's CiliumNetworkPolicy: its own pods, those sharing one of its networks, the gate and apps-mcp, and its page renders;
- * with `internet`, the public Internet. One builder, so a re-enable can restore it for a running app (`restorePolicies`). */
+ * with `internet`, the public Internet; with `calls:`, the kernel's apps listener (its port alone). One builder, so a re-enable
+ * can restore it for a running app (`restorePolicies`). */
 function appPolicy(app: App, nets: string[], o: { instance: string; namespace: string }) {
   const ns = o.namespace;
   const peers = [{ matchLabels: { [LABEL.app]: app.name } }, ...["gate", "apps-mcp"].map((c) => ({ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": c } })), ...nets.map((l) => ({ matchLabels: { [l]: "1" } }))];
@@ -88,7 +89,8 @@ function appPolicy(app: App, nets: string[], o: { instance: string; namespace: s
     apiVersion: "cilium.io/v2", kind: "CiliumNetworkPolicy", metadata: { name: deploymentOf(app), namespace: ns, labels: { [LABEL.managed]: "apps", [LABEL.app]: app.name } },
     spec: {
       endpointSelector: { matchLabels: { [LABEL.app]: app.name } }, ingress: [{ fromEndpoints: [...peers, renders] }],
-      egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : [])],
+      egress: [{ toEndpoints: peers }, ...(app.internet ? [{ toCIDRSet: [{ cidr: "0.0.0.0/0", except: PRIVATE }] }] : []),
+        ...(callsConnections(app) ? [{ toEndpoints: [{ matchLabels: { "app.kubernetes.io/instance": o.instance, "app.kubernetes.io/component": "kernel" } }], toPorts: [{ ports: [{ port: APPS_TOOLS_PORT, protocol: "TCP" }] }] }] : [])],
     },
   } as KubeObject;
 }
