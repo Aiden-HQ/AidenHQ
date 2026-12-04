@@ -36,3 +36,16 @@ export function scramVerifier(password: string, role: string): string {
   const server = createHmac("sha256", salted).update("Server Key").digest();
   return `SCRAM-SHA-256$4096:${salt.toString("base64")}$${stored.toString("base64")}:${server.toString("base64")}`;
 }
+
+/** An app's `sources:` (registry.ts) each name a source whose views agents read (`github` = src_github with views), and the app has its own warehouse login to read them through. apps-mcp grants exactly these (app-sources.ts). */
+export function checkAppSources(apps: Obj[], sources: Obj[]): void {
+  const readable = new Set(sources.filter((s) => Array.isArray(s.views) && s.views.length).map((s) => String(s.schema)));
+  for (const a of apps) {
+    const names: unknown[] = Array.isArray(a.sources) ? a.sources : []; // its shape is modules.ts checkDeclared's
+    if (!names.length) continue;
+    if (a.database !== "warehouse") fail(`app ${a.name}: sources are read through the app's own warehouse login: set database: warehouse`);
+    for (const n of names) {
+      if (!readable.has(`src_${String(n)}`)) fail(`app ${a.name}: sources: ${String(n)} is not a readable warehouse source (readable: ${[...readable].map((r) => r.slice(4)).join(", ") || "none: is the warehouse module on?"})`);
+    }
+  }
+}

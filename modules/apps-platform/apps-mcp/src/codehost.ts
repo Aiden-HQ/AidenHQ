@@ -136,8 +136,6 @@ export interface CodeHostOps {
   read: (repo: string, body: { kind: "prs" | "feed_prs" }) => Promise<{ number: number; sha: string; base: string; head_repo: string | null; draft?: boolean; created_at?: string | null }[]>;
   /** Posts a comment, or edits comment `id`; the comment's id. */
   comment: (repo: string, number: number, body: string, id?: number) => Promise<number>;
-  /** One file committed to `branch` on top of `parent` (409 when the branch moved); the new commit's sha. */
-  commit: (a: { repo: string; branch: string; path: string; content: string; parent: string; message: string }) => Promise<string>;
 }
 
 export function codeHostOps(kernelUrl: string, key: string, fetchImpl: typeof fetch = fetch): CodeHostOps {
@@ -167,6 +165,5 @@ export function codeHostOps(kernelUrl: string, key: string, fetchImpl: typeof fe
     pr: async (repo, number) => (await json("read", { repo, kind: "pr", number }))?.repository?.pullRequest ?? null,
     read: async (repo, b) => json("read", { repo, ...b }),
     comment: async (repo, number, body, id) => Number((await json("comment", { repo, number, body, ...(id ? { id } : {}) })).id),
-    commit: async (a) => String((await json("commit", a)).sha),
   };
 }

@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { parse } from "yaml";
 import { tmpdir } from "node:os";
 import { PolicyError, checkSources, sandbox } from "../src/policy.js";
-import { isSensitive, parseApp } from "../src/registry.js";
+import { parseApp } from "../src/registry.js";
 import { checkPort, edgeTarget, serveConfig } from "../src/tailnet.js";
 
 const DATA = "/data/apps";
@@ -138,9 +138,8 @@ describe("sandbox output", () => {
     expect(Object.keys(c.services!.web.networks)).toEqual(["app-demo", "c-apps_warehouse"]);
     expect(c.networks!["c-apps_warehouse"]).toMatchObject({ name: "apps_warehouse", external: true });
   });
-  it("the sources network (writers and apps-mcp reach the warehouse there): sensitive to join, never an app's name", () => {
+  it("the sources network (writers and apps-mcp reach the warehouse there): never an app's name", () => {
     expect(out({ connects: ["sources"] }).networks!["c-aidenhq_sources"]).toMatchObject({ name: "aidenhq_sources", external: true });
-    expect(isSensitive(app({ connects: ["sources"] }), [])).toBe(true);
     expect(() => app({ name: "sources" })).toThrow();
   });
   it("an app that calls connections joins the apps' tools network with its credential; a preview, or an app with no calls, never; none joins the backplane", async () => {

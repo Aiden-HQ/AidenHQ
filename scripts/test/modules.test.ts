@@ -214,6 +214,17 @@ test("warehouse.sources: each writer gets its own login and the warehouse networ
   assert.throws(() => compile(dir, finst(["warehouse", "beta", "copy"])), /warehouse.sources: src_beta is contributed by both beta and copy: one module per schema/);
   add("stray", `requires: [warehouse]\ncontributes:\n  warehouse.sources:\n    - { schema: src_stray, writer: alpha-sync }\n`);
   assert.throws(() => compile(dir, finst(["warehouse", "stray"])), /module stray: warehouse.sources src_stray: writer alpha-sync is not one of its services/);
+  writeFileSync(join(dir, "modules/alpha/module.yaml"), readFileSync(join(dir, "modules/alpha/module.yaml"), "utf8").replace(`, env: { P: "\${secrets.warehouse_src_alpha_password}" }`, ""));
+  // An app's `sources:` name readable sources (views), and the app needs its own warehouse login to read them.
+  const app = (extra) => add("appy", `requires: [warehouse, alpha, beta]\napps:\n  - { name: appy-ui, owner: a, repo: acme/appy, description: d${extra} }\n`);
+  app(", database: warehouse, sources: [alpha]");
+  assert.deepEqual(compile(dir, finst(["warehouse", "alpha", "beta", "appy"])).apps.apps[0].sources, ["alpha"]);
+  app(", database: warehouse, sources: [alpha, nope]");
+  assert.throws(() => compile(dir, finst(["warehouse", "alpha", "beta", "appy"])), /app appy-ui: sources: nope is not a readable warehouse source \(readable: alpha\)/);
+  app(", database: warehouse, sources: [beta]"); // beta has no views: agents can't read it either
+  assert.throws(() => compile(dir, finst(["warehouse", "alpha", "beta", "appy"])), /sources: beta is not a readable warehouse source/);
+  app(", sources: [alpha]");
+  assert.throws(() => compile(dir, finst(["warehouse", "alpha", "beta", "appy"])), /app appy-ui: sources are read through the app's own warehouse login/);
 });
 test("an optional point contribution (\"<owner>.<point>?\") is dropped while its owner is off and validated while it is on", () => {
   const dir = mkdtempSync(join(tmpdir(), "prod-"));

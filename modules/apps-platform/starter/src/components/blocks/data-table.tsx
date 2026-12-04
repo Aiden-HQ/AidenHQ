@@ -2,6 +2,7 @@ import * as React from "react"
 import { ArrowDownIcon, ArrowUpIcon, ChevronLeftIcon, ChevronRightIcon } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { TableHead } from "@/components/ui/table"
+import { useRows } from "@/hooks/use-rows"
 import { cn } from "@/lib/utils"
 
 // The pieces a data table needs beyond shadcn's Table: sortable headers that say which way they sort,
@@ -51,6 +52,12 @@ export function paginate<T>(rows: T[], page: number, size = 25) {
   const pages = Math.max(1, Math.ceil(rows.length / size))
   const p = Math.min(Math.max(1, Math.trunc(page) || 1), pages)
   return { rows: rows.slice((p - 1) * size, p * size), page: p, pages, from: rows.length ? (p - 1) * size + 1 : 0, to: Math.min(p * size, rows.length), total: rows.length }
+}
+
+/** `paginate` over the rows of the app's own API (useRows): the page's `rows` with `page`, `pages`, `from`, `to` and `total`, plus the load `status`, `error` and `reload`. */
+export function useRowsPage<T>(path: string | null, page: number, size = 25) {
+  const r = useRows<T>(path)
+  return { status: r.status, error: r.error, reload: r.reload, ...paginate(r.rows, page, size) }
 }
 
 /** "26–50 of 132" with Previous and Next, under the table. Hidden when everything fits on one page. */

@@ -51,7 +51,6 @@ spec:
             - { name: HOME, value: /tmp }
             - { name: REPO_DIR, value: /aidenhq }
             - { name: INSTANCE_DIR, value: /aidenhq/instance }
-            - { name: REGISTRY_PUSH_URL, value: /aidenhq/instance.git }
             - { name: CODEHOST_DIR, value: /aidenhq/data/codehost }
             - { name: APPS_DATA, value: /aidenhq/data/apps }
             - { name: APPS_DB, value: /data/apps-mcp.sqlite }

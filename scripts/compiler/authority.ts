@@ -376,9 +376,21 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   for (const [n, a] of hap) {
     const was = bap.get(n);
     if (iso(a.isolation ?? head.isolation) > iso(was ? was.isolation ?? b.isolation : base ? head.isolation : "untrusted")) owner(`app ${id(n)}: isolation ${id(a.isolation ?? head.isolation ?? "trusted")}`);
+    // What the app's own code and people reach through it: warehouse sources, connection tools as the app, actions its agent runs, read paths agents query.
     const at = `app ${id(n)}`, w = was ?? {};
     const calls = (x: Dict) => Object.entries(map(x.calls)).flatMap(([c, ts]) => list(ts).map((t) => `${c}.${t}`));
+    for (const x of added(w.sources, a.sources)) owner(`${at}: reads source ${id(x)}`);
     for (const x of added(calls(w), calls(a))) owner(`${at}: calls ${id(x)} as the app`);
+    for (const x of added(w.actions, a.actions)) review(`${at}: action ${id(x)} for its agent`);
+    for (const x of added(map(w.api).reads, map(a.api).reads)) review(`${at}: agents read ${id(x)}`);
+    // Where its code reaches, marked like an agent's write grant: a database, another network, a container capability; its people's roles like an agent's reads.
+    if (a.database != null && a.database !== w.database) owner(`${at}: database ${id(a.database)}`);
+    for (const x of added(w.connects, a.connects)) owner(`${at}: connects to ${id(x)}`);
+    for (const x of added(w.caps, a.caps)) owner(`${at}: capability ${id(x)}`);
+    // Without access.roles every agent sees the app: dropping them opens it; added roles widen it only while it stays restricted.
+    const [wr, nr] = [map(w.access).roles, map(a.access).roles];
+    if (was && wr != null && nr == null) review(`${at}: visible to every agent`);
+    else if (was && wr != null) for (const x of added(wr, nr)) review(`${at}: access role ${id(x)}`);
   }
 
   const engines = (x: Dict) => new Map(list(map(x.providers).engine).map((e) => [String(map(e).kind), map(e)]));
@@ -573,6 +585,20 @@ export function withGrantOverrides(defs: Record<string, ModuleDef>, instance: Di
 }
 
 export const grantOverrides = (instance: Dict) => Object.fromEntries(Object.entries(map(map(instance.overrides).agents)).filter(([, o]) => map(o).connections != null).map(([k, o]) => [k, map(o).connections]));
+
+/** The apps' effective sharing that changes between two compiled registries (each side's enabled apps with the owner's settings merged in), as card lines: a new or moved share host and a nav pin. */
+export function appSharingChanges(base: Dict[], head: Dict[]): ModuleDiff[] {
+  const [b, h] = [base, head].map((l) => new Map(l.map((a) => [String(a.name), a])));
+  const changes: Change[] = [];
+  for (const [n, now] of h!) {
+    const was = b!.get(n) ?? {};
+    const host = map(now.share).host;
+    if (host != null && host !== map(was.share).host) changes.push({ what: `app ${id(n)}: shared with people at ${id(host)}`, owner: true });
+    else if (now.share != null && !eq(now.share, was.share)) changes.push({ what: `app ${id(n)}: changes its sharing`, owner: true });
+    if (now.panel != null && now.panel !== was.panel) changes.push({ what: `app ${id(n)}: pinned in the board's nav`, owner: false });
+  }
+  return changes.length ? [{ module: "apps", changes, code: false }] : [];
+}
 
 /** instance.yaml `marketplaces:` changes: a new or moved marketplace is where code comes from: the owner's; a sha bump or a removal is the reviewer's (modules' own diffs carry authority; compile refuses a removal whose modules are still listed). The official `aidenhq` marketplace moving between ./modules and the official repository is no line (modules' diffs by folder tree id, sources.ts officialSides); pointed anywhere else it is the owner's. */
 export function marketplaceChanges(base: Dict, head: Dict): ModuleDiff[] {

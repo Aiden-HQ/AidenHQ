@@ -26,6 +26,8 @@ export type Requester = { agent: string; key: string; name: string; roles: strin
 export const UPDATER: Requester = { agent: "", key: "", name: "the release updater", roles: [], kind: "kernel" };
 /** The owner's typed settings change from the board (settings-change.ts), filed by the kernel: saved in his signed-in board session it is decided as his account at filing (computeTier `ownerSave`); otherwise no exemption in any rule (the caps hold). */
 export const SETTINGS: Requester = { agent: "", key: "", name: "the owner's settings change", roles: [], kind: "kernel" };
+/** The move of a leftover apps.yaml into modules (settings-change.ts moveApps), filed by the kernel: tiered on its merits, no exemption. */
+export const APPS_MOVE: Requester = { agent: "", key: "", name: "the apps.yaml move into modules", roles: [], kind: "kernel" };
 /** The release updater itself (by kind and name, as the planner's updaterMove): the only requester the autonomy caps don't hold. */
 export const isUpdater = (q: Requester | undefined) => q?.kind === UPDATER.kind && q.name === UPDATER.name;
 /** `target`: what it acts on, in a line. */

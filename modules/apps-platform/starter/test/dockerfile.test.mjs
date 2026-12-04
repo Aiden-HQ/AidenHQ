@@ -24,3 +24,8 @@ test("the runtime image copies every module server.mjs imports", () => {
     for (const m of src.matchAll(/(?:from\s+|import\s*\(?\s*)["'](\.{1,2}\/[^"']+)["']/g)) todo.push(join(dirname(file), m[1]));
   }
 });
+
+test("the runtime image carries the server helpers, the migrations folder and the production dependencies", () => {
+  for (const f of ["src/server/db.ts", "src/server/sources.ts", "node_modules", "migrations"]) assert.ok(copied.has(f), `${f} is not copied into the runtime stage`);
+  assert.match(dockerfile, /bun install --frozen-lockfile --ignore-scripts --production/, "the runtime node_modules holds no dev dependencies");
+});

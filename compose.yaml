@@ -106,7 +106,7 @@ services:
 
   # The task board: Today/Tomorrow/Later over your Paperclip tasks. Acts as you through the
   # board key, kept server-side; loopback only (put `tailscale serve` in front for the phone).
-  # App platform: deploys the apps in the registry (instance apps.yaml + config/apps.modules.yaml; sandboxed compose projects) and exposes app_* tools to agents,
+  # App platform: deploys the apps in the compiled registry (config/apps.modules.yaml; sandboxed compose projects) and exposes app_* tools to agents,
   # identified by their Paperclip key. Holds the host Docker socket (root-equivalent), so it takes no inbound traffic
   # beyond the compose network, and every compose file is resolved and sandboxed in code before it runs.
   apps-mcp:
@@ -130,8 +130,6 @@ services:
       IDENTITY_KEY_FILE: /secrets/identity_key
       REPO_DIR: "${PWD}"
       INSTANCE_DIR: "${AIDENHQ_INSTANCE_DIR:?set AIDENHQ_INSTANCE_DIR in .env}"
-      # Default: https://github.com/<fleet org>/aidenhq-instance.git when github_fleet_org is set, else the instance checkout's origin remote.
-      REGISTRY_PUSH_URL: "${AIDENHQ_INSTANCE_PUSH_URL:-}"
       APPS_DATA: "${PWD}/data/apps"
       APPS_DB: /data/apps-mcp.sqlite
       # https://<apps-edge's hostname>.<tailnet>.ts.net: apps are served at <base>:<port> by their own tailnet node.
@@ -151,11 +149,9 @@ services:
       # Which shared apps' PR previews run, for the gate (modules/apps-platform/apps-mcp/src/previews.ts; scripts/edge.ts).
       - ${AIDENHQ_DATA_DIR:-./data}/previews:/previews
       # The repo at its own path: Docker resolves bind mounts on the host, so paths must match. Holds each app's checkout and
-      # data under data/apps, and module apps' source (its origin/main, at the pin). The instance checkout is read-only (instance.yaml, its origin URL): the apply owns it; the apps.yaml registry lives in apps-mcp's own clone under /data.
+      # data under data/apps, and module apps' source (its origin/main, at the pin). The instance checkout is read-only (instance.yaml, local modules' app source): the apply owns it.
       - ${PWD}:${PWD}
       - ${AIDENHQ_INSTANCE_DIR}:${AIDENHQ_INSTANCE_DIR}:ro
-      # A local instance repo (ops/setup.sh): the bare repo the checkout pushes to, at the same path. Unused otherwise.
-      - ${AIDENHQ_INSTANCE_REMOTE:-/dev/null}:${AIDENHQ_INSTANCE_REMOTE:-/aidenhq-no-local-remote}
       - ${AIDENHQ_DATA_DIR:-./data}/apps-mcp:/data
       # This server's repos (codehost-local: bare repos only the code host writes), read-only: local/* apps build and preview from them.
       - ${AIDENHQ_DATA_DIR:-./data}/codehost:/codehost:ro
@@ -165,7 +161,6 @@ services:
       - ${AIDENHQ_SECRETS_DIR}/apps:/secrets/apps
       # Its agent-signing key (compile creates it), never the gate's: agents' identity at apps (app_api, app_view).
       - ${AIDENHQ_SECRETS_DIR}/identity/apps.pem:/secrets/identity_key:ro
-      - ${HOME}/.ssh/aidenhq_instance_deploy:/secrets/deploy_key:ro
     secrets:
       - apps_internal_token
       - apps_service_key # the kernel proxy's key: agents' calls reach /mcp only through it

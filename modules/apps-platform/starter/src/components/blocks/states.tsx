@@ -1,5 +1,7 @@
 import * as React from "react"
+import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import type { Rows } from "@/hooks/use-rows"
 
 // Every data view's empty, error and loading states, in the place the content would be (guidelines: Floors): one container,
 // written for this view. Empty says what goes here and the one action that fills it; an error says what went wrong, what
@@ -40,6 +42,22 @@ export function TableSkeleton({ rows = 6, label = "Loading" }: { rows?: number; 
           <Skeleton className="ml-auto h-4 w-16" />
         </div>
       ))}
+    </div>
+  )
+}
+
+/** What stands in for a data-bound block (KpiFromRows, BarListFromRows) until its rows are ready: a skeleton while loading, an error with Try again when the load failed. Null once ready. */
+export function RowsFallback({ rows, label }: { rows: Pick<Rows<unknown>, "status" | "error" | "reload">; label: string }) {
+  if (rows.status === "ready") return null
+  if (rows.status === "loading") return <Skeleton role="status" aria-busy="true" aria-label={`Loading ${label}`} className="h-24 w-full" />
+  return (
+    <div role="alert" className="flex flex-col items-start gap-2 text-sm">
+      <span>
+        Couldn't load {label}. {rows.error}
+      </span>
+      <Button variant="outline" size="sm" onClick={() => void rows.reload()}>
+        Try again
+      </Button>
     </div>
   )
 }

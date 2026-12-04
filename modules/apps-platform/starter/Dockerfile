@@ -1,5 +1,5 @@
-# Build the React app with the locked dev tooling on the node base, then run only server.mjs, the modules it imports and dist/
-# on Debian sid (the server has no runtime dependencies, so the image carries no node_modules). Node and npm reach that stage
+# Build the React app with the locked dev tooling on the node base, then run only server.mjs, the modules it imports, the
+# migrations and dist/ on Debian sid, with the production dependencies alone (pg, for src/server/db.ts). Node and npm reach that stage
 # from the node base's /usr/local, as in services/computer/images/browser.
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
@@ -7,7 +7,7 @@ WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY . .
-RUN bun run build
+RUN bun run build && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 # Node 24.22.3 ships npm 11.19.1, whose bundled undici 6.28.0 and brace-expansion 5.0.9 carry published
@@ -46,8 +46,10 @@ RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --sh
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json /app/server.mjs /app/aidenhq-identity.mjs ./
-# src/server/tools.ts (calls as the app) runs as it is (node strips the types), for a server.mjs that imports it.
-COPY --from=build /app/src/server/tools.ts ./src/server/tools.ts
+# src/server/*.ts run as they are (node strips the types); a server.mjs that imports one finds it here.
+COPY --from=build /app/src/server/db.ts /app/src/server/sources.ts /app/src/server/tools.ts ./src/server/
+COPY --from=build /app/node_modules ./node_modules
+COPY --from=build /app/migrations ./migrations
 COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 8080

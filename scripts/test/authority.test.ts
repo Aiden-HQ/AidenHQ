@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { authorityDiff, diffAll, moduleInputs } from "../compiler/authority.ts";
+import { appSharingChanges, authorityDiff, diffAll, moduleInputs } from "../compiler/authority.ts";
 import { OFFICIAL_URL, officialSides } from "../compiler/sources.ts";
 
 const IMG = `example.com/acme/tool:1.0@sha256:${"a".repeat(64)}`;
@@ -126,6 +126,28 @@ test("dropping enforcement is the owner's: a check removed, or the reviewer or e
   // The same through a replace: B lacking A's check is the owner's.
   const d = authorityDiff("crm-b", undefined, { name: "crm-b" }, false, [{ name: "acme-crm", def: strict }]);
   assert.ok(d.changes.some((c) => c.owner && c.what === "drops 2 checks"));
+});
+
+test("an app's card lines: the sources it reads, the tools it calls, its actions, its read paths and who it is shared with", () => {
+  const was = { name: "metrics", apps: [{ name: "dash", sources: ["github"] }] };
+  const now = { name: "metrics", apps: [{ name: "dash", sources: ["github", "slack"], calls: { github: ["pull_request_read"] }, actions: [{ name: "nudge", inputs: ["pr"], does: "Nudge the reviewer" }], api: { reads: ["/api/agent"] } }] };
+  assert.deepEqual(authorityDiff("metrics", was, now, false).changes.filter((c) => c.what.startsWith("app ")).map((c) => `${c.what} ${c.owner ? "owner" : "review"}`), [
+    "app dash: reads source slack owner", "app dash: calls github.pull_request_read as the app owner", "app dash: action nudge for its agent review", "app dash: agents read /api/agent review",
+  ]);
+  // Where its code reaches is marked like an agent's write grant (the owner's label; a local module's still goes to the AI reviewer).
+  const reach = { name: "metrics", apps: [{ name: "dash", sources: ["github"], database: "warehouse", connects: ["paperclip"], caps: ["NET_ADMIN"] }] };
+  const appLines = (b, h) => authorityDiff("metrics", b, h, false).changes.filter((c) => c.what.startsWith("app ")).map((c) => `${c.what} ${c.owner ? "owner" : "review"}`);
+  assert.deepEqual(appLines(was, reach), ["app dash: database warehouse owner", "app dash: connects to paperclip owner", "app dash: capability NET_ADMIN owner"]);
+  // Access: a new role on a restricted app widens it; dropping the roles opens it to every agent; restricting an open app is no gain.
+  const roles = (r) => ({ name: "metrics", apps: [{ name: "dash", sources: ["github"], ...(r ? { access: { roles: r } } : {}) }] });
+  assert.deepEqual(appLines(roles(["a"]), roles(["a", "b"])), ["app dash: access role b review"]);
+  assert.deepEqual(appLines(roles(["a"]), roles(undefined)), ["app dash: visible to every agent review"]);
+  assert.deepEqual(appLines(roles(undefined), roles(["a"])), []);
+  const share = { host: "dash.example.com", aud: "aud-dash-0001" };
+  // Both sides' compiled registries: a module turned on with its share already saved shows it, as a new share does.
+  assert.deepEqual(appSharingChanges([], [{ name: "dash", share, panel: "Dash" }])[0]!.changes.map((c) => c.what), ["app dash: shared with people at dash.example.com", "app dash: pinned in the board's nav"]);
+  // The same share before and after (the apps.yaml move) changes no one's access.
+  assert.deepEqual(appSharingChanges([{ name: "dash", share }], [{ name: "dash", share }]), []);
 });
 
 test("an install is measured from untrusted: a trusted module, agent or app says so", () => {
