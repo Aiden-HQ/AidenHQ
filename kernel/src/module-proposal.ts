@@ -19,7 +19,7 @@ const APP_PATH = /^(?!.*(^|\/)\.{1,2}(\/|$))(?!\.git(\/|$))[\w.-]+(\/[\w.-]+)*$/
 /** Text only: no NUL or other control characters but tab, newline and carriage return. */
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 
-/** `appFiles`: the app's whole tree, by path in its own repository; `appBase`: that repository's head the proposer downloaded (none: a new app). */
+/** `appFiles`: the app's whole tree, by path in its own repository; `appBase`: the commit its download came from (build_kit's app_base). */
 export type Proposal = { name: string; base: string; files: Record<string, string>; plan: string; appFiles?: Record<string, string>; appBase?: string };
 
 /** The proposal as sent, or why not. Paths are relative to `modules/<name>/`; every one must be a file an apply may land. */
@@ -47,8 +47,9 @@ export function checkProposal(b: unknown): Proposal {
   // An app's code (its own repository, which github.publish_app writes): any path a repo may hold, text only, no credential.
   let appFiles: Record<string, string> | undefined;
   let appBase: string | undefined;
-  if (p.app_base !== undefined) appBase = typeof p.app_base === "string" && BASE.test(p.app_base) ? p.app_base : refuse("app_base: the 40-character head of the app's repository build_kit (module) named");
+  if (p.app_base !== undefined) appBase = typeof p.app_base === "string" && BASE.test(p.app_base) ? p.app_base : refuse("app_base: the 40-character commit build_kit named for the app/ folder");
   if (appBase && p.app_files === undefined) refuse("app_base: the upload holds no app/ folder");
+  if (!appBase && p.app_files !== undefined) refuse("app_base: the commit build_kit named for the app/ folder it downloaded");
   if (p.app_files !== undefined) {
     const af = p.app_files && typeof p.app_files === "object" && !Array.isArray(p.app_files) ? (p.app_files as Record<string, unknown>) : refuse("app_files: a map of path (in the app's repository) to text");
     const apaths = Object.keys(af);
@@ -67,7 +68,7 @@ export function checkProposal(b: unknown): Proposal {
     appFiles = af as Record<string, string>;
   }
   if (typeof files["module.yaml"] !== "string") refuse("files: a module has a module.yaml");
-  return { name, base, plan, files: files as Record<string, string>, ...(appFiles ? { appFiles, ...(appBase ? { appBase } : {}) } : {}) };
+  return { name, base, plan, files: files as Record<string, string>, ...(appFiles ? { appFiles, appBase } : {}) };
 }
 
 /** The proposal's identity: the same module, base, files and plan always give the same key (a retry), any change a new one (a refreshed base too: the commit must land on the main it names). */

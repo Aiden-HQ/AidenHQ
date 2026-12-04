@@ -633,7 +633,7 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "build_kit",
-      "The build's starting files and where to send the built folder, at this instance's version: `download`, a one-time address of a .tar.gz (an app: `module/` from the app template and `app/`, the app starter; a teammate: `templates/<name>/` to start `module/` from; with `module`, that local module's current files and its app's repository at `app_base`), and `upload`, a one-time address for the folder you propose. Fetch and send them with curl; call again for fresh addresses.",
+      "The build's starting files and where to send the built folder, at this instance's version: `download`, a one-time address of a .tar.gz (an app: `module/` from the app template and `app/`, its code: the app starter, or with `module` its repository's current files, from the commit `app_base`; a teammate: `templates/<name>/` to start `module/` from, or with `module` its current files), and `upload`, a one-time address for the folder you propose. Fetch and send them with curl; call again for fresh addresses.",
       { kind: z.enum(["app", "teammate"]), module: z.string().max(63).optional().describe("To improve an existing local module: its current files") },
       { download: z.string(), upload: z.string(), files: z.number(), app_base: z.string().nullable() },
       "read",
@@ -644,9 +644,9 @@ export function createMcp(d: McpDeps) {
         const text = [
           `${r.files} files. Download them once, within 15 minutes: mkdir -p <folder> && curl -fsS ${at(r.download)} | tar -xzf - -C <folder>`,
           a.kind === "teammate" && !a.module ? "Start module/ from one of templates/." : "",
-          `Send the built folder once, within 2 hours: COPYFILE_DISABLE=1 tar -czf - -C <folder> --exclude node_modules --exclude dist --exclude .git ${roots} | curl -fsS -T - ${at(r.upload)}`,
+          `Send the built folder once, within 2 hours: COPYFILE_DISABLE=1 tar -czf - -C <folder> --exclude node_modules --exclude dist --exclude .git --exclude .aidenhq --exclude test-results ${roots} | curl -fsS -T - ${at(r.upload)}`,
           "It answers the `upload` id propose_module takes.",
-          r.app_base ? `The app's repository is at ${r.app_base}: send it as app_base.` : "",
+          r.app_base ? `Send app_base ${r.app_base} with it: the commit app/ came from.` : "",
         ].filter(Boolean).join(" ");
         return out(text, { download: at(r.download), upload: at(r.upload), files: r.files, app_base: r.app_base });
       },
@@ -666,8 +666,8 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "propose_module",
-      "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed; an app's `app/` is its repository's whole tree), `base` the commit build_guide returned, `app_base` the head build_kit named for an existing app, `plan` the one-page plan. It compiles, files one card the AI reviewer decides (and the app's pull request), and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
-      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), upload: z.string().min(1).max(100), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("An existing app: its repository's head, from build_kit with module"), plan: z.string().min(1).max(8000) },
+      "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed; an app's `app/` is its repository's whole tree), `base` the commit build_guide returned, `app_base` the commit build_kit named for app/, `plan` the one-page plan. It compiles, files one card the AI reviewer decides (and the app's pull request), and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
+      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), upload: z.string().min(1).max(100), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("With an app/ folder: the commit build_kit named for it"), plan: z.string().min(1).max(8000) },
       { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional(), app_record: z.string().optional(), app_state: z.string().optional() },
       "write",
       async (a) => {

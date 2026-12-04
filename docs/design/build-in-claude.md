@@ -32,13 +32,14 @@ The prompt carries no rules; the instructions are served, so they always match t
   context (`services/board/src/build-transfer.ts`, `tarball.ts`). It answers `download` (GET once, 15 minutes) and `upload`
   (PUT once, 2 hours), each a 32-byte token bound to the admin account that asked, with the curl and tar commands to run. The
   download is `module/` (the app template, or with `module` that local module's files without the kernel's `PLAN.md`) and, for
-  an app, `app/`: its repository at its head (`app_base`) when it exists, else the app starter its new repository is seeded with
-  (the kernel's `/v1/modules/app-start`, `kernel/src/app-repo.ts`); a teammate gets the agent templates as `templates/<name>/`.
+  an app, `app/`: its repository at its head when it exists, else the app starter its new repository is seeded with, and
+  `app_base`, the commit it came from (the kernel's `/v1/modules/app-start`, `kernel/src/app-repo.ts`); a teammate gets the agent
+  templates as `templates/<name>/`. A download redeemed by an account that is no longer an admin is refused.
   The upload answers an `upload` id, held 24 hours for that account (a retried proposal reuses it); the archive is read in
   memory (regular files and folders only, plain relative paths, bounded) and must hold `module/` and, for an app, `app/` only.
 - `source_sample(source, view, limit)`: at most 10 newest rows of one readable view, long text cut, through apps-mcp's read-only
   login (`/internal/source-sample`), fenced as untrusted.
-- `propose_module(name, base, upload, plan, app_base?)`: a write, so the board asks the kernel afresh about the bearer. The board
+- `propose_module(name, base, upload, plan, app_base?)` (`app_base` with an `app/` folder): a write, so the board asks the kernel afresh about the bearer. The board
   expands the upload into the module's files and the app's tree; the kernel (`kernel/src/module-proposal.ts`,
   `settings-change.ts proposeModule`) checks the proposal (paths a local module's apply may land, text only, bounded, no secret
   by `maskSecrets`), refuses an official module's name or a `base` that is not main's head, writes the files (plus the plan as
@@ -51,9 +52,11 @@ The prompt carries no rules; the instructions are served, so they always match t
 
 The apply card shows at most `DIFF_MAX` characters of changed text, so an app's code is not in the module card: the module's `apps:` entry
 names its own repository (`own_repo`, as fleet-built apps do), and the upload's `app/` is that repository's whole tree. The kernel turns
-it into a change set before anything is filed: against the head the proposer downloaded (`app_base`; a moved head is refused), or for
-a new app against the app starter at the kernel's applied product (`seed`). Files the download never served (binary, over the size
-bound, or holding what looks like a credential) are kept. The change set is filed as `github.publish_app` (`modules/github`): with
+it into a change set before anything is filed, against the commit the download came from (`app_base`): the repository's head, or
+for a new app the app starter at the kernel's applied product (`seed`; the starter's files less its `.gitattributes` export-ignores,
+read from the product's files so a hosted image without git serves it too). Anything else (a moved head, a newer product's starter)
+is refused for a fresh download. Files the download never served (binary, over the size bound, named or written like a credential,
+or what the upload command leaves out: `node_modules`, `dist`, `.git`, `.aidenhq`, `test-results`) are kept. The change set is filed as `github.publish_app` (`modules/github`): with
 `seed`, the repository is created when absent and seeded with the starter (and the CI template while the ci module is on) at that
 commit while it holds only GitHub's first commit (one with more history is refused); the change set is one commit on a `build/<hash>`
 branch and a pull request opens with the `ship` label, so CI, code review and ship take it. The write is Tier 0 (it only opens a PR,

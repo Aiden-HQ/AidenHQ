@@ -179,7 +179,10 @@ export async function answerOp(op: string, b: Body, ctx: OpsContext): Promise<An
     return { status: 200, json: await ctx.app!.mint(inst.id, { repositories: [s.name], permissions }) };
   }
   if (op === "fetch") return bundleOf(ctx, s, String(b.ref));
-  if (op === "head") return { status: 200, json: { sha: String((await ok(ctx, "GET", `/repos/${s.slug}/branches/${enc(String(b.ref))}`)).body?.commit?.sha ?? "") } };
+  if (op === "head") {
+    const ref = b.ref == null ? String((await ok(ctx, "GET", `/repos/${s.slug}`)).body?.default_branch ?? "") : String(b.ref);
+    return { status: 200, json: { sha: String((await ok(ctx, "GET", `/repos/${s.slug}/branches/${enc(ref)}`)).body?.commit?.sha ?? "") } };
+  }
   if (op === "read") return read(ctx, s, b);
   if (op === "comment") {
     const body = withFooter(String(b.body), String(b.module ?? "AidenHQ"));

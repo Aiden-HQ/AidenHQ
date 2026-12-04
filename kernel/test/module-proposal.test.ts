@@ -25,10 +25,11 @@ async function setup(t: any) {
     task: async (id) => ({ id, identifier: "WOR-9", createdByUserId: "owner-user", labels: [{ name: "settings-change" }], status: "todo" }), owner: async () => "owner-user", filed: () => false,
     write: (w) => r.host.write(w), file: (args, task, requester, owner) => r.k.writes.fileKernel("kernel.apply", { args, task, requester: requester ?? { agent: "", key: "", name: "settings", roles: [], kind: "settings" }, ...(owner ? { owner } : {}) }),
     credentialAccount: async () => "acct-1",
-    // A new app's change set is the whole tree against an empty starter here; an existing one's is checked against its head.
-    appRepo: { head: async (r: string) => appHeads[r], start: async () => ({ files: [] }), changes: async (r: string, b: string | undefined, f: Record<string, string>) => {
-      if (b && b !== appHeads[r]) throw new Error(`${r} is at ${appHeads[r]}, not ${b}`);
-      return { files: Object.entries(f), delete: b ? ["server.mjs"].filter((p) => !Object.hasOwn(f, p)) : [], ...(b ? {} : { seed: "d".repeat(40) }) };
+    // A new app's change set is the whole tree against an empty starter (seed d…) here; an existing one's is checked against its head.
+    appRepo: { head: async (r: string) => appHeads[r], start: async () => ({ files: [] }), changes: async (r: string, b: string, f: Record<string, string>) => {
+      if (b === appHeads[r]) return { files: Object.entries(f), delete: ["server.mjs"].filter((p) => !Object.hasOwn(f, p)) };
+      if (b === "d".repeat(40)) return { files: Object.entries(f), delete: [], seed: b };
+      throw new Error(`${r} is at ${appHeads[r]}, not ${b}`);
     } } as any,
     listed: () => ({ acme_api: ["get", "request"] }),
     publishApp: async (args, task) => (published.push({ args, task }), { id: "k-00000000000000bb", tier: 1, state: "review" }),
@@ -109,11 +110,13 @@ test("an app's code goes to its own repo as a publish_app write, and the module 
   const withRepo = { ...files("acme-app"), "module.yaml": MODULE("acme-app", "apps:\n  - { name: acme-app, own_repo: acme-agents/acme-app, owner: acme-app-agent }\n") };
   const code = { "server.mjs": "// serve\n", "src/App.tsx": "export const App = 1;\n", ".oxlintrc.json": "{}\n" };
   published.length = 0;
-  await assert.rejects(propose("acme-app", files("acme-app"), "p", undefined, code), /own_repo/);
-  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".git/config": "x\n" }), /not a file path/);
-  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".env": "A=1\n" }), /secrets/);
+  const seed = { app_base: "d".repeat(40) };
+  await assert.rejects(propose("acme-app", files("acme-app"), "p", undefined, code, seed), /own_repo/);
+  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".git/config": "x\n" }, seed), /not a file path/);
+  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".env": "A=1\n" }, seed), /secrets/);
+  await assert.rejects(propose("acme-app", withRepo, "p", undefined, code), /app_base: the commit build_kit named/);
   assert.deepEqual(published, [], "a refused proposal files no app write");
-  const r = (await propose("acme-app", withRepo, "p", undefined, code)) as any;
+  const r = (await propose("acme-app", withRepo, "p", undefined, code, seed)) as any;
   assert.equal(r.app.record, "k-00000000000000bb");
   assert.equal(published[0]!.args.repo, "acme-agents/acme-app");
   assert.match(published[0]!.args.branch, /^build\/[0-9a-f]{12}$/);
@@ -159,6 +162,9 @@ test("an app's download and change set: its repo at its head, or the starter a n
   mkdirSync(`${src}/src`);
   writeFileSync(`${src}/server.mjs`, "// serve\n");
   writeFileSync(`${src}/src/App.tsx`, "export const App = 1;\n");
+  mkdirSync(`${src}/dist`);
+  writeFileSync(`${src}/dist/app.js`, "built\n");
+  writeFileSync(`${src}/secrets.yaml`, "token: hunter2\n");
   writeFileSync(`${src}/src/key.ts`, `const k = "${j("sk-", "proj-abcdefghijklmnopqrstuvwxyz0123456789")}";\n`);
   const tgz = `${src}.tgz`;
   execFileSync("tar", ["-czf", tgz, "-C", src, "."]);
@@ -170,15 +176,16 @@ test("an app's download and change set: its repo at its head, or the starter a n
     return Object.assign(createReadStream(tgz), { statusCode: 200, headers: { "x-aidenhq-commit": sha } }) as any;
   };
   const repo = createAppRepo(ask as any, product);
-  // A file that looks like it holds a credential is never served, so never removed for its absence either.
+  // A file named or written like a credential, or one the upload leaves out (dist), is never served, so never removed for its absence either.
   const got = await repo.start("acme-agents/x");
-  assert.deepEqual([got.head, got.files.map((f) => f.path)], [sha, ["server.mjs", "src/App.tsx"]]);
+  assert.deepEqual([got.base, got.files.map((f) => f.path)], [sha, ["server.mjs", "src/App.tsx"]]);
   const fresh = await repo.start("acme-agents/new");
-  assert.deepEqual([fresh.seed, fresh.files.map((f) => f.path)], [g("rev-parse", "HEAD"), ["package.json"]], "the starter, without what its .gitattributes leaves out");
+  assert.deepEqual([fresh.base, fresh.files.map((f) => f.path)], [g("rev-parse", "HEAD"), ["package.json"]], "the starter, without what its .gitattributes leaves out");
   await assert.rejects(repo.changes("acme-agents/x", "b".repeat(40), {}), /is at c{40}/);
   const set = await repo.changes("acme-agents/x", sha, { "src/App.tsx": "export const App = 1;\n", "src/New.tsx": "x\n" });
   assert.deepEqual([set.files.map(([p]) => p), set.delete], [["src/New.tsx"], ["server.mjs"]]);
-  const seeded = await repo.changes("acme-agents/new", undefined, { "package.json": "{}\n", "src/main.ts": "x\n" });
+  await assert.rejects(repo.changes("acme-agents/new", "b".repeat(40), {}), /app starter at/, "a starter the download didn't come from is refused");
+  const seeded = await repo.changes("acme-agents/new", fresh.base, { "package.json": "{}\n", "src/main.ts": "x\n" });
   assert.deepEqual([seeded.files.map(([p]) => p), seeded.delete, seeded.seed], [["src/main.ts"], [], g("rev-parse", "HEAD")]);
   assert.ok(asked.every((a) => a.startsWith("apps-platform:")), "under apps-platform's own grant");
 });

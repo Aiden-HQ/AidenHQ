@@ -1,7 +1,7 @@
 // The build handover's folders (docs/design/build-in-claude.md): the owner's Claude downloads its starting files and sends the
 // built folder back as a .tar.gz over one-time addresses on the board's own origin, beside /mcp, so no file passes through the
-// model. Each address is a 32-byte token bound to the admin account that asked; an upload is held, under an id only that
-// account can name, until propose_module reads it. Everything is in memory: a restart asks for a new address.
+// model. Each address is a 32-byte token bound to the admin account that asked, and redeemed only while it still is one; an upload
+// is held, under an id only that account can name, until propose_module reads it. Everything is in memory: a restart asks for a new address.
 import { randomBytes } from "node:crypto";
 import { pack, unpack, type Entry } from "./tarball.js";
 
@@ -13,7 +13,7 @@ const HELD_PER_ACCOUNT = 5;
 /** The archive bounds: a module and its app (module-proposal.ts holds each part to its own limits). */
 export const UPLOAD_LIMITS = { gz: 16 * 1024 * 1024, bytes: 24 * 1024 * 1024, files: 1_500 };
 
-type Ticket = { account: string; until: number } & ({ kind: "get"; archive: Buffer } | { kind: "put" });
+type Ticket = { account: string; until: number; still: () => Promise<boolean> } & ({ kind: "get"; archive: Buffer } | { kind: "put" });
 type Held = { account: string; until: number; files: Entry[] };
 
 export function createTransfers(now: () => number = Date.now) {
@@ -25,13 +25,19 @@ export function createTransfers(now: () => number = Date.now) {
   };
   const token = () => randomBytes(32).toString("base64url");
   return {
-    /** A one-time download of these files and a one-time upload address, for `account`. */
-    mint(account: string, files: Entry[]) {
+    /** A one-time download of these files and a one-time upload address, for `account` while `still` answers it is an admin. */
+    mint(account: string, files: Entry[], still: () => Promise<boolean>) {
       sweep();
       const get = token(), put = token();
-      tickets.set(get, { account, until: now() + DOWNLOAD_MS, kind: "get", archive: pack(files) });
-      tickets.set(put, { account, until: now() + UPLOAD_MS, kind: "put" });
+      tickets.set(get, { account, until: now() + DOWNLOAD_MS, still, kind: "get", archive: pack(files) });
+      tickets.set(put, { account, until: now() + UPLOAD_MS, still, kind: "put" });
       return { download: get, upload: put };
+    },
+    /** Whether an address is live and its account still an admin: asked before it is redeemed. */
+    async live(t: string): Promise<boolean> {
+      sweep();
+      const x = tickets.get(t);
+      return !!x && (await x.still().catch(() => false));
     },
     /** The download's archive, once. */
     take(t: string): Buffer | undefined {

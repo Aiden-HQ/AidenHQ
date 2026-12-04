@@ -769,8 +769,8 @@ export function createSettingsChanges(d: SettingsDeps) {
         if (!repo) refuse("app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
         const publish = d.publishApp ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
         const appRepo = d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
-        // The tree as a change set: against the head the proposer downloaded, or a new app's against the starter its repo is seeded with.
-        const set = await appRepo.changes(String(repo), p.appBase, p.appFiles).catch((e: Error) => refuse(`app/: ${e.message}`));
+        // The tree as a change set against what the proposer downloaded: the repo's head, or a new app's starter its repo is seeded with.
+        const set = await appRepo.changes(String(repo), p.appBase!, p.appFiles).catch((e: Error) => refuse(`app/: ${e.message}`));
         const args = { repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: set.files.map(([path, text]) => ({ path, text })), ...(set.delete.length ? { delete: set.delete } : {}), ...(set.seed ? { seed: set.seed } : { base: p.appBase }) };
         // The code host takes one write's args in a 1 MB request (the SDK's executor): a bigger change is refused here, by name.
         if (Buffer.byteLength(JSON.stringify(args)) > APP_CHANGE_MAX) refuse(`app/: the change to ${repo} is over ${APP_CHANGE_MAX / 1000} KB; propose it in smaller steps (change fewer files at a time)`);

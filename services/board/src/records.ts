@@ -152,7 +152,7 @@ export type Records = {
   proposeModule(task: string, body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_base?: string }, credential: SettingsCredential): Promise<{ record: string; tier: number; state: string; existing?: boolean; app?: { record: string; tier: number; state: string } }>;
   /** An app's own repository at its default branch through the kernel (code host read ops): its head and file index, or one file's text. */
   /** The app/ folder a build starts from: the repository at its head (`head`) when it exists, else the app starter (`seed`). */
-  appStart(repo?: string): Promise<{ head?: string; seed?: string; files: { path: string; text: string }[] }>;
+  appStart(repo?: string): Promise<{ base: string; files: { path: string; text: string }[] }>;
   /** The instance repo's main commit now: the `base` a proposed module is written on. */
   moduleBase(): Promise<string>;
   /** A module's own check of settings about to be filed (module.yaml `validate:`, kernel/src/module-validate.ts). Throws the kernel's reason. */

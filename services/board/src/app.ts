@@ -3028,7 +3028,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     },
     {
       // The owner's Claude's starting files and the address to send its folder back to (MCP build_kit, build-transfer.ts): an app's
-      // code is its repository at its head when it exists (`app_base`), else the app starter its new repository is seeded with.
+      // code is its repository at its head when it exists, else the app starter its new repository is seeded with; `app_base` names which.
       method: "POST",
       path: /^\/api\/build\/kit$/,
       handle: async (_m, body) => {
@@ -3038,10 +3038,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         let appBase: string | null = null;
         if (b.kind === "app") {
           const start = await records.appStart(b.module ? moduleAppRepo(b.module) : undefined).catch((e: Error) => { throw new HttpError(422, e.message); });
-          appBase = start.head ?? null;
+          appBase = start.base;
           files.push(...start.files.map((f) => ({ path: `app/${f.path}`, data: Buffer.from(f.text) })));
         }
-        return { ...transfers.mint(account, files), files: files.length, app_base: appBase };
+        // Redeemed only while the account is still an admin, asked again the way it asked now (its MCP grant, else its board sign-in).
+        const store = perRequest.getStore();
+        const cred = store?.credential;
+        const cookie = String(store?.req?.headers.cookie ?? "");
+        const still = cred && "mcp" in cred ? async () => (await mcpAuth!.check(cred.mcp.token, true))?.session.role === "admin" : () => adminSignedIn({ headers: { cookie } } as IncomingMessage);
+        return { ...transfers.mint(account, files, still), files: files.length, app_base: appBase };
       },
     },
     {
@@ -4040,12 +4045,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (req.headers.origin) throw new HttpError(403, "cross-origin");
     const t = url.pathname.slice("/mcp/files/".length);
     const gone = () => new HttpError(404, "this address was used, has expired or never existed: call build_kit for a new one");
+    if (req.method !== "GET" && req.method !== "PUT") throw new HttpError(405, "GET or PUT");
+    if (!(await transfers.live(t))) throw gone();
     if (req.method === "GET") {
       const archive = transfers.take(t) ?? (() => { throw gone(); })();
       res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "application/gzip", "content-length": archive.length, "cache-control": "no-store" }).end(archive);
       return;
     }
-    if (req.method !== "PUT") throw new HttpError(405, "GET or PUT");
     if (!transfers.canPut(t)) throw gone();
     if (Number(req.headers["content-length"] ?? 0) > UPLOAD_LIMITS.gz) throw new HttpError(413, `over ${UPLOAD_LIMITS.gz >> 20} MB: leave out node_modules, dist and .git`);
     const chunks: Buffer[] = [];

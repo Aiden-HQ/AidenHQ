@@ -1289,6 +1289,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     a.roles = (a.roles ?? []).filter((r: string) => !String(r).endsWith("?") || roleOwner[r.slice(0, -1)]).map((r: string) => String(r).replace(/\?$/, ""));
     const tools: Obj = {};
     const untrusted = a.isolation === "untrusted" || all.get(a.module)?.def.isolation === "untrusted";
+    // Only the grants below make `listed`: a manifest's own field would grant past the checks.
+    if (a.listed !== undefined) fail(`${key}: listed is compiled from \`name?\` grants, never written`);
     const listed: Obj = {};
     for (const [raw, grant] of Object.entries<any>(a.connections ?? {})) {
       const name = raw.replace(/\?$/, "");
