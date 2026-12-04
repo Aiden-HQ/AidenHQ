@@ -35,9 +35,11 @@ function fake() {
             && (checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha && c.status !== "completed")
               || (s.state === "open" && !checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha)))).map((s) => ({ repo: s.repo, number: s.pr_number, source_updated_at: s.source_updated_at })) };
         }
-        if (sql.startsWith("DELETE FROM src_github.pr_file")) {
-          const files = tables.get("pr_file");
-          for (const [k, f] of files ?? []) if (f.repo === params[0] && f.pr_number === params[1] && !params[2].includes(f.path)) files!.delete(k);
+        const gone = /^DELETE FROM src_github\.(pr_file|pr_comment|pr_thread) /.exec(sql);
+        if (gone) {
+          const col = { pr_file: "path", pr_comment: "comment_id", pr_thread: "thread_id" }[gone[1]!]!;
+          const rows = tables.get(gone[1]!);
+          for (const [k, f] of rows ?? []) if (f.repo === params[0] && f.pr_number === params[1] && !params[2].includes(f[col])) rows!.delete(k);
           return { rows: [] };
         }
         const runs = [...(tables.get("wf_run")?.values() ?? [])].filter((r) => r.repo.toLowerCase() === params[0]);
@@ -1122,7 +1124,8 @@ it("velocity: comments (no bodies), threads, files with old paths and later time
   const base = pr(1, "2026-11-21T09:00:00Z");
   base.timelineItems.nodes.push(...laterTimeline);
   const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [{ ...base, ...reviewDetails }] }), rest: rename,
-    queue: { 1: { ...pr(1, "2026-11-22T09:00:00Z", { headRefOid: "head1b" }), ...reviewDetails, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", additions: 9, deletions: 1, changeType: "MODIFIED" }] } } } });
+    queue: { 1: { ...pr(1, "2026-11-22T09:00:00Z", { headRefOid: "head1b" }), ...reviewDetails, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", additions: 9, deletions: 1, changeType: "MODIFIED" }] },
+      comments: { pageInfo: { hasNextPage: false }, nodes: [reviewDetails.comments.nodes[0]] } } } });
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
 
   expect(tables.get("pr_comment")!.get("o/a/IC2")).toMatchObject({ kind: "issue", author: "dependabot[bot]", author_type: "Bot", review_id: null, thread_id: null, pr_number: 1 });
@@ -1139,6 +1142,7 @@ it("velocity: comments (no bodies), threads, files with old paths and later time
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000 });
   expect([...tables.get("pr_file")!.keys()]).toEqual(["o/a/1/src/a.ts"]);
   expect(tables.get("pr_file")!.get("o/a/1/src/a.ts")).toMatchObject({ additions: 9, head_sha: "head1b" });
+  expect([...tables.get("pr_comment")!.keys()].filter((k) => k.endsWith("IC2"))).toEqual([]); // a comment deleted on GitHub goes too
 });
 
 it("velocity: PRs read before the details existed get them from the details walk, under the hourly allowance", async () => {

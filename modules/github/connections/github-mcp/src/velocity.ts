@@ -277,7 +277,8 @@ type State = {
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
-  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
+  // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
+  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
   // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
   releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
@@ -288,7 +289,8 @@ type State = {
   /** The commit stats walk over the baseline window. */
   cstats?: { since?: string; after?: string | null; done?: boolean };
   /** Workflow runs: `through` = newest created read (set once the window is walked), `page`/`top` = a walk part-way, `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
-  runs?: { through?: string; page?: number; top?: string; checked?: string; blocked?: string };
+  // `began`: when a first walk started; runs created after it are live news, not history.
+  runs?: { through?: string; page?: number; top?: string; checked?: string; blocked?: string; began?: string };
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
@@ -520,7 +522,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: baselined(s),
-      details_done: !!s.x?.done && !Object.keys(s.x.unread ?? {}).some((k) => /^\d+$/.test(k)), runs_through: s.runs?.through ?? null,
+      details_done: !!s.x?.done && !!s.prs?.done && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
     }, false);
   };
   /**
@@ -572,6 +574,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     if (!skip?.has(PR_FILE)) await previousPaths(r, n, rows, o.backfill);
     // A sub-page GitHub refused keeps its stored rows: only the tables this read could fill for the refused field are skipped.
     for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
+    // Comments and threads likewise: one deleted on GitHub no longer comes back, so it goes.
+    if (!skip?.has(PR_COMMENT) && !skip?.has(PR_THREAD) && n.comments && n.reviewThreads) {
+      const ids = (table: Table, col: string) => rows.filter((x) => x.table === table).map((x) => x.row[col]);
+      await store.pool.query(`DELETE FROM src_github.pr_comment WHERE repo = $1 AND pr_number = $2 AND NOT (comment_id = ANY($3::text[]))`, [r.full, n.number, ids(PR_COMMENT, "comment_id")]);
+      await store.pool.query(`DELETE FROM src_github.pr_thread WHERE repo = $1 AND pr_number = $2 AND NOT (thread_id = ANY($3::text[]))`, [r.full, n.number, ids(PR_THREAD, "thread_id")]);
+    }
     // The files are what was just read whole: a path no longer in the PR goes (an empty list included).
     if (!skip?.has(PR_FILE) && n.files) {
       await store.pool.query(`DELETE FROM src_github.pr_file WHERE repo = $1 AND pr_number = $2 AND NOT (path = ANY($3::text[]))`, [r.full, n.number, rows.filter((x) => x.table === PR_FILE).map((x) => x.row.path)]);
@@ -668,6 +676,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK)) continue;
       if (over()) { cut = true; break; }
       const first = !c.through;
+      const withStats = first && (c.stats ?? !c.since);
       const since = c.since ?? (c.through ? iso(Date.parse(c.through) - COMMIT_OVERLAP) : iso(now - BASELINE_DAYS * DAY));
       let after: string | null = c.after ?? null;
       let top: string | null = c.top ?? null;
@@ -686,14 +695,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           }
           if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
             after = hist.pageInfo.endCursor;
-            Object.assign(c, { since, after, top });
+            Object.assign(c, { since, after, top, stats: withStats });
             await save(r);
             if (over()) { cut = true; break; }
             continue;
           }
           const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
           s.commits = { through: end, pushed: r.pushed };
-          if (first) s.cstats = { done: true }; // a first read already carried the stats
+          if (withStats) s.cstats = { done: true };
           await save(r);
           break;
         }
@@ -1049,31 +1058,51 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         else if (unread && outcome === "ok") record(String(n.number), unread.text);
       };
       const again = () => Object.entries(x.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now)).slice(0, WALK_PAGE);
+      /** One page of PRs by cursor: what it holds is written; a null node (it hides which PR) is recorded with its cursor so the page is read again, and a page read whole clears its records. */
+      const readPage = async (after: string | null | undefined) => {
+        const res = await gql(prxPage(r, after), true, true, true);
+        const conn = res.data?.repository?.pullRequests;
+        const bad = pageErrors(res.errors).items;
+        const key = `page:${after ?? "start"}`;
+        let old = !conn;
+        let exhausted = false;
+        let gap = false;
+        for (const [i, n] of (conn?.nodes ?? []).entries()) {
+          const unread = bad.get(i);
+          if (!n) {
+            record(`${key}#${i}`, unread?.text ?? "no content");
+            x.unread![`${key}#${i}`]!.after = after ?? null;
+            gap = true;
+            continue;
+          }
+          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+          if (n.updatedAt && n.updatedAt < x.from) { old = true; continue; }
+          // The allowance ran out inside this page: the PRs not read yet go to the retry queue, so the page still counts and the walk moves on next hour.
+          if (exhausted) { record(String(n.number), "the backfill allowance was used up"); continue; }
+          try { await read(n, unread); } catch (err) {
+            if (!usedUp(err)) throw err;
+            exhausted = true;
+            record(String(n.number), "the backfill allowance was used up");
+          }
+        }
+        if (!gap) for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
+        return { conn, old, exhausted };
+      };
       try {
         while (!x.done) {
           if (over() || !backfillLeft()) { cut = true; break details; }
-          const res = await gql(prxPage(r, x.after), true, true, true);
-          const conn = res.data?.repository?.pullRequests;
-          const bad = pageErrors(res.errors).items;
-          let old = !conn;
-          let exhausted = false;
-          for (const [i, n] of (conn?.nodes ?? []).entries()) {
-            const unread = bad.get(i);
-            if (!n) { record(`page:${x.after ?? "start"}#${i}`, unread?.text ?? "no content"); continue; }
-            if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
-            if (n.updatedAt && n.updatedAt < x.from) { old = true; continue; }
-            // The allowance ran out inside this page: the PRs not read yet go to the retry queue, so the page still counts and the walk moves on next hour.
-            if (exhausted) { record(String(n.number), "the backfill allowance was used up"); continue; }
-            try { await read(n, unread); } catch (err) {
-              if (!usedUp(err)) throw err;
-              exhausted = true;
-              record(String(n.number), "the backfill allowance was used up");
-            }
-          }
+          const { conn, old, exhausted } = await readPage(x.after);
           if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
           else x.after = conn.pageInfo.endCursor;
           await save(r);
           if (exhausted) { cut = true; break details; }
+        }
+        // A page that held a null node is read again from its own cursor, once its wait has passed.
+        const page = Object.values(x.unread ?? {}).find((u) => u.error && u.after !== undefined && retry(u, now));
+        if (page) {
+          if (over() || !backfillLeft()) { cut = true; break details; }
+          await readPage(page.after);
+          await save(r);
         }
         const retries = again();
         if (retries.length) {
@@ -1138,6 +1167,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       try {
         let page = rs.page ?? 1;
         let top = rs.top ?? null;
+        const began = rs.began ?? iso(now);
         const take = async (at: number) => {
           const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
           if (walking) charge(1);
@@ -1146,7 +1176,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           for (const run of runs) {
             if (!run?.id || !run.created_at) continue;
             if (run.created_at < since) { stale = true; continue; }
-            await put(WF_RUN, runRow(r.full, run), walking);
+            await put(WF_RUN, runRow(r.full, run), walking && run.created_at <= began);
             if (!top || run.created_at > top) top = run.created_at;
           }
           return { count: runs.length, old: stale };
@@ -1157,7 +1187,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (old || count < 100) { s.runs = { through: top && (!rs.through || top > rs.through) ? top : (rs.through ?? since), checked: iso(now) }; break; }
           // The next page is the place to resume from, saved before it is asked for: a rate limit or the deadline ends the pass here.
           page++;
-          s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}) };
+          s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}), ...(walking ? { began } : {}) };
           await save(r);
           if ((walking && !backfillLeft()) || over()) { cut = true; break; }
         }
