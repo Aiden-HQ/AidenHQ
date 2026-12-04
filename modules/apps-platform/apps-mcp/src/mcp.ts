@@ -77,8 +77,8 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     async (args) => {
       const teammate = args.kind === "teammate";
       const owned = !teammate && p.apps().find((a) => a.name === args.name)?.owner === caller.key;
-      const writers = teammate ? ["architect"] : ["app-maintainer", "ui-designer"];
-      if (!owned && !writers.includes(caller.key)) throw new Error(teammate ? `${caller.name} can't change ${args.name}'s build record: the Agent Architect writes a teammate's` : `${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
+      const allowed = teammate ? caller.roles.includes("kernel.architect") : ["app-maintainer", "ui-designer"].includes(caller.key);
+      if (!owned && !allowed) throw new Error(teammate ? `${caller.name} can't change ${args.name}'s build record: the Agent Architect writes a teammate's` : `${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
       const b = mergeBuild(p.store.build(args.name, args.kind), args);
       p.store.putBuild(b);
       // A writer who may not read the app (access.roles) gets an acknowledgement, not the merged record.

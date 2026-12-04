@@ -17,7 +17,7 @@ export interface BuildRow {
 const link = z.string().max(500).regex(/^https?:\/\//, "a link starts with http:// or https://");
 export const BuildUpdate = z.object({
   kind: z.enum(["app", "teammate"]).optional().describe("app (the default) or teammate: a new agent the Agent Architect designs, whose plan is its design review document and whose live stage is the agent existing"),
-  name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("the app's or teammate's name (kebab), the same on every update"),
+  name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).describe("the app's name (kebab, starts with a letter, up to 31 characters) or the teammate's agent key, the same on every update"),
   title: z.string().min(1).max(80).optional().describe("what people see, e.g. Velocity tracker (required on the first update)"),
   does: z.string().max(200).optional().describe("one line on what it does"),
   task: z.string().min(1).max(64).optional().describe("the App builder's request task identifier, e.g. WOR-123 (required on the first update)"),
@@ -36,8 +36,10 @@ export type BuildUpdate = z.infer<typeof BuildUpdate>;
 export function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.now()): BuildRow {
   const u = BuildUpdate.parse(raw);
   u.kind ??= "app";
-  // A finished build is history, and one untouched for a week is abandoned: a request under another task starts a new record.
-  if (prev && now - prev.updated_at > LIVE_KEPT_MS) prev = undefined;
+  if (u.kind === "app" && !/^[a-z][a-z0-9-]{1,30}$/.test(u.name)) throw new Error(`${u.name} is not an app name: kebab, starts with a letter, 2 to 31 characters`);
+  // A finished build is history, and one untouched for a week is abandoned: a request under another task starts a new record,
+  // while the same task resumes its own (a design review can wait longer than a week).
+  if (prev && now - prev.updated_at > LIVE_KEPT_MS && (prev.stage === "live" || (u.task && u.task !== prev.task))) prev = undefined;
   if (prev?.stage === "live" && u.task && u.task !== prev.task) prev = undefined;
   if (prev && prev.stage !== "live" && u.task && u.task !== prev.task) throw new Error(`${u.name} is already being built under ${prev.task}: one active build per app`);
   if (prev?.builder && u.builder && u.builder !== prev.builder) throw new Error(`${u.name} is already being built by ${prev.builder === "claude" ? "the owner's Claude" : "the fleet"}: one builder per app`);
