@@ -66,6 +66,7 @@ jq -e --arg c "$codename" '
   ([.keys.docker, .keys.nodesource, .keys.tailscale, .keys.gvisor] | all(ok("^[0-9A-F]{40}$")))
   and ([.repos.docker, .repos.nodesource, .repos.tailscale, .repos.gvisor] | all(ok("^https://[A-Za-z0-9._/{}-]+ [A-Za-z0-9._{}-]+ [a-z]+$")))
   and (.releases[$c].distro | ok("^(ubuntu|debian)$"))
+  and (.go | (.version | ok("^[0-9]+\\.[0-9]+\\.[0-9]+$")) and (.url | ok("^https://[A-Za-z0-9._/{}-]+$")) and ([.sha256.amd64, .sha256.arm64] | all(ok("^[0-9a-f]{64}$"))))
   and ((.apt + .releases[$c].apt) | to_entries | length > 0 and all(.key | test("^[a-z0-9][a-z0-9.+-]*$")) and all(.value | ok("^[A-Za-z0-9.+~:-]+$")))
 ' "$pins" >/dev/null || die "ops/vm/pins.json is malformed or has no entry for $codename"
 distro="$(jq -r --arg c "$codename" '.releases[$c].distro' "$pins")"
@@ -177,20 +178,90 @@ if [ "$(dpkg-query -W -f='${Version}' gh 2>/dev/null)" != 2.105.0 ]; then
 fi
 apt-mark hold "${held[@]}" gh
 # gitleaks, the `secrets` check of change requests on this server (codehost-local: the runner runs it in the job jail): the
-# CI template's version, v8.30.1 (released 2026-03-21; sha256s from the release's gitleaks_8.30.1_checksums.txt), checksummed.
-case "$arch" in
-  amd64) gl_sum=551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb gl=x64 ;;
-  arm64) gl_sum=e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080 gl=arm64 ;;
-esac
-if [ "$(/opt/aidenhq/gitleaks/gitleaks version 2>/dev/null)" != 8.30.1 ]; then
-  curl -fsSLo /tmp/gitleaks.tgz "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_$gl.tar.gz"
-  echo "$gl_sum  /tmp/gitleaks.tgz" | sha256sum -c -
-  install -d -m 0755 /opt/aidenhq/gitleaks
-  tar -xzf /tmp/gitleaks.tgz -C /opt/aidenhq/gitleaks gitleaks
-  chown root:root /opt/aidenhq/gitleaks/gitleaks && chmod 0755 /opt/aidenhq/gitleaks/gitleaks
-  rm -f /tmp/gitleaks.tgz
+# CI template's version, v8.30.1, built from source with the engineer image's recipe (services/computer/images/engineer/
+# gitleaks/go.mod: go 1.26.11, brotli 1.3.0, klauspost/compress 1.20.4, x/crypto 0.59.0, x/text 0.44.0). The release tarballs
+# are cut with go1.24.11 and carry brotli 1.1.2-pre, compress 1.17.11 and x/text 0.22.0, all with fixable advisories, so a
+# binary is up to date only when it says 8.30.1 AND its build metadata shows the fixed deps. The host has no Go: the
+# official go.dev archive pinned in pins.json (version, URL template, per-arch sha256) is fetched, checked before extraction,
+# and kept under $gl_dir/go so `go version -m` can read the installed binary on the next run. GOTOOLCHAIN=local keeps a
+# too-old toolchain a failed build, never a download of another.
+gl_dir="${AIDENHQ_GITLEAKS_DIR:-/opt/aidenhq/gitleaks}" # a test points it at a temp dir
+gl_version=8.30.1
+go_version="$(jq -r '.go.version' "$pins")"
+go_url="$(jq -r --arg v "$go_version" --arg a "$arch" '.go.url | split("{version}") | join($v) | split("{arch}") | join($a)' "$pins")"
+go_sum="$(jq -r --arg a "$arch" '.go.sha256[$a] // ""' "$pins")"
+[ -n "$go_sum" ] || die "'$arch' has no Go toolchain sha256 in ops/vm/pins.json; AidenHQ's host setup supports amd64 and arm64"
+# The Go that reads the installed binary's build info: the kept toolchain, else one on PATH (a test's stub).
+gl_go() { if [ -x "$gl_dir/go/bin/go" ]; then echo "$gl_dir/go/bin/go"; else command -v go || true; fi; }
+# The recipe as installed: the shared go.mod/go.sum and the toolchain, so a dependency bump inside the floors rebuilds too.
+gl_recipe() { cat "$src/../../services/computer/images/engineer/gitleaks/go.mod" "$src/../../services/computer/images/engineer/gitleaks/go.sum" | sha256sum | cut -d' ' -f1; }
+# A version at or above a floor, by its first three numeric components (1.2.7 <= 1.3.0, 1.20.2 <= 1.20.4).
+gl_at_least() { # version floor
+  local i h w
+  for i in 0 1 2; do
+    # The leading digits of each component (a pre-release suffix, as brotli's v1.1.2-pre, is not a number).
+    h="$(printf '%s' "$1" | sed 's/^v//' | cut -d. -f$((i + 1)) | sed -n 's/^\([0-9][0-9]*\).*/\1/p')"
+    w="$(printf '%s' "$2" | cut -d. -f$((i + 1)) | sed -n 's/^\([0-9][0-9]*\).*/\1/p')"
+    [ "${h:-0}" -gt "${w:-0}" ] && return 0
+    [ "${h:-0}" -lt "${w:-0}" ] && return 1
+  done
+  return 0
+}
+# Whether a binary is a compliant 8.30.1 build: the version string, go >= 1.26.9, and the four dep floors the Dockerfile
+# asserts. Missing or unreadable `go version -m` output is not compliant, so it rebuilds.
+gl_compliant() { # binary
+  local go meta dep ver
+  [ "$("$1" version 2>/dev/null)" = "$gl_version" ] || return 1
+  go="$(gl_go)"; [ -n "$go" ] || return 1
+  # local: the probe never switches or downloads a toolchain, whatever workspace it is run in.
+  meta="$(GOTOOLCHAIN=local "$go" version -m "$1" 2>/dev/null)" || return 1
+  [ -n "$meta" ] || return 1
+  # `go version -m` names the toolchain on its first line: `<path>: go1.26.11`.
+  ver="$(printf '%s\n' "$meta" | sed -n '1s/.*: go\([0-9][0-9.]*\).*/\1/p')"
+  [ -n "$ver" ] && gl_at_least "$ver" 1.26.9 || return 1
+  for dep in github.com/andybalholm/brotli:1.2.7 github.com/klauspost/compress:1.20.2 golang.org/x/text:0.41.0 golang.org/x/crypto:0.56.0; do
+    ver="$(printf '%s\n' "$meta" | sed -n "s|^[[:space:]]*dep[[:space:]]*${dep%%:*}[[:space:]]*\\(v[0-9][^[:space:]]*\\).*|\\1|p" | head -1)"
+    [ -n "$ver" ] && gl_at_least "$ver" "${dep##*:}" || return 1
+  done
+}
+# The shared recipe, read from this checkout (root's copy carries it), never re-derived here.
+gl_src="$src/../../services/computer/images/engineer/gitleaks"
+[ -f "$gl_src/go.mod" ] && [ -f "$gl_src/go.sum" ] || die "the gitleaks recipe ($gl_src/go.mod, go.sum) is missing from the checkout"
+# Up to date only when the binary is compliant AND it was built from this exact recipe and toolchain: a dep bump that still
+# clears the floors (say compress 1.20.5 for a new advisory) must rebuild, not be masked by the old minimums.
+gl_stamp="$gl_dir/.recipe"
+if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "go$go_version $(gl_recipe)" ]; }; then
+  install -d -m 0755 "$gl_dir"
+  gl_tmp="$(mktemp -d "$gl_dir/.build.XXXXXX")"
+  trap 'rm -rf "$keytmp" "${gl_tmp:-}"' EXIT
+  echo "gitleaks $gl_version: building from source with Go $go_version"
+  if ! { [ -x "$gl_dir/go/bin/go" ] && [ "$("$gl_dir/go/bin/go" version 2>/dev/null)" = "go version go$go_version linux/$arch" ]; }; then
+    curl -fsSLo "$gl_tmp/go.tgz" "$go_url"
+    echo "$go_sum  $gl_tmp/go.tgz" | sha256sum -c - || die "the Go $go_version archive for $arch does not match its pinned sha256"
+    tar -xzf "$gl_tmp/go.tgz" -C "$gl_tmp" || die "the Go $go_version archive could not be extracted"
+    [ -x "$gl_tmp/go/bin/go" ] || die "the Go $go_version archive has no go/bin/go"
+    rm -rf "$gl_dir/go"
+    mv "$gl_tmp/go" "$gl_dir/go"
+    chown -R root:root "$gl_dir/go"
+  fi
+  cp "$gl_src/go.mod" "$gl_src/go.sum" "$gl_tmp/"
+  (
+    cd "$gl_tmp"
+    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH="$gl_dir/cache" GOCACHE="$gl_dir/cache/build" PATH="$gl_dir/go/bin:$PATH"
+    go mod download all
+    go build -trimpath -ldflags "-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=$gl_version" -o "$gl_tmp/gitleaks" github.com/zricethezav/gitleaks/v8
+  ) || die "the gitleaks $gl_version build failed"
+  # Assert the temp build before it replaces the installed one: version, go floor and dep floors (gl_compliant is exactly that).
+  gl_compliant "$gl_tmp/gitleaks" || die "the built gitleaks is not a compliant $gl_version (its version or go version -m is below the floors)"
+  install -m 0755 "$gl_tmp/gitleaks" "$gl_dir/gitleaks"
+  chown root:root "$gl_dir/gitleaks"
+  echo "go$go_version $(gl_recipe)" >"$gl_stamp"
+  chown root:root "$gl_stamp"
+  chmod -R u+w "$gl_dir/cache" 2>/dev/null || true
+  rm -rf "$gl_dir/cache"
+  rm -rf "$gl_tmp"
+  trap 'rm -rf "$keytmp"' EXIT
 fi
-
 # Distro updates, after the holds so they never move a pinned package.
 apt-get -y upgrade
 
