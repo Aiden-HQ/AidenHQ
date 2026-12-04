@@ -88,9 +88,11 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
   const catchUp = !target && (dm ? channel !== route?.ownerChannel : namedOwner);
   const fromOwner = Boolean(owner) && author === owner && !bot && (!subtype || OWN_SUBTYPES.has(subtype));
   // A person's plain channel message naming another workspace's bot (and not the owner, nor one of ours, which addressed it
-  // above) is that bot's ask: flagged so Intake files nothing for the owner from it, whatever a sender rule says.
+  // above) is that bot's ask: flagged so Intake files nothing for the owner from it, whatever a sender rule says. Not a reply
+  // in the owner's own thread: there the owner started the conversation, and a bot named as its subject is not its addressee.
   const named = mentionedUsers(text);
-  const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner
+  const ownerThread = Boolean(owner) && str(ev.parent_user_id) === owner;
+  const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread
     && named.some((u) => u !== owner && !route?.bots?.[u] && route?.isBot?.(u) === true);
   const data = { ...(catchUp ? { catch_up: true as const } : {}), ...(otherBot ? { other_bot: true as const } : {}) };
   return { connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true as const } : {}), ...(Object.keys(data).length ? { data } : {}) };
