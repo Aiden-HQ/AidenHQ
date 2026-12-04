@@ -133,6 +133,8 @@ export interface SkillRef { skill: string; args: string; also?: string[]; uncomm
 export interface Skill { invocations: string[]; uncommitted: boolean[]; skillDirs: string[]; pluginDirs: string[]; cwd?: string; head?: string; idle?: Set<number>; cut?: number; run?: string }
 /** A skill run's turns share this many turn allowances (`minutes`: 120 at the default 40, inside the check's 180): a skill's whole workflow with sub-agents took over 16 minutes on one module. A turn stopped at that limit still gets the restate, so what it found is kept (the review is incomplete). */
 const SKILL_TURNS = 3;
+/** The minutes a skill's next turn may run: what is left of the allowance, at least 6 s (or the whole allowance when that is shorter). */
+const skillTurnMinutes = (until: number, minutes: string | number | undefined) => Math.max((until - Date.now()) / 60_000, Math.min(0.1, Number(minutes ?? 40) * SKILL_TURNS));
 /** The restate after a skill run and its one re-ask each get this long, so the whole skill run (120 + 2 x 20) stays inside the check's 180. */
 const RESTATE_MINUTES = 20;
 /** Where the engineer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
@@ -300,7 +302,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
     configure(`${instructions}\n\n${sk.run}`);
     for (const [n, inv] of sk.invocations.entries()) {
       stage(sk, n, base);
-      const t = await turn(inv, session, Math.max((until - Date.now()) / 60_000, 0.1));
+      const t = await turn(inv, session, skillTurnMinutes(until, minutes));
       if (t.r.timedOut && (t.thread ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session ??= t.thread; break; }
       if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : stopped(t.r, t.said) };
       if (!t.acted) sk.idle?.add(n);
@@ -395,7 +397,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
     const until = Date.now() + Number(minutes ?? 40) * SKILL_TURNS * 60_000;
     for (const [n, task] of (sk ? sk.invocations : [`/code-review ${effort} ${base}..HEAD --max-findings all`]).entries()) {
       if (sk) stage(sk, n, base);
-      const t = await turn(task, session, sk ? Math.max((until - Date.now()) / 60_000, 0.1) : minutes, sk ? `${instructions}\n\n${sk.run}` : instructions);
+      const t = await turn(task, session, sk ? skillTurnMinutes(until, minutes) : minutes, sk ? `${instructions}\n\n${sk.run}` : instructions);
       if (sk && t.r.timedOut && (t.id ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session = t.id ?? session; break; }
       if (!t.ok) return { message: "", read: false, calls, cause: stopped(t.r, t.end?.result ?? "") };
       // A skill Claude Code doesn't list is no review: it would answer "unknown command" and still end well. One that called no

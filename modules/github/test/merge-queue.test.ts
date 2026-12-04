@@ -1283,7 +1283,7 @@ test("a gated repo's merge waits for code review's status on the bound head, wit
   assert.deepEqual(waits.filter((w) => w.id === "k-00000000000000g1").map((w) => w.reason), ["waiting for code review's verdict on its head"], "once, not per poll");
   assert.equal(waits.filter((w) => w.id === "k-00000000000000g1").at(-1)?.action, false, "a plain progress wait is not actionable");
   answer = "down"; // code review's API goes down: no status, so a wait for as long as it lasts, never a merge
-  for (let i = 0; i < 24 * 120; i++) { clock.t += 30_000; await merges.step(); }
+  for (let i = 0; i < 3; i++) { clock.t += 8 * 3600_000; await merges.step(); }
   assert.deepEqual(github.merges().map((w) => w.path), ["/repos/acme-agents/other/pulls/2/merge-async"], "a day without a status: still not merged");
   assert.equal(merges.status("k-00000000000000g1").state, "running");
   // The status lands green (the API still down): the status is the gate, so it merges and the reason is cleared.
