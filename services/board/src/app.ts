@@ -5,7 +5,7 @@ import { buildIdOf } from "./build.js";
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import { forOthers } from "@aidenhq/sdk/for-others";
 import { readFile, stat } from "node:fs/promises";
-import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
@@ -4082,7 +4082,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const headers = { ...req.headers, authorization: `Bearer ${opts.kernel.token}` };
     delete headers.host;
     const up = httpRequest({ host: k.hostname, port: Number(k.port) || 80, method: req.method, path: `/v1/app-session/${m[1]}${m[2] ?? "/"}${url.search}`, headers }, (r) => {
-      res.writeHead(r.statusCode ?? 502, r.headers);
+      // Never a page on the board's own origin: a sandbox (an opaque origin, no board cookie or API) beside the app's own CSP,
+      // which the client drops when it serves the answer on the app's made-up origin.
+      const headers: OutgoingHttpHeaders = { ...r.headers };
+      headers["content-security-policy"] = [r.headers["content-security-policy"] ?? []].flat().concat("sandbox").join(", ");
+      res.writeHead(r.statusCode ?? 502, headers);
       r.pipe(res);
       r.on("aborted", () => res.destroy());
     });

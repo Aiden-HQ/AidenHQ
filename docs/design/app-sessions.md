@@ -46,13 +46,16 @@ exactly as for a visitor at its front door.
 
 - **The token is a bearer credential** for one app, one role, at most an hour, bound to the MCP sign-in that asked. It is never
   logged (it travels in a header, not a path), stored only as a hash, and never reaches the app.
+- **Never a page on the board's origin.** The board adds `Content-Security-Policy: sandbox` to every relayed answer, so one
+  opened at the board's own address runs with an opaque origin (no board cookie, no board API); the snippet drops that one policy
+  when it serves the answer on the made-up origin.
 - **No new port or public surface.** The board path answers 401 without the header; a browser can't attach a custom header
   cross-origin without a CORS preflight, which the board refuses. The gate's `*.app-session.internal` name is one no front door
   passes on, and the check still needs the token.
 - **Only admins.** Minting needs a ready admin's MCP bearer; each request re-checks it through the session.
 - **Audit.** The kernel logs each mint and end (account, app, role, end; never the token); the gate logs refusals as for any host.
 - **Hosted:** the gate in front of the instance host passes this one header on `/mcp/apps/` only.
-- **Not supported:** WebSockets (Playwright's routing can't carry them); an app's own `Authorization` header (the relay uses it);
+- **Not supported:** streams: WebSockets and server-sent events (Playwright's routing takes a whole body); an app's own `Authorization` header (the relay uses it);
   a 307/308 on a page's form post (followed as a GET). The intake (`/.aidenhq/ask`) answers as the account's own role on an app
   with a front door (an admin's: admin) and refuses on an app without one, as it does for that app's visitors.
 
