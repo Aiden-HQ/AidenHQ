@@ -1037,7 +1037,7 @@ it("velocity: a baseline PR that moved before its numbered retry is news, not hi
   expect(tables.get("pr_stat")!.get("o/a/31")!.baseline).toBe(false); // it moved after the baseline attempt
 });
 
-it("velocity: trimming unread diagnostics keeps a PR still due for a retry", async () => {
+it("velocity: an unread overflow keeps every PR, trimming only the oldest diagnostics", async () => {
   const { store, scopes } = fake();
   const many = Array.from({ length: 210 }, (_, i) => pr(1000 + i, "2026-11-21T09:00:00Z"));
   const g = github({
@@ -1046,9 +1046,33 @@ it("velocity: trimming unread diagnostics keeps a PR still due for a retry", asy
   });
   await syncVelocity(store, g.gh, "o", { now: NOW });
   const unread = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread;
-  expect(Object.keys(unread).length).toBeLessThanOrEqual(200);
-  // Every PR is still due: the numbers that survive are retried next pass rather than lost.
-  expect(Object.values(unread).every((u: any) => (u.tries ?? 1) <= 3)).toBe(true);
+  // Every refused PR is still recorded, so none is skipped for good: the oldest only lose their long reason.
+  expect(Object.keys(unread).length).toBe(210);
+  expect(unread["1000"]).toMatchObject({ tries: 1, error: "unread (older diagnostic trimmed)" });
+  expect(unread["1209"]).toMatchObject({ tries: 1, error: expect.stringContaining("Resource not accessible") });
+});
+
+it("velocity: a PR waiting out its 6-hour retry survives an unread overflow", async () => {
+  const { store, scopes } = fake();
+  // A baselined repo with a full page of unread records, and one PR past its tries and parked on its 6-hour wait.
+  const unread: Record<string, any> = { "1000": { at: "2026-11-21T23:00:00Z", error: "Resource not accessible by integration", tries: 4, history: true } };
+  for (let i = 0; i < 200; i++) unread[String(2000 + i)] = { at: "2026-11-21T23:00:00Z", error: "Resource not accessible by integration", tries: 1, history: true };
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", unread },
+    commits: { through: "2026-11-21T09:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" },
+    deployments: { through: "2026-11-21T09:10:00Z" },
+  }) });
+  // The live window hits a null node, recording a new unread entry and pushing the map over its cap.
+  const live = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [null] }), walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0], message: "Resource not accessible by integration" }] });
+  await syncVelocity(store, live.gh, "o", { issuesSynced: false, now: NOW });
+  const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["1000"];
+  expect(parked).toMatchObject({ tries: 4 }); // not evicted to make room: the wait is what brings it back
+  // Its wait passes: the recorded PR is read again and lands.
+  const read = github({ walk: () => { throw new Error("a done repo's walk is not read"); }, queue: { 1000: pr(1000, "2026-11-21T09:00:00Z") }, queueErrors: [] });
+  await syncVelocity(store, read.gh, "o", { now: NOW + 6 * 3_600_000 + 1 });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread?.["1000"]).toBeUndefined();
 });
 
 it("velocity: a live page's unread record clears once its reread lands", async () => {

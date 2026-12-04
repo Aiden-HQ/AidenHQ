@@ -169,19 +169,23 @@ const coverageName = (e: string) => e.toLowerCase();
 
 /** How many times an item that can't be read is tried again before its place moves past it (it stays recorded either way). */
 const UNREAD_TRIES = 3;
-/** Keep an unread item in the repo's place by its PR number (or page index), with when and why it couldn't be read whole; the oldest go past `limit`. */
+/** Past this many unread records a repo shortens the oldest ones' error text; it never drops a record, since that record is what gets an item read again. */
+const UNREAD_KEEP = 200;
+const UNREAD_SHORT = "unread (older diagnostic trimmed)";
+/** Keep an unread item in the repo's place by its PR number (or page index), with when and why it couldn't be read whole. */
 const remember = (into: Record<string, Unread>, key: string, error: string, o: { at: string; history?: boolean }) => {
   const prev = into[key];
   const tries = (prev?.tries ?? 0) + 1;
   delete into[key];
   // A live read stays live: once recorded as news, a later baseline re-record can't turn it into history.
   into[key] = { at: o.at, error: error.slice(0, 200), tries, history: prev?.history === false ? false : (o.history ?? true) };
-  // The oldest page records go first: a PR number still due for a retry is the only thing that gets it read again, so it stays.
+  // Every record stays: a PR number is what gets it read again, and a page position is what replays its page, so evicting one would
+  // skip that item for good — including one past its tries, which `retry()` brings back once UNREAD_LATER has passed. Only the oldest
+  // records' long error text goes, so the scope stays small while every retry and its reason (trimmed) is still there.
   const keys = Object.keys(into);
-  for (const old of keys) {
-    if (keys.length <= 200) break;
-    if (old !== key && /^\d+$/.test(old) && (into[old]!.tries ?? 1) <= UNREAD_TRIES) continue;
-    delete into[old]; keys.splice(keys.indexOf(old), 1);
+  for (let i = 0; i < keys.length - UNREAD_KEEP; i++) {
+    const old = keys[i]!;
+    if (into[old]!.error !== UNREAD_SHORT) into[old] = { ...into[old]!, error: UNREAD_SHORT };
   }
   return tries;
 };
