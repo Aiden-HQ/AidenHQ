@@ -11,7 +11,7 @@ import { readFileSync, statSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
 import type { Resolver } from "./net.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 
 export type Check = { module: string; at: string; url: string; auth_secret: string; mode?: "observe" };
 type Issue = { id: string; identifier?: string; companyId?: string; status?: string; labelIds?: string[]; labels?: { id: string; name?: string }[] };

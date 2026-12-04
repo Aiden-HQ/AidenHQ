@@ -19,7 +19,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { inTx, iso, type Log } from "./factlog.ts";
 import type { Facts } from "./facts.ts";
 import type { TaskStateRead } from "./task-state-read.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 import type { Wakes } from "./wakes.ts";
 import type { AskTo, Escalate } from "./escalate.ts";
 import { CODEHOSTS } from "./codehost.ts";

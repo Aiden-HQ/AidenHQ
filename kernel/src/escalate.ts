@@ -23,7 +23,8 @@
 // destination (`to:owner` and so on), so a legacy marker whose recipient can't be told (bare `delegator`, which also meant the
 // chief of staff) is refused rather than guessed. No Steward (or chief of staff) installed: filing its task fails, so the ask
 // fails loudly and is tried again (the agent's call errors).
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { neutral } from "./channels.ts";
 import { requestedParentOf } from "../sdk/src/requested-parent.ts";
@@ -235,7 +236,7 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
       if (seen(key)) return "seen";
       const t = await issue(task);
       if (!t || CLOSED.includes(String(t.status))) return "gone";
-      const to = await send(t, await delegatorOf(t), text(t.identifier ?? t.id), `escalation:${createHash("sha256").update(key).digest("hex").slice(0, 32)}`);
+      const to = await send(t, await delegatorOf(t), text(t.identifier ?? t.id), `escalation:${sha256(key).slice(0, 32)}`);
       mark(key, t.id, "delegator");
       return to;
     },

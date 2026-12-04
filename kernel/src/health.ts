@@ -2,7 +2,7 @@
 // `health_probes` in module.yaml), each one read tool of that connection with fixed arguments, called as the narrowest agent granted it through the module call a replayed record makes.
 // The caller names a probe and nothing else; it gets back whether the call worked, never what the tool answered.
 import http from "node:http";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 import { connectorServed, type Connection, type Grant } from "./identity.ts";
 import type { Requester } from "./records.ts";
 import type { Resolver } from "./net.ts";

@@ -11,7 +11,8 @@
 //   a range three runs ended without any acknowledged progress is skipped and reported.
 // A summoned conversation's messages (summon.ts) are held: code readers see them flagged, routines never; a hand-back is
 // appended again under a release key, once.
-import { createHash, randomUUID } from "node:crypto";
+import { randomUUID } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { intersect, type Selector } from "../sdk/src/selector.ts";
 import type { EventsDb, Grant, PageOut, RangeRow, ReaderRow, Row } from "./events-db.ts";
@@ -190,7 +191,7 @@ export function createEvents(o: {
   function build(id: string, sel: Selector, conns: string[], extra: Pick<Reader, "module" | "routine">): Reader {
     const grants = conns.map((c) => ({ connection: c, resources: intersect(sel.resource, scopeOf(c)) }));
     // A changed selector or connection grant starts the reader afresh; a source's scope only filters (it changes as channels come and go).
-    const hash = createHash("sha256").update(JSON.stringify({ sel, conns: [...conns].sort() })).digest("hex").slice(0, 32);
+    const hash = sha256(JSON.stringify({ sel, conns: [...conns].sort() })).slice(0, 32);
     return { id, sel, code: Boolean(extra.module), grants, hash, ...extra };
   }
   function moduleReader(module: string, key: string): Reader | undefined {

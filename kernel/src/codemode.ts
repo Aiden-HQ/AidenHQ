@@ -7,7 +7,7 @@
 // Upstream text never reaches executable code or the start-up instructions: wrappers hold only serialized literals and a type
 // built by a bounded converter, names map to safe paths, and the README names only connections (our own names), counts and
 // availability. The proxy stays authoritative on every call; this snapshot is rebuilt at every launch.
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import { chmodSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { fence } from "../sdk/src/fence.ts";
@@ -42,7 +42,7 @@ type Listing = { server: McpServer; state: "available" | "unavailable" | "incomp
 export function safePath(name: string, used: Set<string>): string {
   let p = name.toLowerCase().replace(/[^a-z0-9_-]/g, "_").slice(0, 64);
   if (!p || p.startsWith("-")) p = `_${p}`;
-  if (p !== name || used.has(p)) p = `${p.slice(0, 55)}-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`;
+  if (p !== name || used.has(p)) p = `${p.slice(0, 55)}-${sha256(name).slice(0, 8)}`;
   const base = p;
   for (let n = 2; used.has(p); n++) p = `${base}-${n}`;
   used.add(p);

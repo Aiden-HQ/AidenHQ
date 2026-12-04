@@ -10,8 +10,10 @@
 //
 // No cookie, token or handoff code is ever written to a log or an audit row: the audit carries the agent key, task, app,
 // session id and expiry, and nothing else.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
+import { ensureColumns } from "./schema.ts";
 
 /** How long a minted session lives unless its caller asks for less or more (never above TEST_SESSION_MAX_MINUTES). */
 export const TEST_SESSION_TTL_MS = 15 * 60_000;
@@ -54,7 +56,6 @@ export type TestSessionsDeps = {
   now?: () => number;
 };
 
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 const APP = /^[a-z][a-z0-9-]{1,30}$/;
 const TASK = /^[A-Za-z0-9_.:-]{1,100}$/;
 
@@ -82,7 +83,7 @@ export function createTestSessions(d: TestSessionsDeps) {
     CREATE TABLE IF NOT EXISTS test_audit (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, event TEXT NOT NULL, agent_key TEXT NOT NULL,
       task TEXT NOT NULL, app TEXT NOT NULL, session_id TEXT NOT NULL, expires TEXT NOT NULL, reason TEXT)`);
   // A database from before live-app modes: its rows read as `read`, the least a session may do.
-  if (!(d.db.prepare("PRAGMA table_info(test_session)").all() as { name: string }[]).some((c) => c.name === "mode")) d.db.exec("ALTER TABLE test_session ADD COLUMN mode TEXT NOT NULL DEFAULT 'read'");
+  ensureColumns(d.db, "test_session", { mode: "TEXT NOT NULL DEFAULT 'read'" });
 
   /** Handoff codes (memory): a single-use code bound to one session, host and state for 60 s. */
   const codes = new Map<string, { sessionId: string; host: string; state: string; until: number }>();
@@ -134,7 +135,7 @@ export function createTestSessions(d: TestSessionsDeps) {
     isTestAccount: (email: string) => Boolean(d.db.prepare("SELECT 1 FROM test_account WHERE email = ?").get(email)),
 
     /** Whether a cookie token is a test session at all: the front door, the sign-in host and the admin listener refuse it. */
-    isTestToken: (token: string | undefined) => Boolean(token && d.db.prepare("SELECT 1 FROM test_session WHERE token_hash = ?").get(sha(String(token).split(".")[0] ?? ""))),
+    isTestToken: (token: string | undefined) => Boolean(token && d.db.prepare("SELECT 1 FROM test_session WHERE token_hash = ?").get(sha256(String(token).split(".")[0] ?? ""))),
 
     /**
      * Mint: the open task of an agent holding role kernel.app-tester, for an app the owner named → a session of `minutes` (default
@@ -171,7 +172,7 @@ export function createTestSessions(d: TestSessionsDeps) {
       // The session names the task by its control-plane id (the sweep re-reads it by that) and keeps its identifier for the audit.
       const task = String(t.id ?? input.task), identifier = typeof t.identifier === "string" ? t.identifier : null;
       d.db.prepare("INSERT INTO test_session (id, token_hash, agent_key, agent_id, task, identifier, app, host, email, expires, at, mode) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)").run(
-        s.id, sha(s.token), input.agentKey, input.agentId, task, identifier, app, host, who.email, expiresAt, now(), mode,
+        s.id, sha256(s.token), input.agentKey, input.agentId, task, identifier, app, host, who.email, expiresAt, now(), mode,
       );
       const state = randomBytes(16).toString("hex");
       sweepCodes();
@@ -211,7 +212,7 @@ export function createTestSessions(d: TestSessionsDeps) {
       // exactly as the admin listener would read it. Only then is the token looked up in this store.
       const token = d.verifyCookie(String(input.cookie ?? ""));
       if (!token) return null;
-      const r = d.db.prepare("SELECT id, agent_key, agent_id, task, identifier, app, host, email, expires, revoked, mode FROM test_session WHERE token_hash = ?").get(sha(token)) as Row | undefined;
+      const r = d.db.prepare("SELECT id, agent_key, agent_id, task, identifier, app, host, email, expires, revoked, mode FROM test_session WHERE token_hash = ?").get(sha256(token)) as Row | undefined;
       if (!r || !live(r)) return null;
       // Better Auth's own row can be gone (a revoke, an admin action, its own expiry) while this store's row isn't: that is a
       // dead session, whatever the cookie says.

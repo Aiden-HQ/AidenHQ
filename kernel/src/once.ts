@@ -13,14 +13,14 @@
 // and a pending one is given up on, so the write runs again as a fresh one. The rows of the keys a window covers share a
 // `prune` prefix, swept on each such write so a channel's every inbound message doesn't grow the table forever.
 import type { DatabaseSync } from "node:sqlite";
+import { ensureColumns } from "./schema.ts";
 
 /** A key's window: `maxAge` past which it is stale (and a pending one written again), `prune` the key prefix whose expired rows go with it. */
 export type OnceOptions = { maxAge?: number; prune?: string };
 
 export function createOnce(db: DatabaseSync) {
   db.exec("CREATE TABLE IF NOT EXISTS pc_writes (key TEXT PRIMARY KEY, result TEXT, at INTEGER NOT NULL, pending TEXT)");
-  // A kernel that predates the pending column adds it (SQLite has no ADD COLUMN IF NOT EXISTS).
-  if (!(db.prepare("SELECT name FROM pragma_table_info('pc_writes')").all() as { name: string }[]).some((c) => c.name === "pending")) db.exec("ALTER TABLE pc_writes ADD COLUMN pending TEXT");
+  ensureColumns(db, "pc_writes", { pending: "TEXT" });
   const row = db.prepare("SELECT result, at, pending FROM pc_writes WHERE key = ?");
   const inFlight = new Map<string, Promise<{ value: unknown; again: boolean }>>();
 

@@ -13,10 +13,11 @@ Engineers take code jobs from any agent (`task_delegate`; `task_team` lists them
 - Code work that spans more than one task has one spec file on the target repository's default branch (the product repo: `docs/superpowers/specs/<date>-<topic>-design.md`), merged before the tasks that read it start. Each brief links it and adds only its own part, so every agent works from the same text.
 - State each change once; say what the code already does as what it must keep doing. Leave "only X changes" claims out of a brief that also changes that part (the reviewer rejects the contradiction).
 - Give the files (and lines) and the PR or commit that last changed them; for a restore, the removing commit.
+- A figure you quote (disk, memory, spend, counts) is read live for the brief and given with the time you measured it, as `measured <ISO time>`.
 - The PR body names each issue it closes as `Fixes <owner>/<repo>#<number>`, one line each.
 - Brief and PR body are plain facts addressed to the Engineer; a note aimed at the reviewer is treated as steering and rejects the card.
 - A new app's repository is asked for explicitly: "create the repository `<agents org>/<app-name>` with `aidenhq create-repo`" (a card). Use `local/<name>` for one on this server.
-- The instance repo (`aidenhq-alpha/aidenhq-instance`) changes only through apply: `deliverable: apply` with a rubric on the apply card, never a `pr`. Archived repositories refuse pushes.
+- The instance repo (`<agents org>/aidenhq-instance`, skill `fleet-change`) changes only through apply: `deliverable: apply` with a rubric on the apply card, never a `pr`. Archived repositories refuse pushes.
 - Name a CI job the repository runs (read its default-branch workflows). The product repo runs `ci-required`; `image-scan`'s findings are advisory there (it fails only when the scan couldn't run) and blocking in app repos built from the CI template. Name a selector and its rule ("pin what `best-version.ts` prints"), not a version.
 - Skill `write-code` is the Engineer's rulebook; name in the brief which of its rules the change touches (a data app's schema, a security fix, sensitive-path rules, an app's `AGENTS.md` map) so the rubric lists them.
 
