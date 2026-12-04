@@ -1,14 +1,13 @@
 // A card's decision tokens are kept from the first issue, so a resend reuses them.
 import { randomUUID } from "node:crypto";
-import Database from "better-sqlite3";
+import { openDb } from "@aidenhq/sdk/sqlite";
 
 export interface Subscription { endpoint: string; keys: { p256dh: string; auth: string } }
 export type Device = { id: string; label: string; created: string; last_ok: string | null };
 export type Tokens = { approve: string; reject: string };
 
 export function openStore(path: string) {
-  const db = new Database(path);
-  db.pragma("journal_mode = WAL");
+  const db = openDb(path);
   db.exec(`
     CREATE TABLE IF NOT EXISTS device (id TEXT PRIMARY KEY, endpoint TEXT NOT NULL UNIQUE, p256dh TEXT NOT NULL, auth TEXT NOT NULL, label TEXT NOT NULL, created TEXT NOT NULL, last_ok TEXT);
     DROP TABLE IF EXISTS card_token;`);

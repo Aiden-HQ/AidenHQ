@@ -1,14 +1,14 @@
 // The lane's operational state, outside model context (the conversation lives only in each agent's chat task, chat.ts): turn timings, pending wakes (wake_at) and what the lane still owes the owner (lane_owed: a promised answer it continues itself, or a background task whose chat_send hasn't come yet).
-import Database from "better-sqlite3";
+import { kv as kvStore, openDb } from "@aidenhq/sdk/sqlite";
 
 export interface Owed { id: number; agent: string; kind: "continue" | "task" | "deliver"; ask: string; attempts: number; due_at: number; answers: string | null; task: string | null }
 export interface Wake { id: number; agent: string; due_at: number; note: string; chat: number; task: string | null; caller: string | null }
 
 export function openLaneStore(path: string) {
-  const db = new Database(path);
+  const db = openDb(path);
+  const kv = kvStore(db);
   // wake_at's cap is read and then written: per agent, those two run one at a time (the tool's check awaits the board).
   const wakeLocks = new Map<string, Promise<void>>();
-  db.pragma("journal_mode = WAL");
   // The `conversation` columns are left over from the lane's former message store; a non-null one marks a chat wake.
   db.exec(`
     DROP TABLE IF EXISTS lane_messages;
@@ -19,8 +19,7 @@ export function openLaneStore(path: string) {
     CREATE INDEX IF NOT EXISTS lane_wakes_due ON lane_wakes (fired_at, due_at);
     CREATE TABLE IF NOT EXISTS lane_owed (id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT, conversation TEXT, kind TEXT, ask TEXT,
       attempts INTEGER NOT NULL DEFAULT 0, created_at INTEGER, due_at INTEGER, done_at INTEGER);
-    CREATE INDEX IF NOT EXISTS lane_owed_open ON lane_owed (done_at, due_at);
-    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);`);
+    CREATE INDEX IF NOT EXISTS lane_owed_open ON lane_owed (done_at, due_at);`);
   // `answers`: the owner comment a continuation answers, kept so its reply links to it like the turn's own.
   if (!(db.prepare("PRAGMA table_info(lane_owed)").all() as { name: string }[]).some((c) => c.name === "answers")) db.exec("ALTER TABLE lane_owed ADD COLUMN answers TEXT");
   // `task`: the task a "task" row's background run filed (its id), so chat_send settles the row of the task that actually answered,
@@ -36,8 +35,6 @@ export function openLaneStore(path: string) {
   if (!wakeCols.includes("done_at")) db.exec("ALTER TABLE lane_wakes ADD COLUMN done_at INTEGER");
   db.exec("UPDATE lane_wakes SET fired_at = NULL WHERE fired_at IS NOT NULL AND done_at IS NULL");
   const q = {
-    kvGet: db.prepare(`SELECT v FROM kv WHERE k = ?`),
-    kvSet: db.prepare(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`),
     turn: db.prepare(`INSERT INTO lane_turns (agent, conversation, model, received_at, status) VALUES (?, ?, ?, ?, 'running')`),
     first: db.prepare(`UPDATE lane_turns SET first_sent_at = ? WHERE id = ? AND first_sent_at IS NULL`),
     end: db.prepare(`UPDATE lane_turns SET final_sent_at = ?, steps = ?, tools = ?, status = ?, error = ? WHERE id = ?`),
@@ -65,8 +62,8 @@ export function openLaneStore(path: string) {
     interrupt: db.prepare(`UPDATE lane_turns SET status = 'error', error = 'interrupted by a restart' WHERE id = ?`),
   };
   return {
-    getKv: (k: string): string | undefined => (q.kvGet.get(k) as { v: string } | undefined)?.v,
-    setKv: (k: string, v: string): void => void q.kvSet.run(k, v),
+    getKv: kv.get,
+    setKv: kv.set,
     startTurn(agent: string, model: string, receivedAt: number, answers = true): number {
       return Number(q.turn.run(agent, answers ? "chat" : "other", model, receivedAt).lastInsertRowid);
     },
@@ -101,10 +98,10 @@ export function openLaneStore(path: string) {
       return run;
     },
     pendingWakes(agent: string): Wake[] {
-      return q.pendingWakes.all(agent) as Wake[];
+      return q.pendingWakes.all(agent) as unknown as Wake[];
     },
     takeDue(now = Date.now()): Wake[] {
-      return (q.dueWakes.all(now) as Wake[]).filter((w) => q.fire.run(now, w.id).changes === 1);
+      return (q.dueWakes.all(now) as unknown as Wake[]).filter((w) => Number(q.fire.run(now, w.id).changes) === 1);
     },
     unfire(id: number): void {
       q.unfire.run(id);
@@ -116,7 +113,7 @@ export function openLaneStore(path: string) {
       return Number(q.owe.run(agent, kind, ask, now, dueAt, answers ?? null, task ?? null).lastInsertRowid);
     },
     due(kind: Owed["kind"], now = Date.now()): Owed[] {
-      return q.due.all(kind, now) as Owed[];
+      return q.due.all(kind, now) as unknown as Owed[];
     },
     dueIn(agent: string, now = Date.now()): Owed | undefined {
       return q.dueIn.get(agent, now) as Owed | undefined;
@@ -137,7 +134,7 @@ export function openLaneStore(path: string) {
       q.settleAsk.run(now, agent, ask);
     },
     settleTasks(agent: string, now = Date.now(), task?: string): void {
-      if (task && q.settleTask.run(now, agent, task).changes === 1) return;
+      if (task && Number(q.settleTask.run(now, agent, task).changes) === 1) return;
       q.settleTasks.run(now, agent);
     },
     interrupted(): { agent: string; received_at: number }[] {
