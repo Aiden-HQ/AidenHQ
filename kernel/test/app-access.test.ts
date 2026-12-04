@@ -66,7 +66,11 @@ test("an access request wakes the App builder; feedback signals coalesce into on
   assert.equal(f1.id, f2.id);
   // Each signal names the open item's one event id (the log keeps one): a lost first send is sent again by the next.
   assert.deepEqual(got, [[APP, r.id, "access"], [APP, f1.id, "feedback"], [APP, f1.id, "feedback"]]);
-  assert.deepEqual(a.open(APP).map((x) => [x.kind, x.text]), [["access", "make me an editor"], ["feedback", "2"]]);
+  // The App builder (access only) neither sees nor closes it, and its listing leaves it unread.
+  assert.deepEqual(a.open(APP, ["access"]).map((x) => x.kind), ["access"]);
+  assert.throws(() => a.reply(APP, f1.id, "done", "x", ["access"]), (e: AccessError) => e.status === 409);
+  assert.equal((await a.request(APP, "bob@example.com", { kind: "feedback" })).id, f1.id);
+  assert.deepEqual(a.open(APP).map((x) => [x.kind, x.text]), [["access", "make me an editor"], ["feedback", "3"]]);
   // Once its agent has listed the item, what comes after opens a new one with its own wake.
   const f3 = await a.request(APP, "ann@example.com", { kind: "feedback" });
   assert.notEqual(f3.id, f1.id);

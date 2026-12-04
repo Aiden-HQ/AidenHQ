@@ -454,9 +454,11 @@ app and 50 open per app. Each item has a kind:
   for a request that belongs to that app, is still open, and whose gate-verified requester is an admin of that app at the
   moment of the change. Every change is logged with who asked, who changed it and old and new role. The owner can ask
   through the chief of staff (`app_request_from_owner`; the board checks the comment is the owner's own and names the app).
-- **`feedback`** (`{kind: "feedback"}`, no text): the app's own intake got something. One open item per app counts them;
-  its one `app.feedback` event (resource: the app) wakes the routine the app's module subscribes for its owning agent, which
-  reads the new items through the app and closes the item with `app_request_reply`; the next signal opens a new one.
+- **`feedback`** (`{kind: "feedback"}`, no text): the app's own intake got something. Signals join one open item per app
+  (a count) until its owning agent lists it with `app_requests`; its `app.feedback` event (resource: the app) wakes the
+  routine the app's module subscribes for that agent, which reads the new items through the app and closes the item with
+  `app_request_reply`. A signal after the agent listed the item opens a new one, with its own wake. Only the app's owning
+  agent sees and closes feedback; the App builder sees access requests only.
 
 `/.aidenhq/requests` shows a person their own items and replies. Item text is untrusted data.
 

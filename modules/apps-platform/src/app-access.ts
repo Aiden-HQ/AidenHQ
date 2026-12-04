@@ -406,18 +406,20 @@ export function createAppAccess(d: AppAccessDeps) {
     },
 
     /** The app's open access and feedback items, oldest first, for its maintaining agent (asks and actions are its lane's). */
-    open(app: string) {
+    open(app: string, kinds: ("access" | "feedback")[] = ["access", "feedback"]) {
       appOf(app);
-      db.prepare("UPDATE app_requests SET context = 'read' WHERE app = ? AND kind = 'feedback' AND status = 'open'").run(app);
-      return db.prepare("SELECT id, kind, email, role, text, context, at FROM app_requests WHERE app = ? AND status = 'open' AND kind IN ('access', 'feedback') ORDER BY at, rowid LIMIT 50").all(app) as { id: string; kind: RequestKind; email: string; role: string; text: string; context: string | null; at: string }[];
+      const rows = db.prepare(`SELECT id, kind, email, role, text, context, at FROM app_requests WHERE app = ? AND status = 'open' AND kind IN (${kinds.map(() => "?").join(", ")}) ORDER BY at, rowid LIMIT 50`).all(app, ...kinds) as { id: string; kind: RequestKind; email: string; role: string; text: string; context: string | null; at: string }[];
+      // The feedback items its agent now has in hand: a signal after this opens a new item (and wake) instead of joining them.
+      for (const r of rows) if (r.kind === "feedback") db.prepare("UPDATE app_requests SET context = 'read' WHERE id = ?").run(r.id);
+      return rows;
     },
 
     /** The agent's answer to an access or feedback item: a status and one line the requester sees. */
-    reply(app: string, id: string, status: Exclude<RequestStatus, "open">, reply: string): { ok: true } {
+    reply(app: string, id: string, status: Exclude<RequestStatus, "open">, reply: string, kinds: ("access" | "feedback")[] = ["access", "feedback"]): { ok: true } {
       const line = clean(reply).slice(0, 300);
-      if (!db.prepare("UPDATE app_requests SET status = ?, reply = ? WHERE id = ? AND app = ? AND status = 'open' AND kind IN ('access', 'feedback')").run(status, line, id, app).changes) {
+      if (!db.prepare(`UPDATE app_requests SET status = ?, reply = ? WHERE id = ? AND app = ? AND status = 'open' AND kind IN (${kinds.map(() => "?").join(", ")})`).run(status, line, id, app, ...kinds).changes) {
         const exists = db.prepare("SELECT 1 FROM app_requests WHERE id = ? AND app = ?").get(id, app);
-        throw new AccessError(exists ? 409 : 404, exists ? `request ${id} is already answered, or is an ask its agent's chat answers` : `no request ${id} on ${app}`);
+        throw new AccessError(exists ? 409 : 404, exists ? `request ${id} is already answered, or isn't yours to answer (an ask is its agent's chat's, feedback its owning agent's)` : `no request ${id} on ${app}`);
       }
       return { ok: true };
     },

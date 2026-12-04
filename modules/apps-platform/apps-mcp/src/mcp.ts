@@ -116,6 +116,8 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     return board(path, body);
   };
   const maintains = (a: App) => caller.key === a.owner || caller.roles.includes("app-requests");
+  // A feedback item is its owning agent's to read and close; the App builder handles access requests.
+  const kindsOf = (a: App) => (caller.key === a.owner ? ["access", "feedback"] : ["access"]);
   const requestsOf = (name: string) => {
     const a = p.find(name);
     if (!maintains(a)) throw new Error(`only ${a.owner} (its owner) or the app builder handles ${name}'s requests`);
@@ -137,13 +139,13 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
       const out: string[] = [];
       for (const a of apps) {
         // Listing every app: one the gate doesn't front (no host, no door) has no intake, so the kernel knows no such app.
-        const got = await toBoard("requests", { app: a.name }).catch((e: Error) => {
+        const got = await toBoard("requests", { app: a.name, kinds: kindsOf(a) }).catch((e: Error) => {
           if (!name && /no such app/.test(e.message)) return { requests: [] };
           throw e;
         });
         const { requests } = got as { requests: { id: string; kind: "access" | "feedback"; email: string; role: string; text: string; context: string | null; at: string }[] };
         // A feedback item is its owning agent's to read and close; the App builder handles access requests.
-        for (const r of requests.filter((x) => x.kind === "access" || caller.key === a.owner)) out.push(`request ${r.id} · ${r.kind} · app ${a.name} · from ${r.email} (role when asked: ${r.role}) · ${r.at}\n${fenced(`${r.text}${r.context && r.kind === "access" ? `\n\n(context: ${r.context})` : ""}`)}`);
+        for (const r of requests) out.push(`request ${r.id} · ${r.kind} · app ${a.name} · from ${r.email} (role when asked: ${r.role}) · ${r.at}\n${fenced(`${r.text}${r.context && r.kind === "access" ? `\n\n(context: ${r.context})` : ""}`)}`);
       }
       return out.length ? out.join("\n\n") : `No open requests${name ? ` on ${name}` : ""}.`;
     },
@@ -155,11 +157,7 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     true,
     async ({ name, id, status, reply }) => {
       const a = requestsOf(name);
-      if (caller.key !== a.owner) {
-        const { requests } = (await toBoard("requests", { app: a.name })) as { requests: { id: string; kind: string }[] };
-        if (requests.find((r) => r.id === id)?.kind === "feedback") throw new Error(`${id} is ${name}'s feedback: its owning agent ${a.owner} reads and closes it`);
-      }
-      return toBoard("reply", { app: a.name, id, status, reply });
+      return toBoard("reply", { app: a.name, id, status, reply, kinds: kindsOf(a) });
     },
   );
   tool(
