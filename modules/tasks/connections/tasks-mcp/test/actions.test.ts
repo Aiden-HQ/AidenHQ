@@ -141,6 +141,33 @@ test("task_comment reopen reads the task back when the move fails, and says the 
   assert.match(r.error, /the comment is posted, but WOR-5 is still done: the reopen did not land \(.*upstream/);
 });
 
+test("task_comment reopen says the comment is posted when the read-back fails", async () => {
+  // The write may have landed; only the verification read is unavailable, so a blind retry would post the comment again.
+  const reads = { moved: false };
+  const { call } = bridge({
+    handler: (req, res) => {
+      req.resume();
+      req.on("end", () => {
+        const url = req.url ?? "";
+        const send = (x, status = 200) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(x)));
+        if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
+        if (url.endsWith("/agents")) return send([{ id: "eng", name: "Kai", metadata: { setupKey: "aidenhq:engineer-openrouter" }, status: "idle", reportsTo: "me" }]);
+        const m = /^\/api\/issues\/([^/?]+)(\/comments)?$/.exec(url);
+        if (m && m[2]) return send(req.method === "POST" ? { id: "c1" } : []);
+        if (m && req.method === "PATCH") return (reads.moved = true, send({ id: "old", identifier: "WOR-5", status: "todo" }));
+        if (m && reads.moved) return send({ error: "unavailable" }, 500);
+        if (m) return send({ id: "old", identifier: "WOR-5", title: "My done child", status: "done", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "me" });
+        send([]);
+      });
+    },
+    agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur",
+  });
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out, undefined);
+  assert.match(r.error, /the comment is posted, but the reopen could not be confirmed/);
+  assert.match(r.error, /a retry posts the comment again/);
+});
+
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {
   const { call, writes } = world();
   parse(await call("task_finish", { issue: "WOR-4", comment: "Accepted." }));
