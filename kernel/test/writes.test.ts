@@ -352,6 +352,23 @@ test("a changed target on revalidate gives stale and a refile; the owner's decis
   assert.notEqual(refiled[0].id, p.approval);
   assert.equal(refiled[0].targets.commit, "c2");
   await until(() => k.notices.some((n) => n.text.startsWith("**Stale**") && n.text.includes(refiled[0].id)));
+  // An open request re-filed after the owner's no on its kind is never reused at its old tier: it is cancelled and refiled at Tier 2.
+  const open1 = await pending(await tool("post_note", { note: "v" }));
+  const veto = await pending(await tool("post_note", { note: "w" }));
+  const vr = k.records.get(veto.approval);
+  await review(veto.approval, { decision: "escalate", code: "owner_veto", reason: "r", model: "~acme/model-a" });
+  k.writes.decide(veto.approval, { ...decide, digest: vr.digest, decision: "reject" });
+  const again = await pending(await tool("post_note", { note: "v" }));
+  assert.notEqual(again.approval, open1.approval);
+  assert.equal(again.tier, 2);
+  assert.equal(k.records.get(open1.approval).state, "cancelled");
+  assert.equal((await pending(await tool("post_note", { note: "v" }))).approval, again.approval);
+  // The owner's no on a kind makes the next request on the task his (Tier 2), straight to his card.
+  const next = k.records.get(refiled[0].id);
+  await review(next.id, { decision: "escalate", code: "owner_veto", reason: "r", model: "~acme/model-a" });
+  k.writes.decide(next.id, { ...decide, digest: next.digest, decision: "reject" });
+  assert.equal((await pending(await tool("post_note", { note: "b" }))).tier, 2);
+  assert.equal(k.records.get(again.approval).state, "owner", "the veto's card is his, no reviewer first");
 });
 
 test("a head-bound kind stays valid when its executor revision or base moves; every other kind still goes stale", async (t) => {
@@ -500,6 +517,10 @@ test("a head-bound kind keeps its approval requirements, and a plan that names n
   // The tool's answer is the refusal; the executor never sees it, and no record was filed.
   assert.match(await text(refused), /names no/);
   assert.equal(count(), before);
+  // A target missing one of the bound fields is the same: it can't say which head it is of.
+  fx.headTargets = { "acme/x#1": { repo: "acme/x", ref: "pull/1", commit: "" } };
+  assert.match(await text(await tool("head_post")), /names no/);
+  assert.equal(count(), before);
 });
 
 test("a Tier 0 conn.tool call leaves a completed record whose outcome is the MCP result; a Tier 0 kind answers with its outcome", async (t) => {
@@ -548,6 +569,31 @@ test("an agent's message is signed in code before it is filed: forwarded, carded
   assert.match(await text(await tool("post_note", { note: "x".repeat(95) })), /over the 100 limit/);
 });
 
+test("a send rule holds a record queued before the signing upgrade: it is never sent unsigned, and is filed again signed for a fresh review", async (t) => {
+  const { k, fx, tool, pending, review } = await twin(t, { signed: true });
+  const sig = "Sent by Ada from [AidenHQ](https://aidenhq.ai)";
+  // A record as the version before this one filed it: an agent's note_drop whose stored text carries no signature (an approved
+  // card waiting on the owner across the upgrade). Its args are exactly what was approved, so they are never rewritten under it.
+  const card = { sentence: "s", changes: "c", reads: "r", cost: "c", details: "d" };
+  const old = k.records.file({ kind: "twin.post", module: "twin", args: { note: "Done." }, targets: {}, executor: { module: "twin", url: fx.url, rev: undefined } as never, policy: "", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run", task: "TASK-1" }, task: "TASK-1", state: "review" });
+  // The reviewer approves it (as it would have before the upgrade): the run is where the missing signature is caught.
+  await review(old.id, { decision: "approve", reason: "ok", model: "~acme/model-a" }, { tier: 1 });
+  await until(() => k.records.get(old.id).state === "failed" && k.records.list(["review"], 10).some((r) => r.id !== old.id));
+  // Nothing reached the module: the untouched (unsigned) record did not run.
+  assert.equal(fx.executes.length, 0);
+  assert.match(k.records.get(old.id).outcome.text, /queued before sends were signed/);
+  const again = k.records.list(["review"], 10).find((r) => r.id !== old.id)!;
+  // Filed again signed: the stored args carry the signature, and the fresh card is what the reviewer decides next.
+  assert.equal((again.args as { note: string }).note, `Done.\n\n${sig}`);
+  await review(again.id, { decision: "approve", reason: "ok", model: "~acme/model-a" }, { tier: 1 });
+  await until(() => k.records.get(again.id).state === "done");
+  assert.equal(fx.executes.map((e) => e.args.note).at(-1), `Done.\n\n${sig}`);
+  // An agent's call that already carries the signature never trips it, and the owner's own (a module's filing) is never signed.
+  const p = await pending(await tool("note_drop", { id: 9, text: "Please." }));
+  await review(p.approval, { decision: "approve", reason: "ok", model: "~acme/model-a" });
+  await until(() => k.records.get(p.approval).state === "done");
+});
+
 test("a conn.tool send queued before the signing upgrade is held, not crashed: the agent asks again for a fresh signed review", async (t) => {
   const { k, review, moduleCalls, tool, pending } = await twin(t, { signed: true });
   const sig = "Sent by Ada from [AidenHQ](https://aidenhq.ai)";
@@ -586,6 +632,16 @@ test("a repeat of one carded conn.tool call returns its record: one card, one ru
   assert.notEqual((await pending(await tool("note_drop", { id: 8 }))).approval, p.approval);
 });
 
+test("a finished Tier 0 record of the same call never stands in for a call that now needs a card", async (t) => {
+  const { k, tool, pending, moduleCalls } = await twin(t);
+  const card = { sentence: "s", changes: "c", reads: "r", cost: "c", details: "d" };
+  const old = k.records.file({ kind: "conn.tool", module: "twin", args: { connection: "twin", tool: "note_drop", arguments: { id: 7 } }, targets: {}, executor: { module: "twin" }, policy: "", tier: 0, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run", task: "TASK-1" }, task: "TASK-1", state: "done" });
+  const p = await pending(await tool("note_drop", { id: 7 }));
+  assert.notEqual(p.approval, old.id);
+  assert.equal(k.records.get(p.approval).state, "review");
+  assert.deepEqual(moduleCalls(), []);
+});
+
 test("a destructive tool with no kind is conn.tool at Tier 1: replayed once, as its requester, only after approval", async (t) => {
   const { k, mod, tool, pending, review, moduleCalls } = await twin(t);
   const p = await pending(await tool("note_drop", { id: 7 }));
@@ -600,6 +656,13 @@ test("a destructive tool with no kind is conn.tool at Tier 1: replayed once, as 
   assert.equal(JSON.parse(s.raw).params.arguments.id, 7);
   const caller = await verifyCaller({ headers: { "x-aidenhq-caller": s.caller } }, k.jwks, "twin");
   assert.deepEqual([caller.agent, caller.key, caller.task, caller.tool], ["ag-ada", "ada", "TASK-1", "twin.note_drop"]);
+  // The owner's no on that tool makes it theirs on the task; the task's other writes stay Tier 0.
+  const q = await pending(await tool("note_drop", { id: 8 }));
+  const qr = k.records.get(q.approval);
+  await review(q.approval, { decision: "escalate", code: "owner_veto", reason: "r", model: "~acme/model-a" });
+  k.writes.decide(q.approval, { digest: qr.digest, decision: "reject", by: "owner:chat", via: "chat" });
+  assert.equal((await pending(await tool("note_drop", { id: 9 }))).tier, 2);
+  assert.match(await text(await tool("note_write", { text: "y" })), /note_write done/);
 });
 
 test("a carded conn.tool card names its target, as requestTargets labels it, so the reviewer never reads a blank one", async (t) => {
@@ -626,6 +689,17 @@ test("a carded conn.tool call over the limit is refused with its size and the li
   assert.match(body.result.content[0].text, new RegExp(`${size.toLocaleString("en-US")} characters, over the ${CONN_TOOL_ARGS_MAX.toLocaleString("en-US")}-character limit`));
   assert.equal(k.records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected"]).length, 0);
   assert.deepEqual(moduleCalls(), []);
+});
+
+test("a carded conn.tool call under the limit carries its whole serialised arguments in the card", async (t) => {
+  const { k, tool, pending } = await twin(t);
+  const body = `${"y".repeat(CONN_TOOL_ARGS_MAX - 40)}ZEND`;
+  const args = { id: 7, body };
+  assert.ok(JSON.stringify(args).length < CONN_TOOL_ARGS_MAX);
+  const p = await pending(await tool("note_drop", args));
+  const details = k.records.get(p.approval).card.details;
+  assert.ok(details.endsWith(`${JSON.stringify(args).slice(-60)}`), "the card's arguments end where the JSON does");
+  assert.match(details, /ZEND"\}$/);
 });
 
 test("a replace with a claimed record reconciles it before A stops: its executor's status settles it, open ones are cancelled", async (t) => {
@@ -949,4 +1023,22 @@ test("GET /v1/writes?kinds= reads one kind's history whole, past the page cap an
   assert.equal(k.records.finish(merge.id, true, "merged-prs: []"), true);
   const finished = await k.v1("GET", "/v1/writes?state=finished&tier0=1&kinds=github.merge").then((r) => r.json.records.map((r) => r.kind));
   assert.deepEqual(finished, ["github.merge"], "an ended merge card is read by kind as well");
+});
+
+test("GET /v1/writes pages with `after`: a live read walks past the page cap instead of treating it as the whole set", async (t) => {
+  const { k } = await twin(t);
+  const card = { sentence: "s", changes: "", reads: "", cost: "", details: "" };
+  const filed = Array.from({ length: 5 }, (_, i) => k.records.file({ kind: "github.merge", module: "github", args: { n: i }, targets: {}, executor: { module: "github" }, policy: "p", tier: 1, card, requester: { agent: "ag-ada", key: "ada", name: "Ada", roles: [], kind: "run" }, task: "TASK-1", state: "approved" }));
+  const read = (q: string) => k.v1("GET", `/v1/writes?state=approved&tier0=1${q}`).then((r) => r.json.records.map((r) => r.id));
+  // Page size 2: 3 pages, newest first, each starting after the last page's last record, every record once.
+  const page1 = await read("&limit=2");
+  const page2 = await read(`&limit=2&after=${page1.at(-1)}`);
+  const page3 = await read(`&limit=2&after=${page2.at(-1)}`);
+  assert.deepEqual([page1.length, page2.length, page3.length], [2, 2, 1]);
+  assert.deepEqual([...page1, ...page2, ...page3], [...filed].reverse().map((r) => r.id), "every record once, newest first");
+  // `after` names a record this state no longer lists (it ended): the cursor is that record's place, not a lost page.
+  assert.equal(k.records.claim(page1[0]!), true);
+  assert.equal(k.records.finish(page1[0]!, true, "merged"), true);
+  const next = await read(`&limit=2&after=${page1[0]}`);
+  assert.deepEqual(next, [filed[3]!.id, filed[2]!.id], "the page after an ended record is the page that follows its place, not a repeat or a skip");
 });
