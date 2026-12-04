@@ -51,6 +51,14 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   assert.deepEqual(settle(sl, ctx(s, () => true)).target, "engineer");
 });
 
+test("a held Slack item is left before an owner rule that matches its author", () => {
+  const s = fresh();
+  s.putRule({ origin: "owner", match: { connection: "slack", author: ["U123"] }, action: "route:owner", source: "owner:0" }, T0);
+  const slack = (over: Partial<Ev> = {}): Ev => ({ connection: "slack", resource: "C9", id: "C9:1.2", kind: "message", author: "U123", ...over });
+  assert.equal(settle(slack({ held: true }), ctx(s)).action, "leave");
+  assert.deepEqual([settle(slack(), ctx(s)).action, settle(slack(), ctx(s)).target], ["route", "owner"]);
+});
+
 test("an owner reply in a conversation with an open task is noted and judged", () => {
   const s = fresh();
   s.putMarker({ conv: "gmail:t1", task: "task-1", author: "dana@acme.com" }, T0);
