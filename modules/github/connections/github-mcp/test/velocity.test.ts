@@ -308,3 +308,22 @@ it("velocity: a deployment walk the pass can't finish saves its place and resume
   expect(g.queries.find((q) => q.includes("deployments("))).toContain('after:"d1"');
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.through).toBeDefined();
 });
+
+it("velocity: a synced org the coverage no longer names still gets its pass, which drops the repos it held", async () => {
+  const { store, scopes } = fake();
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  expect(scopes.has("velocity:o/a")).toBe(true);
+  // The coverage now names only another owner: o is still synced, its pass covers nothing.
+  const quiet = { info: () => undefined, warn: () => undefined } as any;
+  const dropped: string[] = [];
+  (store as any).pool.query = async (sql: string, p: any[]) => (sql.startsWith("DELETE") && dropped.push(p[0]), { rows: [] });
+  const { syncPass } = await import("../src/sources.js");
+  const ran: string[] = [];
+  const spy = { account: gh.account, request: async (org: string, ...rest: any[]) => (ran.push(org), gh.request(org, ...(rest as [string, string, any])) ) };
+  (store as any).migrate = async () => undefined;
+  (store as any).run = async (_s: string, scope: string, fn: any) => fn({});
+  await syncPass(store, spy as any, ["o"], quiet, ["other/y"])();
+  expect(ran).toContain("o");
+  expect(dropped).toContain("velocity:o/a");
+});

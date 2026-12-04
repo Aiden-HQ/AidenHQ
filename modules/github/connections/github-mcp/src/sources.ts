@@ -331,8 +331,8 @@ async function retireOrg(store: SourceStore, org: string, scopes: string[], log:
 
 /** One sync pass (feed.ts's scheduler, every 15 minutes): each org in turn, recorded in src_meta.ingest_run (an unreadable org records its error). The configured list is authoritative: an org the writer still holds scope rows for that is no longer in it is retired first (retireOrg), orphans included. */
 export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger, coverage: string[] = []): () => Promise<void> {
-  // The velocity data's owners: the coverage's (any owner, an owner whose issues aren't synced included), else the synced orgs.
-  const velocityOrgs = coverage.length ? [...new Map(coverage.map((e) => [e.split("/")[0]!.toLowerCase(), e.split("/")[0]!])).values()] : orgs;
+  // The velocity data's owners: every synced org (a pass for an org the coverage doesn't name covers no repo of it, which prunes what it held) plus any owner the coverage names.
+  const velocityOrgs = [...new Map([...orgs, ...coverage.map((e) => e.split("/")[0]!)].map((o) => [o.toLowerCase(), o])).values()];
   const configured = new Set([...orgs, ...velocityOrgs].map((o) => o.toLowerCase()));
   const retireRemoved = async () => {
     const held = new Map<string, string[]>(); // org (as the scope row spells it) -> its scope rows
