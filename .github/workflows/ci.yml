@@ -1,6 +1,6 @@
 # Tests and typechecks for every package, on pull requests and pushes to main. The test jobs run their suites side by side,
 # one per CPU (.github/ci/run-suites.sh), each with a timeout from its measured time (`secs` in .github/ci/areas.json), in
-# at most 5 shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
+# at most 7 packages and 5 modules shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
 # secrets are used, except the reviewer eval's model key (the `reviewer-eval` job, in its one step). A pull request runs the
 # suites its change touches (the map is read from the tested tree: agents are trusted), and so does a push to main (the diff
 # of what it replaced) and a merge train (the diff from main); a diff that can't be computed runs every suite. The slow

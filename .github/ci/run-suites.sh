@@ -13,12 +13,15 @@ echo "Suites: $(cut -f1 "$list" | tr '\n' ' ')"
 # The packages these suites share, installed once, here, side by side; no suite's run installs them, since two installs in one
 # directory delete each other's files under the suites reading them: scripts/node_modules (the scripts suites, the kernel's
 # authority CLI, the twin), the kernel's (its suite, the scripts suites import kernel sources, kernel/sdk's tests, every module
-# suite) and kernel/sdk's (its suite, the twin's pack).
+# suite), kernel/sdk's (its suite, the twin's pack) and the two modules the kernel's tests import (shared by its entries).
 dirs=$(cut -f2 "$list"); pids=()
 need() { [ "${KIND:-}" = modules ] || grep -qxE "$1" <<< "$dirs"; }
 need 'scripts|kernel|fixtures/twin' && { (cd scripts && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 need 'scripts|kernel|kernel/sdk' && { (cd kernel && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
 grep -qxE 'kernel/sdk|fixtures/twin' <<< "$dirs" && { (cd kernel/sdk && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+for d in modules/dispatch/service modules/github; do
+  grep -qx kernel <<< "$dirs" && { (cd "$d" && bun install --frozen-lockfile --ignore-scripts --silent) & pids+=($!); }
+done
 for p in "${pids[@]}"; do wait "$p" || exit 1; done
 # A plan entry whose directory is missing runs as `gone:` and exits 0, so a shard could be green with a suite that never ran. A
 # directory the tested commit still has as a tree but the workspace does not is exactly that: fail the shard. `HEAD` would not do:
