@@ -24,7 +24,7 @@ export function postedStore(file: string, now = () => Date.now()): Posted {
   const put = (k: string, until: number) => {
     for (const [key, u] of Object.entries(seen)) if (u < now()) delete seen[key];
     seen[k] = until;
-    try { writeFileSync(file, JSON.stringify(seen)); } catch { /* ignore: in memory still holds it */ }
+    try { writeFileSync(file, JSON.stringify(seen)); } catch { /* in memory still holds it */ }
   };
   return {
     record: (channel, ts) => put(`m:${channel}:${ts}`, now() + KEEP_MS),

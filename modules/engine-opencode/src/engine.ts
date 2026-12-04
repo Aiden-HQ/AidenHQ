@@ -48,7 +48,6 @@ async function run() {
   const pendingFile = join(state, "pending.json");
   const save = () => { writeFileSync(`${pendingFile}.tmp`, JSON.stringify(queue.filter((q) => q.comment).map((q) => q.text))); renameSync(`${pendingFile}.tmp`, pendingFile); };
   // Comments the runner appended that the loops have not read yet are kept for the next job, with the queued ones: dispatch counts them delivered.
-  // ignore: the pending file is best effort; a failed save leaves the in-memory queue
   const keepUnread = () => { try { for (const c of io.drain()) queue.push({ text: c.text, comment: true }); save(); } catch {} };
   // A failed loop ends the job loudly (the kernel reads a non-zero exit as a failure and retries), never an unhandled rejection.
   const fail = (e: unknown) => { if (stopping) return; console.error(`engine failed: ${(e as Error)?.message ?? e}`); keepUnread(); process.exit(1); };

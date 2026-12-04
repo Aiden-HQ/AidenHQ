@@ -55,7 +55,6 @@ const d: Deps = {
       return [...((Array.isArray(c) ? c : (c?.comments ?? [])) as { body: string; authorType?: string; createdAt: string }[])].sort((x, y) => x.createdAt.localeCompare(y.createdAt));
     };
     const parentId = issue.parentId ? String(issue.parentId) : undefined;
-    // ignore: a failed read reads as none
     const parentIssue = parentId ? await kernel.read(`/api/issues/${encodeURIComponent(parentId)}`).catch(() => null) : null;
     const parent = parentIssue ? { issue: parentIssue, comments: await commentsOf(parentId!) } : undefined;
     return { ...found, ownerVia: ownerViaOf(issue, await commentsOf(String(issue.id)), parent) };

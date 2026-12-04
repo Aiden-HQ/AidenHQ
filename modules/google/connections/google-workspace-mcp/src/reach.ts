@@ -43,7 +43,7 @@ export class ReachState {
   private dirty = false;
   constructor(private readonly file?: string, now = Date.now()) {
     if (file && existsSync(file)) {
-      try { this.d = { cursors: {}, history: {}, starts: {}, seen: {}, sends: {}, ...(JSON.parse(readFileSync(file, "utf8")) as Partial<Data>) }; } catch { /* ignore: unreadable: start clean, every mailbox starts at its current History id */ }
+      try { this.d = { cursors: {}, history: {}, starts: {}, seen: {}, sends: {}, ...(JSON.parse(readFileSync(file, "utf8")) as Partial<Data>) }; } catch { /* unreadable: start clean, every mailbox starts at its current History id */ }
     }
     for (const [k, at] of Object.entries(this.d.seen)) if (at < now - SEEN_KEEP_MS) delete this.d.seen[k];
     for (const [k, s] of Object.entries(this.d.sends)) if (s.at < now - SENDS_KEEP_MS) delete this.d.sends[k];

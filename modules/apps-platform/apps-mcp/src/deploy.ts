@@ -378,7 +378,6 @@ export function createEngine(d: Deps) {
       if (!o.sha || running !== o.sha) throw new Error(`${app.name} runs ${running?.slice(0, 8) ?? "nothing"}, not ${o.sha.slice(0, 8)}`);
       // Every attempt re-reads the edge (a retry too): the hold, not an earlier sync, is what closes the routes.
       d.store.withhold(app.name, ANONYMOUS_PENDING);
-      // ignore: the edge is reconciled again on the next tick
       await d.expose?.(app).catch(() => {});
       const next = await apply(app, o.sha);
       const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;

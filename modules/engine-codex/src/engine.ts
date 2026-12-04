@@ -28,7 +28,6 @@ const saved = () => [...steered, ...queue].map((c) => c.text);
 const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify(saved())), renameSync(`${pendingFile}.tmp`, pendingFile); };
 // ignore: an unreadable or malformed file reads as none
 try { queue.push(...(JSON.parse(readFileSync(pendingFile, "utf8")) as string[]).filter((t) => typeof t === "string").map((text) => ({ text }))); } catch {}
-// ignore: the pending file is best effort; a failed save leaves the in-memory queue
 const keepUnread = () => { try { for (const c of io.drain()) queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) }); save(); } catch {} };
 
 let stopping = false;
