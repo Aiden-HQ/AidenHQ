@@ -5,6 +5,7 @@
 import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
 import { dayStart, ownerDay } from "../sdk/src/owner-day.ts";
+import { maxOf } from "./extent.ts";
 
 export const NOTIFY_LIMIT = 5;
 
@@ -21,11 +22,12 @@ export function createBrake({ db, owner, timezone, now = Date.now }: { db: Datab
     const day = dayStart(ownerDay(t, timezone?.()), timezone?.());
     db.prepare("DELETE FROM notify_brake WHERE at < ?").run(day - 86_400_000);
     if (b.decision !== true) {
+      // ignore: unreadable comments read as none
       const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=100`).catch(() => undefined);
       if (r?.status === 200) {
         const list = (Array.isArray(r.json) ? r.json : (r.json?.comments ?? [])) as { body?: string; authorType?: string; authorAgentId?: string; createdAt?: string }[];
         const at = list.filter(isOwnerComment).map((c) => Date.parse(String(c.createdAt))).filter(Number.isFinite);
-        const since = Math.max(day, ...at);
+        const since = maxOf(at, day);
         const n = (db.prepare("SELECT count(*) AS n FROM notify_brake WHERE task = ? AND agent = ? AND at >= ?").get(task, agent, since) as { n: number }).n;
         if (n >= NOTIFY_LIMIT) return { allow: false, note: `Limit reached: ${NOTIFY_LIMIT} messages about ${task} since the owner last wrote there (or since midnight in the owner's timezone). Nothing was sent; batch it into your next update, after they reply or tomorrow.` };
       }

@@ -373,6 +373,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         if (permanent(e)) {
           follows.ok(v.id);
           // The task moved to another agent (re-routed): that agent's own run answers it, so this outcome goes quietly.
+          // ignore: a failed read reads as none
           const holder = /isn't assigned to this agent/.test(e.body?.message ?? "") ? (await kernel.task(v.task).catch(() => undefined))?.assigneeAgentId : undefined;
           if (holder && holder !== v.agent) {
             log("job's outcome dropped: its task moved to another agent", { job: v.id, task: v.task });
@@ -381,6 +382,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
           // The task closed under the run (the owner's close, or cancelled): its refusal is expected news he acted on, so it is
           // acknowledged and logged quietly. Only a refusal for a task that is genuinely open is paged to him.
+          // ignore: a failed read reads as none
           const shutAt = await kernel.task(v.task).catch(() => undefined);
           const shut = e.body?.type === "task-closed" || CLOSED.has(String(shutAt?.status ?? ""));
           if (shut) {
@@ -395,6 +397,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           log("job given up: its outcome can't be posted", { job: v.id, err: e.message });
           // The owner hears once per job that its reply was dropped (a fixed text, the task named).
           // The owner's notice names its task by identifier (WOR-123): the kernel refuses a Paperclip id there.
+          // ignore: a failed read reads as none
           const id = (await kernel.task(v.task).catch(() => undefined))?.identifier as string | undefined;
           await kernel.notify({ kind: "decision", ...(id ? { task: id } : {}), dedupe_key: `outcome-dropped:${v.id}`, text: `🔧 **The reply for ${id ?? "a task"} was dropped:** the kernel refused to post it, so the task has no word from the agent's last run. Open the task to see where it stands, or re-run it.` }).catch((err: Error) => log("dropped-reply notice failed", { job: v.id, err: err.message }));
           await kernel.ack(v.id).then(() => q("DELETE FROM stopped WHERE job = ?").run(v.id), () => {});
@@ -508,6 +511,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
 
     // The task it is part of, for the prompt's context: the one that asked for it (requested-parent.ts).
     const asked = requestedParentOf(task);
+    // ignore: a failed read reads as none
     const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
     const assignee = agents.get(w.agent);
     const entries = threadEntries(comments, task, { owner, agents, skip: new Set(fresh.map((f) => f.id)) });
@@ -528,6 +532,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   /** The owner's fallback for a wake nobody else hears (false when it didn't land: the wake must stay for its lease). */
   async function tellOwner(w: Wake, e: KernelError): Promise<boolean> {
     // The owner's notice names its task by identifier (WOR-123): the kernel refuses a Paperclip id there.
+    // ignore: a failed read reads as none
     const id = (await kernel.task(w.task).catch(() => undefined))?.identifier;
     return kernel.notify({ kind: "decision", ...(id ? { task: id } : {}), dedupe_key: `refused-wake:${w.key}`, text: refusalForOwner(id ?? w.task, e) }).then(() => true, (err: Error) => {
       log("refused wake: the owner's notice wasn't posted", { wake: w.key, task: w.task, err: err.message });

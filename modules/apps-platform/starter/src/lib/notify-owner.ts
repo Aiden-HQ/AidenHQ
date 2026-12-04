@@ -3,5 +3,6 @@
 // gate wakes that agent ("App feedback: <app>"), which reads the new items from the app's agent API. Only the fact travels:
 // never send the text here. Off the platform the path doesn't exist and this does nothing.
 export function notifyOwner(): void {
+  // ignore: the owner notification is best effort
   void fetch("/.aidenhq/notify", { method: "POST" }).catch(() => {})
 }

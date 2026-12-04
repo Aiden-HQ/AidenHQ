@@ -107,7 +107,7 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
       await Promise.all(ids.map(async (id) => {
         const k = known.get(id);
         if (k && now() - k.at <= AGENT_FRESH_MS) return;
-        try { known.set(id, { at: now(), agent: await agent(id) }); } catch { /* the row keeps its raw id */ }
+        try { known.set(id, { at: now(), agent: await agent(id) }); } catch { /* ignore: the row keeps its raw id */ }
       }));
       return { ...r, tasks: r.tasks.map((x) => { const a = x.holder ? known.get(x.holder)?.agent : undefined; return a?.terminated ? { ...x, holder_name: a.name, holder_gone: true as const } : x; }) };
     },

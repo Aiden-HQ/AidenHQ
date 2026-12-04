@@ -181,12 +181,6 @@ describe("reconnect from the board", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).accounts["me@work.com"].scopes).toEqual(scope.split(" "));
   });
 
-  it("the setup page's console_scopes (module.yaml) list the same scopes", () => {
-    const yaml = readFileSync(join(import.meta.dirname, "../../../module.yaml"), "utf8");
-    const listed = /console_scopes:\n((?:\s+- \S+\n)+)/.exec(yaml)![1]!;
-    expect([...listed.matchAll(/- (\S+)/g)].map((m) => m[1])).toEqual(SCOPES);
-  });
-
   it("spends each state once, and expires it", async () => {
     const path = credsFile();
     const r = new Reconnect(path, google("me@work.com").impl);

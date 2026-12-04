@@ -16,6 +16,7 @@ window.addEventListener("vite:preloadError", (e) => {
     const last = Number(sessionStorage.getItem("chunk-reload") ?? 0);
     if (Date.now() - last < 60_000) return;
     sessionStorage.setItem("chunk-reload", String(Date.now()));
+  // ignore: no storage: the reload goes on without the guard
   } catch {}
   e.preventDefault();
   location.reload();

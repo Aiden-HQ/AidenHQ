@@ -2,7 +2,7 @@
 // buttons, a button maps to its card, a typed reply to the one card waiting on its task.
 import { describe, expect, it } from "bun:test";
 import { approvalPress, cardText, decideByReply, decideCard, decideList, parseReply, showCard } from "../src/approvals.js";
-import type { Card } from "../src/kernel.js";
+import type { Card } from "@aidenhq/sdk/channel-client";
 import { toTelegramHtml } from "../src/telegram.js";
 import { openStore } from "../src/store.js";
 

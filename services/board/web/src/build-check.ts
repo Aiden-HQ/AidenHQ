@@ -20,7 +20,7 @@ export function watchBuild(booted: string, offer: (build: string) => void) {
       const { build } = (await res.json()) as { build?: unknown };
       if (typeof build === "string" && build && build !== booted) offer(build);
     } catch {
-      // A network blip or a signed-out tab: try again on the next check.
+      // ignore: A network blip or a signed-out tab: try again on the next check.
     }
   };
   document.addEventListener("visibilitychange", check);

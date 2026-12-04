@@ -204,6 +204,7 @@ export function startSync(store: SourceStore, drive: () => Drive | undefined, lo
     let key = "";
   try {
     key = env.OPENROUTER_KEY_FILE ? readFileSync(env.OPENROUTER_KEY_FILE, "utf8").trim() : "";
+  // ignore: no readable key file means no gateway key; warned below
   } catch {
   }
   if (!key) log.warn("no gateway key; src_docs stores metadata without summaries");

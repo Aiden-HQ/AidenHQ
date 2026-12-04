@@ -186,6 +186,7 @@ export function serveReviewer(review: Review, { key, kernelUrl = process.env.AID
   };
   async function deliver(id: string, token: string, v: Verdict | { error: string }) {
     for (let i = 0; i < 5; i++) {
+      // ignore: a failed delivery is retried by the loop
       const r = await fetch(`${kernelUrl}/v1/reviews/${id}`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(v), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
       if (r && (r.ok || r.status === 404 || r.status === 401)) return;
       await new Promise((ok) => setTimeout(ok, 1000 * 2 ** i));

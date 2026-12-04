@@ -84,6 +84,7 @@ export function RenameButton({ agent, roster }: { agent: RosterAgent; roster: Ro
     try {
       const r = await api.changeSettings([{ kind: "agent", agent: agent.key!, field: "name", value: name }]);
       setFiled(r.identifier);
+      // ignore: the roster refreshes on the next event or poll
       void load(QUERIES.roster.key, QUERIES.roster.fetch, QUERIES.roster.persist, true).catch(() => {});
     } catch (e) {
       setError(e instanceof SignInRequired ? "Sign in again to rename." : (e as Error).message);

@@ -24,6 +24,7 @@ const rememberHere = (id: string | null) => {
   try {
     if (id) localStorage.setItem(HERE, id);
     else localStorage.removeItem(HERE);
+  // ignore: no storage: the id isn't remembered
   } catch {}
 };
 
@@ -62,6 +63,7 @@ export async function removeDevice(id: string): Promise<void> {
   if (id === hereId()) {
     rememberHere(null);
     const reg = await navigator.serviceWorker?.getRegistration();
+    // ignore: unsubscribing is best effort
     await (await reg?.pushManager.getSubscription())?.unsubscribe().catch(() => {});
   }
 }
@@ -72,5 +74,6 @@ export async function clearDelivered(): Promise<void> {
     await navigator.clearAppBadge?.();
     const reg = await navigator.serviceWorker?.getRegistration();
     for (const n of (await reg?.getNotifications()) ?? []) n.close();
+  // ignore: closing notifications is best effort
   } catch {}
 }

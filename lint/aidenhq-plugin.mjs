@@ -43,6 +43,35 @@ const rules = {
     ...["VariableDeclarator > Identifier.id", "FunctionDeclaration > Identifier.id", "MethodDefinition > Identifier.key", "PropertyDefinition > Identifier.key", "Property > Identifier.key", "TSPropertySignature > Identifier.key", "TSTypeAliasDeclaration > Identifier.id", "TSInterfaceDeclaration > Identifier.id"]
       .map((where) => ({ selector: `${where}[name=${legacyName}]`, message: "A name with legacy, compat, fallback or until marks a second path or a transition: delete the old path (one way), or name what the code does." })),
   ]),
+  // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError (bug #2284).
+  "no-spread-args": restricted([
+    { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },
+    { selector: "CallExpression[callee.property.name='push'] > SpreadElement > ArrayExpression > SpreadElement", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },
+    { selector: "CallExpression[callee.object.name='Math'][callee.property.name='max'] > SpreadElement:not([argument.type='ArrayExpression'])", message: "Spreading a list into Math.max overflows the stack on a large list: use `list.reduce((m, x) => Math.max(m, x), -Infinity)`." },
+    { selector: "CallExpression[callee.object.name='Math'][callee.property.name='min'] > SpreadElement:not([argument.type='ArrayExpression'])", message: "Spreading a list into Math.min overflows the stack on a large list: use `list.reduce((m, x) => Math.min(m, x), Infinity)`." },
+    { selector: "CallExpression[callee.object.name='Math'][callee.property.name=/^(max|min)$/] > SpreadElement > ArrayExpression > SpreadElement", message: "Spreading a list into Math.max/min overflows the stack on a large list: reduce it instead of spreading." },
+  ]),
+  // A swallowed failure needs its reason on record: `// ignore: <why>` on the catch or the line above it (or inside an empty block).
+  "no-silent-catch": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const message = "Say why this failure is expected with a `// ignore: <why>` comment on or just above it, or handle the error."
+      const marked = (from, to) => context.sourceCode.getAllComments().some((c) => /^\s*ignore:\s*\S/.test(c.value) && c.loc.start.line >= from - 1 && c.loc.start.line <= to)
+      const noop = (fn) => (fn?.type === "ArrowFunctionExpression" || fn?.type === "FunctionExpression") && fn.params.every((p) => p.type === "Identifier") && (fn.body.type === "BlockStatement"
+        ? fn.body.body.every((st) => st.type === "ReturnStatement" && !st.argument)
+        : (fn.body.type === "Identifier" && fn.body.name === "undefined") || (fn.body.type === "Literal" && fn.body.value === null && fn.body.raw === "null"))
+      return {
+        CatchClause(node) {
+          if (node.body.body.length === 0 && !marked(node.loc.start.line, node.loc.end.line)) context.report({ node, message })
+        },
+        CallExpression(node) {
+          const callee = node.callee
+          if (callee.type !== "MemberExpression" || callee.computed || callee.property.name !== "catch" || !noop(node.arguments[0])) return
+          if (!marked(callee.property.loc.start.line, node.loc.end.line)) context.report({ node, message })
+        },
+      }
+    },
+  },
   // The convention is an upper-case marker at the start of a comment; prose that says "todo" (a status) is fine.
   "no-todo-comments": {
     meta: { type: "problem", schema: [] },

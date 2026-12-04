@@ -90,6 +90,7 @@ const UNRULED_MAX = 5;
 /** The task's record of `body` filed since `since`, or an open one the kernel would answer the same request with; null when the
  * task's records can't be read now (nothing is known). */
 async function filedSince(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }, since: string): Promise<string | undefined | null> {
+  // ignore: a failed read reads as none
   const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => null) : undefined;
   if (work === null) return null;
   const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])
@@ -372,6 +373,7 @@ export async function round(d: RoundDeps, pr: PrView, v: Decision, f: RoundFacts
   const ownHead = headRed.filter((n) => n !== "policy" && !baseRed.has(n));
   const candidate = v.do === "fix_ci" && !viaQueue && headRed.includes("policy") && ownHead.every(metadata);
   // The `policy` job also runs the lockfile age and pin checks: a title edit clears only the title step. Its steps are read on every pass a metadata-only red sits at the head: a title edit re-runs the job at the same SHA, and a new failure is judged on its own.
+  // ignore: a failed read reads as none
   const policy = candidate && d.policyJob ? await d.policyJob(pr.repo, pr.head).catch(() => undefined) : undefined;
   const policyStep = policy?.step;
   const titleInvalid = pr.title !== undefined && !conventional(pr.title);

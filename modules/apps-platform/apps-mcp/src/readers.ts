@@ -18,6 +18,7 @@ export const bearerIs = (req: IncomingMessage, token: string): boolean => {
 export function appsReaderIdentity(kernelUrl: string, fetchFn: typeof fetch = fetch) {
   return async (req: IncomingMessage): Promise<{ module: string } | 401 | 403> => {
     if (!bearer(req)) return 401;
+    // ignore: a failed read reads as none
     const r = await fetchFn(`${kernelUrl}/v1/whoami`, { headers: { authorization: `Bearer ${bearer(req)}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
     if (!r?.ok) return 401;
     const w = (await r.json().catch(() => ({}))) as { kind?: string; module?: string; roles?: string[] };

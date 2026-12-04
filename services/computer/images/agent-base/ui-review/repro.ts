@@ -80,6 +80,7 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
     refused += sockets().slice(socketsBefore).filter((b) => b.page === pageOf(urlBefore) || b.page === pageOf(page.url())).length;
     return { ok: true, before, after, changed, writes, refused };
   } catch (e) { return { ok: false, why: (e as Error).message.split("\n")[0] }; }
+  // ignore: closing what is already closed
   finally { await ctx.close().catch(() => {}); }
 }
 

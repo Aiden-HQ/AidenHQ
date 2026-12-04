@@ -91,7 +91,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       const recs = records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 100, { task });
       // The task's status as the wake scan last saw it (wake_tasks): the one thing of the task itself a module reads here.
       let status: string | null = null;
-      try { status = (db.prepare("SELECT status FROM wake_tasks WHERE task = ?").get(task) as { status: string | null } | undefined)?.status ?? null; } catch { /* the wake inbox is off */ }
+      try { status = (db.prepare("SELECT status FROM wake_tasks WHERE task = ?").get(task) as { status: string | null } | undefined)?.status ?? null; } catch { /* ignore: the wake inbox is off */ }
       // `+state` and `+type`: the task's own index, not the state or type index, which scans every record or fact of that kind.
       // What the task's work made, whole (outside the lists' limits): its PRs, the files its landed writes changed (as recorded at
       // filing, or for a record filed before that, what its card's diff names: a long diff was cut for storage, so partial) and
@@ -106,7 +106,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
         try {
           if (r.paths) for (const p of JSON.parse(r.paths) as string[]) paths.add(p.slice(p.indexOf(":") + 1));
           else for (const m of String(JSON.parse(r.card)?.details ?? "").matchAll(/^diff --git a\/(\S+) b\//gm)) paths.add(m[1]!);
-        } catch { /* a malformed row names no paths */ }
+        } catch { /* ignore: a malformed row names no paths */ }
       }
       const final = (rows("SELECT final FROM jobs WHERE task = ? AND final != '' ORDER BY at DESC LIMIT 1", task)[0]?.final as string | undefined) ?? "";
       return {

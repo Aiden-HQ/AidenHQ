@@ -129,6 +129,7 @@ export function createConnectionState(o: {
       break;
     } catch (e) {
       const busy = (e as { errcode?: number }).errcode === 5 || /locked/i.test(String((e as Error).message));
+      // ignore: the rollback of a failed write; the busy error is handled below
       try { db.exec("ROLLBACK"); } catch {}
       if (busy && attempt < 200) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25); continue; }
       throw e;
@@ -170,6 +171,7 @@ export function createConnectionState(o: {
     const ids = Object.entries(o.afterConnect?.() ?? {}).filter(([, c]) => c === connection).map(([id]) => id);
     if (!ids.length || !o.run) return;
     for (const id of ids) mark(`after_connect_due:${id}`);
+    // ignore: a failed first run stays due for the next pass
     void runDue(ids).catch(() => {});
   }
   /** The module a connection belongs to (its display name and board link are the module's). */
@@ -180,7 +182,7 @@ export function createConnectionState(o: {
     const name = (v: unknown) => (typeof v === "string" && NAME.test(v) ? v : undefined);
     let url: string | undefined;
     if ((n.cause === "sso" || n.cause === "restricted") && typeof n.url === "string" && n.url.length <= 500) {
-      try { if (new URL(n.url).protocol === "https:") url = n.url; } catch { /* dropped */ }
+      try { if (new URL(n.url).protocol === "https:") url = n.url; } catch { /* ignore: dropped */ }
     }
     const scope = n.cause === "scope" ? name(n.scope) : undefined;
     const org = n.cause === "sso" || n.cause === "restricted" ? name(n.org) : undefined;
@@ -246,6 +248,19 @@ export function createConnectionState(o: {
     const comments = await o.comments(root.id);
     return { task: first, root, comments: Array.isArray(comments) ? comments : [] };
   }
+
+  /** Every confirmed need on a live connection, with the state key the digest uses to list an unchanged one once. */
+  const needRows = (): { key: string; line: string }[] => {
+    const live = Object.keys(o.connections());
+    const rows = q(`SELECT * FROM connection_state s WHERE ${CONFIRMED} AND module IN (${live.map(() => "?").join(", ")}) ORDER BY since`).all(now() - LASTING, ...live) as Row[];
+    const orgs = configuredOrgs();
+    return rows.filter((r) => !staleOrg(r, orgs)).map((r) => {
+      const named = r.account || (r.key.slice(`${r.module}:${r.cause}:`.length) || undefined);
+      const n = { cause: r.cause, ...(r.cause === "scope" ? { scope: named } : {}), ...(r.cause === "sso" || r.cause === "restricted" ? { org: named } : {}) };
+      const module = moduleOf(r.module);
+      return { key: r.key, line: `${o.label(module)}${r.account ? ` (${r.account})` : ""} isn't connected (${ownerWords(n)}): ${ownerLink(module, r.url)}` };
+    });
+  };
 
   return {
     /** A needs_owner answer for `who` on `connection`: records, routes, and returns the agent's fixed text. Never throws. */
@@ -373,15 +388,13 @@ export function createConnectionState(o: {
 
     /** The owner's digest lines: every confirmed need on a connection that still exists (a recovered or removed one is simply absent). */
     needs(): string[] {
-      const live = Object.keys(o.connections());
-      const rows = q(`SELECT * FROM connection_state s WHERE ${CONFIRMED} AND module IN (${live.map(() => "?").join(", ")}) ORDER BY since`).all(now() - LASTING, ...live) as Row[];
-      const orgs = configuredOrgs();
-      return rows.filter((r) => !staleOrg(r, orgs)).map((r) => {
-        const named = r.account || (r.key.slice(`${r.module}:${r.cause}:`.length) || undefined);
-        const n = { cause: r.cause, ...(r.cause === "scope" ? { scope: named } : {}), ...(r.cause === "sso" || r.cause === "restricted" ? { org: named } : {}) };
-        const module = moduleOf(r.module);
-        return `${o.label(module)}${r.account ? ` (${r.account})` : ""} isn't connected (${ownerWords(n)}): ${ownerLink(module, r.url)}`;
-      });
+      return needRows().map((n) => n.line);
+    },
+
+    /** The same lines each with their state `key` (the row's connection, cause and scope or account): the digest lists an
+     * unchanged need once, not again every day it lasts, until its key changes or a day passes. */
+    needsState(): { key: string; line: string }[] {
+      return needRows();
     },
 
     /** Housekeeping, on a timer: old waits, rows of connections that no longer exist, and sso/restricted rows naming an org
@@ -392,6 +405,7 @@ export function createConnectionState(o: {
       try {
         const t = now();
         q("DELETE FROM connection_waits WHERE at < ?").run(t - 7 * DAY);
+        // ignore: a failed first run stays due for the next pass
         void runDue().catch(() => {});
         const live = Object.keys(o.connections());
         const gone = `module NOT IN (${live.map(() => "?").join(", ")})`;

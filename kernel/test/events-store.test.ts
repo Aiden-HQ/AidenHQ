@@ -52,7 +52,9 @@ test("an existing readers table gains read_at without losing its cursors; only a
       // Both cursors survive the ALTER. A row with evidence of a read is backfilled to that time; every other pre-upgrade row is
       // `0` (unknown: the upgrade cannot tell "never read" from "read, then fell behind"), never NULL (which means provably never read).
       assert.deepEqual(await get("module:design:apps"), { reader: "module:design:apps", sel: "h1", acked: 40, at: 1000, gap_at: null, gap_why: null, skipped: 0, read_at: 0 });
-      assert.deepEqual(await get("module:ship:github"), { reader: "module:ship:github", sel: "h2", acked: 12, at: 2000, gap_at: null, gap_why: null, skipped: 1, read_at: 2100 });
+      // A skipped range is not an acknowledgement: it advances the cursor and counts a skip, but proves no read, so the row stays
+      // unknown (it was read when `read_at` is absent from the upgrade, and a legacy row cannot tell a skip from a read).
+      assert.deepEqual(await get("module:ship:github"), { reader: "module:ship:github", sel: "h2", acked: 12, at: 2000, gap_at: null, gap_why: null, skipped: 1, read_at: 0 });
       assert.equal((await get("module:intake:star")).read_at, 3100, "a range it acknowledged proves a read");
       assert.equal((await get("module:design:github")).read_at, 0, "a range that never advanced its cursor is unknown, not a read");
       // A pre-upgrade gap is preserved with the row still unknown: its note is not retracted (the Steward reports it that day), and no

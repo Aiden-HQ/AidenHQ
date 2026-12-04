@@ -84,10 +84,13 @@ export async function run(api: Api, as: (op: "push" | "pr") => Promise<Api>, inp
   const branch = `${BRANCH}${tip.slice(0, 12)}`;
   await pusher("POST", `/repos/${a.repo}/git/refs`, { ref: `refs/heads/${branch}`, sha: tip });
   const pr = await opener("POST", `/repos/${a.repo}/pulls`, { title: a.title, body: withFooter(a.body, signedAs), head: branch, base: s.def })
+    // ignore: best-effort cleanup; the push error is rethrown
     .catch(async (e: Error) => { await pusher("DELETE", `/repos/${a.repo}/git/refs/heads/${branch}`).catch(() => {}); throw e; });
   // One PR per repo: earlier setup PRs and their branches go (a failure leaves one for the next setup); only PRs the reviewer was shown, still open at the head shown: anything else changed since and stays.
   for (const old of s.earlier.filter((p) => a.supersede?.some((r) => r.number === p.number && r.head === p.head.sha))) {
+    // ignore: best-effort cleanup of the replaced pull request
     await opener("PATCH", `/repos/${a.repo}/pulls/${old.number}`, { state: "closed" }).catch(() => {});
+    // ignore: best-effort cleanup of the replaced pull request
     await pusher("DELETE", `/repos/${a.repo}/git/refs/heads/${old.head.ref}`).catch(() => {});
   }
   return { ok: true, text: JSON.stringify({ pr_url: pr.html_url, branch, tip }), objects: [`github:${a.repo.toLowerCase()}#${Number(pr.number)}`] };

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
-import { checks, detectorState, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unresumedWaits, feedLag } from "../service/src/detector.ts";
+import { checks, detectorState, dispatchDecision, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unheardFlags, unresumedWaits, feedLag } from "../service/src/detector.ts";
 import { fleetMcp } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
@@ -536,6 +536,41 @@ test("feedLag flags a routine reader behind and a skipped range", () => {
   assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 3, oldest: minAgo(2), read_at: old, read: true, after: 9 }], NOW), []);
 });
 
+test("feedLag holds a scheduled routine until its next fire, flags an overdue one and an event-driven one, and names the read position", () => {
+  const reader = (o = {}) => ({ reader: "routine:security-scan", routine: "security-scan", routine_id: "r-security", connection: "github", waiting: 1, oldest: minAgo(120), read_at: minAgo(120), read: true, after: 412, ...o });
+  const scheduled = (next, last = null) => [{ id: "r-security", title: "Security scan triage", status: "active", triggers: [{ kind: "schedule", enabled: true, label: "daily", nextRunAt: next, lastFiredAt: last }] }];
+  const ahead = new Date(NOW + 6 * 3_600_000).toISOString();
+  // (a) A daily routine with an event waiting but its next fire still ahead, and no fire since the event, is not behind: it reads at
+  // that fire. Its last fire is a day back, before the 120-minute-old event.
+  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead, ago(26))), []);
+  // (b) The same routine with its next fire overdue is behind.
+  const overdue = feedLag([reader()], NOW, scheduled(minAgo(30)));
+  assert.deepEqual(overdue.map((x) => x.key), ["routine:security-scan"]);
+  // (e) The reason names the acknowledged cursor, its time and the next run, never the row's change time.
+  assert.ok(overdue[0]!.reason.includes(`read position 412, last acknowledged at ${minAgo(120)}; next run ${minAgo(30)}`), overdue[0]!.reason);
+  assert.doesNotMatch(overdue[0]!.reason, /last read/);
+  // A fire already started since the oldest waiting event without acknowledging it is a backlog to raise, even though the next fire
+  // is a day ahead (Paperclip advanced `nextRunAt` at that fire): "next fire ahead" alone would hide it until then.
+  const missed = feedLag([reader()], NOW, scheduled(ahead, minAgo(60)));
+  assert.deepEqual(missed.map((x) => x.key), ["routine:security-scan"]);
+  assert.match(missed[0]!.reason, new RegExp(`still waiting after the fire at ${minAgo(60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(missed[0]!.reason, new RegExp(`next run ${ahead.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  // A fire before the waiting event is not evidence against the reader: the event arrived after it.
+  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead, minAgo(180))), []);
+  // (c) An event-driven routine has no schedule trigger, is always due and keeps the module window.
+  const driven = feedLag([reader({ reader: "routine:intake-judgment", routine: "intake-judgment", routine_id: "r-intake" })], NOW, [{ id: "r-intake", title: "Intake judgment", status: "active", triggers: [] }]);
+  assert.deepEqual(driven.map((x) => x.key), ["routine:intake-judgment"]);
+  assert.match(driven[0]!.reason, /read position 412, last acknowledged at .*; event-driven, always due/);
+  // A live routine (woken on each match) and a paused one (nothing will run) are due now whatever the schedule says.
+  assert.equal(feedLag([reader({ live: true })], NOW, scheduled(ahead)).length, 1);
+  assert.equal(feedLag([reader({ live: false })], NOW, scheduled(ahead).map((r) => ({ ...r, status: "paused" }))).length, 1);
+  // A schedule that is switched off does not hold the reader either.
+  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead).map((r) => ({ ...r, triggers: [{ kind: "schedule", enabled: false, nextRunAt: ahead }] }))).length, 1);
+  // (d) A module reader keeps the flat 10-minute window and does not wait for any routine's schedule.
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 2, oldest: minAgo(30), read_at: minAgo(30), read: true, after: 9 }], NOW, scheduled(ahead)).map((x) => x.key), ["module:ship:github"]);
+  assert.deepEqual(feedLag([{ reader: "module:ship:github", connection: "github", waiting: 2, oldest: minAgo(2), read_at: minAgo(2), read: true, after: 9 }], NOW, scheduled(ahead)), []);
+});
+
 test("feedLag is silent for a never-read reader a retention pass reached, and still files for one that read then fell behind", () => {
   const old = minAgo(30);
   // The Steward's poll created the design module's rows and its service never read them; the connection delivered, so seen_at is set,
@@ -923,4 +958,90 @@ test("the owner-task recheck does not cancel a reopened review task on a PR that
   const row = recheck.tasks.find((t) => t.task === "6")!;
   assert.equal(row.cancel, undefined, "the close predates the owner's reopen");
   assert.equal(row.close, undefined);
+});
+
+// The dispatch page fires once per incident (AidenHQ#2684): never a 1-2 h retrigger through a recovery blip, and a real
+// recovery starts the next incident's page.
+test("dispatch pages once per incident: no retrigger on a blip inside a longer stall, and a new page after a real recovery", async () => {
+  const MIN = 60_000;
+  // A pure decide step, apart from the kernel read.
+  const first = dispatchDecision({ stalled: true, paged: false }, NOW);
+  assert.deepEqual(first, { page: true, forget: false });
+  assert.deepEqual(dispatchDecision({ stalled: true, paged: true }, NOW), { page: false, forget: false }, "the same open incident never pages again");
+  const blip = dispatchDecision({ stalled: false, paged: true }, NOW + 20 * MIN); // healthy for 20 minutes
+  assert.equal(blip.page, false);
+  assert.equal(blip.forget, false, "a 20-minute recovery inside a longer stall keeps the incident");
+  const window = dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 10 * MIN);
+  assert.deepEqual([window.page, window.forget, window.healthySince], [false, false, NOW], "still inside the recovery window");
+  assert.deepEqual(dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 40 * MIN), { page: false, forget: true }, "recovered for good: the episode ends");
+  assert.deepEqual(dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 30 * MIN), { page: false, forget: true }, "a poll landing exactly on the 30-minute mark forgets the incident, so a later outage is not swallowed by its page marker");
+  assert.equal(dispatchDecision({ stalled: true, paged: false }, NOW + 40 * MIN).page, true, "a fresh incident pages again");
+
+  // End to end over the check: a 20-minute blip inside a longer stall pages once, and a new stall after a real recovery pages again.
+  const kernel = (waiting, last) => ({ call: async () => ({ waiting, last_started_at: last }) });
+  const kv = kvOf();
+  const sent = [];
+  const keys: (string | undefined)[] = [];
+  const owner = async (text, key) => { sent.push(text); keys.push(key); };
+  const at = (m) => new Date(NOW + m * MIN);
+  const run = async (waiting, last, m) => {
+    const c = checks({ kernel: kernel(waiting, last), kv, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner, now: () => at(m).getTime() });
+    return c.dispatch();
+  };
+  const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment" };
+  const healthy = { count: 0, oldest_at: null, oldest_cause: null };
+  await run(stalled, ago(2), 0);
+  await run(stalled, ago(2), 60); // an hour into the same stall
+  await run(stalled, ago(2), 120); // two hours in
+  assert.equal(sent.length, 1, "one page per incident, however long it lasts");
+  await run(stalled, ago(2), 140);
+  await run(healthy, ago(0.1), 150); // a short healthy gap
+  await run(stalled, ago(2), 160);
+  assert.equal(sent.length, 1, "a blip inside the stall does not re-page");
+  await run(healthy, ago(0.1), 180); // healthy for a while
+  await run(healthy, ago(0.1), 180);
+  await run(healthy, ago(0.1), 220); // past the 30-minute recovery window
+  // A genuinely new stall whose OLDEST WAITING WAKE IS UNCHANGED (it outlived the healthy spell): its router key must still differ,
+  // or the router drops the page as a duplicate inside its hour and `announce` records it as told (AidenHQ#2684 review).
+  await run(stalled, ago(2), 220);
+  assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
+  assert.equal(keys.length, 2, "two incidents, two pages");
+  assert.notEqual(keys[0], keys[1], "each episode has its own router dedupe key, even when the oldest waiting wake is unchanged");
+});
+
+// A flag filed to a task is heard already, so it is never counted unheard; a recovered flag loses its mark with its open entry,
+// so a genuinely new incident is told again (AidenHQ#2684).
+test("a filed flag is not counted unheard, and a recovery clears its mark so the next incident tells again", async () => {
+  const old = new Date(NOW - 2 * 86_400_000).toISOString();
+  const fired = { reason: "r", at: old, fired: true };
+  assert.deepEqual(unheardFlags({ "x:filed": fired }, NOW), [], "filed to a task: heard");
+  // A flag naming the task it is about (a review card's) was not filed to a task: until `fired`, it is still unheard.
+  assert.deepEqual(unheardFlags({ "x:task": { reason: "r", at: old, fired: false, task: "t1" } }, NOW), ["x:task"], "an affected task is not a filing");
+  assert.deepEqual(unheardFlags({ "x:unheard": { reason: "r", at: old, fired: false } }, NOW), ["x:unheard"], "never filed, a day old: unheard");
+  assert.deepEqual(unheardFlags({ "x:fresh": { reason: "r", at: new Date(NOW - 3_600_000).toISOString(), fired: false } }, NOW), [], "not yet a day");
+
+  // The notice is factual, names the unheard flag's key, and asks the owner to do nothing. This path files no check task, so it
+  // never claims one is running: "it is being checked" would be untrue whenever the filing itself is what failed.
+  const kv = kvFrom(JSON.stringify({ open: { "x:y": { reason: "r", at: old, fired: false } }, recovered: [] }));
+  const msgs = [];
+  const x = { x: async () => undefined }; // the group couldn't be checked: its open flag stays open
+  await tick(kv, x, async () => true, async (t) => void msgs.push(t), new Date(NOW));
+  assert.equal(msgs.length, 1);
+  assert.match(msgs[0], /Fleet Steward's health flags have not reached it for a day \(`x:y`\)\./);
+  assert.doesNotMatch(msgs[0], /being checked/);
+  assert.doesNotMatch(msgs[0], /Ask (Aiden|the chief of staff)/);
+  assert.equal(detectorState(kv).open["x:y"].told, true);
+  // Recovery (the group now checks and finds nothing) removes the open entry, mark and all.
+  await tick(kv, { x: async () => [] }, async () => true, async () => {}, new Date(NOW + 60_000));
+  assert.equal(detectorState(kv).open["x:y"], undefined, "a recovered flag leaves nothing behind, its told mark with it");
+
+  // Many unheard flags: the line fits a phone notification's 300-character body, so the list is not clipped with the omitted flags
+  // still marked told; the count says how many were left out.
+  const many = Object.fromEntries(Array.from({ length: 8 }, (_, n) => [`gate:card-${n}-${"x".repeat(30)}`, { reason: "r", at: old, fired: false }]));
+  const kkv = kvFrom(JSON.stringify({ open: many, recovered: [] }));
+  const lines: string[] = [];
+  await tick(kkv, { gate: async () => undefined }, async () => true, async (t) => void lines.push(t), new Date(NOW));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.length <= 300, `the line fits a push body (${lines[0]!.length})`);
+  assert.match(lines[0]!, /and \d+ more/);
 });

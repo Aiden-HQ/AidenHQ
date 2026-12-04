@@ -119,6 +119,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   const freshAgents = () => { agentsFor = ""; agentsIn = undefined; };
   const agentsOf = async (company: string) => {
     if (agentsIn && agentsFor === company) return agentsIn;
+    // ignore: an unreadable agents list reads as unknown
     const l = company ? await owner("GET", `/api/companies/${encodeURIComponent(company)}/agents`).catch(() => undefined) : undefined;
     if (l?.status !== 200 || !Array.isArray(l.json)) return undefined;
     agentsFor = company; agentsIn = new Map((l.json as AgentRow[]).map((x) => [x.id, x]));
@@ -163,6 +164,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         // A hold this loop leaves keeps its row so the next pass retries it (no call until safe); a hold of another cause is the board's.
         if (i.activeRecoveryAction?.cause !== "stranded_assigned_issue") forget(task);
         // The answer was an error but the call may have landed: if the issue is no longer blocked the release is done, else it stays for the next pass.
+        // ignore: an unreadable task keeps the row for the next pass
         const after = await issue(task).catch(() => undefined);
         if (!after || after.status === "blocked") return undefined;
       }
@@ -219,6 +221,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       await patch(task, { status: "backlog" });
     } catch (e) {
       // Keeping the row is always safe: an armed wait parks again, and a row for an unparked task is dropped by the next pass or the restore.
+      // ignore: an unreadable task keeps the row for the next pass
       const after = await issue(task).catch(() => undefined);
       const landed = after ? String(after.status) === "backlog" : undefined;
       // A re-park that carries the origin (a release left `todo`) keeps its row: the next pass re-parks from that origin.
@@ -254,7 +257,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const f = w && (q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined);
     if (!w || !f) return undefined;
     let data: { reason?: unknown; on?: unknown } = {};
-    try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
+    try { data = JSON.parse(f.data) as typeof data; } catch { /* ignore: a wait with no readable words: its time still stands */ }
     return { w, seq: f.seq, at: f.at, reason: String(data.reason ?? ""), on: data.on };
   };
   /** Whether a recorded wait (`work.waiting` on `wait:<task>`) has no `work.resumed` yet, whether or not its wake is still open. */
@@ -457,6 +460,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         // The wait is durable; park the issue at once so the recovery sweep (next tick: 60-90 s) never reads it as stranded. A failed write is logged and retried next settle pass, never a reason to fail the wait.
         freshAgents();
         await inLane(caller.task, async () => {
+          // ignore: an unreadable task is skipped; the next pass reconciles it
           const after = await issue(caller.task).catch(() => undefined);
           if (after && !CLOSED.has(String(after.status))) await reconcileOne(after, parkOf(caller.task));
         }).catch((e: Error) => log("task wait park failed", { task: caller.task, err: e.message }));
@@ -479,7 +483,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       const busy = new Set((q("SELECT DISTINCT task FROM facts WHERE task IS NOT NULL AND type IN ('job.queued', 'job.started', 'job.ended') AND seq IN (SELECT MAX(seq) FROM facts WHERE type IN ('job.queued', 'job.started', 'job.ended') GROUP BY task) AND type <> 'job.ended'").all() as { task: string }[]).map((r) => r.task));
       const work = (task: string, freshQueued = false) => {
         if (busy.has(task)) return true;
-        try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* no jobs table (a bare idle world) */ }
+        try { if ((q("SELECT 1 AS x FROM jobs WHERE task = ? AND state IN ('admitted', 'running') LIMIT 1").get(task))) return true; } catch { /* ignore: no jobs table (a bare idle world) */ }
         return freshQueued && Boolean(q("SELECT 1 AS x FROM facts WHERE task = ? AND type = 'job.queued' AND seq > (SELECT COALESCE(MAX(seq), 0) FROM facts WHERE task = ? AND type IN ('job.started', 'job.ended')) LIMIT 1").get(task, task));
       };
       /** A card this task filed that is still open (filed, waiting on the reviewer or the owner): its decision is the task's next step. */

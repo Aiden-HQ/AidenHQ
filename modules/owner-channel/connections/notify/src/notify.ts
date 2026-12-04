@@ -10,10 +10,15 @@ import { clip, TOLD_MAX, type Store, type Told } from "./store.js";
 /**
  * decision: needs the owner (never held back by the limit); done: a finished result (never muted); fyi: news (the owner may
  * mute these); alert: something is wrong now (no brake, no digest; one per dedupe key an hour); digest: a routine's summary;
- * report: a report the owner scheduled to receive at this time (always delivered at once, never digested or muted).
+ * report: a report the owner scheduled to receive at this time (always delivered at once, never digested or muted); owner: the
+ * one routine digest a day (a kernel, board or runner notice with no caller, batched instead of paged).
  */
-export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "report";
-export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "report"];
+export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "owner" | "report";
+/** Every kind the router accepts on the kernel's queue. */
+export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "owner", "report"];
+/** What an agent may pick for `notify`: `owner` is the kernel's own digest-type notice (`done`/`fyi` already digest from an agent),
+ * so exposing it would let an agent's routine update look like a caller-less one and pass a channel it should wait for. */
+export const AGENT_KINDS: Kind[] = KINDS.filter((k) => k !== "owner");
 /** A multiple-choice question: the recommended option first; the owner may always answer in their own words instead. */
 export type Question = { question: string; options: string[]; multi?: boolean | undefined };
 /** Where the owner's words came from: a channel's id (its module name minus `channel-`), or the board. */
@@ -194,10 +199,15 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     }
     // The task is an open one the calling agent holds (its job's, or another: a sweep's part of the owner's task): only then its
     // name heads the message, the reply lands there and goes where the owner wrote. (The kernel's, the board's and the runner's messages carry the task in their text.)
+    // ignore: a failed read reads as none
     const resolved = a.task && caller && d.resolveTask ? await d.resolveTask(a.task).catch(() => undefined) : undefined;
     const found: Found | undefined = a.relay ? { issueId: a.relay.issueId, agentId: "", agentName: a.relay.agentName, ownerVia: a.relay.via } : a.head && !caller ? { issueId: a.head.issueId, agentId: "", agentName: a.head.agentName } : resolved?.agentId === caller?.id ? resolved : undefined;
-    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A report is not listed: it always passes.
-    const att = who && d.attention && ["decision", "done", "fyi"].includes(kind) ? attend({ roles: who.roles ?? [] }, kind, { conversing: Boolean(found?.ownerVia), buttons: Boolean(a.actions?.length) }) : ({ do: "pass" } as const);
+    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A notice with no caller (kernel, board,
+    // runner) that is done, fyi or digest (the kernel's own `owner` batch is a digest at the source) is routine too: it goes to
+    // the digest, never straight to a channel, unless it is a job's reply mirrored on the owner's own chat (relay). A report and
+    // a caller's decision/alert always pass.
+    const routine = (who ? ["done", "fyi"] : ["done", "fyi", "digest", "owner"]).includes(kind) && !a.relay;
+    const att = d.attention && routine ? attend({ roles: who?.roles ?? [] }, kind, { conversing: Boolean(found?.ownerVia), buttons: Boolean(a.actions?.length) }) : ({ do: "pass" } as const);
     // When the wait this question opens began: what a one-tap answer is bound to.
     let since: string | undefined;
     // A question reaches the owner directly only from the chief of staff, on a task the owner is talking to its agent on, or
@@ -281,7 +291,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     const mirror = found && caller && d.postReply;
     const onChat = mirror ? await d.postReply!(found.issueId, replyBody(text + quoted, a.actions, a.questions), caller.assertion).catch(() => false) : false;
     // A digest line already on the owner's chat is told now; its digest line then goes without a second ledger row.
-    if (digested) queueDigest(d.store, { agent: found?.agentName ?? caller?.name ?? "agent", ...(a.task ? { task: a.task } : {}), text, source: who?.key ?? "kernel", kind, ...(onChat ? { told: true } : {}) }, now);
+    if (digested) queueDigest(d.store, { agent: found?.agentName ?? caller?.name ?? "AidenHQ", ...(a.task ? { task: a.task } : {}), text, source: who?.key ?? "kernel", kind, ...(onChat ? { told: true } : {}), ...(!who && !found ? { whole: true as const } : {}) }, now);
     const only = a.questions?.length === 1 ? a.questions[0]! : undefined;
     const answer = since && only && !only.multi && only.options.length >= 2 && only.options.length <= 4 && !a.actions?.length ? { options: only.options, since } : undefined;
     let out: "sent" | "down" | "off" | "board" = "board";
@@ -335,9 +345,67 @@ async function retryPass(d: Pick<Deps, "send" | "store" | "transports" | "silent
   return n;
 }
 
-/** The digest of routine messages as one message: done once a channel took it, or when none is set up to. */
-/** The digest as one message: true once a channel took it, "off" when none is set up (the queue clears, nothing is told), false while every channel is down. */
+/** The phone app's notification body (`channel-push` payload.ts) is cut to this: deliver() stops at the first channel that takes
+ * a message, so a digest batch that only the phone app can take is split under this, not left with its later notices cut off. */
+const PUSH_BODY_MAX = 300;
+/** A chat channel's per-message ceiling is well above a digest batch (attention's DIGEST_MAX, 3000): a single caller-less notice kept
+ * whole can still run past it, so a chat digest over this is split too, rather than refused for size and retried forever. */
+const CHAT_BODY_MAX = 3000;
+/** What the phone app's `plain()` leaves of a fragment: Markdown control characters stripped, whitespace collapsed. Mirrors
+ * `plain` in channel-push/payload.ts, which returns no payload at all for an empty body (a `***` divider on its own). */
+const pushVisible = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+/** One digest text as messages small enough for `to`: under that channel's body cap, split between lines and, for a single line
+ * longer than the cap (a release notice, a connection line), inside it, so its tail — the link the owner needs — is in a later
+ * message rather than cut off. The phone app's cap is its notification body; a chat channel's is far larger, but a whole notice
+ * with no line cap can still reach it, and a chat that refuses the size must not stall the queue behind it. */
+const digestParts = (text: string, to: string): string[] => {
+  const cap = to === PUSH ? PUSH_BODY_MAX : CHAT_BODY_MAX;
+  // Work in code points throughout: Array.from splits an emoji's surrogate pair in two, and the phone app clips its body by code
+  // point too (payload.ts), so a UTF-16 offset here would let a part run past PUSH_BODY_MAX and lose its tail to that clip.
+  const chars = Array.from(text);
+  if (chars.length <= cap) return [text];
+  const parts: string[] = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = start + cap;
+    if (end >= chars.length) { parts.push(chars.slice(start).join("")); break; }
+    // End at a newline or space when one is near, so a word or a line isn't cut in two (a URL without one is cut plainly).
+    // The break is found in code points (`chars`), never with a UTF-16 `lastIndexOf`, so a two-unit character never shifts it.
+    let at = -1;
+    for (let n = end - 1; n > start; n--) if (chars[n] === "\n" || chars[n] === " ") { at = n; break; }
+    const offset = at - start;
+    if (offset > cap / 2) end = at + 1;
+    parts.push(chars.slice(start, end).join(""));
+    start = end;
+  }
+  // A phone-app part that would render empty (nothing but Markdown control characters, e.g. a `***` divider alone in a fragment)
+  // has nothing to show and would report not sent, holding the whole batch forever: drop it, its visible text is empty anyway.
+  return parts.map((p) => p.trim()).filter((p) => to !== PUSH || pushVisible(p).length > 0);
+};
+
+/** The digest of routine messages: done once a channel took it, or when none is set up to. Tries each of the owner's channels in
+ * turn (the first that takes it gets it); one the phone app takes is split into messages under its body cap, so every notice in the
+ * batch lands, not just the head of a truncated body. */
 export const sendDigest = async (d: Pick<Deps, "send" | "transports">, text: string): Promise<boolean | "off"> => {
-  const out = await deliver(d, { kind: "digest", text }, d.transports);
-  return out === "down" ? false : out === "off" ? "off" : true;
+  let down = false;
+  // Link task IDs before measuring: a `WOR-123` becomes `[WOR-123](#/t/WOR-123)`, so a part that fits unlinked can run past the
+  // channel's ceiling once linked (Telegram truncates past 3,500) while the batch is still marked delivered. Linking first is safe:
+  // linkTasks leaves an existing link as written.
+  const linked = linkTasks(text);
+  for (const t of d.transports) {
+    const parts = digestParts(linked, t);
+    let sent = 0;
+    for (const part of parts) {
+      const r = await d.send(t, { kind: "digest", text: part }).catch(() => ({ sent: false, off: false }));
+      if (r.sent) { sent++; continue; }
+      if (!r.off) down = true;
+      break;
+    }
+    // Every part went on this channel: the batch is delivered. A part that didn't means it is not: the caller keeps the whole
+    // batch for the next tick (a part already shown is repeated then, never a part silently lost), and the next channel isn't
+    // tried here or it would show the earlier parts twice.
+    if (sent === parts.length) return true;
+    if (sent > 0) return false;
+  }
+  return down ? false : "off";
 };

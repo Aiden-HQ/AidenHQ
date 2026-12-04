@@ -25,6 +25,7 @@ import { mentionedRepos } from "./boxes.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
 import { CONTINUITY_MS, decisionText, pickMember, weightsOf, type Candidate, type Weights } from "./team-routing.ts";
 import { ensureColumns } from "./schema.ts";
+import { maxOf } from "./extent.ts";
 
 /** A comment the kernel posted for a job (outcomes.ts): it never wakes anyone. */
 export const SELF_TAG = /<!-- aidenhq:job=/;
@@ -76,6 +77,7 @@ export async function wakeNotice(owner: Api, task: string, text: string, id?: st
   if (!id) return postNotice(owner, task, text);
   const key = `${task}\n${id}`;
   const prior = inFlight.get(key) ?? Promise.resolve();
+  // ignore: a failed earlier notice doesn't stop this one
   const run = prior.catch(() => {}).then(() => postNotice(owner, task, text, id));
   inFlight.set(key, run);
   try {
@@ -224,6 +226,7 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
       const raw: unknown = v ? JSON.parse(v) : null;
       if (Array.isArray(raw)) return Object.fromEntries(raw.filter((x): x is string => typeof x === "string").map((id) => [id, "absent" as const]));
       if (raw && typeof raw === "object") return Object.fromEntries(Object.entries(raw as Record<string, unknown>).filter((e): e is [string, "listed" | "absent"] => e[1] === "listed" || e[1] === "absent")) as Verdicts;
+    // ignore: an unreadable file is an empty set
     } catch {}
     return {};
   };
@@ -368,7 +371,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
       dropped(w, "the task changed hands");
       // Its park (idle.ts: the status the wait moved the task out of) goes too, or the next reconcile would put that status back. The
       // table is idle.ts's, made after this inbox.
-      try { if (keep) q("DELETE FROM wait_parks WHERE task = ? AND agent <> ?").run(issue.id, keep); else q("DELETE FROM wait_parks WHERE task = ?").run(issue.id); } catch { /* idle.ts not made yet */ }
+      try { if (keep) q("DELETE FROM wait_parks WHERE task = ? AND agent <> ?").run(issue.id, keep); else q("DELETE FROM wait_parks WHERE task = ?").run(issue.id); } catch { /* ignore: idle.ts not made yet */ }
       fact({ type: "work.resumed", subject: `wait:${issue.id}`, version: `resumed@${now()}`, at: iso(now()), actor: "kernel", task: issue.id, data: { reason: "reassigned" } });
     }
   };
@@ -422,7 +425,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // goes on from there at once.
     const drained = read && !(prev?.comment && all.length >= 500);
     // First sight: only what came after the dispatcher joined or the agent's last word on the task.
-    const boundary = prev ? 0 : Math.max(since(agent, joined), ...all.filter((c) => c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")).map((c) => ms(c.createdAt)));
+    const boundary = prev ? 0 : maxOf(all.filter((c) => c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")).map((c) => ms(c.createdAt)), since(agent, joined));
     // Every untagged comment read is a fact (version = its id): the owner's say, an agent's. A comment the kernel wrote carries a
     // tag and is recorded by its writer (cp.ts, outcomes.ts, the owner paths), whose fact names the job: scan never races it. A
     // kernel notice (notices.ts) is posted with the owner's key but is never the owner's word, so it is no task.commented at all
@@ -699,6 +702,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     q("UPDATE team_routes SET state = 'placed' WHERE task = ? AND member = ? AND state = 'placing'").run(issue.id, member);
   }
   let lock: Promise<unknown> = Promise.resolve();
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   const serial = <T>(fn: () => Promise<T>) => { const run = lock.then(fn); lock = run.catch(() => {}); return run; };
   const busy = (agent: string) => (q(`SELECT COUNT(*) AS n FROM jobs WHERE agent = ? AND state IN ${LIVE}`).get(agent) as { n: number }).n >= (grants()[agent]?.max_parallel ?? 1);
   /** The members' snapshot (paused, open tasks, whether each finished a task in the repo), read before the decision. */

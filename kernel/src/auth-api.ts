@@ -57,6 +57,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         throw fail(404, "not_found", "no such operator call");
       }
       if (group === "apps") {
+        // ignore: a token that doesn't resolve is no module; refused below
         const w = await whoami(bearer(req)).catch(() => undefined);
         if (w?.kind !== "module" || w.module !== "apps-platform") throw fail(401, "unauthorized", "the apps-platform module's own token is required");
         const b = await json(req);
@@ -184,6 +185,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
             if (b.key !== undefined) {
               let entry: Record<string, string> | null = null;
               if (value !== "") {
+                // ignore: text that isn't JSON is refused below
                 try { entry = JSON.parse(value); } catch {}
                 if (!entry || typeof entry !== "object" || Array.isArray(entry)) throw fail(400, "bad_request", "an entry is a JSON object of texts");
               }

@@ -204,7 +204,7 @@ export function closeBatch(batch: Batch): void {
   try {
     batch.close?.();
   } catch {
-    // a handle already closed by a failed generation read is not an error
+    // ignore: a handle already closed by a failed generation read is not an error
   }
 }
 
@@ -314,6 +314,7 @@ async function retireTarget(store: SourceStore, target: string, replacement: str
     await c.query("COMMIT");
     return found.length;
   } catch (err) {
+    // ignore: the rollback of a failed write; the write's own error is handled around it
     await c.query("ROLLBACK").catch(() => undefined);
     throw err;
   } finally {
@@ -340,6 +341,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   const fresh = !!batch.finishedAt && start - batch.finishedAt.getTime() < staleMs;
   if (!fresh) {
     const why = batch.finishedAt ? `SBOM batch is from ${batch.finishedAt.toISOString()}: is the host timer (aidenhq-security-sbom.timer) running?` : "no SBOM batch yet: run ops/security-sbom.sh on the host (operator step)";
+    // ignore: run() records the failure it is given; its rethrow is the expected signal
     await store.run("security", "sbom-batch", async () => { throw new Error(why); }).catch(() => undefined);
   }
   const clean = new Map<string, Row[]>(); // targets scanned cleanly this pass, with the rows that scan wrote
@@ -389,6 +391,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       if (mapped && !clean.has(mapped)) {
         const attempted = batch.targets.some((t) => t.target === mapped);
         if (attempted || !target.startsWith("image:")) {
+          // ignore: run() records the failure it is given; its rethrow is the expected signal
           await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
           continue;
         }
@@ -396,6 +399,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       let replacement: string | null = mapped && clean.has(mapped) ? mapped : null;
       // Every image retirement, mapped renames included, needs a batch that proved it listed every image: a short batch can't be trusted to have listed the replacement.
       if (target.startsWith("image:") && batch.imagesComplete !== true) {
+        // ignore: run() records the failure it is given; its rethrow is the expected signal
         await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
         continue;
       }
@@ -404,6 +408,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         const same = repo ? [...clean.keys()].filter((t) => t.startsWith("image:") && imageRepository(t) === repo) : [];
         // An image row the batch attempted but did not scan clean may be this image under another name: keep the absent row until a pass inventories every image it listed.
         if (failedAt(batch, clean)) {
+          // ignore: run() records the failure it is given; its rethrow is the expected signal
           await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
           continue;
         }
@@ -412,8 +417,10 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
       }
       // A failed retirement rolls back as a whole and is recorded as absent, so it stays visible and the next pass retries.
       const retired = target.startsWith("image:") || replacement
+        // ignore: a failed retirement is recorded as absent below and retried next pass
         ? await retireTarget(store, target, replacement, replacement ? clean.get(replacement)! : [], new Date(now())).catch(() => undefined)
         : undefined;
+      // ignore: run() records the failure it is given; its rethrow is the expected signal
       if (retired == null) await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
       else written += retired;
     }

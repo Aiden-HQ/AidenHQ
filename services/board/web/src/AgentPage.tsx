@@ -72,7 +72,9 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
       await api.pauseAgent(agentKey, body);
       setNote("");
       const p = agentProfileQuery(agentKey);
+      // ignore: the roster refreshes on the next event or poll
       void load(p.key, p.fetch, p.persist, true).catch(() => {});
+      // ignore: the roster refreshes on the next event or poll
       void load(QUERIES.roster.key, QUERIES.roster.fetch, QUERIES.roster.persist, true).catch(() => {});
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();

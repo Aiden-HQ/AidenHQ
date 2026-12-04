@@ -19,6 +19,7 @@ import { admin, twoFactor } from "better-auth/plugins";
 import { cimd } from "@better-auth/cimd";
 import { fetchClientMetadataResource } from "@better-auth/cimd/node";
 import { oauthProvider } from "@better-auth/oauth-provider";
+import { maxOf } from "./extent.ts";
 
 /** Which listener a request came in on: the kernel's admin listener (3120) or the gate-facing sign-in listener (3129). */
 export type Listener = "admin" | "signin";
@@ -243,7 +244,7 @@ export function authCore(o: AuthCoreOptions) {
   const forget = (email: string) => {
     for (const m of [failures, locks, unnamed]) for (const k of [...m.keys()]) if (k.startsWith(`${email}|`)) m.delete(k);
   };
-  const lockedUntil = (email: string): number => Math.max(0, ...[...locks].filter(([k, t]) => k.startsWith(`${email}|`) && t > Date.now()).map(([, t]) => t));
+  const lockedUntil = (email: string): number => maxOf([...locks].filter(([k, t]) => k.startsWith(`${email}|`) && t > Date.now()).map(([, t]) => t), 0);
   const listenerOf = (ctx: { headers?: Headers }) => ctx.headers?.get(LISTENER_HEADER) as Listener | null | undefined;
   const ipOf = (ctx: { headers?: Headers }) => ctx.headers?.get(PEER_HEADER) ?? "server";
   const isNamed = (ctx: { headers?: Headers }) => Boolean(ctx.headers?.get(NAMED_HEADER));
@@ -351,6 +352,7 @@ export function authCore(o: AuthCoreOptions) {
     const name = ctx.context.createAuthCookie("two_factor").name;
     const challenge = await ctx.getSignedCookie(name, ctx.context.secret);
     if (challenge) return (await ctx.context.internalAdapter.findVerificationValue(challenge))?.value;
+    // ignore: a failed session read is no session
     return (await getSessionFromCtx(ctx).catch(() => null))?.user.id;
   }
 

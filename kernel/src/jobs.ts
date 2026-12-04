@@ -84,6 +84,7 @@ export function spawnDetached(argv: string[], logPath: string): number {
   const out = openSync(logPath, "a");
   const child = spawn("/bin/sh", ["-c", WRAP, `${logPath}.exit`, ...argv], { cwd: "/", env, detached: true, stdio: ["ignore", out, out] });
   closeSync(out);
+  // ignore: a log that can't be written leaves no start note
   child.on("error", (e: NodeJS.ErrnoException) => { try { writeFileSync(`${logPath}.exit`, "1\n"); appendFileSync(logPath, `# couldn't start /bin/sh: ${e.code ?? e.message}\n`); } catch {} });
   child.unref();
   return child.pid ?? 0;
@@ -301,6 +302,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         db.exec("COMMIT");
         return;
       } catch (e) {
+        // ignore: the rollback of a failed write; the busy error is handled below
         try { db.exec("ROLLBACK"); } catch {}
         if (busyError(e) && attempt < SETUP_TRIES) { pause(SETUP_RETRY_MS); continue; }
         throw e;
@@ -320,6 +322,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         w.on("error", () => { w.close(); if (logsWatch?.w === w) logsWatch = undefined; });
         w.unref();
         logsWatch = { dir, w };
+      // ignore: no watcher: the poll still reads the exit file
       } catch {}
     }
     exits.set(exitFile, fn);
@@ -465,7 +468,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       killed = true;
       try {
         process.kill(-pid, "SIGTERM");
+        // ignore: the process group is gone by then
         setTimeout(() => { try { process.kill(-pid, "SIGKILL"); } catch {} }, 10_000).unref();
+      // ignore: the process group is already gone
       } catch {}
     };
     let timer: NodeJS.Timeout;
@@ -615,6 +620,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       dirWatch = fsWatch(jobDir, nudge);
       dirWatch.on("error", () => { dirWatch?.close(); dirWatch = undefined; });
       dirWatch.unref();
+    // ignore: no watcher: the poll still follows the job
     } catch {}
     offExit = onExit(exitFile, nudge);
     // A Stop its last kernel signalled on a run still going is signalled again, with the SIGKILL that died with that kernel.
@@ -734,6 +740,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     // The per-run sampler writes the box's top processes by RSS to the out folder every ~5 s, so a process that OOM-kills itself still left a record. No shell: skipped.
     startSampler(box, `${box.boxOut ?? "/aidenhq-out"}/${basename(jobDir)}`, boxExec).then((started) => {
       if (!started) appendFileSync(logPath, `# the memory sampler could not start (the box has no shell); a memory kill will name no process from it\n`);
+    // ignore: the sampler is a diagnostic; the run goes on without it
     }).catch(() => {});
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails.
@@ -746,6 +753,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
         jobFact(r, "job.started");
       });
     } catch (e) {
+      // ignore: the process is already gone; the start error is rethrown
       try { if (pid) process.kill(-pid, "SIGKILL"); } catch {}
       throw e;
     }

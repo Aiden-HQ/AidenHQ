@@ -78,6 +78,7 @@ async function profilePhotos(td: TdClient, userId: number, visible: any[], src: 
   let bytes = 0;
   let attached = 0;
   try {
+    // ignore: a failed read reads as none
     const history = await td.invoke<any>({ _: "getUserProfilePhotos", user_id: userId, offset: 0, limit: 2 }).catch(() => undefined);
     // The visible photo first, then up to two history entries; one size each, and a photo already seen is not downloaded twice.
     const chosen: { p: any; visible?: true }[] = [...visible.filter(Boolean).map((p: any) => ({ p, visible: true as const })), ...((history?.photos ?? []) as any[]).filter(Boolean).map((p: any) => ({ p }))];
@@ -104,7 +105,7 @@ async function profilePhotos(td: TdClient, userId: number, visible: any[], src: 
             images.push({ data: data.toString("base64"), mimeType: "image/jpeg" });
           }
         } catch {
-          // The path still travels; the image is simply not attached.
+          // ignore: The path still travels; the image is simply not attached.
         }
       }
     }
@@ -213,6 +214,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
     z.strictObject({ chat_id: chatId, message_id: msgId }),
     async (td, a) => {
       const m = await td.invoke<Msg>({ _: "getMessage", chat_id: Number(a.chat_id), message_id: Number(a.message_id) });
+      // ignore: a failed read reads as none
       const replied = m.reply_to?._ === "messageReplyToMessage" ? await td.invoke<Msg>({ _: "getRepliedMessage", chat_id: m.chat_id, message_id: m.id }).catch(() => undefined) : undefined;
       return { message: await fmtMsg(td, m), ...(replied ? { replied_to: await fmtMsg(td, replied) } : {}) };
     },
@@ -243,6 +245,7 @@ export function buildServer(d: { td: TdClient | undefined; store: Store; me: () 
           extra = { description: fence(f.description ?? "", src), member_count: (f.members ?? []).length };
         } else if (t._ === "chatTypePrivate") {
           const u = await td.invoke<any>({ _: "getUser", user_id: t.user_id });
+          // ignore: a failed read reads as none
           const bio = await td.invoke<any>({ _: "getUserFullInfo", user_id: t.user_id }).catch(() => undefined);
           extra = { user_id: u.id, name: fence(`${u.first_name ?? ""} ${u.last_name ?? ""}`.trim(), src), usernames: u.usernames?.active_usernames ?? [], is_bot: u.type?._ === "userTypeBot", bio: fence(bio?.bio?.text ?? "", src) };
           if (a.profile_photo) {

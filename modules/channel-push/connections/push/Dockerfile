@@ -3,7 +3,6 @@ FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde6
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
-# better-sqlite3 loads its bundled prebuilds, so the install runs no build scripts.
 RUN bun install --frozen-lockfile --ignore-scripts
 COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
@@ -22,6 +21,15 @@ RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 \
         || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
+    done \
+ && rm -rf /var/lib/apt/lists/*
+# openssl 3.6.5-2 (uploaded 2026-12-02) fixes the ten high CVEs the base layer's 3.6.5-1 carries (CVE-2026-107493, -107494,
+# -107496, -120667, -121482, -124709, -84786, -88823, -95691, -95692). Naming the installed packages is what upgrades them; the
+# check fails the build below 3.6.5-2 rather than ship a stale mirror's copy.
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 openssl openssl-provider-legacy \
+ && for p in libssl3t64 openssl openssl-provider-legacy; do \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.6.5-2 \
+        || { echo "openssl: $p is ${v:-not installed}, need >= 3.6.5-2" >&2; exit 1; }; \
     done \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local

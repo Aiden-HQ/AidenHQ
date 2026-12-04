@@ -73,7 +73,7 @@ const kernel = await listen(async (req, res) => {
     let out = Buffer.from(await r.arrayBuffer());
     // The fakes predate companies: an agent without one is in company "co".
     if (path === "/api/agents/me" && r.ok) { const me = JSON.parse(out.toString()); out = Buffer.from(JSON.stringify({ companyId: "co", ...me })); }
-    return res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json" }).end(out);
+    return res.writeHead(r.status, { "content-type": r.headers.get("content-type") ?? "application/json", ...(r.headers.get("retry-after") ? { "retry-after": r.headers.get("retry-after")! } : {}) }).end(out);
   }
   send(404, {});
 });

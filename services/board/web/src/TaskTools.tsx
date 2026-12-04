@@ -48,6 +48,7 @@ export function useTaskBoard({ ready, routed, toast, go }: { ready: boolean; rou
   const setLayout = useCallback((l: Layout) => {
     setMine(false);
     setLayoutState(l);
+    // ignore: no storage: the layout isn't kept
     if (!selected) try { localStorage.setItem(LAYOUT_KEY, l); } catch {}
   }, [selected]);
   // My tasks leaves any saved board (its search must not edit that board's draft).
@@ -67,6 +68,7 @@ export function useTaskBoard({ ready, routed, toast, go }: { ready: boolean; rou
     setSelected(v?.id ?? null);
     if (v) apply(v.spec);
     else {
+      // ignore: no storage: the layout isn't kept
       if (layout) try { localStorage.setItem(LAYOUT_KEY, layout); } catch {}
       if (layout) setMine(false);
       setFilters({}), setGroupBy("none"), setLayoutState(layout ?? savedLayout());

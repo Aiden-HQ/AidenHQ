@@ -1,9 +1,7 @@
 // whatsapp-live: the user's own WhatsApp account as a linked device, its only client (the Go child `wa`). Serves the board's QR or phone-code sign-in (/auth/*), keeps src_whatsapp current and sends routines' events (ingest.ts), runs the Aiden chat as a channel of owner-channel (/transport/send), the agent tools (/mcp), the summon calls and the whatsapp.* executor. Not signed in, it idles (modules/AGENTS.md); a dead `wa` exits the service and the container restarts.
-import { timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { mkdirSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import pino from "pino";
 import { AuthInputError, createAuth, sessionExists } from "./auth.js";
 import { createChannel, type Message } from "./channel.js";
 import { aliases, exclusions } from "./filter.js";
@@ -16,19 +14,11 @@ import { openStore } from "./store.js";
 import { openWa } from "./wa.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { serveExecutor } from "@aidenhq/sdk/executor";
+import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { purge } from "./sources.js";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "whatsapp-live" }, redact: ["authorization", "*.authorization"] });
-// Secrets come from NAME_FILE (a compose secret) or NAME, read when needed.
-const env = (name: string): string => {
-  const file = process.env[`${name}_FILE`];
-  try {
-    return (file ? readFileSync(file, "utf8") : (process.env[name] ?? "")).trim();
-  } catch {
-    return "";
-  }
-};
+const log = serviceLog("whatsapp-live");
 const kernelUrl = (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/$/, "");
 const dataDir = process.env.WHATSAPP_DATA_DIR ?? "/data";
 const port = Number(process.env.PORT ?? 8090);
@@ -72,22 +62,8 @@ const executorFor = () => (executor ??= serveExecutor(senderOnce(), { key: servi
 const summon = createSummon({ wa: auth.wa, store, aliases: names, settings, run: (rec) => senderOnce().run(rec) });
 const jwks = kernelJwks();
 
-const bearer = (req: IncomingMessage, token: string) => {
-  const a = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const b = Buffer.from(token);
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
-};
-const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
-async function body(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > 1_000_000) throw new AuthInputError("request too large");
-    chunks.push(c as Buffer);
-  }
-  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
-}
+// Too large is the caller's mistake (a 400 on the sign-in and summon routes).
+const body = (req: IncomingMessage): Promise<any> => readJson(req).catch((err) => { throw err?.status === 413 ? new AuthInputError("request too large") : err; });
 
 async function authRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   if (!bearer(req, authToken)) return json(res, 401, { error: "unauthorized" });

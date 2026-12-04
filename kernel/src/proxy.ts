@@ -36,8 +36,6 @@ export const REVISION_HEADER = "x-aidenhq-revision";
 /** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
 export const UNKNOWN_OUTCOME = "outcome unknown:";
 type Listed = { name: string; description?: string; inputSchema?: unknown };
-// backplane.ts still imports `fail` from here; it moves to http.ts with that file's own conversion.
-export { fail };
 
 /**
  * Each JSON-RPC message of an answer (JSON or SSE) through `fn` (false drops it), re-emitted from the kept ones. Strict: a

@@ -350,9 +350,11 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 // The owner's messages: the kernel's own (alerts, the approvals digest) and the board's and the runner's, queued for
 // owner-channel's notify (notify.ts).
 // What the kernel has for the owner at take time: each card newly waiting for them (routed once, like any decision) and the approvals digest.
-const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text }))] });
+// The approvals digest is its own once-a-day report (21:00 owner-local): kind `report` so the owner channel delivers it at once,
+// never folding it into the routine morning digest (AidenHQ#2684's open call keeps it as is).
+const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "report" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
-const toOwner = (kind: "alert" | "done") => (text: string) => notify.queue({ kind, text });
+const toOwner = (kind: "alert" | "done" | "owner") => (text: string) => notify.queue({ kind, text });
 // A judgement a task can't make for itself (a parked target, an agent's wait on its delegator or the owner) reaches whoever
 // can make it, once (escalate.ts).
 // A task as the control plane has it now (undefined when gone; throws when it can't be read now): escalate and connection state.
@@ -395,7 +397,8 @@ const escalate = createEscalate({
   },
 });
 // Marketplace advisories (advisories.ts): read at start, then whenever a day has passed or an apply rewrote the catalog.
-const advisories = createAdvisories({ db: records.db, repo, catalog: path.join(configDir, "modules.json"), ownerLine: toOwner("done"), log, ref: env("AIDENHQ_ADVISORY_REF", "main"), fetch: hostFetch(repo) });
+// A high or critical advisory is a security warning, not routine: it passes at once as an alert, never waiting for the digest.
+const advisories = createAdvisories({ db: records.db, repo, catalog: path.join(configDir, "modules.json"), ownerLine: toOwner("alert"), log, ref: env("AIDENHQ_ADVISORY_REF", "main"), fetch: hostFetch(repo) });
 // Timers a draining kernel stops (the next one runs its own).
 const timers: NodeJS.Timeout[] = [];
 const every = (fn: () => void, ms: number) => timers.push(setInterval(fn, ms).unref());
@@ -466,12 +469,13 @@ const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
 const updates = createUpdates({
   db: records.db, dir: path.join(dataDir, "updates"), inst: env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance")), board: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "board/updates.json"), generations: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"),
-  ownerLine: toOwner("done"), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
+  ownerLine: (text) => toOwner("owner")(text), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
   file: async (r) => {
     const task = await moduleTasks.file("kernel", updateTask(r));
     try {
       return { record: (await writes.fileKernel("kernel.apply", { args: { repo: repos().instance, branch: r.branch, sha: r.sha, ...(r.reapply ? { reapply: true } : {}) }, task: task.id, requester: UPDATER })).id, task: task.id };
     } catch (e) {
+      // ignore: closing the task is best effort; the original error is rethrown
       await moduleTasks.close("kernel", task.id, { status: "cancelled", body: `Not filed: ${(e as Error).message.slice(0, 500)}` }).catch(() => {});
       throw e;
     }
@@ -506,6 +510,7 @@ const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => mod
 // instance repo's code host, filed as a kernel.apply.
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
+  // ignore: a task that can't be read is unknown
   task: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined) as never,
   owner: async () => (ownerUser ||= String(((await cpJson("/api/cli-auth/me")) as { userId?: string }).userId ?? "")),
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
@@ -569,7 +574,7 @@ const localMerge = () => localMergePass({
   log,
 });
 every(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e) => log("local auto-merge pass failed", { err: errText(e) })), 60_000);
-once(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch(() => {}), 90_000);
+once(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e) => log("local auto-merge pass failed", { err: errText(e) })), 90_000);
 // A kernel-admitted job's computer (boxes.ts): made below, once the gateway it needs is up; a job that ends releases it.
 let boxes: Boxes | undefined;
 const agentKey = (id: string) => String(grantsTable().agents?.[id]?.key ?? id);
@@ -776,6 +781,7 @@ listed = createListedConnections({
 // A shipped definition's first confirmed tool list (Glean, Lightdash): taken from the vendor once it answers (signed in),
 // then never again on its own; the owner's Refresh updates it.
 every(() => {
+  // ignore: the 10-minute pass asks again
   for (const [name, c] of Object.entries(compiledConnections())) if (c.remote && !listed!.schemas(name)) void listed!.refresh(name).catch(() => {});
 }, 600_000);
 const firstRun = {

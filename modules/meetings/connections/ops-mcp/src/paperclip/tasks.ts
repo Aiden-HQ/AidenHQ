@@ -189,7 +189,7 @@ export class TaskService {
           return;
         }
       } catch {
-        // Unknown issue state: the close attempt below decides.
+        // ignore: Unknown issue state: the close attempt below decides.
       }
     }
     const payload = { ...(JSON.parse(row.payload_json) as Record<string, unknown>), resolution_note: note };

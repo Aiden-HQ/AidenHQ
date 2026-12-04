@@ -7,9 +7,22 @@ import type { DriveFile } from "../src/workspace.js";
 
 const file = (id: string, name: string, extra: Partial<DriveFile> = {}): DriveFile => ({ id, name, mimeType: "application/vnd.google-apps.document", version: "7", modifiedTime: "2026-12-03T10:00:00Z", webViewLink: `https://docs.google.com/d/${id}`, ...extra });
 
+/** A recording stub for the warehouse the feed writes to: `gap` and `pass` keep what the feed asked for, and `order` the interleaving with the rest of a poll. */
+function warehouse(order: string[] = []) {
+  const gaps: { source: string; account: string; why: string }[] = [], passes: { source: string; account: string; token?: string }[] = [];
+  let token: (() => string | undefined) | undefined;
+  const stub = {
+    gaps, passes, order, watchToken: (f: () => string | undefined) => { token = f; },
+    gap: async (source: string, account: string, why: string) => void (order.push(`gap:${source}`), gaps.push({ source, account, why })),
+    pass: async (source: string, account: string) => void (order.push(`pass:${source}`), passes.push({ source, account, token: token?.() })),
+  };
+  return stub;
+}
+
 /** Two accounts' Changes feeds: `feeds[account]` maps a page token to its page. */
 function setup(feeds: Record<string, Record<string, { changes: { fileId: string; file?: DriveFile }[]; nextPageToken?: string; newStartPageToken?: string }>>) {
-  const state = new ReachState(), posted: FeedEvent[] = [], gaps: string[] = [], started: string[] = [];
+  const state = new ReachState(), posted: FeedEvent[] = [], started: string[] = [], order: string[] = [];
+  const sources = warehouse(order);
   const drive = {
     accounts: () => Object.keys(feeds),
     startPageToken: async (a?: string) => (started.push(a!), "t0"),
@@ -20,8 +33,8 @@ function setup(feeds: Record<string, Record<string, { changes: { fileId: string;
     },
     modifiedSince: async () => ({ files: [] as DriveFile[] }),
   };
-  const feed = new DriveFeed({ drive: () => drive as never, state, post: async (e) => void posted.push(...e), gap: async (_a, why) => void gaps.push(why), log: { warn: () => {} } });
-  return { feed, state, posted, gaps, started };
+  const feed = new DriveFeed({ drive: () => drive as never, state, post: async (e) => void (order.push("post"), posted.push(...e)), gap: sources.gap, pass: sources.pass, log: { warn: () => {} } });
+  return { feed, state, posted, gaps: sources.gaps, passes: sources.passes, started, order };
 }
 
 it("a first poll takes the feed's token and posts nothing; a later change is a drive_file event, folders and trashed files are not", async () => {
@@ -46,6 +59,8 @@ it("a secondary account's change is posted under its own address, and a rejected
   await feed.poll();
   expect(posted.map((e) => [e.resource, e.id, e.text])).toEqual([["other@y.com", "drive:other@y.com:b:7", "Standup Transcript"]]);
   expect(gaps).toHaveLength(1);
+  expect(gaps[0]).toMatchObject({ source: "drive_feed", account: "me@x.com" });
+  expect(gaps.some((g) => g.source === "gmail_feed")).toBe(false);
   expect(state.driveToken("me@x.com")).toBe("t0");
   expect(state.driveToken("other@y.com")).toBe("t1");
 });
@@ -73,4 +88,27 @@ it("nothing is posted for an account the kernel's scope doesn't cover yet, and t
   covered = true;
   await feed.poll();
   expect([posted.length, state.driveToken("me@x.com")]).toEqual([1, "t1"]);
+});
+
+it("a rejected token writes a drive_feed gap and no pass; the next successful poll writes the drive_feed clearing row after the post, the docs sync and the token save", async () => {
+  const { feed, state, posted, gaps, passes, order } = setup({ "me@x.com": { t0: { changes: [{ fileId: "a", file: file("a", "Doc") }], newStartPageToken: "t1" } } });
+  const sunk: string[] = [];
+  const o = (feed as unknown as { o: { docs: unknown; pass: (s: string, a: string) => Promise<void> } }).o;
+  o.docs = () => ({ sync: async () => { sunk.push("sync"); order.push("docs"); }, cursor: async () => null });
+  o.pass = async (s: string, a: string) => { order.push(`pass:${s}`); passes.push({ source: s, account: a, token: state.driveToken(a) }); };
+  state.setDriveToken("me@x.com", "stale");
+  await feed.poll(); // the token is rejected: a drive_feed gap, a re-baseline, a fresh token
+  expect(gaps.map((g) => g.source)).toEqual(["drive_feed"]);
+  expect(passes).toEqual([]);
+  expect(order).toEqual(["gap:drive_feed", "docs"]);
+  await feed.poll(); // the first poll on the new token posts, syncs and saves it, then writes the clearing row
+  expect(posted.map((e) => e.id)).toEqual(["drive:me@x.com:a:7"]);
+  expect(sunk).toEqual(["sync", "sync"]);
+  expect(passes).toEqual([{ source: "drive_feed", account: "me@x.com", token: "t1" }]);
+  expect(order).toEqual(["gap:drive_feed", "docs", "post", "docs", "pass:drive_feed"]); // the clearing row after the post and the docs sync (token is t1 when it runs)
+  expect(passes).toHaveLength(1);
+  state.setDriveToken("me@x.com", "stale");
+  await feed.poll(); // rejected again: a second gap, and a gap is never a clearing pass
+  expect(gaps.map((g) => g.source)).toEqual(["drive_feed", "drive_feed"]);
+  expect(passes).toHaveLength(1);
 });

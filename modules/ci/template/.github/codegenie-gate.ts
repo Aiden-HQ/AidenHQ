@@ -138,6 +138,7 @@ export async function upsertComment(body: string, { quiet, reuse, from }: { quie
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const [file, code] = process.argv.slice(2);
   let stdout = "";
+  // ignore: a missing or unreadable file reads as none
   try { stdout = readFileSync(file!, "utf8"); } catch {}
   const v = verdict(Number(code ?? 1), stdout, process.env.HEAD_SHA, {
     failure: process.env.CODEGENIE_FAILURE, cause: process.env.CODEGENIE_CAUSE, attempts: process.env.CODEGENIE_ATTEMPTS,

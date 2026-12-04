@@ -117,6 +117,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   const tagIds = new Map<string, string>();
   /** `who`: the module and the agent the call is for, as soon as they are known (a refusal's log line names them). */
   async function handle(req: IncomingMessage, res: ServerResponse, path: string, query: string, who: { module?: string; agent?: string }): Promise<void> {
+    // ignore: a token that doesn't resolve is no module; refused below
     const mod = await whoami(bearer(req)).catch(() => undefined);
     if (mod?.kind !== "module" || !mod.module) throw fail(401, "unauthorized", "a module's own token is required");
     who.module = mod.module;
@@ -195,6 +196,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     /** An agent-held part of a task the owner holds and has closed (done or cancelled). */
     const closedOwnersPart = async (t: Issue) => {
       if (!t.parentId || !t.assigneeAgentId) return false;
+      // ignore: a parent that can't be read is not closed
       const p = await issue(t.parentId).catch(() => undefined);
       return Boolean(p && p.assigneeUserId && !p.assigneeAgentId && ["done", "cancelled"].includes(String(p.status)));
     };
@@ -506,7 +508,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       for (let i = 0; i < items.length; i += BATCH_PARALLEL) {
         if (gone.signal.aborted) return out;
         if (outOfTime()) { truncated = true; return out; }
-        out.push(...(await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))));
+        for (const r of await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))) out.push(r);
       }
       return out;
     };
@@ -537,6 +539,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       // the task's newest BATCH_DEEP are read instead, inside the batch's own budget. The newest `keep` live ones are kept.
       type Row = { createdAt?: string; deletedAt?: unknown };
       const page = async (t: string, limit: number) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${limit}`).catch(() => [])) as Row[];
+      // ignore: a failed deeper read keeps the first page
       const deep = async (t: string) => (await read(`/api/issues/${encodeURIComponent(t)}/comments?order=desc&limit=${BATCH_DEEP}`).catch(() => undefined)) as Row[] | undefined; // a failed deeper read keeps the first page
       const lists = await each(below, async (t) => {
         const first = await page(t, BATCH_COMMENTS);
@@ -568,7 +571,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
     // refuses it for a module's routine), so setup can tell the board's routines from its own.
     if (method === "POST" && /^\/api\/companies\/[^/]+\/routines$/.test(path)) {
       let title = "";
-      try { title = String(JSON.parse(body!.toString("utf8") || "{}").title ?? ""); } catch { /* refused below */ }
+      try { title = String(JSON.parse(body!.toString("utf8") || "{}").title ?? ""); } catch { /* ignore: refused below */ }
       if (!title.startsWith("Repeats: ")) throw fail(403, "forbidden", 'the board makes only recurring tasks\' routines, titled "Repeats: …"');
     }
     let toTodo = false;
@@ -599,7 +602,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       try {
         const c = JSON.parse(out.toString("utf8")) as { id?: unknown; createdAt?: unknown };
         if (m && typeof c.id === "string") factWriter(facts, log)({ type: "task.commented", subject: `task:${decodeURIComponent(m[1]!)}`, version: c.id, at: typeof c.createdAt === "string" ? c.createdAt : iso(Date.now()), actor: account ? `account:${account}` : "unknown", task: decodeURIComponent(m[1]!), data: { kind: "comment" } });
-      } catch { /* not JSON: nothing to record */ }
+      } catch { /* ignore: not JSON: nothing to record */ }
     }
     // A task the owner just changed or made has its facts recorded at once, from the issue the write returned; the write stands if that fails.
     if (lane === "owner" && r.ok && (created || changed)) {
@@ -625,6 +628,7 @@ export function createAsCaller({ whoami, connections, asserter, log = () => {} }
   return async function asCaller(req: IncomingMessage): Promise<string | undefined> {
     const jwt = String(req.headers["x-aidenhq-caller"] ?? "");
     if (!jwt) return undefined;
+    // ignore: a token that doesn't resolve is no module; refused below
     const mod = await whoami(bearer(req)).catch(() => undefined);
     if (mod?.kind !== "module" || !mod.module) throw fail(401, "unauthorized", "a caller assertion needs a module's own token");
     if (!Object.values(connections()).some((c) => c.module === mod.module && c.model_as_caller === true)) throw fail(403, "forbidden", `${mod.module} doesn't make model calls for its callers`);

@@ -160,6 +160,7 @@ export async function callApi(app: App, callerKey: string, req: { method: Method
   let parsed: unknown = text;
   try {
     parsed = JSON.parse(text);
+  // ignore: a body that isn't JSON stays text
   } catch {}
   return { status: res.status, headers: responseHeaders, body: parsed };
 }

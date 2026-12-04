@@ -25,6 +25,7 @@ import { DEFAULT_WEIGHTS, pickMember, type Candidate, type Weights } from "./tea
 import { openFacts } from "./facts.ts";
 import type { RouteSnapshot } from "./wakes.ts";
 import { addDays, dayStart, ownerDay } from "../sdk/src/owner-day.ts";
+import { maxOf } from "./extent.ts";
 
 export class Refused extends Error { status = 422; }
 const refuse = (msg: string): never => { throw new Refused(msg); };
@@ -86,7 +87,7 @@ const TASK = /^[0-9a-f-]{36}$/;
 const DAY_MS = 86_400_000;
 /** After a team's proposal is rejected (the reviewer's no or the owner's), no proposal for that team for this long, whatever its values. */
 const REJECT_COOLDOWN_MS = 3 * DAY_MS;
-const fence = (t: string) => { const f = "`".repeat(Math.max(3, ...[...t.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${t}\n${f}`; };
+const fence = (t: string) => { const f = "`".repeat(maxOf([...t.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${t}\n${f}`; };
 const show = (v: unknown) => (v === undefined ? "(unset)" : JSON.stringify(v));
 
 export type RoutingDeps = {
@@ -206,6 +207,7 @@ export function createRouting(d: RoutingDeps) {
   }
 
   let lock: Promise<unknown> = Promise.resolve();
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   const serial = <T>(f: () => Promise<T>): Promise<T> => { const run = lock.then(f); lock = run.catch(() => {}); return run; };
 
   return {

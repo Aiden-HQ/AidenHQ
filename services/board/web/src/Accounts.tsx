@@ -55,7 +55,7 @@ export function SignInScreen() {
       if (Math.abs(Date.now() - last) < 15_000) return true;
       sessionStorage.setItem(SIGN_IN_AT, String(Date.now()));
     } catch {
-      /* no storage: it redirects, and the kernel's page says what went wrong */
+      /* ignore: no storage: it redirects, and the kernel's page says what went wrong */
     }
     return false;
   });
@@ -64,7 +64,7 @@ export function SignInScreen() {
   }, [stalled, href]);
   return (
     <Screen title="Sign in" sub={stalled ? "Admins sign in on the AidenHQ sign-in page, then come back here." : "Taking you to the sign-in page…"}>
-      {stalled && <a className="btn primary" href={href} onClick={() => { try { localStorage.removeItem(SIGNED_OUT); } catch { /* nothing kept */ } }}>Sign in</a>}
+      {stalled && <a className="btn primary" href={href} onClick={() => { try { localStorage.removeItem(SIGNED_OUT); } catch { /* ignore: nothing kept */ } }}>Sign in</a>}
     </Screen>
   );
 }
@@ -135,7 +135,16 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* the kernel session stays: the button is one click */ } })(), location.reload()))}>
+            <button
+              className="link-btn"
+              onClick={() =>
+                // The session ends only once the kernel confirmed it: a failed sign-out says so here, leaving the button to retry.
+                void api.signOut().then(
+                  () => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* ignore: the kernel session stays: the button is one click */ } })(), location.reload()),
+                  (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
+                )
+              }
+            >
               Sign out of the board
             </button>
           </p>

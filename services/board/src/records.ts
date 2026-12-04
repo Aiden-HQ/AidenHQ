@@ -227,11 +227,13 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   };
   const advisories = async (): Promise<Advisory[]> => {
     if (!k) return [];
+    // ignore: unreadable advisories read as none
     const res = await kernelCall(k, "/v1/advisories").catch(() => undefined);
     return res?.ok ? (((await res.json()) as { advisories: Advisory[] }).advisories ?? []) : [];
   };
   const connectionHealth = async (): Promise<Record<string, Probe>> => {
     if (!k) return {};
+    // ignore: unreadable health reads as none
     const res = await kernelCall(k, "/v1/connections/health").catch(() => undefined);
     return res?.ok ? (((await res.json()) as { probes: Record<string, Probe> }).probes ?? {}) : {};
   };
@@ -282,6 +284,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   const explainOf: Records["explain"] = async (id) => {
     if (!k) throw new Error("the board has no kernel to read the record from");
     const get = (path: string) => kernelCall(k, path);
+    // ignore: an unreadable chain shows no chain
     const [rec, chain] = await Promise.all([get(`/v1/writes/${encodeURIComponent(id)}`), get(`/v1/writes/${encodeURIComponent(id)}/chain`).catch(() => undefined)]);
     if (!rec.ok) throw Object.assign(new Error(rec.status === 404 ? "no such record" : `the kernel answered ${rec.status}`), { status: rec.status === 404 ? 404 : 502 });
     // The chain is the task as it reads now: a task that is gone (or a kernel without the read) explains without it.

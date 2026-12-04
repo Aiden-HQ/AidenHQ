@@ -278,7 +278,7 @@ export function createAccess(o: {
 
   const orgOk = (org: string) => {
     problems.delete(org.toLowerCase());
-    try { o.onOrgOk?.(org); } catch { /* a report never breaks the call it reports */ }
+    try { o.onOrgOk?.(org); } catch { /* ignore: a report never breaks the call it reports */ }
   };
 
   async function token(): Promise<string> {
@@ -484,6 +484,7 @@ export function createAccess(o: {
       if (expired || !fits(deadline)) noBudget(p);
       return go();
     });
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     p.writeTail = run.catch(() => {});
     // A background write has no deadline, so nothing to expire it.
     if (deadline === undefined) return run.finally(() => cancel());
@@ -493,6 +494,7 @@ export function createAccess(o: {
         try { noBudget(p); } catch (e) { reject(e); }
       });
     });
+    // ignore: background work; a failure is picked up by the next pass
     void expiry.catch(() => {});
     return Promise.race([run, expiry]).finally(() => cancel());
   }
@@ -564,8 +566,8 @@ export function createAccess(o: {
     count(caller, as, resource, res.status);
     const text = await res.text();
     let parsed: any = text;
-    try { parsed = text ? JSON.parse(text) : {}; } catch { /* a non-JSON answer (a diff, a log) stays text */ }
-    if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* a listener never breaks the write */ } }
+    try { parsed = text ? JSON.parse(text) : {}; } catch { /* ignore: a non-JSON answer (a diff, a log) stays text */ }
+    if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
     // Another identity's token GitHub refused (revoked, or the installation changed): once more with a new token.
     if (as && res.status === 401 && !retried) return attempt(p, method, path, body, resource, background, accept, deadline, as, true, etag, caller);
     // The owner's 401 is a refusal only when GitHub refuses the token itself: a stray 401 (another resource, a blip) is an answer.

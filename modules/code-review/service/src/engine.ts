@@ -600,6 +600,7 @@ export function createEngine(d: EngineDeps) {
         incremental_from = null;
       }
       if (incremental_from) {
+        // ignore: a failed read reads as none
         const a = await d.source.compare(r.repo, incremental_from, r.head).catch(() => undefined);
         if (a?.status !== "ahead") incremental_from = null;
       }
@@ -818,6 +819,7 @@ export function createEngine(d: EngineDeps) {
     // A result for a head the PR has moved on from (as GitHub has it now; the last look's when it can't say) is kept for analysis, never applied: its findings and fixes belong to an old head.
     const pr = prRow(r.repo, r.number);
     // Unreadable now: the run stays running and the next tick finishes it again (nothing is applied on a guess).
+    // ignore: a failed read reads as none
     const gh = pr ? await d.source.get(r.repo, r.number).catch(() => undefined) : undefined;
     if (pr && !gh) return void log("finished review not applied yet: its PR can't be read now; the next tick asks again", { run: r.id });
     // An opening review that finishes() is applied and posted at its own head, never discarded (its newer head gets the push review).
@@ -1196,6 +1198,7 @@ export function createEngine(d: EngineDeps) {
     delivering.add(r.id);
     try {
       // A notice for a superseded head is dropped: it would overwrite the newer head's acknowledgement. Unwatched repos' rows are snapshots, so read the live head once (gone() reuses it).
+      // ignore: a failed read reads as none
       const live = repoCfg(r.repo) ? undefined : await d.source.get(r.repo, r.number).catch(() => undefined);
       const now = live ?? prRow(r.repo, r.number);
       if (now?.open && now.head !== r.head) {
@@ -1227,6 +1230,7 @@ export function createEngine(d: EngineDeps) {
   }
   /** Closed without merging per GitHub now; false when unreadable. */
   async function away(r: RunRow): Promise<boolean> {
+    // ignore: a failed read reads as none
     const fresh = await d.source.get(r.repo, r.number).catch(() => undefined);
     return !!fresh && !fresh.open && !fresh.merged;
   }
@@ -1326,6 +1330,7 @@ export function createEngine(d: EngineDeps) {
 
   function fixOf(needJson: string | null | undefined): string | undefined {
     let need: { cause?: unknown; org?: unknown; url?: unknown; scope?: unknown } | undefined;
+    // ignore: a body that isn't JSON reads as none
     try { need = JSON.parse(String(needJson ?? "")) as typeof need; } catch {}
     if (!need || typeof need.cause !== "string") return undefined;
     const cause = need.cause;
@@ -1345,6 +1350,7 @@ export function createEngine(d: EngineDeps) {
 
   function summariseFor(batch: string, task: string, setkey: string, asked: string) {
     let ids: string[] = [];
+    // ignore: a body that isn't JSON reads as none
     try { const v = JSON.parse(asked || "[]"); if (Array.isArray(v)) ids = v.filter((x): x is string => typeof x === "string"); } catch {}
     const runs = ids.length ? all<RunRow>(`SELECT * FROM runs WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY created`, ...ids)
       : all<RunRow>("SELECT * FROM runs WHERE batch = ? AND kind = 'oneoff' ORDER BY created", batch);
@@ -1814,9 +1820,11 @@ export function createEngine(d: EngineDeps) {
         // One whose newer head's tier is pending is asked about again once it is read.
         if (r.target === "pr") {
           const row = prRow(r.repo, r.number);
+          // ignore: a failed read reads as none
           const pr = row?.open && (row.head !== r.head || !repoCfg(r.repo)) ? await d.source.get(r.repo, r.number).catch(() => undefined) : row;
           const goes = pr?.open && pr.head !== r.head ? finishes(r, pr.head) : true;
           if (goes === undefined) hot.set(r.repo, now() + HOT_MS);
+          // ignore: the check job is already over
           if (goes === false) await d.runner.stop(r.check_job!).catch(() => {});
         }
         if (res.waiting && !("err" in res)) waiting.add(r.id);
@@ -2333,7 +2341,7 @@ export function createEngine(d: EngineDeps) {
     },
     batches(q: { repo?: string; limit?: number }) {
       const names = new Map<string, string>();
-      try { for (const o of d.catalog()) names.set(o.id, o.name); } catch { /* ids */ }
+      try { for (const o of d.catalog()) names.set(o.id, o.name); } catch { /* ignore: ids */ }
       const named = (ids: string) => ids.split(",").map((id) => names.get(id) ?? id);
       return all<BatchRow & { cost: number }>(`SELECT b.*, (SELECT COALESCE(SUM(cost_usd), 0) FROM runs r WHERE r.batch = b.id) cost FROM batches b ${q.repo ? "WHERE b.repo = ?" : ""} ORDER BY b.created DESC LIMIT ?`, ...(q.repo ? [q.repo.toLowerCase()] : []), Math.min(Math.max(1, q.limit ?? 50), 500))
         .map((b) => ({ id: b.id, repo: b.repo, sha: b.sha, sha7: b.sha.slice(0, 7), verdict: b.verdict, cost_usd: round(b.cost), status: b.status, why: b.report_why,

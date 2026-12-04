@@ -8,7 +8,7 @@
 //   processed  every object settled (a replayed item is settled only once)
 //   outbox     kernel writes owed (file, comment, close, notify, event), drained in order, each under its effect key
 //   proposals  learned-rule proposals per key (filed, active, or dropped until the next 20 decisions)
-//   counts     settled items per UTC day and outcome (the page's numbers)
+//   counts     settled items per day (the owner's for a digest) and outcome (the page's numbers)
 //   meta       the log cursor, the facts cursor, the holder task, the look-back runs
 // Times are epoch ms (UTC instants).
 import { DatabaseSync } from "node:sqlite";
@@ -91,8 +91,9 @@ export function openStore(path: string) {
     processed: (object: string) => Boolean(q("SELECT 1 FROM processed WHERE object = ?").get(object)),
     markProcessed: (object: string, at: number) => void q("INSERT OR IGNORE INTO processed (object, at) VALUES (?, ?)").run(object, at),
 
-    count(what: string, at: number, n = 1) {
-      q("INSERT INTO counts (day, what, n) VALUES (?, ?, ?) ON CONFLICT (day, what) DO UPDATE SET n = n + excluded.n").run(new Date(at).toISOString().slice(0, 10), what, n);
+    /** Counts toward `day` (the owner's date for a digest), default the UTC date. */
+    count(what: string, at: number, n = 1, day = new Date(at).toISOString().slice(0, 10)) {
+      q("INSERT INTO counts (day, what, n) VALUES (?, ?, ?) ON CONFLICT (day, what) DO UPDATE SET n = n + excluded.n").run(day, what, n);
     },
     counts: (day: string): Record<string, number> => Object.fromEntries((q("SELECT what, n FROM counts WHERE day = ?").all(day) as { what: string; n: number }[]).map((r) => [r.what, r.n])),
 

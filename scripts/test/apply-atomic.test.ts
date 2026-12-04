@@ -228,7 +228,8 @@ done
 };
 
 /** A host: product and instance repos with bare origins, the product at P1 and the instance at I1 (pinning P1). */
-function world() {
+// `deadline`: the whole seconds a health wait may run (the apply compares whole-second clocks); a scenario that waits one out sets 1.
+function world({ deadline = "2" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "apply-atomic-"));
   const d = (...p) => join(root, ...p);
   for (const x of ["ctrl", "home", "state", "bin"]) mkdirSync(d(x));
@@ -285,7 +286,7 @@ function world() {
   git(root, "clone", "-q", d("i.git"), "inst");
   const env = () => ({
     PATH: `${d("bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: d("home"), AIDENHQ_STATE_DIR: d("state"), AIDENHQ_INSTANCE_DIR: d("inst"),
-    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: "2", AIDENHQ_KERNEL_DEADLINE_S: "2", AIDENHQ_HEALTH_INTERVAL_S: "1", AIDENHQ_KERNEL_READ_S: "1",
+    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: deadline, AIDENHQ_KERNEL_DEADLINE_S: deadline, AIDENHQ_HEALTH_INTERVAL_S: "0.2", AIDENHQ_KERNEL_READ_S: "1",
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
   });
   const sh = (script, ...args) => new Promise((resolve) => {
@@ -506,7 +507,7 @@ test("a revert refuses a cloudflare hostname that is not a DNS name instead of w
 // the failed write stops it before the restart, its line stays `pending` and is never recorded good, and the apply still
 // reclaims before it reports the failure.
 test("a ledger write that fails mid-revert stops the revert instead of being skipped", async () => {
-  const w = world();
+  const w = world({ deadline: "1" });
   writeFileSync(w.d("ctrl/break"), "");
   const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
   w.commitInstance(p2);
@@ -663,7 +664,7 @@ test("a failed switch step is named in the generation's reason and the switch lo
 });
 
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {
-  const w = world();
+  const w = world({ deadline: "1" });
   assert.equal((await w.run()).status, 0);
   // An app registered after the last known good (apps-mcp commits apps.yaml straight to the instance's main).
   writeFileSync(w.d("iw", "apps.yaml"), "apps:\n  - name: hello\n");
@@ -788,7 +789,7 @@ test("a manual rollback to a generation from another exposure moves .env with it
 });
 
 test("an auto-revert whose data restore fails stops there, and the rollback its alert names puts the data back", async () => {
-  const w = world();
+  const w = world({ deadline: "1" });
   // Module acme's data at data_version 0, then a product that migrates it to 1 and fails its health check.
   mkdirSync(w.d("prod/data/modules/acme/state"), { recursive: true });
   writeFileSync(w.d("prod/data/modules/acme/state/db.txt"), "v0\n");
@@ -1072,7 +1073,7 @@ test("the kernel restarts for the GitHub App setup, a stopped unit and an unread
 });
 
 test("a module service this apply starts and that never gets healthy fails the generation", async () => {
-  const w = world();
+  const w = world({ deadline: "1" });
   writeFileSync(w.d("ctrl/new-module-stuck"), "");
   const r = await w.run();
   assert.notEqual(r.status, 0, r.out);
@@ -1082,7 +1083,7 @@ test("a module service this apply starts and that never gets healthy fails the g
 });
 
 test("a module service the baseline has under another module is not excused by it", async () => {
-  const w = world();
+  const w = world({ deadline: "1" });
   writeFileSync(w.d("ctrl/prefix"), "");
   const r = await w.run();
   assert.notEqual(r.status, 0, r.out);

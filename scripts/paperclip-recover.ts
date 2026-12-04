@@ -11,7 +11,7 @@ export function recoverStalePid({ repo, dataDir, env }: { repo: string; dataDir:
   const sh = (args: string[]) => execFileSync("docker", ["compose", ...args], { cwd: repo, env, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] });
   const logs = sh(["logs", "--tail", "200", "paperclip"]);
   let ps = "";
-  try { ps = sh(["exec", "-T", "paperclip", "ps", "-eo", "args"]); } catch { /* restarting: nothing runs */ }
+  try { ps = sh(["exec", "-T", "paperclip", "ps", "-eo", "args"]); } catch { /* ignore: restarting: nothing runs */ }
   const pid = join(dataDir, "paperclip/instances/default/db/postmaster.pid");
   if (!isStalePidRefusal(logs, ps) || !existsSync(pid)) return false;
   sh(["stop", "paperclip"]);

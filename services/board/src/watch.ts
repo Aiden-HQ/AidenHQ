@@ -115,6 +115,7 @@ export function startWatch(o: {
     await Promise.all(
       live.map(async (r) => {
         if (!r.issueId) return;
+        // ignore: an unreadable session shows no words
         const words = r.status === "running" && o.session && chatOf(s, r.issueId) ? await o.session(r.agentId, r.startedAt).catch(() => null) : null;
         out.set(r.issueId, `${r.status}|${words?.saidAt ?? ""}|${words?.steps.at(-1)?.at ?? ""}|${words?.steps.length ?? ""}`);
       }),
@@ -191,6 +192,7 @@ export function startWatch(o: {
         // when the reason does (a merge entering or leaving code review's wait), not a minute later. The record's own reason is
         // compared whole (`records.list`, before the wire's display cap), so a change past the cap still refreshes.
         const readLive = !liveCards || s.ticks % LIVE_EVERY_TICKS === 0;
+        // ignore: an unreadable live read keeps the last cards
         const [recent, read] = await Promise.all([o.records.list("recent", { limit: 100 }), readLive ? o.records.live().catch(() => undefined) : undefined]);
         const live = read ?? liveCards;
         if (read) liveCards = read;

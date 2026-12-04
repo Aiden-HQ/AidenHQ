@@ -222,7 +222,7 @@ export async function readAptIndex(source: string): Promise<AptPackage[]> {
   // (`URIs: …/apt/`, `Suites: stable/`) reads `…/apt/stable/Packages` — never `…/aptstable`.
   const dir = /\/$/.test(dist) ? `${url.replace(/\/$/, "")}/${dist.replace(/^\//, "")}Packages` : `${url.replace(/\/$/, "")}/dists/${dist}/${comp}/binary-amd64/Packages`;
   // zlib, not DecompressionStream: Ubuntu 22.04's release-pocket indexes end in zero padding, which the stream rejects.
-  try { return aptPackages(gunzipSync(Buffer.from(await (await fetchRetry(`${dir}.gz`, { timeout: 120000 })).arrayBuffer())).toString("utf8"), url); } catch { /* not a .gz: try the next form */ }
+  try { return aptPackages(gunzipSync(Buffer.from(await (await fetchRetry(`${dir}.gz`, { timeout: 120000 })).arrayBuffer())).toString("utf8"), url); } catch { /* ignore: not a .gz: try the next form */ }
   // Debian publishes its -updates and -security indexes as Packages.xz only. Node has no xz decoder and this script takes
   // no dependency, so the host's `xz` binary decodes it; with no `xz`, or a bad archive, the plain index is next, and only
   // when no form can be read is the index reported as unreadable (the caller then warns, never fails).

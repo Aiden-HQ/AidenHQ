@@ -35,6 +35,7 @@ export function openRefusals(db: DatabaseSync) {
       db.exec("COMMIT");
       return;
     } catch (e) {
+      // ignore: the rollback of a failed write; the busy error is handled below
       try { db.exec("ROLLBACK"); } catch {}
       if (busyError(e) && attempt < SETUP_TRIES) { pause(SETUP_RETRY_MS); continue; }
       throw e;

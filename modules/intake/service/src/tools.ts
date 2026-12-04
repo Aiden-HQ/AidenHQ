@@ -1,7 +1,7 @@
 // The `intake` connection's tools: the judgment routine's reads and decisions, the look-back, and the page's own two
 // (intake_rule_add, intake_rule_undo), which only the owner's view calls.
 import type { Tool } from "@aidenhq/sdk/module-mcp";
-import { OUTCOMES, type Decision, type Judgment } from "./judgment.ts";
+import { BATCH_ITEMS, OUTCOMES, type Decision, type Judgment } from "./judgment.ts";
 import { lookbackRuns, type LookbackRun } from "./reader.ts";
 import { ownerRule } from "./learn.ts";
 import type { Store } from "./store.ts";
@@ -29,10 +29,12 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
       description: "Record your outcome for each item you judged: `nothing`, `owner` (you filed an owner task: pass its id as `task`), `agent` (you filed a task for `agent`: pass `task`), `alert` (you notified the owner) or `note` (it belongs to `task`). Until you decide an item it stays waiting and is offered again.",
       inputSchema: {
         type: "object", required: ["decisions"], additionalProperties: false,
-        properties: { decisions: { type: "array", minItems: 1, maxItems: 50, items: { type: "object", required: ["item", "outcome"], additionalProperties: false, properties: { item: { type: "string" }, outcome: { enum: [...OUTCOMES] }, agent: { type: "string" }, task: { type: "string" } } } } },
+        properties: { decisions: { type: "array", minItems: 1, maxItems: BATCH_ITEMS, items: { type: "object", required: ["item", "outcome"], additionalProperties: false, properties: { item: { type: "string" }, outcome: { enum: [...OUTCOMES] }, agent: { type: "string" }, task: { type: "string" } } } } },
       },
       run: async (a) => {
-        const ds = Array.isArray(a.decisions) ? (a.decisions as Decision[]) : [];
+        if (!Array.isArray(a.decisions) || a.decisions.length === 0) throw new Error("decisions is required: an array of { item, outcome } with at least one entry");
+        if (a.decisions.length > BATCH_ITEMS) throw new Error(`decisions holds at most ${BATCH_ITEMS} entries (one batch's items); got ${a.decisions.length}`);
+        const ds = a.decisions as Decision[];
         for (const d of ds) {
           if (typeof d?.item !== "string" || !OUTCOMES.includes(d.outcome)) throw new Error("each decision is { item, outcome: nothing|owner|agent|alert|note, agent?, task? }");
           if (d.outcome === "agent" && !d.agent) throw new Error(`${d.item}: an agent outcome names the agent`);

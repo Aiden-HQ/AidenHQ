@@ -8,6 +8,7 @@ self.addEventListener("push", (event) => {
   let p = {};
   try {
     p = event.data ? event.data.json() : {};
+  // ignore: a push with no JSON data shows the default
   } catch {}
   const actions = Array.isArray(p.actions) && p.actions.length && (self.Notification?.maxActions ?? 0) >= 2 ? p.actions : [];
   event.waitUntil(
@@ -22,6 +23,7 @@ self.addEventListener("push", (event) => {
       });
       try {
         await navigator.setAppBadge?.(); // a plain dot: Home clears it once the owner has looked
+      // ignore: a browser without badging shows no badge
       } catch {}
     })(),
   );

@@ -426,7 +426,8 @@ exact email match only).
 - Slack's gap sync reads as the owner, in every connected workspace, through slack-mcp's relay of the Slack sign-ins
   (`slack_relay_key`, their read scopes); until the owner connects Slack, src_slack gets the bot's live events only (keyed by
   the bot's own workspace).
-- Each pass writes `src_meta.ingest_run` (source, scope, rows, error; `status` holds a non-error marker, e.g. `retired`
+- Each pass writes `src_meta.ingest_run` (source, scope, rows, error, the `total`/`fetched` counters it measured and
+  `finished` for whether it read the scope from its start to its end; `status` holds a non-error marker, e.g. `retired`
   for an image target absent from a batch that inventoried every running and configured image: settled against the
   replacement scanned that pass, or, when nothing runs the reference and no configured image names it, with no
   replacement). A batch is complete when every planned image unit has a row; two units that share one key (two containers

@@ -147,6 +147,7 @@ export class Standing {
     d.jobs.releaseLease(container, lease);
     d.save();
     rmSync(leaseEnvFile(d.envDir, container, lease), { force: true });
+    // ignore: the lease's output folder is removed best effort
     await rm(path.join(standingOut(d.envDir), lease), { recursive: true, force: true }).catch(() => {});
     d.log("session lease ended", lease);
     return true;

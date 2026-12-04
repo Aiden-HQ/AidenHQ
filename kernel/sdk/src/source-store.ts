@@ -76,7 +76,13 @@ CREATE INDEX IF NOT EXISTS change_entity ON ${s}.change (entity, entity_id);`;
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 const capped = (v: unknown) => capText(asText(v)).text;
 
-export type Pass = { complete?: { total: number; fetched: number } };
+/**
+ * What a writer measured on one pass: `total` is the source's own count for the scope and `fetched` the distinct records
+ * the pass read. Both are recorded whenever the writer measured them, whether or not the pass finished. `finished` is true
+ * only when the pass ran from the scope's start to its end, so its counters are comparable with another finished pass; a
+ * pass that stopped early (budget, a resume inside a bulk edit) sets it false and still records its counters.
+ */
+export type Pass = { total?: number; fetched?: number; finished?: boolean };
 
 export class SourceStore {
   private migrated = false;
@@ -149,6 +155,7 @@ export class SourceStore {
         await c.query("COMMIT");
         return r;
       } catch (err) {
+        // ignore: the rollback of a failed write; the write's own error is handled below
         await c.query("ROLLBACK").catch(() => undefined);
         // Two writers inserted the same new row at once: the second retries as an update.
         if ((err as { code?: string }).code === "23505" && attempt === 0) continue;
@@ -198,7 +205,14 @@ export class SourceStore {
     return "changed";
   }
 
-  /** One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the git HEAD a repo target was read at. A pass that read a scope to its end with a reliable total says so on `pass.complete` (`total`, `fetched`); the Fleet Steward flags scopes whose completed passes keep fetching fewer. Early-stopped, resumed or total-less passes leave it unset. */
+  /**
+   * One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the
+   * git HEAD a repo target was read at. The writer records the counters it measured on the pass (`pass.total`,
+   * `pass.fetched`) and sets `pass.finished` only when the pass ran from its start to the scope's end; a pass that stopped
+   * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A failed pass keeps its
+   * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
+   * passes both fetched fewer than the source's total.
+   */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null } = {}): Promise<number> {
     const started = new Date();
     let rows = 0;
@@ -211,10 +225,37 @@ export class SourceStore {
       error = String((err as Error).message ?? err).slice(0, 500);
       throw err;
     } finally {
-      await this.pool
-        .query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.complete?.total ?? null), error ? null : (pass.complete?.fetched ?? null)])
-        .catch(() => undefined);
+      try {
+        const core = [source, scope, started, rows, error, meta.commit || null];
+        const counters = [...core, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null)];
+        const statements: [string, unknown[]][] = [
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [...counters, pass.finished === true]],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, counters],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit) VALUES ($1, $2, $3, $4, $5, $6)`, core],
+        ];
+        // A warehouse the provisioner has not migrated yet rejects the newer columns (42703): keep the row on the widest
+        // statement it accepts. Any other insert error is not the column order's to fix.
+        for (const [i, [q, v]] of statements.entries()) {
+          try {
+            await this.pool.query(q, v);
+            break;
+          } catch (err) {
+            if ((err as { code?: string }).code !== "42703" || i === statements.length - 1) throw err;
+          }
+        }
+      } catch (insert) {
+        const why = String((insert as Error)?.message ?? insert).slice(0, 300);
+        // A failed insert never masks the pass's own error; a pass that succeeded reports it instead of its history being lost.
+        if (error !== null) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        else throw insert;
+      }
     }
+  }
+
+  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Best effort: never throws into the caller. */
+  async gap(source: string, scope: string, why: string): Promise<void> {
+    // ignore: a gap marker is best effort; the pass it describes already failed and the next pass records its own recovery
+    await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, why]).catch(() => undefined);
   }
 
   /**

@@ -1,4 +1,5 @@
 import { describe, expect, it } from "bun:test";
+import { DatabaseSync } from "node:sqlite";
 import type * as Td from "../src/tdlib-types.js";
 import type { FakeTd } from "./fake-td.js";
 import { READ_STATE_METHODS } from "../src/td.js";
@@ -210,8 +211,7 @@ describe("ingest", () => {
 
 it("an outbox from before the dead flag is migrated, queued rows kept", async () => {
   const path = tmpDb();
-  const Database = (await import("better-sqlite3")).default;
-  const old = new Database(path);
+  const old = new DatabaseSync(path);
   old.exec(`CREATE TABLE outbox (seq INTEGER PRIMARY KEY AUTOINCREMENT, target TEXT NOT NULL, payload TEXT NOT NULL, created_at INTEGER NOT NULL); INSERT INTO outbox (target, payload, created_at) VALUES ('kernel', '{}', 1);`);
   old.close();
   const store = openStore(path);

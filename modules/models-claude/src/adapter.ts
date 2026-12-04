@@ -212,6 +212,7 @@ export function createAdapter(deps: AdapterDeps): Adapter {
       signal.addEventListener("abort", () => cut.abort(), { once: true });
       let ctl!: ReadableStreamDefaultController<Uint8Array>;
       const stream = new ReadableStream<Uint8Array>({ start(c) { ctl = c; }, cancel() { cut.abort(); } });
+      // ignore: a closed stream has no one to push to
       const push = (e: Record<string, unknown>) => { try { ctl.enqueue(enc.encode(sse(e))); } catch {} };
       // The answer is held back until its first output (or its failure), so a failure before any output is a plain error answer.
       let open!: (r: Response) => void;
@@ -244,6 +245,7 @@ export function createAdapter(deps: AdapterDeps): Adapter {
           push({ type: "response.output_item.done", output_index: i, item });
         });
         push({ type: "response.completed", response: { id, object: "response", model: done.model, status: "completed", output, usage: usageOf(done) } });
+        // ignore: already closed or gone
         try { ctl.close(); } catch {}
       }, (e: unknown) => {
         // An answer that stayed invalid is billed, never retried, and fails the caller: its output opens the answer (the gateway reads it through, not as a refusal), the error fails the SDK reader, and the incomplete response after it carries the usage.
@@ -254,18 +256,21 @@ export function createAdapter(deps: AdapterDeps): Adapter {
           push({ type: "response.output_item.added", output_index: 0, item: { type: "message", id: `msg_${randomUUID()}`, role: "assistant", status: "incomplete", content: [] } });
           push({ type: "error", code: "invalid_answer", message: e.message.slice(0, 500) });
           push({ type: "response.incomplete", response: { id, object: "response", model: u.model || model, status: "incomplete", incomplete_details: { reason: "invalid_answer" }, output: [], usage: usageOf(u) } });
+          // ignore: already closed or gone
           try { ctl.close(); } catch {}
           return;
         }
         const err = e instanceof ProviderError ? e : new ProviderError("unavailable", `Claude: ${(e as Error).message}`);
         if (!opened) { opened = true; open(failed(err)); return; }
         push({ type: "error", code: err.kind, message: err.message, ...(err.resetAt ? { reset_at: err.resetAt } : {}) });
+        // ignore: already closed or gone
         try { ctl.close(); } catch {}
       });
       return first;
     },
     classify(_status, text) {
       let e: { code?: unknown; message?: unknown; reset_at?: unknown; param?: unknown; usage?: unknown } = {};
+      // ignore: a body that isn't JSON reads as none
       try { const j = JSON.parse(text) as { error?: typeof e } & typeof e; e = j.error && typeof j.error === "object" ? j.error : j; } catch {}
       const said = typeof e.message === "string" ? e.message : text;
       const kind = typeof e.code === "string" && e.code in STATUS ? (e.code as ErrorKind) : kindOf(said);

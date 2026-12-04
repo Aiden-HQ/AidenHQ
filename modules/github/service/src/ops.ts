@@ -143,6 +143,7 @@ async function commit(ctx: OpsContext, s: ReturnType<typeof slugOf>, b: Body): P
   if (r.status < 300 && !r.body?.errors?.length && sha) return { status: 200, json: { sha: String(sha) }, actor: actor.kind };
   const why = String((r.body?.errors ?? []).map((e: { message?: unknown }) => String(e?.message ?? "")).filter(Boolean).join("; ") || r.body?.message || `HTTP ${r.status}`);
   // A moved branch is the caller's 409 (read again and retry); anything else GitHub's refusal.
+  // ignore: a failed read reads as none
   const tip = String((await ok(ctx, "GET", `/repos/${s.slug}/branches/${enc(String(b.branch))}`).catch(() => undefined))?.body?.commit?.sha ?? "");
   if (tip && tip !== b.parent) throw fail(409, `${s.slug} \`${b.branch}\` is at ${tip.slice(0, 12)}, not ${String(b.parent).slice(0, 12)}`);
   throw fail(502, `GitHub refused the commit on ${s.slug} \`${b.branch}\`: ${why.slice(0, 300)}`);
@@ -242,6 +243,7 @@ export async function serveOps(req: IncomingMessage, res: ServerResponse, ctx: O
     const a = await answerOp(op, JSON.parse(raw || "{}"), ctx);
     if (a.stream) {
       res.writeHead(a.status, { "content-type": "application/octet-stream" });
+      // ignore: a client that hangs up destroys the stream too
       await pipeline(a.stream, res).catch(() => {}); // a client that hangs up destroys the stream too
       return;
     }

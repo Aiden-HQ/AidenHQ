@@ -5,11 +5,11 @@
     "": {
       "name": "tasks-mcp",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.20",
+        "@aidenhq/sdk": "0.5.32",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.20", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-I9pc9HhX1+SMFQk4zT2brOBawMnBDzjIUHV3L/4uN7xHQY/30OSDIcvCusI/+axC/JlmfECdOKBL8oeGbSgIZg=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.32", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-4F+SIPYxdlIlM4ETREFdVG0BQHgmve2Nuat+qdyXa82CmAshn1bViG4XGKMC4r52YeJbxAW78/Kb6xiwxZmLXw=="],
   }
 }

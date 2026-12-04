@@ -138,6 +138,7 @@ export class Reconnect {
       if (canSaveState(this.state)) await saveState(basename(this.credsPath), text, this.state);
       else writeFileSync(this.credsPath, text, { mode: 0o600 });
     });
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     this.saving = run.catch(() => undefined);
     return run;
   }

@@ -70,7 +70,7 @@ export function pressHandler(d: PressDeps) {
         // reuses it, so a later tap on a different option can't be shown as chosen while the kernel returns the first answer.
         let chosen = tap;
         const kept = d.store.get(choice);
-        if (kept) { try { chosen = JSON.parse(kept) as Tap; } catch { /* a corrupt mark: keep this press's label */ } }
+        if (kept) { try { chosen = JSON.parse(kept) as Tap; } catch { /* ignore: a corrupt mark: keep this press's label */ } }
         const message = { text: chosen.l, ...(chosen.t ? { task: chosen.t } : {}), key };
         let line = `✓ You chose: ${chosen.l}`;
         if (chosen.t && chosen.s) {
@@ -95,10 +95,12 @@ export function pressHandler(d: PressDeps) {
       });
     } catch (err) {
       const text = err instanceof Taken ? "Another answer is being sent; try again in a moment." : "That didn't go through. Press the button again.";
+      // ignore: a reply is best effort; the outcome is already recorded
       await d.respond(url, { response_type: "ephemeral", replace_original: false, text }).catch(() => undefined);
       return;
     }
     // Every press on the message shows the first one's result; a failed edit leaves the buttons, and the repeat press only redraws.
+    // ignore: a reply is best effort; the outcome is already recorded
     await d.respond(url, settled(body.message, d.store.get(done) ?? "✓ Done")).catch(() => undefined);
   };
 }

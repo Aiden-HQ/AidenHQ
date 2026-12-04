@@ -1,28 +1,10 @@
 import { expect, it } from "bun:test";
-import { PGlite } from "@electric-sql/pglite";
-import { scopeIssues, sourceHealth, type WarehouseDeps } from "../src/sources.js";
+import { scopeIssues, sourceHealth } from "../src/sources.js";
+import { H, setup } from "./scope-issues-kit.js";
 
-// /internal/sources' two scope lists (sources.ts scopeIssues) against real Postgres SQL (PGlite): a scope whose newest pass is
-// `status = 'retired'` is in neither, and a re-added scope whose newest pass is a normal failure returns to both.
-const H = 3_600_000;
-
-async function setup() {
-  const pg = new PGlite();
-  await pg.exec(`CREATE SCHEMA src_meta;
-    CREATE TABLE src_meta.ingest_run (
-      id bigserial PRIMARY KEY, source text NOT NULL, scope text NOT NULL, started_at timestamptz NOT NULL,
-      finished_at timestamptz NOT NULL DEFAULT now(), rows integer NOT NULL DEFAULT 0, error text, commit text, status text,
-      total integer, fetched integer);`);
-  let t = Date.now();
-  // One pass: `ago` hours before now. `error` null is a good pass; `retired` writes the non-error marker.
-  const run = async (scope: string, ago: number, o: { error?: string; status?: string; total?: number; fetched?: number; source?: string } = {}) =>
-    pg.query(
-      `INSERT INTO src_meta.ingest_run (source, scope, started_at, finished_at, rows, error, status, total, fetched) VALUES ($7, $1, $2, $2, 0, $3, $4, $5, $6)`,
-      [scope, new Date(t - ago * H), o.error ?? null, o.status ?? null, o.total ?? null, o.fetched ?? null, o.source ?? "github"],
-    );
-  const deps = { pool: { query: (text: string, values?: unknown[]) => pg.query(text, values as never[]) as never } } as unknown as Pick<WarehouseDeps, "pool">;
-  return { pg, run, deps };
-}
+// /internal/sources' two scope lists (sources.ts scopeIssues) and its per-source health (sourceHealth) against real Postgres SQL
+// (PGlite): a scope whose newest pass is `status = 'retired'` or only has `status = 'gap'` markers is in neither, a gap is not a
+// good pass, and a re-added scope whose newest pass is a normal failure returns to both.
 
 it("a retired scope is in neither list; the same scope failing again returns to both", async () => {
   const { run, deps } = await setup();
@@ -54,6 +36,27 @@ it("a retired scope is in neither list; the same scope failing again returns to 
   expect(again.short.map((r) => r.scope)).toEqual(["org:short"]);
 });
 
+it("the short list compares only finished passes: an unfinished pass between two finished ones changes nothing", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes flag on their own.
+  await run("org:plain", 30, { total: 10, fetched: 8 });
+  await run("org:plain", 2, { total: 10, fetched: 8 });
+  // The same pair with an unfinished pass (budget out) in between that read the whole total it saw: it is not compared, so the
+  // two finished ones still flag (a query that took the last two rows reporting a total would see this one as full and go quiet).
+  await run("org:between", 30, { total: 10, fetched: 8 });
+  await run("org:between", 20, { total: 10, fetched: 10, finished: false });
+  await run("org:between", 2, { total: 10, fetched: 8 });
+  // Two finished passes that read the whole scope do not flag.
+  await run("org:whole", 30, { total: 10, fetched: 10 });
+  await run("org:whole", 2, { total: 10, fetched: 10 });
+  // Rows from before the column existed (finished NULL) are never compared, even short of the total.
+  await run("org:old", 30, { total: 10, fetched: 8, finished: null });
+  await run("org:old", 2, { total: 10, fetched: 8, finished: null });
+
+  const out = await scopeIssues(deps);
+  expect(out.short.map((r) => r.scope).sort()).toEqual(["org:between", "org:plain"]);
+});
+
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
   const { run, deps } = await setup();
   // Failed for days, retired, then re-added minutes ago and its first pass failed: not yet 24 hours of failures.
@@ -72,47 +75,60 @@ it("a re-added scope starts fresh: failures and short passes from before its ret
   expect(out.short.map((r) => r.scope)).toEqual([]);
 });
 
-it("a retirement marker never counts as a source's or a scope's last good pass, and a fully retired source drops out", async () => {
+it("a gap marker is not a source: a name whose only rows are gaps is not in sourceHealth at all", async () => {
   const { run, deps } = await setup();
-  await run("org:acme", 40, { error: "boom" });
-  await run("org:acme", 1, { status: "retired" });
-  // This scope's only non-error row is a marker: it is not a good pass. With nothing else synced, the source drops out.
+  // The phantom `gmail_feed` shape: Drive page-token gaps under a name that has no pass and no schema.
+  await run("account:acme", 30, { source: "gmail_feed", status: "gap", detail: "Drive rejected the changes page token" });
+  await run("account:acme", 25, { source: "gmail_feed", status: "gap", detail: "Drive rejected the changes page token" });
   expect(await sourceHealth(deps)).toEqual([]);
 
-  // A still-synced scope keeps the source reported, and the retirement marker is not its last good pass.
-  await run("org:live", 3, { total: 5, fetched: 5 });
-  await run("org:live", 0.1, { error: "boom" });
-  expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: expect.any(Date), failing: true }]);
+  // A real scope of the same name keeps the source reported; the gap-only scope adds nothing to it.
+  await run("org:live", 3, { source: "gmail_feed", total: 5, fetched: 5 });
+  expect(await sourceHealth(deps)).toEqual([{ source: "gmail_feed", last_ok: expect.any(Date), failing: false }]);
+});
 
-  // Every scope retired: the source is not reported at all (its sync is off).
-  await run("org:live", 0.05, { status: "retired" });
-  expect(await sourceHealth(deps)).toEqual([]);
-
-  // Re-added and already failing: the success from before its retirement is not its last good pass, so the alert is not held.
-  await run("org:live", 0.01, { error: "boom" });
+it("a real failure, then a gap: the gap neither clears it nor refreshes the last good pass", async () => {
+  const { run, deps } = await setup();
+  // Failed every pass for over a day, then a gap, then nothing: still failing in both reads.
+  await run("org:dead", 30, { error: "boom" });
+  await run("org:dead", 2, { error: "boom" });
+  await run("org:dead", 1, { status: "gap", detail: "feed gap" });
   expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: null, failing: true }]);
+  expect((await scopeIssues(deps)).failing.map((r) => r.scope)).toEqual(["org:dead"]);
+
+  // A good pass, then a gap: `last_ok` is the good pass's time, not the gap's.
+  await run("org:ok", 10, { total: 5, fetched: 5 });
+  await run("org:ok", 1, { status: "gap", detail: "feed gap" });
+  const [gmailRow] = await sourceHealth(deps);
+  const lastOk = new Date(gmailRow!.last_ok as Date).getTime();
+  expect(lastOk).toBeGreaterThan(Date.now() - 11 * H);
+  expect(lastOk).toBeLessThan(Date.now() - 9 * H);
 });
 
-it("a retired row is only the newest one that counts: an older retirement does not hide a later failure", async () => {
+it("a gap is never the scope's last good pass: failures after a good pass still count through a later gap", async () => {
   const { run, deps } = await setup();
-  await run("org:acme", 40, { status: "retired" });
-  await run("org:acme", 30, { error: "boom" });
-  await run("org:acme", 1, { error: "boom" });
-  const out = await scopeIssues(deps);
-  expect(out.failing.map((r) => r.scope)).toEqual(["org:acme"]);
-});
-
-it("a scope with one failure and no pass after it is not 'every pass has failed' (a rename leaves exactly that behind)", async () => {
-  const { run, deps } = await setup();
-  // The old scope of a renamed repo: one failed pass, then nothing syncs it, and no retired marker was written.
-  await run("repo:local/old-instance", 30, { error: "outbox stalled: kernel not accepting" });
-  // A live scope that has failed every pass for over a day: still reported.
-  await run("repo:acme/live", 30, { error: "boom" });
-  await run("repo:acme/live", 2, { error: "boom" });
+  // Good pass, two failures, then a gap: the gap is not the last good pass, so the streak still counts from the good one.
+  await run("org:after", 40, { total: 5, fetched: 5 });
+  await run("org:after", 30, { error: "boom" });
+  await run("org:after", 20, { error: "boom" });
+  await run("org:after", 1, { status: "gap", detail: "feed gap" });
+  // A scope with only gap rows has no pass at all: in neither list.
+  await run("org:marker", 30, { status: "gap", detail: "feed gap" });
+  await run("org:marker", 2, { status: "gap", detail: "feed gap" });
+  // Two short finished passes with a later gap: the gap is not a pass, so they are still its last two finished passes.
+  await run("org:short", 30, { total: 10, fetched: 8 });
+  await run("org:short", 20, { total: 10, fetched: 8 });
+  await run("org:short", 1, { status: "gap", detail: "feed gap" });
 
   const out = await scopeIssues(deps);
-  expect(out.failing.map((r) => r.scope)).toEqual(["repo:acme/live"]);
-  // Once a second pass fails on the old scope it is a real run of failures: it comes back by itself.
-  await run("repo:local/old-instance", 1, { error: "outbox stalled: kernel not accepting" });
-  expect((await scopeIssues(deps)).failing.map((r) => r.scope).sort()).toEqual(["repo:acme/live", "repo:local/old-instance"]);
+  expect(out.failing.map((r) => r.scope)).toEqual(["org:after"]);
+  // `since` is the good pass at 40 hours ago, not the gap at one hour: the gap neither resets the streak nor becomes one.
+  expect(new Date(out.failing[0]!.since as Date).getTime()).toBeLessThan(Date.now() - 39 * H);
+  expect(out.short.map((r) => r.scope)).toEqual(["org:short"]);
+
+  // The gap then a good pass is the recovery: the scope reports normally again.
+  await run("org:after", 0.5, { total: 5, fetched: 5 });
+  const recovered = await scopeIssues(deps);
+  expect(recovered.failing.map((r) => r.scope)).toEqual([]);
+  expect(await sourceHealth(deps)).toEqual([{ source: "github", last_ok: expect.any(Date), failing: false }]);
 });

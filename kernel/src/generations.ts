@@ -7,6 +7,7 @@ import { dirname, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { hostOf } from "./codehost.ts";
 import { openFacts } from "./facts.ts";
+import { maxOf } from "./extent.ts";
 
 export const GENERATIONS_KEPT = 20;
 
@@ -32,7 +33,7 @@ function logTail(dir: string, n: number | null): string | null {
   } catch {
     return null;
   } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore: already closed */ } }
   }
 }
 
@@ -132,7 +133,7 @@ export function createDeploys({ db, file, repo, days = 30 }: { db: DatabaseSync;
   }
   // What a look covers is the newest good generation and the newest merge fact: merges that arrive after it (a backfill still
   // running, a late poll) are looked at too, not only when the next generation lands.
-  const newest = Math.max(-1, ...gens.filter((g) => g.health === "good").map((g) => g.n!));
+  const newest = maxOf(gens.filter((g) => g.health === "good").map((g) => g.n!), -1);
   const state = `${newest}:${(db.prepare("SELECT max(seq) AS s FROM facts WHERE type = 'pr.merged'").get() as { s: number | null }).s ?? 0}`;
   if (state === looked) return n;
   slug ??= productRepo(repo);

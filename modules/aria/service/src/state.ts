@@ -9,7 +9,7 @@ export interface State {
 
 export function openState(file: string) {
   let state: State = {};
-  try { const v = JSON.parse(readFileSync(file, "utf8")); if (v && typeof v === "object" && !Array.isArray(v)) state = v; } catch { /* a first start */ }
+  try { const v = JSON.parse(readFileSync(file, "utf8")); if (v && typeof v === "object" && !Array.isArray(v)) state = v; } catch { /* ignore: a first start */ }
   return {
     get: (): State => state,
     set(next: State) {

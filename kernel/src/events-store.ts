@@ -46,18 +46,17 @@ db.exec(`PRAGMA journal_mode = WAL; PRAGMA synchronous = FULL; PRAGMA busy_timeo
 // ignores it and a rollback keeps working. Three states in `read_at`:
 //   NULL  — never read: a row this code created (at the tail, or on reset) whose page was never acknowledged. A retention pass over it
 //           lost nothing, so it is silent.
-//   > 0   — it read, as of that instant.
+//   > 0   — it acknowledged a page, as of that instant. A skipped range is not an acknowledgement (the events were never acknowledged;
+//           the skip is counted in `skipped` and reported separately), so it does not stamp this column.
 //   0     — unknown: a row the upgrade found. The old schema could not tell "created at the tail" from "read, then fell behind", and a
 //           missing `ranges` row proves nothing for a module reader (a code service reads through `GET /v1/events/log`, cutting none).
-//           A row is backfilled to a time only where a skipped range or a range it acknowledged is evidence of a read. Every other
-//           pre-upgrade row stays unknown: its existing `gap` note is kept and reported (a real legacy gap is not lost), but no new
-//           retention gap is recorded for it, so a false gap an earlier pass recorded clears with the 24-hour tidy instead of
-//           re-filing on every pass. Rows this code creates after the upgrade get NULL (the INSERT names no `read_at`) and are silent.
+//           A row is backfilled to a time only where a range it acknowledged is evidence of a read. Every other pre-upgrade row stays
+//           unknown: its existing `gap` note is kept and reported (a real legacy gap is not lost), but no new retention gap is
+//           recorded for it, so a false gap an earlier pass recorded clears with the 24-hour tidy instead of re-filing on every pass.
+//           Rows this code creates after the upgrade get NULL (the INSERT names no `read_at`) and are silent.
 if (ensureColumns(db, "readers", { read_at: "INTEGER" }).length) {
-  db.exec(`UPDATE readers SET read_at = COALESCE(
-      (SELECT max(at) FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq)),
-      CASE WHEN skipped > 0 THEN at END)
-    WHERE skipped > 0 OR EXISTS (SELECT 1 FROM ranges WHERE ranges.reader = readers.reader AND (state = 'skipped' OR acked >= from_seq))`);
+  db.exec(`UPDATE readers SET read_at = (SELECT max(at) FROM ranges WHERE ranges.reader = readers.reader AND state != 'skipped' AND acked >= from_seq)
+    WHERE EXISTS (SELECT 1 FROM ranges WHERE ranges.reader = readers.reader AND state != 'skipped' AND acked >= from_seq)`);
   // Every remaining row predates read tracking and has no evidence of a read: unknown (0), not never-read.
   db.exec("UPDATE readers SET read_at = 0 WHERE read_at IS NULL");
 }
@@ -252,11 +251,11 @@ const ops: Record<string, (a: any) => unknown> = {
     db.prepare("UPDATE readers SET acked = max(acked, ?), at = ?, read_at = ? WHERE reader = ?").run(through, t, t, r.reader);
     return range(a.id);
   }),
-  /** The range gives up: its reader's cursor moves past it, one skip counted, why kept. */
+  /** The range gives up: its reader's cursor moves past it, one skip counted, why kept. Nothing was acknowledged, so `read_at` is untouched. */
   "range.skip": (a: { id: string; why: string }) => tx(() => {
     const r = range(a.id)!, t = now();
     db.prepare("UPDATE ranges SET state = 'skipped', why = ?, at = ? WHERE id = ?").run(a.why, t, a.id);
-    db.prepare("UPDATE readers SET acked = max(acked, ?), skipped = skipped + 1, at = ?, read_at = ? WHERE reader = ?").run(r.to_seq, t, t, r.reader);
+    db.prepare("UPDATE readers SET acked = max(acked, ?), skipped = skipped + 1, at = ? WHERE reader = ?").run(r.to_seq, t, r.reader);
     return range(a.id);
   }),
   "dispatch.get": (a: { key: string }) => db.prepare("SELECT * FROM dispatches WHERE key = ?").get(a.key),
@@ -265,7 +264,7 @@ const ops: Record<string, (a: any) => unknown> = {
 };
 
 let last = 0;
-const timer = setInterval(() => { try { prune(); } catch { /* the next tick tries again */ } }, pruneEveryMs);
+const timer = setInterval(() => { try { prune(); } catch { /* ignore: the next tick tries again */ } }, pruneEveryMs);
 parentPort!.on("message", (m: { id: number; op: string; args: unknown } | { close: true }) => {
   if ("close" in m) { clearInterval(timer); db.close(); parentPort!.postMessage({ closed: true }); return; }
   try {

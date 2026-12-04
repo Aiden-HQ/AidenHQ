@@ -26,6 +26,7 @@ export function useLayoutMode(key: string, fallback: LayoutMode): [LayoutMode, (
       return fallback;
     }
   });
+  // ignore: no storage: the mode isn't kept
   return [mode, (m) => (set(m), (() => { try { localStorage.setItem(key, m); } catch {} })())];
 }
 

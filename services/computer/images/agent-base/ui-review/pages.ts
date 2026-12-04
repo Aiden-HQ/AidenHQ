@@ -54,7 +54,7 @@ async function crawl(base: string, session: StorageState | null | undefined, mod
           await ready(page);
           const hrefs = await page.$$eval("a[href]", (as) => as.filter((a) => !(a as HTMLAnchorElement).target && !a.hasAttribute("download")).map((a) => (a as HTMLAnchorElement).href));
           for (const h of hrefs) { const p = pathOf(base, h); if (p && add(p, "links")) nextLevel.push(p); }
-        } catch { /* a page that doesn't open adds no links */ }
+        } catch { /* ignore: a page that doesn't open adds no links */ }
       }
       level = nextLevel;
     }
@@ -63,7 +63,7 @@ async function crawl(base: string, session: StorageState | null | undefined, mod
     const r = await fetch(new URL("/sitemap.xml", base), { signal: AbortSignal.timeout(10000) });
     if (r.ok && /^(application|text)\/xml\b/.test(r.headers.get("content-type") ?? ""))
       for (const m of (await r.text()).matchAll(/<loc>\s*([^<\s]+)\s*<\/loc>/g)) { const p = pathOf(base, m[1]); if (p) add(p, "sitemap"); }
-  } catch { /* no sitemap */ }
+  } catch { /* ignore: no sitemap */ }
   return found;
 }
 

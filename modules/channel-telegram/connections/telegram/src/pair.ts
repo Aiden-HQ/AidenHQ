@@ -58,6 +58,7 @@ export async function handleStart(update: unknown, pairing: Pairing, store: Pair
   const m = typeof msg?.text === "string" ? /^\/start(?:@\w+)?\s+([A-Za-z0-9_-]{1,64})\s*$/.exec(msg.text) : null;
   if (!m || typeof msg?.chat?.id !== "number") return false;
   const chatId = msg.chat.id;
+  // ignore: a reply to the chat is best effort
   const say = (to: string, text: string) => send(to, text).catch(() => undefined);
   if (msg.chat.type !== "private") {
     log?.info({ chatId, reason: "group" }, "pairing refused: not a private chat");
@@ -84,7 +85,9 @@ export async function handleStart(update: unknown, pairing: Pairing, store: Pair
 }
 
 export async function botUsername(token: string): Promise<string> {
+  // ignore: a failed Telegram call reads as no answer
   const r = await fetch(`https://api.telegram.org/bot${token}/getMe`, { signal: AbortSignal.timeout(10_000) }).catch(() => null);
+  // ignore: a failed Telegram call reads as no answer
   const j = (await r?.json().catch(() => null)) as { ok?: boolean; result?: { username?: unknown } } | null;
   const name = j?.ok ? j.result?.username : undefined;
   if (typeof name !== "string" || !/^\w{5,64}$/.test(name)) throw new Error("Telegram didn't accept the bot token (getMe failed)");

@@ -172,6 +172,7 @@ export async function startSampler(box: Box, dir: string, exec: BoxExec, opts: {
   if (box.kube) return false;
   const loop = `sh -c '${samplerScript(dir, opts).replace(/'/g, `'\\''`)}' >/dev/null 2>&1`;
   const script = `( if command -v setsid >/dev/null 2>&1; then setsid ${loop} & else ${loop} & fi ) 2>/dev/null; true`;
+  // ignore: a sampler that can't start reads as no shell
   const got = await exec(box, ["sh", "-c", script]).catch(() => undefined);
   return got !== undefined && got.code === 0;
 }
@@ -182,7 +183,7 @@ export const stopSampler = (dir: string) => {
     const st = lstatSync(stop, { throwIfNoEntry: false });
     if (st && !st.isFile()) return;
   } catch { return; }
-  try { closeSync(openSync(stop, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)); } catch { /* a planted path; the clock backstops it */ }
+  try { closeSync(openSync(stop, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW | constants.O_NONBLOCK, 0o600)); } catch { /* ignore: a planted path; the clock backstops it */ }
 };
 /**
  * The burst's sample from the job's out folder: the retained sample whose top process has the largest RSS is quoted, so the tick after
@@ -202,7 +203,7 @@ function readTail(file: string, max: number): string | undefined {
     const got = readSync(fd, buf, 0, buf.length, start);
     return buf.subarray(0, got).toString("utf8");
   } catch { return undefined; } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* closed */ } }
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore: closed */ } }
   }
 }
 export function readSampler(dir: string, quote = SAMPLE_QUOTE): string[] | undefined {
@@ -334,6 +335,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     db.prepare("UPDATE jobs SET box = ?, renewed = ? WHERE id = ?").run(JSON.stringify(spec), now(), job.id);
     // A kernel draining for its successor starts nothing it wouldn't follow: the box goes back and the wake to its dispatcher.
     if (stopping()) {
+      // ignore: releasing the box is best effort; the error thrown next is the one that matters
       await release(job.id).catch(() => {});
       throw new JobError(503, "draining", "the kernel is restarting; the job starts on the next one");
     }
@@ -358,6 +360,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
       if (freeze && (db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id) as { state?: string } | undefined)?.state === "admitted") writeFrozen(stateRoot, frozenName, book);
       jobs.runAdmitted(job.id, { box: spec as Box, worktree: workspace, prompt, session, fullPrompt: withNotes(full), label: job.identifier });
     } catch (e) {
+      // ignore: releasing the box is best effort; the error thrown next is the one that matters
       await release(job.id).catch(() => {});
       throw e;
     }

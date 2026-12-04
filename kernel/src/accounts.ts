@@ -71,6 +71,7 @@ export function readGate(file: string, doorsFile?: string): GateInfo | undefined
   try {
     const g = JSON.parse(readFileSync(file, "utf8")) as { login?: string; my_apps?: { host?: string }; hosts?: Record<string, { app?: string; default_role?: string; service?: unknown; door?: unknown; origin?: unknown }>; previews?: unknown; doors?: { base?: unknown; reserved?: unknown }; origin?: { scheme?: unknown; port?: unknown } };
     let doorApps: string[] = [];
+    // ignore: no readable doors file: the account has no door apps
     try { doorApps = doorsFile ? Object.keys(JSON.parse(readFileSync(doorsFile, "utf8")) ?? {}) : []; } catch {}
     const reserved = Array.isArray(g.doors?.reserved) ? g.doors.reserved.filter((r): r is string => typeof r === "string") : [];
     const door = typeof g.doors?.base === "string" && g.doors.base ? { base: g.doors.base.toLowerCase(), scheme: g.origin?.scheme === "http" ? "http" as const : "https" as const, ...(Number.isInteger(g.origin?.port) ? { port: g.origin!.port as number } : {}), apps: doorApps, reserved } : undefined;
@@ -245,6 +246,7 @@ export async function openAccounts(o: AccountsOptions) {
     mcpResource: mcpResource(o.boardUrl),
     notify: o.notify,
     // A new password ends every MCP grant too: a client signed in with the old one must sign in again.
+    // ignore: a failed export is logged inside changed()
     onPasswordReset: (user) => { endMcp(user.id); void changed().catch(() => {}); },
     log,
     ...(o.now ? { now: o.now } : {}),
@@ -413,6 +415,7 @@ export async function openAccounts(o: AccountsOptions) {
     const user = await ctx.internalAdapter.createUser({ email, name: input.name || email, emailVerified: true, role: input.role, owner: Boolean(input.owner) }, { method: "admin" });
     // Without a password (invites, setup links), an unusable random one: the link sets the real one.
     await ctx.internalAdapter.linkAccount({ providerId: "credential", accountId: user.id, userId: user.id, password: await ctx.password.hash(input.password ?? randomBytes(32).toString("base64url")) });
+    // ignore: a failed export is logged inside changed()
     void changed().catch(() => {}); // nobody signs in with it before its link is claimed (that exports again)
     return find(user.id);
   }
@@ -434,6 +437,7 @@ export async function openAccounts(o: AccountsOptions) {
     async sessionOf(req: Pick<IncomingMessage, "headers">): Promise<AdminSession | null> {
       const cookie = cookieOf(req);
       if (!cookie) return null;
+      // ignore: a failed session read is no session
       const s = await auth.api.getSession({ headers: new Headers({ cookie, host: String(req.headers.host ?? "") }) }).catch(() => null);
       // A test-user session is never an admin's, whatever cookie jar it reaches: only the gate's test listener accepts it.
       if (!s || isHandoffSession(s.session.token) || testSessions.isTestToken(s.session.token)) return null;
@@ -495,6 +499,7 @@ export async function openAccounts(o: AccountsOptions) {
       if (!h || h.until < Date.now() || h.host !== host.toLowerCase() || !sameState(h.state, state)) throw new AccountError(400, "invalid or expired handoff");
       if (!(await liveSession(h.parentId))) throw new AccountError(400, "invalid or expired handoff");
       // The admin plugin refuses a session for a banned (disabled or locked) account here.
+      // ignore: a refused session is answered below
       const session = await ctx.internalAdapter.createSession(h.userId).catch(() => null);
       if (!session) throw new AccountError(403, "this account can't sign in");
       db.prepare("INSERT INTO handoff_session (token, parent_id, host) VALUES (?, ?, ?)").run(session.token, h.parentId, h.host);
@@ -510,6 +515,7 @@ export async function openAccounts(o: AccountsOptions) {
     async gateSession(req: Pick<IncomingMessage, "headers">, host: string, appHost = ""): Promise<unknown> {
       const cookie = inboundCookies(req.headers.cookie, https(req));
       if (!cookie) return null;
+      // ignore: a failed session read is no session
       const s = await auth.api.getSession({ headers: new Headers({ cookie, host }) }).catch(() => null);
       if (!s) return null;
       // The test user's sessions live only on the test listener: the sign-in host and the front door never see one.
@@ -605,6 +611,7 @@ export async function openAccounts(o: AccountsOptions) {
         db.prepare("DELETE FROM ui_session WHERE hash = ?").run(sha256(token));
         return null;
       }
+      // ignore: an account that can't be read has no admin session
       const account = await find(s.userId).catch(() => null);
       if (!account || account.disabled || account.role !== "admin" || !account.twoFactorEnabled) return null;
       return { account, session: { id: row.parent_id, expiresAt: expires.toISOString() }, ready: true };
@@ -674,6 +681,7 @@ export async function openAccounts(o: AccountsOptions) {
         .get(createHash("sha256").update(token).digest("base64url")) as { userId: string | null; clientId: string; expiresAt: string | number; revoked: string | number | null; resources: string | null; name: string | null } | undefined;
       if (!row?.userId || row.revoked || dateOf(row.expiresAt).getTime() <= Date.now()) return null;
       if (!(JSON.parse(row.resources ?? "[]") as string[]).includes(resource)) return null;
+      // ignore: an account that can't be read has no admin session
       const account = await find(row.userId).catch(() => null);
       if (!account || account.disabled || account.role !== "admin" || !account.twoFactorEnabled) return null;
       return { account, client: row.name || row.clientId, expires: dateOf(row.expiresAt).toISOString() };
@@ -709,6 +717,7 @@ export async function openAccounts(o: AccountsOptions) {
     async syncGate(): Promise<void> {
       await apps.refreshManifests().catch((err) => log.warn({ err: String(err) }, "manifest refresh failed"));
       await apps.wakePending().catch((err) => log.warn({ err: String(err) }, "app-request wakes failed"));
+      // ignore: a failed export is logged inside changed()
       await changed().catch(() => {});
     },
 
@@ -753,6 +762,7 @@ export async function openAccounts(o: AccountsOptions) {
      */
     /** Settles once no first-run account is being made (a duplicate /setup submit waits on it). */
     async claimSettled(): Promise<void> {
+      // ignore: the claim's own caller reports its failure; this only waits for it to settle
       await claiming?.catch(() => {});
     },
 
@@ -789,11 +799,13 @@ export async function openAccounts(o: AccountsOptions) {
         const user = await ctx.internalAdapter.createUser({ email, name: o.ownerName?.() || email, emailVerified: true, role: "admin", owner: true, twoFactorEnabled: true }, { method: "admin" });
         await ctx.internalAdapter.linkAccount({ ...key, userId: user.id });
         userId = user.id;
+        // ignore: a failed export is logged inside changed()
         void changed().catch(() => {});
         log.info({ account: userId }, "owner account created by oidc sign-in");
       }
       const account = await find(userId);
       if (account.disabled) throw new AccountError(403, "this account can't sign in");
+      // ignore: a refused session is answered below
       const session = await ctx.internalAdapter.createSession(userId).catch(() => null);
       if (!session) throw new AccountError(403, "this account can't sign in");
       const signed = `${session.token}.${createHmac("sha256", ctx.secret).update(session.token).digest("base64")}`;
@@ -814,8 +826,10 @@ export async function openAccounts(o: AccountsOptions) {
     /** The email a set-password link is for (read before the link is spent: the page signs the person in after it), or undefined. */
     async linkEmail(token: string): Promise<string | undefined> {
       if (!/^[\w-]{16,64}$/.test(token)) return undefined;
+      // ignore: a failed lookup is an unknown link
       const v = await ctx.internalAdapter.findVerificationValue(`reset-password:${token}`).catch(() => null);
       if (!v || new Date(v.expiresAt).getTime() < Date.now()) return undefined;
+      // ignore: a failed lookup has no email
       return (await ctx.internalAdapter.findUserById(v.value).catch(() => null))?.email;
     },
 

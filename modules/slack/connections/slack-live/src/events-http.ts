@@ -45,6 +45,7 @@ export function slackEvents(o: EventsHttp): RequestListener {
   return async (req, res) => {
     const end = (status: number, body = "", type = "text/plain") => { if (!res.headersSent) res.writeHead(status, { "content-type": type }).end(body); };
     if (req.method !== "POST") return end(405);
+    // ignore: a failed read reads as none
     const raw = await read(req).catch(() => undefined);
     if (!raw) return end(413);
     // The signature comes first, over the bytes as sent: nothing is parsed, not even Slack's own URL check, before it holds.

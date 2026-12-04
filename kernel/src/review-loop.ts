@@ -55,6 +55,7 @@ export type RequestParts = { title: string; text: string; parent?: { title: stri
 export async function requestParts(task: Issue, issue: (id: string) => Promise<Issue>): Promise<RequestParts> {
   const own = { title: String(task.title ?? ""), text: stripHidden(task.description).trim() };
   if (!task.parentId || !agentMade(task)) return own;
+  // ignore: an unreadable parent adds no request text
   const parent = await issue(task.parentId).catch(() => undefined);
   const text = parent ? ownRequest(parent) : "";
   return text ? { ...own, parent: { title: String(parent!.title ?? ""), text } } : own;
@@ -230,6 +231,7 @@ export async function reviewInput(r: Rec, { records, task }: { records: Records;
   const toolCall = toolCallOf(action, r.args);
   const issue = await task.issue(r.task);
   // Comments, the owner's id or the delegator unread: no comment is read.
+  // ignore: an unreadable comment list, owner or delegator reads as none
   const [comments, owner, delegator, chain] = await Promise.all([task.comments(r.task).catch(() => []), task.me().catch(() => ""), task.delegator?.(issue).catch(() => undefined), requestChain(issue, task.issue)]);
   const authored = comments.flatMap((c) => { const a = authorOf(c, { owner, requester: r.requester.agent, delegator: delegator === r.requester.agent ? undefined : delegator, agent: task.agent }); return a ? [{ c, a }] : []; });
   const said = taskComments(authored);

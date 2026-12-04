@@ -224,8 +224,26 @@ else
   printf '  skip  github (not connected: %s)\n' "$(echo "$gh_health" | cut -c1-80)"
 fi
 
+# The kernel admin endpoint: /healthz answers ok, and /auth/sign-in is either the accounts page (200 with "Sign in") or, under
+# `login: oidc`, a 303 to this same host's /auth/oidc/start. One request, read without following the redirect (no -f: a 303 must
+# not exit non-zero); any other status, body or location is a failure.
+kernel_admin_ok() {
+  local health out meta body code location
+  health="$(curl -fsS --max-time 5 http://127.0.0.1:3120/healthz)" || return 1
+  [[ "$health" == *ok* ]] || return 1
+  out="$(curl -sS --max-time 10 -w '\n%{http_code} %{redirect_url}' -H "Host: 127.0.0.1:3120" http://127.0.0.1:3120/auth/sign-in)" || return 1
+  meta="${out##*$'\n'}" body="${out%$'\n'*}"
+  code="${meta%% *}" location="${meta#* }"
+  case "$code" in
+    200) [[ "$body" == *"Sign in"* ]] ;;
+    # The kernel's provider start, on this host and this port: path /auth/oidc/start with an optional ?next=.
+    303) [[ "$location" =~ ^http://127\.0\.0\.1:3120/auth/oidc/start(\?.*)?$ ]] ;;
+    *) return 1 ;;
+  esac
+}
+
 check "board (127.0.0.1:3121)" sh -c 'curl -fsS --max-time 5 http://127.0.0.1:3121/healthz | grep -q ok' # reads need a sign-in
-check "kernel admin (127.0.0.1:3120)" sh -c 'curl -fsS --max-time 5 http://127.0.0.1:3120/healthz | grep -q ok && curl -fsS --max-time 10 -H "Host: 127.0.0.1:3120" http://127.0.0.1:3120/auth/sign-in | grep -q "Sign in"'
+check "kernel admin (127.0.0.1:3120)" kernel_admin_ok
 
 # The gate (config/gate.json exists only with settings.edge) reaches the kernel's sign-in listener on 127.0.0.1:3129 and answers /healthz.
 if [ -f config/gate.json ]; then

@@ -54,11 +54,12 @@ export function createProjects({ db, owner, products = () => ({}), log = () => {
       db.exec("INSERT OR IGNORE INTO project_pending (task, repo) SELECT task, repo FROM project_tasks");
       db.exec("INSERT INTO project_backfilled VALUES (1)");
     }
-  } catch { /* no fact log here */ }
+  } catch { /* ignore: no fact log here */ }
   let chain: Promise<unknown> = Promise.resolve();
   /** One write at a time, in order. */
   const serial = <T>(fn: () => Promise<T>): Promise<T> => {
     const run = chain.then(fn, fn);
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     chain = run.catch(() => {});
     return run;
   };

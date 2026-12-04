@@ -14,3 +14,4 @@ test("SourceStore.schedule: a first pass after firstMs, the next everyMs after i
   assert.equal(n, seen, "stopped");
   assert.deepEqual(lines.slice(0, 3), ["src_x sync done", "src_x sync failed", "src_x sync done"]);
 });
+
