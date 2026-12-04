@@ -93,9 +93,7 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
           <SectionCard title={`What ${a.name} does`}>
             <p className="mate-p">{a.title ?? t.sample}</p>
           </SectionCard>
-          <SectionCard title="Model" action={<a href={`#/team/agents/${key}/settings`}>Change</a>}>
-            <Facts items={[["Configured model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
-          </SectionCard>
+          <ModelCard a={a} />
           <TeammateReach agentKey={key} name={a.name} onSignIn={onSignIn} />
           <RecentWork a={a} onSignIn={onSignIn} />
           <SetUp a={a} onSignIn={onSignIn} />
@@ -114,6 +112,15 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
         </aside>
       </div>
     </Page>
+  );
+}
+
+/** Its configured model (the same value the Settings → Model editor reads), with the way to change it. */
+export function ModelCard({ a }: { a: RosterAgent }) {
+  return (
+    <SectionCard title="Model" action={<a href={`#/team/agents/${a.key}/settings`}>Change</a>}>
+      <Facts items={[["Configured model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
+    </SectionCard>
   );
 }
 
