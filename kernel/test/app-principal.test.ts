@@ -35,10 +35,11 @@ test("an app lists and calls exactly its calls, as itself; its token is nothing 
   assert.deepEqual([caller.kind, caller.name, caller.agent, caller.key, caller.task], ["app", "acme", "", "", "TASK-APP"]);
   // Only the apps' listener knows it: the backplane's proxy and routes refuse it.
   assert.equal((await call({ method: "tools/list" }, token, k.url)).status, 401);
-  // A new credential (a redeploy) ends the old one at once.
+  // A new credential (a redeploy) ends the old one once the app uses it; until then (its install may have failed) the old works.
   const next = k.appPrincipal.issue("acme").token;
-  assert.equal((await call({ method: "tools/list" }, token)).status, 401);
+  assert.equal((await call({ method: "tools/list" }, token)).status, 200);
   assert.equal((await call({ method: "tools/list" }, next)).status, 200);
+  assert.equal((await call({ method: "tools/list" }, token)).status, 401);
   // The app removed (its module off): refused at once, and its credential dropped on the next tick.
   writeFileSync(k.grantsFile, JSON.stringify({ agents: {}, apps: {} }));
   assert.equal((await call({ method: "tools/list" }, next)).status, 401);

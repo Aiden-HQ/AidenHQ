@@ -265,15 +265,15 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
     return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task, a.destination);
   };
 
-  /** `as`: a caller the apps' listener already resolved (an app); otherwise the bearer says who calls. */
-  const proxy = async function proxy(req: IncomingMessage, res: ServerResponse, connection: string, as?: Identity): Promise<void> {
+  /** `as`: how the apps' listener resolves its caller (an app), read again once the body is in; otherwise the bearer says who calls. */
+  const proxy = async function proxy(req: IncomingMessage, res: ServerResponse, connection: string, as?: () => Identity): Promise<void> {
     const t0 = Date.now();
     const conn = Object.hasOwn(connections(), connection) ? connections()[connection] : undefined;
     if (!conn) throw fail(404, "not_found", `no connection ${connection}`);
     let who: Identity;
     const callerToken = bearer(req);
     try {
-      if (as) who = as;
+      if (as) who = as();
       else {
         who = await whoami(callerToken);
         const lane = req.headers["x-aidenhq-lane-agent"];
@@ -290,6 +290,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
     const source = (t?: string) => `${connection}.${t ?? ""}`;
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
     const raw = await readBody(req, MAX_BODY);
+    // An app's credential and calls as they are now: a rotation or a removed call while its body arrived holds.
+    if (as) { try { who = as(); } catch (e) { throw fail(401, "unauthorized", (e as Error).message); } }
     const now = who.agent ? live(who.agent, connection) : undefined;
     // A name a compiled definition holds is not the listed row beneath it: a job frozen before the module was enabled holds that row's
     // tools, which are no authority here. Only today's grants for the name count.
@@ -354,7 +356,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
               const r = rec;
               rec = undefined;
               res.setHeader(REPEAT_HEADER, "1");
-              return reply(JSON.stringify(appStatus(r)), false, r.outcome ? undefined : r);
+              const st = appStatus(r);
+              return reply(JSON.stringify(st), false, st.state === "pending" ? r : undefined);
             }
             // A carded record (a repeat of an earlier call) is never forwarded here: the kernel replays it once, approved.
             if (rec.outcome) return reply(own(rec.outcome.text), !rec.outcome.ok);
@@ -383,7 +386,7 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
       else if (method === "initialize") proto = typeof params?.protocolVersion === "string" ? params.protocolVersion : "";
       body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...("id" in msg ? { id } : {}), method, ...(fwd ? { params: fwd } : {}) }));
     }
-    let okAnswer = false;
+    let okAnswer = false, answered = false;
     let objects: unknown;
     const done = (ok: boolean, text: string) => { if (rec) writes!.outcome(rec.id, ok, text.slice(0, 4000), objects); rec = undefined; };
     const headers: Record<string, string> = { "content-length": String(body.length) };
@@ -486,7 +489,7 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
               if (call && m.id === reqId && Array.isArray(m.result?.content) && m.result.content.some((c: { type?: unknown }) => c?.type === "image")) image = true;
               if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
               if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) }));
-              if (rec && m.id === reqId && !("method" in m)) { okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
+              if (rec && m.id === reqId && !("method" in m)) { answered ||= "result" in m || "error" in m; okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
               if (!fenced) return true;
               if (m.id !== reqId || "method" in m) return false; // notifications and server requests: only the answer passes
               fenceAnswer(m, source(tool));
@@ -515,7 +518,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
               return resolve();
             }
             // A plain error carrying the unknown-outcome word means the call may have run: the record never reads as an ordinary failure.
-            const unknown = rec && !okAnswer && text.includes(UNKNOWN_OUTCOME);
+            // An app's write with no reply to it (a stream that closed early) may have run: unknown, never a plain failure.
+            const unknown = rec && ((!okAnswer && text.includes(UNKNOWN_OUTCOME)) || (app && !answered));
             if (rec) done(okAnswer, unknown ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : text);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);

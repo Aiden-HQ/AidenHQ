@@ -376,6 +376,9 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   for (const [n, a] of hap) {
     const was = bap.get(n);
     if (iso(a.isolation ?? head.isolation) > iso(was ? was.isolation ?? b.isolation : base ? head.isolation : "untrusted")) owner(`app ${id(n)}: isolation ${id(a.isolation ?? head.isolation ?? "trusted")}`);
+    const at = `app ${id(n)}`, w = was ?? {};
+    const calls = (x: Dict) => Object.entries(map(x.calls)).flatMap(([c, ts]) => list(ts).map((t) => `${c}.${t}`));
+    for (const x of added(calls(w), calls(a))) owner(`${at}: calls ${id(x)} as the app`);
   }
 
   const engines = (x: Dict) => new Map(list(map(x.providers).engine).map((e) => [String(map(e).kind), map(e)]));

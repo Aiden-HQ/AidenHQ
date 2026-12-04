@@ -18,15 +18,17 @@ const APP = /^[a-z][a-z0-9-]{0,62}$/;
 const calls = (g: AppGrant | undefined) => Object.entries(g?.calls ?? {}).filter(([, t]) => Array.isArray(t) && t.length);
 
 export function createAppPrincipal({ db, apps, now = Date.now }: { db: DatabaseSync; apps: () => Record<string, AppGrant>; now?: () => number }) {
-  db.exec("CREATE TABLE IF NOT EXISTS app_tokens (app TEXT PRIMARY KEY, hash TEXT NOT NULL UNIQUE, at INTEGER NOT NULL)");
+  // `next`: a credential issued and not used yet. The current one stays valid until the app first uses `next` (apps-mcp writes it
+  // in place, so the running app reads it on its next call): a deploy that fails to install it leaves the app working.
+  db.exec("CREATE TABLE IF NOT EXISTS app_tokens (app TEXT PRIMARY KEY, hash TEXT UNIQUE, next TEXT UNIQUE, at INTEGER NOT NULL)");
   const grant = (app: string) => (Object.hasOwn(apps(), app) ? apps()[app] : undefined);
   return {
-    /** A new credential for `app` (a deploy replaces its container): the one before it stops working at once. */
+    /** A new credential for `app` (a deploy replaces its container): the one before it stops working once the app uses this one. */
     issue(app: string): { token: string; task: string } {
       const g = grant(app);
       if (!APP.test(app) || !g?.task || !calls(g).length) throw fail(404, "not_found", `${app.slice(0, 64)} is no app that calls connections`);
       const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
-      db.prepare("INSERT INTO app_tokens (app, hash, at) VALUES (?, ?, ?) ON CONFLICT(app) DO UPDATE SET hash = excluded.hash, at = excluded.at").run(app, sha256(token), now());
+      db.prepare("INSERT INTO app_tokens (app, next, at) VALUES (?, ?, ?) ON CONFLICT(app) DO UPDATE SET next = excluded.next, at = excluded.at").run(app, sha256(token), now());
       return { token, task: g.task };
     },
     revoke(app: string): void { db.prepare("DELETE FROM app_tokens WHERE app = ?").run(app); },
@@ -41,7 +43,10 @@ export function createAppPrincipal({ db, apps, now = Date.now }: { db: DatabaseS
     /** Who an app token is: the app, its live `calls:` and its app task. Anything else is no caller here. */
     whoami(token: string): Identity {
       if (!token.startsWith(PREFIX)) throw new Unknown("not an app's credential");
-      const row = db.prepare("SELECT app FROM app_tokens WHERE hash = ?").get(sha256(token)) as { app: string } | undefined;
+      const h = sha256(token);
+      const row = db.prepare("SELECT app, next FROM app_tokens WHERE hash = ? OR next = ?").get(h, h) as { app: string; next: string | null } | undefined;
+      // Its first use makes the new credential the app's only one.
+      if (row && row.next === h) db.prepare("UPDATE app_tokens SET hash = next, next = NULL WHERE app = ? AND next = ?").run(row.app, h);
       const g = row ? grant(row.app) : undefined;
       if (!row || !g?.task || !calls(g).length) throw new Unknown("this app credential is revoked");
       return { kind: "app", app: row.app, name: row.app, agent: "", key: "", roles: [], tools: Object.fromEntries(calls(g).map(([c, t]) => [c, [...t]])), task: g.task, credential: "" };
@@ -67,7 +72,7 @@ export function appStatus(r: Rec): { id: string; state: "pending" | "done" | "fa
  */
 export function createAppsListener({ principal, proxy, record, log = () => {} }: {
   principal: AppPrincipal;
-  proxy: (req: IncomingMessage, res: ServerResponse, connection: string, as: Identity) => Promise<void>;
+  proxy: (req: IncomingMessage, res: ServerResponse, connection: string, as: () => Identity) => Promise<void>;
   record: (id: string) => Rec | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
@@ -79,7 +84,8 @@ export function createAppsListener({ principal, proxy, record, log = () => {} }:
       if (!conn && !(rec && req.method === "GET")) throw fail(404, "not_found", "no such route");
       let who: Identity;
       try { who = principal.whoami(bearer(req)); } catch (e) { throw fail(401, "unauthorized", (e as Error).message); }
-      if (conn) return await proxy(req, res, conn[1]!, who);
+      const token = bearer(req);
+      if (conn) return await proxy(req, res, conn[1]!, () => principal.whoami(token));
       const r = record(rec![1]!);
       if (!r || r.requester.kind !== "app" || r.requester.name !== who.app) throw fail(404, "not_found", "no such record of this app");
       return sendJson(res, 200, appStatus(r));

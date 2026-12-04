@@ -136,6 +136,8 @@ test("an install is measured from untrusted: a trusted module, agent or app says
   // An existing untrusted module whose app moves to trusted.
   const was = { name: "acme-x", isolation: "untrusted", apps: [{ name: "dash" }] };
   assert.deepEqual(authorityDiff("acme-x", was, { ...was, apps: [{ name: "dash", isolation: "trusted" }] }, false).changes.filter((c) => c.owner).map((c) => c.what), ["app dash: isolation trusted"]);
+  // A connection tool an app's code newly calls as the app is the owner's line.
+  assert.deepEqual(authorityDiff("acme-x", was, { ...was, apps: [{ name: "dash", calls: { gh: ["pull_request_read"] } }] }, false).changes.filter((c) => c.owner).map((c) => c.what), ["app dash: calls gh.pull_request_read as the app"]);
 });
 
 test("H6: a provided secret named like a model key is still only owner:true (the reviewer rejects it)", () => {

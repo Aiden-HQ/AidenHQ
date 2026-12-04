@@ -2408,7 +2408,8 @@ async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title
   const open: Obj[] = [];
   // Paged to an empty page, so a server-side cap on `limit` never hides a key's task (it would get a duplicate).
   for (;;) {
-    const q = new URLSearchParams({ q: `source:${kind}:`, status: "backlog,todo,in_progress,in_review,blocked", limit: "500", offset: String(open.length), excludeRoutineExecutions: "true" });
+    // `handOver` tasks are kept whatever happens to them: a closed one is found and reopened, never replaced.
+    const q = new URLSearchParams({ q: `source:${kind}:`, status: `backlog,todo,in_progress,in_review,blocked${handOver ? ",done,cancelled" : ""}`, limit: "500", offset: String(open.length), excludeRoutineExecutions: "true" });
     const page = (await api("GET", `/api/companies/${companyId}/issues?${q}`)).json;
     if (!page.length) break;
     open.push(...page);
@@ -2416,7 +2417,7 @@ async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title
   const ids = await mapLimit(keys, 4, async (key: string) => {
     const mark = `${kind}:${key}`, holder = holders[key];
     if (!holder) throw new Error(`no agent to hold the ${what(key)}`);
-    const ours = open.find((i: Obj) => String(i.description ?? "").includes(`<!-- source:${mark} -->`) && me.userId && i.createdByUserId === me.userId && !i.createdByAgentId && !i.assigneeUserId && (handOver || !i.assigneeAgentId || i.assigneeAgentId === holder));
+    const ours = open.find((i: Obj) => String(i.description ?? "").includes(`<!-- source:${mark} -->`) && me.userId && i.createdByUserId === me.userId && !i.createdByAgentId && (handOver || (!i.assigneeUserId && (!i.assigneeAgentId || i.assigneeAgentId === holder))));
     if (ours) {
       if (ours.assigneeAgentId !== holder || ours.status !== "backlog") {
         await api("PATCH", `/api/issues/${ours.id}`, { assigneeAgentId: holder, assigneeUserId: null, status: "backlog" });
@@ -2450,7 +2451,7 @@ export const ensureChatTasks = ({ api, companyId, agents, holders, ownerName, st
 
 /** One "App: <name>" task per app with an owning agent (marker app-task:<name>), held by that agent: the writes the app's own code makes through the connections are filed there, as the app (kernel/src/app-principal.ts). */
 export const ensureAppTasks = ({ api, companyId, holders, step }: Obj) => ensureLogTasks({
-  // A new owner takes the same task over: its records, vetoes and idempotency keys are the app's, whoever holds it.
+  // One task for the app's life: a new owner takes it over and a closed one reopens, so its records, vetoes and idempotency keys stay.
   api, companyId, keys: Object.keys(holders), holders, step, kind: "app-task", handOver: true, title: (key: string) => `App: ${key}`, what: (key: string) => `app task of ${key}`,
   description: (key: string) => `The app ${key}'s own task: what its code asks of the connections (as the app) is filed and decided here. Its owning agent holds it.`,
 });
