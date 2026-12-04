@@ -333,13 +333,25 @@ it("a resumed bulk-edit pass that spends its budget still records the tie range 
     const [mod, idf] = args.filterGroups[0].filters;
     if (mod.operator === "GTE") return answer([], 0, 0);
     if (Number(idf.value) === 100) return answer(range(201, 400), 200, 600);
-    await new Promise((r) => setTimeout(r, 40));
+    await new Promise((r) => setTimeout(r, 40)); // answered after the pass budget: the clock decides, not the machine
     return answer([], 0, 0);
   };
   const { store, scopes } = fakeStore();
   scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
   const pass = {} as any;
-  await syncObject(store, call, "contacts", opts({ pass, deadline: Date.now() + 20 }));
+  vi.useFakeTimers({ now: NOW });
+  try {
+    const p = syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 20 }));
+    let settled = false;
+    p.then(() => (settled = true), () => (settled = true));
+    for (let i = 0; i < 20 && !settled; i++) {
+      await new Promise<void>((r) => setImmediate(r));
+      vi.advanceTimersByTime(5);
+    }
+    await p;
+  } finally {
+    vi.useRealTimers();
+  }
   expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
 });
 
@@ -355,7 +367,7 @@ it("a resumed bulk-edit pass whose writes spend the budget records the range it 
   const slowWrites = {
     ...store,
     upsert: async (...args: Parameters<typeof store.upsert>) => {
-      if (--left === 0) await new Promise((r) => setTimeout(r, 60)); // the last write outlasts the pass budget
+      if (--left === 0) vi.advanceTimersByTime(60_000); // the last write outlasts the pass budget
       return store.upsert(...args);
     },
   } as typeof store;
@@ -365,8 +377,58 @@ it("a resumed bulk-edit pass whose writes spend the budget records the range it 
     return Number(idf.value) === 100 ? answer(page, 200, 600) : answer([], 0, 0);
   };
   const pass = {} as any;
-  await syncObject(slowWrites, call, "contacts", { ...opts({ pass }), deadline: Date.now() + 40 });
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(slowWrites, call, "contacts", { ...opts({ pass }), deadline: NOW + 40 });
+  } finally {
+    vi.useRealTimers();
+  }
   expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+});
+
+it("a fresh pass whose later retry the budget refuses records the whole scope it measured, not the later window", async () => {
+  const T = new Date(NOW - 60_000).toISOString();
+  const contact = (id: number) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: T } });
+  const first = Array.from({ length: 200 }, (_, i) => contact(i + 1));
+  const later = Array.from({ length: 50 }, (_, i) => contact(201 + i));
+  let calls = 0;
+  // The first query counts 600 for the scope and serves a full page; the next counts 401 but serves 50, and the retry needs a
+  // 2 s wait the 1 s budget refuses. The pass measured 250 of 600 for the scope, not 50 of 401 for the later window.
+  const call = async () => (calls++ === 0 ? answer(first, first.length, 600) : answer(later, later.length, 401));
+  const { store } = fakeStore();
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 1000 }));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 250, finished: false });
+});
+
+it("a resumed tie that ends on a short page reports the whole range it read, not just that page", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The pass resumes at #100, reads a full page (101-300 of 600), then a short page of 50 whose retry the budget refuses. It
+  // measured 250 distinct ids of the 600 the range's first query counted; the row must not record only the last page's 400/50.
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return answer(range(101, 300), 200, 600);
+    return answer(range(301, 350), 50, 400);
+  };
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#100` });
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 1000 }));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 250, finished: false });
 });
 
 it("a short page whose retry the budget refuses leaves the pass unfinished, with its counters recorded", async () => {

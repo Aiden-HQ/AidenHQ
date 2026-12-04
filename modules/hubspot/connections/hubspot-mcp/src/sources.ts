@@ -366,6 +366,12 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         // Giving up on this boundary: the gap is real and the time keeps its saved position; rows land only while budget remains.
         state.shortfall = true;
         if (idTotal !== null) state.partial = { total: idTotal, fetched: new Set(page.map((r) => r.id)).size };
+        // A resumed pass reports the range it read, not just the page that ended it: the first id query's total is that range's
+        // total, and every distinct id this pass served counts toward it (the short page's own ids are written too).
+        if (tieBase !== null) {
+          state.tieTotal = tieBase;
+          state.tieFetched = new Set([...tieRead, ...page.map((r) => r.id)]).size + tieDropped;
+        }
         if (Date.now() >= deadline) return void (state.ended = false);
         // A short page's own ids are written but are not a safe boundary: its total counted rows it did not serve. The last complete page's id (state.tieId) is kept as the checkpoint, so no id below it is skipped and later passes resume there rather than at the pass start.
         for (const r of page) {
@@ -504,15 +510,18 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   const whole = typeof state.total === "number" ? { total: state.total, fetched: (state.windowRead?.size ?? state.seen.size) + state.dropped } : undefined;
   const wholeShort = whole !== undefined && whole.fetched < whole.total;
   const window = state.windowTotal !== undefined ? { total: state.windowTotal, fetched: (state.windowRead?.size ?? 0) + (state.windowDropped ?? 0) } : undefined;
+  // What the pass measured, widest range first: a finished pass reports the whole scope (or the short page that ended it); an
+  // unfinished one reports the whole scope it read, then the newer window a resumed pass reached, then the tie range it read
+  // before the budget ran out. A later window's smaller pair never replaces the wider range a pass already measured.
   let measured: { total: number; fetched: number } | undefined;
-  if (state.shortfall) {
-    if (state.partial && (state.partialOnly || !state.ended || !wholeShort)) measured = state.partial;
-    else if (state.ended && whole) measured = whole;
-  } else if (whole) measured = whole;
-  // A resumed pass starts inside a bulk edit, so it has no whole-scope total; the newer window it ends on, or the tie range it
-  // read before the budget ran out, is what it measured.
-  else if (window) measured = window;
-  else if (state.tieTotal !== undefined) measured = { total: state.tieTotal, fetched: state.tieFetched ?? 0 };
+  const finishedPass = state.ended && !resumedPass;
+  if (finishedPass) {
+    if (whole && (!state.shortfall || wholeShort)) measured = whole;
+    else if (state.partial) measured = state.partial;
+    else if (whole) measured = whole;
+  } else {
+    measured = whole ?? window ?? (state.tieTotal !== undefined ? { total: state.tieTotal, fetched: state.tieFetched ?? 0 } : state.partial);
+  }
   if (o.pass) {
     if (measured) {
       o.pass.total = measured.total;
