@@ -170,87 +170,63 @@ export function stripSentinels(text: string): string {
  * parameter element) or a bare `<invoke>`, `</parameter>`, `<function_calls>` (attributes allowed). One definition, so the
  * task tools' refusal and a reply's sanitizer cannot drift apart.
  */
-const TOOL_TAG = /<\/?[\uff5c|]*(?:DSML[^<>]*|invoke|parameter|function_calls)(?:\s[^<>]*)?>/i;
+const TOOL_TAG = /<\/?[\uff5c|]*(?:DSML[^<>]*|invoke|parameter|function_calls)(?:\s[^<>]*|\/)?>/i;
 /** Whether `text` carries raw tool-call markup: the task tools refuse such an argument, and a reply's body is stripped of it. */
 export const hasToolMarkup = (text: string) => TOOL_TAG.test(text);
-/** A tool-call element's name: DSML's own spelling (after its leading bars), or a bare invoke/parameter/function_calls. */
-const TOOL_NAME = /^\/?[\uff5c|]*(?:DSML[^\s<>]*|invoke|parameter|function_calls)(?=[\s/>]|$)/i;
-/** Attributes a model writes inside a tag: `name="x"`, `name='x'`, and the same cut before its closing quote. */
-const ATTRIBUTES = /^(?:\s+[^\s=<>]+\s*=\s*(?:"[^"]*"?|'[^']*'?|[^\s"'<>]*))*\s*$/;
+/** A complete tool tag at one position (sticky), so a tag at the edge is found from its `<` without scanning the text. */
+const TOOL_TAG_AT = new RegExp(TOOL_TAG.source, "iy");
+const tagAt = (text: string, at: number) => {
+  // A tag is a few hundred characters at most: bound the match so an unterminated one never rescans the reply.
+  TOOL_TAG_AT.lastIndex = 0;
+  const tag = TOOL_TAG_AT.exec(text.slice(at, at + 300));
+  // The element's name alone (DSML's own spelling included), so a block closes only with its own opening tag.
+  return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
+};
+/** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
+/** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
+const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
+/** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
+const BLOCK = 4_000;
 /**
- * Where the tool-call markup that ends exactly at `end` starts, or undefined: a complete tag ("</invoke>"), an opening tag
- * cut short with its attributes ("<invoke name=\"x\""), or a tag's name cut short ("<｜DSML｜`DSM`").
+ * Where the tool markup that ends exactly at `end` starts, or undefined: a complete tag, a tag cut short at the very end, or,
+ * when the tag is a closing one, the whole balanced call element (`<invoke><parameter>London</parameter></invoke>`) with its
+ * payload. Prose never counts: only a tag, or a block whose opening tag is a bounded distance back with no blank line inside.
  */
-const toolTagEndingAt = (text: string, from: number, end: number) => {
-  let at = text.lastIndexOf("<", end - 1);
-  let frag = at < from ? "" : text.slice(at + 1, end);
-  // A tag never spans a line, and `<` inside the fragment means an earlier tag ended first: the rest is prose.
-  while (at >= from && end - at <= 300 && /[\n<]/.test(frag)) {
-    at = at > from ? text.lastIndexOf("<", at - 1) : -1; // at the start there is no earlier `<` (a negative index would find it again)
-    frag = at < from ? "" : text.slice(at + 1, end);
+const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
+  const at = text.lastIndexOf("<", end - 1);
+  if (at < from) return undefined;
+  const tag = tagAt(text, at);
+  if (!tag) {
+    const cut = end - at <= 300 ? text.slice(at, end) : "";
+    if (cut.includes("\n")) return undefined;
+    const name = CUT_NAME.exec(cut)?.[1]?.toLowerCase();
+    return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls"].some((n) => n.startsWith(name))) ? at : undefined;
   }
-  if (at < from || !frag || frag.length > 300) return undefined;
-  const name = TOOL_NAME.exec(frag)?.[0];
-  if (name !== undefined) {
-    const rest = frag.slice(name.length);
-    // A complete tag: everything up to the `>` at the edge.
-    if (/^[^>]*>$/.test(rest)) return at;
-    // A cut opening tag: its name, then only attributes (or part of one) and no `>` yet.
-    return ATTRIBUTES.test(rest) ? at : undefined;
-  }
-  // A tag whose name is cut short: "<｜DSML｜`DSM`", or a bare "<DSML"/"<invoke"/"<param". A short prefix after prose ("x<d") is
-  // the reply's own comparison, so a DSML one needs its opening bar and any other at least four characters.
-  const opened = frag.replace(/^\//, "");
-  const dsml = /^[\uff5c|]/.test(opened);
-  const bare = opened.replace(/^[\uff5c|]+/, "").toLowerCase();
-  const names = ["dsml", "invoke", "parameter", "function_calls"];
-  return (dsml ? bare.length >= 3 : bare.length >= 4) && /^[a-z0-9_]+$/.test(bare) && names.some((n) => n.startsWith(bare)) ? at : undefined;
-};
-/** A complete tool-call tag's element name at `at`, or undefined: its tags are parsed to balance a trailing block. */
-const toolTag = (text: string, at: number) => {
-  const close = text.indexOf(">", at + 1);
-  if (text[at] !== "<" || close < 0) return undefined;
-  const inner = text.slice(at + 1, close);
-  const closing = inner.startsWith("/");
-  const name = sanitizeTagName(closing ? inner.slice(1) : inner);
-  return name ? { name, closing, next: close + 1 } : undefined;
-};
-/** A tag's element name, in one spelling: a DSML tag's own element, or invoke/parameter/function_calls. */
-const sanitizeTagName = (inner: string) => {
-  const bare = inner.replace(/^[\uff5c|]+/, "");
-  const dsml = /^DSML/i.test(bare);
-  const name = dsml ? bare.slice(4).replace(/^[\uff5c|]+/, "").split(/[\s/>]/)[0]!.toLowerCase() : bare.split(/[\s/>]/)[0]!.toLowerCase();
-  return dsml ? `dsml:${name}` : ["invoke", "parameter", "function_calls"].includes(name) ? name : "";
-};
-/**
- * Where a balanced trailing tool-call block starts, or undefined: a call element with its payload, such as
- * `<invoke><parameter>London</parameter></invoke>`, whose closing tag is at `end`. It is read from the element's opening tag, a
- * bounded distance back, and only when an opening tag sits there, so a long run of bare closing tags stays linear.
- */
-const toolBlockEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
-  // The block must end in a closing tag: a lone opening one is a single tag, which the tag run strips.
-  const at = toolTagEndingAt(text, from, end);
-  if (at === undefined || !toolTag(text, at)?.closing) return undefined;
-  // A block the reply shows inside a fenced code block is its own text: every line of it must be inside the fence.
-  if (fenced[lineOf(starts, at)]) return undefined;
-  const limit = Math.max(from, at - 4_000);
-  // A call element's payload is at most a few tags, never a blank line: the opening tag is at most 4,000 characters back.
-  const open = text.lastIndexOf("<", at - 1);
-  if (open < limit || toolTag(text, open)?.closing) return undefined;
-  let depth = 0, cursor = open;
-  for (;;) {
-    const tag = toolTag(text, cursor);
-    if (!tag) return undefined;
-    depth += tag.closing ? -1 : 1;
-    // The opening tag must sit outside the fence too: a block that starts in prose and ends in a code sample is not one block.
-    if (depth === 0) return cursor === at && !fenced[lineOf(starts, open)] ? open : undefined;
-    cursor = tag.next;
-    while (cursor < text.length && text[cursor] !== "<") {
-      if (text.startsWith("\n\n", cursor)) return undefined;
-      cursor++;
+  // A tag never spans a line: an unfinished tag above a prose line is prose.
+  if (tag.end !== end || text.slice(at, end).includes("\n")) return undefined;
+  if (!tag.closing || fenced[lineOf(starts, at)]) return at;
+  const open: string[] = [];
+  for (let p = at; p >= Math.max(from, end - BLOCK); p = p > 0 ? text.lastIndexOf("<", p - 1) : -1) {
+    const t = tagAt(text, p);
+    // Another kind of tag, or a fence, is the reply's own content: the block never reaches across it.
+    if (fenced[lineOf(starts, p)]) return at;
+    // A literal "<" in the payload ("1 < 2") is not a tag; any other tag is.
+    if (!t) { if (!/[\s\d=<]/.test(text[p + 1] ?? " ")) return at; continue; }
+    if (t.selfClosing) continue;
+    // A call element nests a few tags deep: a longer run of closing tags is a run of tags, stripped one by one.
+    if (t.closing) { if (open.push(t.name) > 4) return at; }
+    else if (open.pop() !== t.name) return at;
+    if (open.length === 0) {
+            // Only a block made of plain reply lines: a blank, fenced, quoted or escaped line in it means prose, and the closer alone goes.
+      for (let l = lineOf(starts, p); l <= lineOf(starts, at); l++) {
+        const line = text.slice(starts[l], l + 1 < starts.length ? starts[l + 1] : end);
+        if (fenced[l] || !/\S/.test(line) || /^\s*>|\\</.test(line)) return at;
+      }
+      return p;
     }
-    if (cursor > at) return undefined;
   }
+  return at;
 };
 /**
  * A model-format role tag written bare as text: `<system>`, `<|user|>`, `</assistant>`. Some templates emit it without the
@@ -302,7 +278,7 @@ export function sanitizeReply(text: string): string {
     }
     const sentinel = SENTINELS.find((s) => end - s.length >= from && text.startsWith(s, end - s.length) && text[end - s.length - 1] !== "\\");
     // A whole call element at the edge goes with its payload, not just its closing tag; otherwise the tag run is stripped.
-    const start = sentinel ? end - sentinel.length : toolBlockEndingAt(text, from, end, fenced, starts) ?? toolTagEndingAt(text, from, end);
+    const start = sentinel ? end - sentinel.length : toolMarkupEndingAt(text, from, end, fenced, starts);
     if (start === undefined || keeps(start, end, to)) break;
     to = start;
   }
