@@ -39,10 +39,10 @@ are fine; `AppsCpuStarved` fires only when deployed apps are starved. Network co
 namespace's (no host networking); disk, memory, CPU, pressure and OOM kills are the host's.
 
 Images (pinned by digest in each folder's Dockerfile; Dependabot bumps them; release dates per `modules/ci/template/.github/supply-chain/best-version.ts`):
-`prom/prometheus:v3.16.0` (2026-11-05), `prom/node-exporter:v1.13.1` (2026-11-19), `prom/alertmanager:v0.35.0` (2026-11-09),
+`prom/prometheus:v3.16.0` (2026-11-05), `prom/node-exporter:v1.13.1` (2026-11-19), `prom/alertmanager:v0.35.1` (2026-11-24),
 `grafana/grafana:13.3.2` (2026-11-24), `ghcr.io/google/cadvisor:v0.61.1` (GitHub release 2026-11-18;
 its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that base's packages),
-`grafana/mcp-grafana:2.3.0` (2026-11-10).
+`grafana/mcp-grafana:2.4.0` (2026-11-24).
 
 ## Metrics
 
