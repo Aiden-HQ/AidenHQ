@@ -366,6 +366,7 @@ export const api = {
   devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
   deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
+  googlePrimary: (account: string) => call<{ ok: boolean }>("POST", "/api/google/primary", { account }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),
   organisationApply: (id: string, module?: string) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, module ? { module } : {}),
   signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean; saved: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),
