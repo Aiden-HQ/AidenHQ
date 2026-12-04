@@ -295,9 +295,11 @@ export function followFeed(loop: Pick<ReturnType<typeof startLoop>, "pass" | "sw
   };
   // Discovery runs on its own so a refused fleet listing never holds the repos Ship already knows: their first pass still runs, and
   // discovery is tried again after RETRY_MS (a start or a gap stays pending only for the repos it would add).
-  let discovered = false, nextDiscover = 0;
+  // `pending` is set by any failed listing (a start, a gap, or a retry) and cleared by a success, so a failure after an earlier success
+  // is still retried after RETRY_MS, not only a start that never succeeded.
+  let pending = false, nextDiscover = 0;
   const discover = async () => {
-    try { await loop.discover?.(); discovered = true; } catch (e) { nextDiscover = now() + RETRY_MS; log("fleet discovery failed; known repos are passed and it is tried again", { err: String((e as Error).message).slice(0, 300) }); }
+    try { await loop.discover?.(); pending = false; } catch (e) { pending = true; nextDiscover = now() + RETRY_MS; log("fleet discovery failed; known repos are passed and it is tried again", { err: String((e as Error).message).slice(0, 300) }); }
   };
   const everyRepo = async () => { await discover(); for (const r of loop.repos) due.set(r, 0); };
   let held = false, busy = false, said = "";
@@ -313,8 +315,8 @@ export function followFeed(loop: Pick<ReturnType<typeof startLoop>, "pass" | "sw
     try {
       if (o.paused()) { held = true; return; }
       if (held) { held = false; await everyRepo(); }
-      // A start whose fleet listing failed keeps trying it (after RETRY_MS), while the known repos are passed meanwhile.
-      else if (!discovered && nextDiscover <= now()) await discover();
+      // A fleet listing that failed (on a start, a gap, or a retry) is tried again after RETRY_MS, while the known repos are passed meanwhile.
+      else if (pending && nextDiscover <= now()) await everyRepo();
       await read();
       said = "";
     } catch (e) {

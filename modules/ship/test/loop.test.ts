@@ -1013,12 +1013,40 @@ test("a refused fleet listing never holds the repos Ship already knows: they sti
   let fails = 1;
   const loop = { sweepDaily: async () => {}, repos: ["acme/app"], pass: async (r) => { passed.push(r); return undefined; }, discover: async () => { if (fails-- > 0) throw new Error("github /internal/fleet: 502"); } };
   let seq = 0;
-  const feed = followFeed(loop, { paused: () => false, now: () => 0, kernel: { call: async () => ({ events: [], next: ++seq, gap: false }) } });
+  let t = 0;
+  const feed = followFeed(loop, { paused: () => false, now: () => t, kernel: { call: async () => ({ events: [], next: ++seq, gap: false }) } });
   feed.stop();
   await feed.pump();
   assert.deepEqual(passed.splice(0), ["acme/app"], "the known repo is passed though discovery failed");
   await feed.pump();
   assert.deepEqual(passed.splice(0), [], "discovery is not retried before RETRY_MS");
+  t += RETRY_MS;
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["acme/app"], "RETRY_MS on, discovery is retried (and the known repo passed meanwhile)");
+});
+
+test("a fleet listing that fails after an earlier success (a log gap) is still retried, not left until a restart", async () => {
+  const passed = [];
+  let calls = 0;
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app"], pass: async (r) => { passed.push(r); return undefined; }, discover: async () => { calls++; if (calls === 2) throw new Error("github /internal/fleet: 502"); } };
+  let seq = 0, t = 0;
+  const queue = [];
+  const feed = followFeed(loop, { paused: () => false, now: () => t, kernel: { call: async (_m, url) => {
+    if (!url.includes("&after=")) return { events: [], next: seq, gap: false };
+    const evs = queue.splice(0);
+    return { events: evs.map((e) => ({ seq: ++seq, ...e })), next: seq, gap: evs.some((e) => e.gap) };
+  } } });
+  feed.stop();
+  await feed.pump();
+  assert.equal(calls, 1, "the start's discovery succeeds");
+  queue.push({ gap: true }); // a pruned gap: onGap runs everyRepo, whose discovery fails
+  await feed.pump();
+  assert.equal(calls, 2, "the gap's discovery failed");
+  await feed.pump();
+  assert.equal(calls, 2, "not retried before RETRY_MS");
+  t += RETRY_MS;
+  await feed.pump();
+  assert.equal(calls, 3, "after RETRY_MS it is retried, though an earlier discovery had succeeded");
 });
 
 test("repos pass side by side: a slow repo's pass never holds another's, and an event during a pass passes that repo again", async () => {
