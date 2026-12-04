@@ -32,9 +32,9 @@ import type { Exception, FetchError } from "./best-version.ts";
 export interface Pin { kind: string; name: string; package: string; version?: string; digest?: string; sha?: string; at: string; sources?: string[]; release?: string }
 // What the `# apt-source:` lines above the next apt install hold: `sources` are the repositories (`url suite component`) its
 // pins are dated from, in order; `repo` is whether a third-party repository is among them (an unpinned install beside it is a problem).
-// `hint` is the declaration a pin without one is told to add.
-interface State { sources: string[]; repo: boolean; hint: string }
-const emptyState = (hint = suggestion()): State => ({ sources: [], repo: false, hint });
+// `hint` is the declaration a pin without one is told to add; `apt` collects the file's declaration problems (see `scanFile`).
+interface State { sources: string[]; repo: boolean; hint: string; apt: string[] }
+const emptyState = (apt: string[], hint = suggestion()): State => ({ sources: [], repo: false, hint, apt });
 
 const DOCKERFILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 const COMPOSE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/;
@@ -70,19 +70,21 @@ const distroSources = (r: string, distro = "ubuntu") => distro === "debian"
 
 // The distro and codename a Dockerfile FROM installs: Docker Hub's debian:<codename> (sid, bookworm, trixie, …) and
 // `# apt-source: debian bookworm` is Debian's own pockets for that suite, `# apt-source: https://repo.example/apt stable main`
-// a third-party repository (url, suite, component). Returns a problem when the line is a declaration that can't be read.
+// a third-party repository (url, suite, component). A declaration that can't be read is an `apt` problem.
 const APT_SOURCE = /^\s*#\s*apt-source:\s*(.*?)\s*$/;
-function declareSource(text: string, state: State): string | undefined {
+function declareSource(text: string, at: string, state: State): void {
   const m = APT_SOURCE.exec(text.split("\n")[0]!);
-  if (!m) return undefined;
+  if (!m) return;
   const w = m[1]!.split(/\s+/);
   if ((w[0] === "debian" || w[0] === "ubuntu") && w.length === 2) state.sources.push(...distroSources(w[1]!, w[0]));
   else if (/^https?:\/\//.test(w[0]!) && w.length === 3) { state.sources.push(w.join(" ")); state.repo = true; }
-  else return `\`# apt-source: ${m[1]}\` is neither \`<debian|ubuntu> <suite>\` nor \`<repository url> <suite> <component>\``;
-  return undefined;
+  else state.apt.push(`${at}: \`# apt-source: ${m[1]}\` is neither \`<debian|ubuntu> <suite>\` nor \`<repository url> <suite> <component>\``);
 }
 // The line to add for a Dockerfile stage: its base image's distro when the FROM tag names a suite (`debian:bookworm-slim`,
 // `node:24-bookworm`, `ubuntu:noble`), else a template to fill in.
+// A command that writes a repository file or runs add-apt-repository adds a repository, declared or not: an unpinned install
+// after it, in the same command, is a problem.
+const ADDS_REPO = /(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\/etc\/apt\/sources\.list\.d\/|\badd-apt-repository\b/;
 const SUITES: Record<string, string> = { sid: "debian", forky: "debian", trixie: "debian", bookworm: "debian", bullseye: "debian", buster: "debian", resolute: "ubuntu", questing: "ubuntu", plucky: "ubuntu", oracular: "ubuntu", noble: "ubuntu", jammy: "ubuntu", focal: "ubuntu" };
 const suggestion = (from?: string) => {
   const suite = from?.split(/[:@-]/).find((p) => SUITES[p]);
@@ -157,7 +159,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   const body = nl < 0 ? undefined : text.slice(nl + 1);
   // When the command runs a shell and feeds it a here-document, the body is shell code: it is checked as its own lines.
   if (body !== undefined && /(?:^|[\s;&|])(?:sudo\s+)?(?:ba|z|da)?sh(?:\s|$)/.test(unquoted(cmd))) {
-    for (const line of body.split("\n")) if (line.trim()) commands(line, at, state, pins, problems);
+    for (const line of body.split("\n")) { declareSource(line, at, state); if (line.trim()) commands(line, at, state, pins, problems); }
   }
   if (/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(\S*\/)?(ba|z|da)?sh\b/.test(cmd)) problems.push(`${at}: piping a download into a shell installs whatever is served: download a pinned version and check its sha256`);
   for (const m of cmd.matchAll(/\bnpm\s+(?:i|install|add)\s+([^;&|]*)/g)) {
@@ -190,7 +192,8 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   }
   let installs = false;
   // The argument list runs to the next `&`/`|`/`;`, but `2>&1` is a redirect, not the end of the command.
-  for (const m of cmd.replace(/\d*>&\d+/g, " ").matchAll(/\bapt(?:-get)?\s+(?:-\S+\s+)*install\s+([^;&|]*)/g)) {
+  const added = ADDS_REPO.exec(cmd)?.index ?? Infinity;
+  for (const m of cmd.replace(/\d*>&\d+/g, (d) => " ".repeat(d.length)).matchAll(/\bapt(?:-get)?\s+(?:-\S+\s+)*install\s+([^;&|]*)/g)) {
     // A redirect is its own token (`> /dev/null`, `2>&1`), and one glued to the last argument is still one, but the
     // digits of `pkg=1.2.3>/dev/null` belong to the version, not to a file descriptor.
     const args = words(m[1]!
@@ -200,10 +203,10 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
     installs = true;
     for (const a of args.filter((x) => !x.startsWith("-") && !x.startsWith("./") && !x.startsWith("/") && !x.startsWith("$"))) {
       const [pkg, ver] = a.split("=") as [string, string | undefined];
-      if (!ver) { if (state.repo) problems.push(`${at}: apt install ${pkg} after an apt repository is declared: pin it (${pkg}=<version>) or install it before the repository`); }
+      if (!ver) { if (state.repo || m.index! > added) problems.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
       else if (!state.sources.length) {
         // One report per line: every pin on it needs the same declaration.
-        if (!undeclared) problems.push(`${at}: apt pin ${pkg}=${ver} declares no source: add a line above it, \`${state.hint}\` (its distro's own pockets) or \`# apt-source: <repository url> <suite> <component>\``);
+        if (!undeclared) state.apt.push(`${at}: apt pin ${pkg}=${ver} declares no source: add a line above it, \`${state.hint}\` (its distro's own pockets) or \`# apt-source: <repository url> <suite> <component>\``);
         undeclared = true;
       }
       else pins.push({ kind: "apt", name: pkg, package: pkg, version: ver, sources: [...state.sources], at });
@@ -339,30 +342,33 @@ function hostPins(path: string, text: string): { pins: Pin[]; problems: string[]
   return { pins, problems };
 }
 
-/** One file's pins and its unpinned problems. */
-export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[] } {
-  if (HOST_PINS.test(path)) return hostPins(path, text);
-  if (MODULE.test(path)) return modulePins(path, text);
+/**
+ * One file's pins and its unpinned problems. `apt` are the apt pins that declare no source (and declarations that can't be
+ * read): CI fails on them, while a module's image build (which also runs this) judges digests, not apt sources.
+ */
+export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[]; apt: string[] } {
+  if (HOST_PINS.test(path)) return { ...hostPins(path, text), apt: [] };
+  if (MODULE.test(path)) return { ...modulePins(path, text), apt: [] };
   const pins: Pin[] = [], problems: string[] = [];
-  let state: State = emptyState();
+  const apt: string[] = [];
+  let state: State = emptyState(apt);
   const at = (n: number) => `${path}:${n}`;
-  const declare = (l: string, n: number) => { const bad = declareSource(l, state); if (bad) problems.push(`${at(n)}: ${bad}`); };
   if (DOCKERFILE.test(path)) {
     const stages = new Set(["scratch"]);
     const syntax = /^#\s*syntax\s*=\s*(\S+)/m.exec(text);
     if (syntax) DIGEST.test(syntax[1]!) ? pins.push(imagePin(syntax[1]!, at(1))) : problems.push(`${at(1)}: # syntax=${syntax[1]} has no digest`);
     for (const { n, text: l } of logical(text)) {
       const from = /^\s*FROM\s+(?:--\S+\s+)*(\S+)(?:\s+AS\s+(\S+))?/i.exec(l);
-      const copyFrom = /^\s*COPY\s+(?:--\S+\s+)*/i.test(l) ? /--from=(\S+)/i.exec(l)?.[1] : undefined;
+      const copyFrom = /^\s*COPY\s+((?:--\S+\s+)*)/i.exec(l)?.[1]?.match(/--from=(\S+)/i)?.[1];
       const ref = from?.[1] ?? copyFrom;
       if (ref && !ref.includes("$") && !stages.has(ref.toLowerCase()) && (from || /[:/]/.test(ref))) {
         DIGEST.test(ref) ? pins.push(imagePin(ref, at(n))) : problems.push(`${at(n)}: image ${ref} has no digest (name:tag@sha256:…)`);
       }
       if (from) {
-        state = emptyState(suggestion(from[1]));
+        state = emptyState(apt, suggestion(from[1]));
         if (from[2]) stages.add(from[2].toLowerCase());
       }
-      declare(l, n);
+      declareSource(l, at(n), state);
       if (/^\s*RUN\s/i.test(l)) commands(l, at(n), state, pins, problems);
     }
   } else if (COMPOSE.test(path) || WORKFLOW.test(path)) {
@@ -387,10 +393,10 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
           else pins.push({ kind: "github-action", name: action.split("/").slice(0, 2).join("/"), package: action.split("/").slice(0, 2).join("/"), version: uses[2], sha: ref, at: at(i + 1) });
         }
       }
-      if (WORKFLOW.test(path)) { declare(l, i + 1); commands(l, at(i + 1), state, pins, problems); }
+      if (WORKFLOW.test(path)) { declareSource(l, at(i + 1), state); commands(l, at(i + 1), state, pins, problems); }
     });
   } else if (SHELL.test(path)) {
-    for (const { n, text: l } of logical(text)) { declare(l, n); commands(l, at(n), state, pins, problems); }
+    for (const { n, text: l } of logical(text)) { declareSource(l, at(n), state); commands(l, at(n), state, pins, problems); }
   }
   if (SHELL.test(path) || CODE.test(path)) {
     // Digest-pinned images named in scripts and code (e.g. a scanner or renderer image): dated when they change.
@@ -398,7 +404,7 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
       for (const m of l.matchAll(/([a-z0-9][\w.\/-]*:[\w.-]+@sha256:[0-9a-f]{64})/g)) pins.push(imagePin(m[1]!, at(i + 1)));
     });
   }
-  return { pins, problems };
+  return { pins, problems, apt };
 }
 // An apt pin's sources are part of it: the same version from another repository is dated again.
 const key = (p: Pin) => JSON.stringify([p.kind, p.name, p.version, p.digest, p.sha, p.release, p.sources]);
@@ -464,7 +470,7 @@ function scanRef(ref: string) {
     if (CODE.test(path) && !text.includes("@sha256:")) continue;
     const r = scanFile(path, text);
     pins.push(...r.pins);
-    problems.push(...r.problems);
+    problems.push(...r.problems, ...r.apt);
   }
   return { pins, problems };
 }

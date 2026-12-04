@@ -34,11 +34,12 @@ test("pins: unpinned images, actions, installs and undeclared apt pins fail; new
   const tried = [];
   await dateApt(sh.pins[0], async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
   assert.deepEqual(tried, ["https://repo.example/apt noble main"]);
-  assert.match(scanFile("ops/setup.sh", "# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3 other\n").problems[0], /apt install other after an apt repository is declared/);
-  assert.match(scanFile("ops/setup.sh", "# apt-source: debian\n").problems[0], /neither `<debian\|ubuntu> <suite>` nor/);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3 other\n").problems[0], /apt install other after an apt repository is declared or added/);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: debian\n").apt[0], /neither `<debian\|ubuntu> <suite>` nor/);
   const bare = scanFile("x/Dockerfile", `FROM node:24-bookworm-slim@sha256:${"a".repeat(64)}\nRUN apt-get install -y tool=1.2.3\n`);
   assert.deepEqual(bare.pins.filter((p) => p.kind === "apt"), []);
-  assert.match(bare.problems[0], /x\/Dockerfile:2: apt pin tool=1\.2\.3 declares no source: add a line above it, `# apt-source: debian bookworm`/);
+  assert.deepEqual(bare.problems, []); // a module's image build reads `problems` only: its apt sources are CI's
+  assert.match(bare.apt[0], /x\/Dockerfile:2: apt pin tool=1\.2\.3 declares no source: add a line above it, `# apt-source: debian bookworm`/);
 
   const pins = scanFile("ops/setup.sh", "npm install -g a@1.0.0 b@2.0.0 c@3.0.0\n").pins;
   const dates = { a: day(30), b: day(2), c: day(1) };
@@ -214,9 +215,16 @@ test("pins: apt sources are declared per Docker stage, distro pockets or a repos
   assert.equal(jq.sources[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
   // Nothing carries over: the earlier stage's repository makes its own unpinned install a problem, and a stage that
   // extends it declares its own source.
-  assert.equal(r.problems.length, 2);
+  assert.equal(r.problems.length, 1);
   assert.match(r.problems[0], /unpinned-tool/);
-  assert.match(r.problems[1], /Dockerfile:8: apt pin more=1\.0 declares no source/);
+  assert.match(r.apt[0], /Dockerfile:8: apt pin more=1\.0 declares no source/);
+  // A repository written into sources.list.d is one too, declared or not: an unpinned install after it fails, one before it rides on the base.
+  const added = (order: string) => scanFile("Dockerfile", `RUN ${order}\n`).problems;
+  assert.deepEqual(added("apt-get install -y curl && echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list"), []);
+  assert.match(added("echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list && apt-get install -y tool")[0], /apt install tool after an apt repository is declared or added/);
+  // A declaration inside a shell heredoc is read like any other.
+  const heredoc = scanFile("Dockerfile", "RUN bash <<'EOF'\n# apt-source: debian bookworm\napt-get install -y tool=1.0\nEOF\n");
+  assert.deepEqual([heredoc.apt, heredoc.pins.map((p) => p.name)], [[], ["tool"]]);
   // The first declared source that lists the version dates it; a repository that doesn't list it is passed over.
   const tried = [];
   await dateApt({ ...tool, sources: ["https://a.example/apt s main", "https://b.example/apt s main"] }, async (_k, _n, { source }) => {
