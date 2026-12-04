@@ -5,6 +5,8 @@
 // - the product-bug step: the Maintainer's `github_product_issue` card reads the delegating task's text as the request, so the
 //   task must open with the filing ask and keep its title, body and evidence neutral (`<host>`, by role, no task ids).
 // - the handbook's `## Monitors` rule: a monitor run ends by arming its next check with `task_wait`.
+// - a catch-up's hold confirmations: the Steward's `## Your log` and the chief of staff's "Approvals and fleet control" each
+//   carry one combined hold summary per task, never one owner-facing message per held area (`one combined summary`).
 import { check as test, assert } from "./lib.ts";
 import { readFileSync, readdirSync } from "node:fs";
 
@@ -13,6 +15,7 @@ const skills = new URL("../../modules/fleet-steward/skills/", import.meta.url);
 const fleetCheckDir = new URL("fleet-check/", skills);
 const fleetCheck = [readFileSync(new URL("SKILL.md", fleetCheckDir), "utf8"), ...readdirSync(new URL("references/", fleetCheckDir)).map((f) => readFileSync(new URL(`references/${f}`, fleetCheckDir), "utf8"))].join("\n");
 const stewardHandbook = readFileSync(new URL("../../modules/fleet-steward/agents/fleet-steward/AGENTS.md", import.meta.url), "utf8");
+const chiefHandbook = readFileSync(new URL("../../modules/chief-of-staff/agents/chief-of-staff/AGENTS.md", import.meta.url), "utf8");
 
 /** A skill split into sections: a top-level bullet or a heading starts one; its continuation lines belong to it. */
 function sections(text) {
@@ -81,6 +84,28 @@ function monitorsSection(text) {
   const end = rest.indexOf("\n## ", "## Monitors".length);
   return (end === -1 ? rest : rest.slice(0, end)).replace(/\s+/g, " ");
 }
+
+/** A named `## ` section's body, whitespace collapsed, or "" when the handbook has none. */
+function sectionBody(text, heading) {
+  const start = text.indexOf(`\n${heading}\n`);
+  if (start === -1) return "";
+  const rest = text.slice(start + 1);
+  const end = rest.indexOf("\n## ", heading.length);
+  return (end === -1 ? rest : rest.slice(0, end)).replace(/\s+/g, " ");
+}
+
+/**
+ * The combined hold-summary rule's tokens in a section: a catch-up places, keeps or lifts several holds on one task and
+ * posts one summary, never one owner-facing comment per held area.
+ */
+function combinedHoldProblems(text, heading, tokens) {
+  const body = sectionBody(text, heading);
+  if (!body) return [{ section: heading, missing: [`the ${heading} section`] }];
+  const missing = missingTokens(body, tokens);
+  return missing.length ? [{ section: heading, missing }] : [];
+}
+
+const combinedHoldMessage = (file, p) => p.missing ? `${file}: the section "${p.section}" is missing ${p.missing.join(" and ")}: restore the combined hold-summary rule there — one owner-facing summary per task per catch-up pass, and never one message per held area or a message that only says nothing is needed from the owner` : "";
 
 /**
  * A sentence that reads as an avoid-list or ban: the recorded decision is that a handbook rule says what to do (skill
@@ -162,6 +187,25 @@ test("the Steward handbook's monitor rule arms the next check and re-arms instea
   const problems = monitorProblems(stewardHandbook);
   assert.deepEqual(problems, { missing: [], bans: [], permits: [] });
   assert.deepEqual(monitorMessage("agents/fleet-steward/AGENTS.md", problems), []);
+});
+
+test("the Steward handbook's catch-up posts one combined hold summary per task", () => {
+  const problems = combinedHoldProblems(stewardHandbook, "## Your log", [/one combined hold summary per task/]);
+  assert.deepEqual(problems, []);
+  assert.deepEqual(combinedHoldMessage("agents/fleet-steward/AGENTS.md", problems), "");
+  // Removing the paragraph is what the lint must catch.
+  const without = stewardHandbook.replace(/In a catch-up pass[\s\S]*?when it needs his act\./, "");
+  assert.equal(combinedHoldProblems(without, "## Your log", [/one combined hold summary per task/]).length, 1, "the lint bites");
+});
+
+test("the chief of staff handbook's Approvals and fleet control carries the combined hold summary rule", () => {
+  const heading = "## Approvals and fleet control";
+  const problems = combinedHoldProblems(chiefHandbook, heading, [/one combined summary/]);
+  assert.deepEqual(problems, []);
+  assert.ok(sectionBody(chiefHandbook, heading), "the section is present");
+  // Removing the bullet is what the lint must catch.
+  const without = chiefHandbook.replace(/- A hold confirmation is a status update[\s\S]*?from the owner\./, "");
+  assert.equal(combinedHoldProblems(without, heading, [/one combined summary/]).length, 1, "the lint bites");
 });
 
 test("the Steward handbook's hold rule is a Monitor recheck on its own task, not the held one", () => {
