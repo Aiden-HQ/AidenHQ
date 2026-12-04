@@ -1875,11 +1875,19 @@ const TOOLS: Record<string, Tool> = {
   }),
   task_wait: tool({
     description:
-      "Record that this run's task waits, so it isn't left idle: why, and until when (`until`, ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, the event; a task it names by identifier closing, or a PR or commit it names going live, wakes you, else 24 hours). A judgement you can't make yourself, even with your handbook, the brief and the advisor, goes to whoever makes it: set `for` to `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions. The answer comes back as a comment that wakes you; the result's `to` says who got it. In a chat with the owner, use notify's form instead (it records this wait itself). End your turn after it. Only touches the current run's task.",
+      "Record that this run's task waits, so it isn't left idle: why, and until when (`until`, ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, then 24 hours unless `until` says otherwise): a PR or issue `{ref: owner/repo#N, until: merged | closed | deployed}` (any close wakes you; `deployed` waits past the merge for the deploy, the product repo only), a commit `{sha, until: merged | deployed}`, or a task closing `{task: <identifier>}`. A card or anything else is a timed wait: its outcome wakes you anyway. A judgement you can't make yourself, even with your handbook, the brief and the advisor, goes to whoever makes it: set `for` to `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions. The answer comes back as a comment that wakes you; the result's `to` says who got it. In a chat with the owner, use notify's form instead (it records this wait itself). End your turn after it. Only touches the current run's task.",
     props: {
       reason: { type: "string", description: "what the task waits on and why, in one line" },
       until: { type: "string", description: "ISO 8601 time to resume at, with Z or an offset (2026-11-28T05:00Z), at most 7 days ahead" },
-      on: { type: "string", description: "the event it waits for" },
+      on: {
+        type: "object", additionalProperties: false, description: "what it waits for: exactly one of ref, sha or task (ref and sha with until)",
+        properties: {
+          ref: { type: "string", description: "owner/repo#N: a pull request or an issue" },
+          sha: { type: "string", description: "a commit, 7 to 40 hex characters" },
+          task: { type: "string", description: "a task's identifier" },
+          until: { type: "string", enum: ["merged", "closed", "deployed"], description: "with ref or sha: what ends the wait (sha: merged or deployed)" },
+        },
+      },
       for: { type: "string", enum: ["delegator", "owner"], description: "who makes the judgement it waits on: `question` goes to them, or to the Fleet Steward when the owner isn't talking to you here or nobody handed you the task" },
       question: { type: "string", description: "with `for`: the decision you need from them, with the context they need to make it" },
     },
@@ -1888,7 +1896,7 @@ const TOOLS: Record<string, Tool> = {
     run: async ({ reason, until, on, for: who, question }: Args) => {
       if (!CURRENT()) throw new Error("no current task");
       if (who && !String(question ?? "").trim()) throw new Error("`for` asks them a `question`: say what you need them to decide");
-      return kernelWait({ reason: String(reason), ...(until ? { until: String(until) } : {}), ...(on ? { on: String(on) } : {}), ...(who ? { for: String(who), question: String(question) } : {}) });
+      return kernelWait({ reason: String(reason), ...(until ? { until: String(until) } : {}), ...(on ? { on } : {}), ...(who ? { for: String(who), question: String(question) } : {}) });
     },
   }),
   task_finish: tool({
@@ -2226,7 +2234,7 @@ const SELF_CHANGE = {
 Object.assign(TOOLS, {
   self_change: tool({
     description:
-      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (`on`: the record id) before you finish your task: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
+      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (an `until`; its outcome wakes you) before you finish your task: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
     props: { changes: { type: "array", items: SELF_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"],
     hint: ADD,
     run: async ({ changes, why }: Args) => {

@@ -40,3 +40,5 @@ export type StateRow = TaskState & { task: string; identifier: string | null;
 export type StateRead = { as_of: string; tasks: StateRow[]; counts: { needs_you: number; failed: number; unexplained_idle: number } };
 /** What the kernel's issue mirror last recorded of a task from Paperclip (GET /v1/tasks/issues); a task the kernel has never seen has no row. */
 export type IssueRow = { id: string; identifier: string | null; title: string | null; status: string | null; assignee: string | null; parent: string | null; updated_at: string | null };
+/** What an agent's wait ends on (task_wait `on`, kernel idle.ts): a PR or issue (`owner/repo#N`) reaching `until`, a commit merged or deployed, or a task closing. Merged and closed both end at any close: an unmerged close is a dead end either way. */
+export type WaitOn = { ref: string; until: "merged" | "closed" | "deployed" } | { sha: string; until: "merged" | "deployed" } | { task: string };
