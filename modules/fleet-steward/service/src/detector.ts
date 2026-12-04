@@ -532,27 +532,25 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i && exempt(i) ? undefined : i?.identifier ?? id;
     };
   };
-  /** Whether a task is definitively gone from the control plane: its own read answers 404 (or an empty body). Any other failure is
-   * unknown, never gone. A task is read at most once a pass, and only when its key is already open, so a healthy fleet adds no reads.
-   * This is what retires a key whose state row lingers after the task itself was deleted (the row outlives the task until the
-   * kernel's reconcile clears it); a failed state read still leaves the key open. */
-  const taskGone = () => {
-    const seen = new Map<string, Promise<boolean>>();
-    return (id: string) => {
-      let gone = seen.get(id);
-      if (!gone) seen.set(id, gone = d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404));
-      return gone;
-    };
-  };
-  /** The incidents a check still finds, minus an already-open one whose task is definitively gone: at most MAX_LOOKUPS reads a
-   * pass, and a key past that budget stays open (a later pass reaches it) rather than being dropped unread. */
-  const stillFound = (group: string, taskOf: (key: string) => string) => async (found: Incident[]) => {
-    const gone = taskGone();
-    const open = new Set(d.openKeys());
-    const due = found.filter((i) => open.has(`${group}:${i.key}`));
-    const checked = new Set(due.slice(0, MAX_LOOKUPS));
-    const verdicts = new Map(await Promise.all([...checked].map(async (i) => [i.key, await gone(taskOf(i.key))] as const)));
-    return found.filter((i) => !checked.has(i) || !verdicts.get(i.key));
+  /** Task ids the control plane answered 404 for, and when: a deleted task's state row can outlive it until the kernel's
+   * reconcile confirms it gone, so remembering the verdict (for an hour) keeps the next tick from re-opening the key the read
+   * just retired. */
+  const taskGone = new Map<string, number>();
+  const GONE_MS = HOUR_MS;
+  /** The incidents a check still finds, minus an already-open one whose task is definitively gone: its own read answers 404 (or
+   * an empty body). Any other failure is unknown, so the incident stays. At most MAX_LOOKUPS reads a pass, rotating through the
+   * tasks across passes so a backlog larger than one pass still reaches every one. */
+  const stillFound = (group: string, taskOf: (key: string) => string) => async (found: Incident[]): Promise<Incident[]> => {
+    const t = now();
+    for (const [id, when] of taskGone) if (t - when > GONE_MS) taskGone.delete(id);
+    const kept = found.filter((i) => !taskGone.has(taskOf(i.key)));
+    const tasks = [...new Set(kept.map((i) => taskOf(i.key)))];
+    const start = tasks.length ? taskReadsAt % tasks.length : 0;
+    taskReadsAt += MAX_LOOKUPS;
+    const checked = tasks.length ? Array.from({ length: Math.min(MAX_LOOKUPS, tasks.length) }, (_, n) => tasks[(start + n) % tasks.length]!) : [];
+    const verdicts = await Promise.all(checked.map(async (id) => [id, await d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404)] as const));
+    for (const [id, g] of verdicts) if (g) taskGone.set(id, t);
+    return kept.filter((i) => !taskGone.has(taskOf(i.key)));
   };
   const routines = async () => everyCompany<RoutineRow>(d.kernel, "routines");
   // Whether a task an agent made (its creator never changes): kept across passes, so each pass reads at most MAX_LOOKUPS new
@@ -561,6 +559,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   /** Handbacks whose task couldn't be read, until when they are raised unread (a failed read backs off, so later ones get read). */
   const unreadUntil = new Map<string, number>();
   let unresumedAt = 0; // where the next `unresumed` pass starts in its list, so a bounded pass reaches every eligible wait
+  let taskReadsAt = 0; // where the next gone-task lookup starts, so a backlog past one pass's budget still reaches every task
   let jobCache = new Map<string, JobRow[]>(); // one check run's job reads, shared by `component` and `run`
   const jobsOf = async (agent: string) => {
     let jobs = jobCache.get(agent);

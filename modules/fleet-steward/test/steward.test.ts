@@ -383,6 +383,34 @@ test("an open stuck: or judgement: key whose task is gone recovers; a live task,
   assert.deepEqual(out.recovered, []);
 });
 
+test("a gone task's verdict is kept across ticks, so a lingering state row does not re-open the key the read just retired, and the read budget rotates through a backlog", async () => {
+  const row = (id) => ({ task: id, identifier: `WOR-${id}`, since: ago(5), reason: "orphaned", holder: "eng", idle_wakes: 0, origin: null, attention: [], wait_since: ago(5) });
+  // `n` open incidents; only `gone` answers 404. Each tick's check re-finds every one because their state rows linger.
+  const n = 25;
+  const ids = Array.from({ length: n }, (_, i) => `t${i}`);
+  // Only the last task is gone: the first pass reads 0..19, the second 20..24, which reaches it.
+  const reads = [];
+  const kernel = {
+    read: async (p) => {
+      const id = decodeURIComponent(p.split("/")[3]);
+      reads.push(id);
+      if (id !== "t24") return { id };
+      const e = new Error("404"); e.status = 404; throw e;
+    },
+    call: async (_m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: ids.map(row) } : {}),
+  };
+  const kv = kvFrom(JSON.stringify({ open: Object.fromEntries(ids.map((id) => [`stuck:${id}`, { reason: "r", at: ago(1), fired: true }])), recovered: [] }));
+  const c = checks({ kernel, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), now: () => NOW });
+  // The budget is 20 a pass, so the first pass does not reach `t24` (index 24); the second rotates to it. With only `t24` gone,
+  // removing it leaves 24: the count alone does not prove the rotation reached it, the read log does.
+  assert.equal((await c.stuck()).length, n);
+  assert.equal((await c.stuck()).length, n - 1);
+  assert.ok(reads.includes("t24"), "the second pass rotated to the tail");
+  // A key already retired for its gone task stays retired on the next tick even though the state row it came from is still returned.
+  const third = await c.stuck();
+  assert.equal(third.length, n - 1, "the retired key is not re-reported");
+});
+
 test("a run that started and ended between two ticks is activity the comment and current state no longer show", async () => {
   // No comment, no running job: only the job history says the task was worked. Its end is the newest activity.
   const kernel = {
