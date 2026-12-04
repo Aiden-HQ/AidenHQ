@@ -190,22 +190,27 @@ test("the Steward handbook's monitor rule arms the next check and re-arms instea
 });
 
 test("the Steward handbook's catch-up posts one combined hold summary per task", () => {
-  const problems = combinedHoldProblems(stewardHandbook, "## Your log", [/one combined hold summary per task/, /Never post one owner-facing comment per held area/]);
+  const tokens = [/one combined hold summary per task/, /Never post one owner-facing comment per held area/, /nothing for him to do/];
+  const problems = combinedHoldProblems(stewardHandbook, "## Your log", tokens);
   assert.deepEqual(problems, []);
   assert.deepEqual(combinedHoldMessage("agents/fleet-steward/AGENTS.md", problems), "");
   // Removing the paragraph is what the lint must catch.
   const without = stewardHandbook.replace(/In a catch-up pass[\s\S]*?when it needs his act\./, "");
-  assert.equal(combinedHoldProblems(without, "## Your log", [/one combined hold summary per task/]).length, 1, "the lint bites");
+  assert.equal(combinedHoldProblems(without, "## Your log", tokens).length, 1, "the lint bites");
+  // Dropping only the "nothing needed" ban is caught too: it is the message the incident sent.
+  const noNothing = stewardHandbook.replace(" or says there is nothing for him to do", "");
+  assert.equal(combinedHoldProblems(noNothing, "## Your log", tokens).length, 1, "the lint bites on the nothing-needed clause");
 });
 
 test("the chief of staff handbook's Approvals and fleet control carries the combined hold summary rule", () => {
   const heading = "## Approvals and fleet control";
-  const problems = combinedHoldProblems(chiefHandbook, heading, [/one combined summary/, /Never one message per held area/]);
+  const tokens = [/one combined summary/, /Never one message per held area/, /nothing is needed from the owner/];
+  const problems = combinedHoldProblems(chiefHandbook, heading, tokens);
   assert.deepEqual(problems, []);
   assert.ok(sectionBody(chiefHandbook, heading), "the section is present");
   // Removing the bullet is what the lint must catch.
   const without = chiefHandbook.replace(/- A hold confirmation is a status update[\s\S]*?from the owner\./, "");
-  assert.equal(combinedHoldProblems(without, heading, [/one combined summary/]).length, 1, "the lint bites");
+  assert.equal(combinedHoldProblems(without, heading, tokens).length, 1, "the lint bites");
 });
 
 test("the Steward handbook's hold rule is a Monitor recheck on its own task, not the held one", () => {
