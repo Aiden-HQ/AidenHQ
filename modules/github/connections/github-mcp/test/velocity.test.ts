@@ -452,6 +452,7 @@ it("velocity: a first refused release connection still lands the window as basel
   refused = false;
   await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 }); // the hourly walk reads it
   expect(tables.get("gh_release")!.get("o/a/REL1")).toMatchObject({ baseline: true }); // the point of the baseline window, not news
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).releases.fresh).toBeUndefined(); // the window is walked: what comes now is live
 });
 
 it("velocity: a release/deployment item that stays unread is recorded when the walk goes past it", async () => {
@@ -543,6 +544,21 @@ it("velocity: a named archived repo is covered, a recent push is read again, and
   expect(live.tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z", baseline: false });
 });
 
+it("velocity: a live PR whose head checks are refused still lands its summary and stays due", async () => {
+  const { store, tables, issues } = fake();
+  const base = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  issues.push({ repo: "o/a", number: 51, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const withChecks = pr(51, "2026-11-21T20:00:00Z"); // merged, with its usual checks
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 51: withChecks },
+    queueErrors: [{ type: "FORBIDDEN", path: ["r0", "p51", "hc"], message: "Resource not accessible by integration" }] });
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7_200_000 }); // the PR's row now exists, so the queue reads it
+  const row = tables.get("pr_stat")!.get("o/a/51");
+  expect(row).toMatchObject({ state: "merged", head_sha: "head51" }); // the merge is visible even though the checks weren't
+  expect(tables.get("ci_check")?.get("o/a/51/head51/run:A")).toBeUndefined(); // the refused checks are not invented
+});
+
 it("velocity: a PR GitHub errored on stays due while the rest of its batch lands, and an open PR with no check yet is read again", async () => {
   const { store, tables, issues } = fake();
   const noChecks = withContexts(41, []);
@@ -553,7 +569,8 @@ it("velocity: a PR GitHub errored on stays due while the rest of its batch lands
   await syncVelocity(store, g.gh, "o", { now: NOW });
   issues.push(...[41, 42].map((number) => ({ repo: "o/a", number, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" })));
   await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
-  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/41"]);
+  // 42's readable rows land (its reviews were refused), and it stays due; 41 lands whole.
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/41", "o/a/42"]);
   g.queries.length = 0;
   await syncVelocity(store, g.gh, "o", { now: NOW + 7_200_000 }); // 41 is current by the issue sync's clock, but has no check row
   expect(g.queries.some((q) => q.includes("p41: pullRequest"))).toBe(true);
