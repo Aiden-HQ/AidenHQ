@@ -43,7 +43,7 @@ async function tested(rest: Rest, repo: string, tag: string, body: string) {
   if (tagJobs.find((j) => j.name === "publish")?.conclusion !== "success") throw new GitHubRefused(`${tag}'s release run didn't publish`);
 }
 
-export async function graduationCheck(rest: Rest, repo: string, tag: string): Promise<{ release: { id: number; body: string }; run: string }> {
+async function graduationCheck(rest: Rest, repo: string, tag: string): Promise<{ release: { id: number; body: string }; run: string }> {
   if (!NAME.test(tag)) throw new GitHubRefused(`${tag} isn't a release name ([v]YYYY.MM.DD[.N])`);
   const releases: any[] = [];
   for (let page = 1; page <= 10; page++) {

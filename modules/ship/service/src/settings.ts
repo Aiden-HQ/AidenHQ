@@ -3,14 +3,14 @@ type Dict = Record<string, unknown>;
 
 export const CAP_KEYS = ["wakes_per_head", "ci_rounds", "same_check_heads", "rounds", "usd", "requeue_on_timeout"] as const;
 export type Caps = Record<(typeof CAP_KEYS)[number], number | null>;
-export const HANDOFF = ["none", "label", "all"] as const;
-export const REBASE = ["conflict", "behind"] as const;
+const HANDOFF = ["none", "label", "all"] as const;
+const REBASE = ["conflict", "behind"] as const;
 export const APPROVE = ["off", "observe", "on"] as const;
 export const TIERS = ["skip", "trivial", "standard", "sensitive"] as const;
 export type Tier = (typeof TIERS)[number];
-export const MERGE = ["off", "ready"] as const;
+const MERGE = ["off", "ready"] as const;
 export const FIX = ["conflicts", "ci", "review"] as const;
-export const DEPENDABOT = ["off", "failing", "all"] as const;
+const DEPENDABOT = ["off", "failing", "all"] as const;
 export const STAGES = ["conflict", "behind", "before_merge"] as const;
 /** One step: a workflow of the repo, dispatched on its default branch; an input value's `{pr}` is the PR's number. */
 export type ActionStep = { workflow: string; inputs?: Record<string, string> };

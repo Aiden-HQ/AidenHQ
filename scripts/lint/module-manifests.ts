@@ -43,7 +43,7 @@ test("the one secret is the JSON map the Sign-ins panel writes, and the service 
 const html = read("modules/server-manager/service/src/page.html");
 
 test("each machine's state line carries disk on / and /boot beside pending, security, reboot and last check", () => {
-  // §9 lists the disk readout as part of the row's state: a full /boot turns a kernel update into a machine that does not come back.
+  // The spec lists the disk readout as part of the row's state: a full /boot turns a kernel update into a machine that does not come back.
   assert.match(html, /free on \//, "the row shows free space on /");
   assert.match(html, /free on \/boot/, "the row shows free space on /boot");
   for (const tag of ["reboot needed", "pending", "security", "checked "]) assert.ok(html.includes(tag), `the row shows ${tag}`);
@@ -61,9 +61,9 @@ test("check now is a read: it calls server_manager_check and files nothing", () 
 });
 
 test("the page's write actions file the typed kinds, never a command: patch, reboot, and a re-pin only on a changed key", () => {
-  // §9: install security now and full update now file the same server-manager.patch a schedule would, with mode security or full;
+  // Install security now and full update now file the same server-manager.patch a schedule would, with mode security or full;
   // the reboot files server-manager.reboot; and the re-pin is offered only while the machine is host-key-changed, with the
-  // fingerprint the page was shown (§10), so a stale click cannot pin a third key.
+  // fingerprint the page was shown, so a stale click cannot pin a third key.
   assert.ok(html.includes('tool("server_manager_patch"'), "the page files a patch");
   assert.ok(html.includes('tool("server_manager_reboot"'), "the page files a reboot");
   assert.ok(html.includes('tool("server_manager_host_key_reset"'), "the page offers a re-pin");
@@ -73,7 +73,7 @@ test("the page's write actions file the typed kinds, never a command: patch, reb
   assert.match(html, /repinNow\(name, st\.fingerprint\)/);
   const repinDecl = html.indexOf("const repinAct"), repinUse = html.indexOf("...(repinAct ? [repinAct] : [])");
   assert.ok(repinDecl >= 0 && repinUse > repinDecl, "the re-pin is declared before the list that reads it");
-  // §10: the fingerprint is on the card, in the state line, before the button — on a reload the earlier check's message is gone, so a
+  // The fingerprint is on the card, in the state line, before the button — on a reload the earlier check's message is gone, so a
   // click that accepted an unseen key would be the whole defect.
   assert.match(html, /presented \$\{st\.fingerprint\}/, "the state line names the fingerprint the host presented");
   // The fingerprint renders in the card's state line, which the card draws before its action buttons: the owner reads the key

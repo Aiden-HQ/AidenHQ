@@ -1,4 +1,4 @@
-// The wake inbox (one-way spec §4.2a): every reason to run an agent on a task is one durable row in kernel.db, written by
+// The wake inbox: every reason to run an agent on a task is one durable row in kernel.db, written by
 // one per-task scan. The reconcile poll reads what changed in each company since its cursor (one paged list) into the issue
 // mirror, then scans every open task of the polled agents from that mirror, reading a task's comments only when it changed; a
 // Paperclip event (the paperclip-events plugin, at most once and with duplicates) scans its one task sooner, merged per task.
@@ -201,7 +201,7 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
     return opened;
   };
   /**
-   * A routine run's dropped wake comes back: dispatch drops a 4xx for good (the pre-#790 403 on the routine read), and without a
+   * A routine run's dropped wake comes back: dispatch drops a 4xx for good (the 403 on the routine read), and without a
    * re-arm the run then sits in `todo` with no job until someone writes its status. Only a dropped row moves; open, claimed,
    * delivered and done rows stay as they are, so a run still gets exactly one job.
    */
@@ -257,7 +257,7 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
   };
 
   /**
-   * What changed on a task since its facts last said, as facts (spec: flow §1). Their versions come from Paperclip, so the event
+   * What changed on a task since its facts last said, as facts. Their versions come from Paperclip, so the event
    * path and the poll that see one change record it once. A task with no task.created fact gets one (also one seen before the
    * log had it), with the status and assignee it has (from what its facts last said). `actor`: who Paperclip says did it, else
    * unknown. The holder is the agent, `"owner"` (a user assignee: every admin is the owner) or none. Status, holder and the chat

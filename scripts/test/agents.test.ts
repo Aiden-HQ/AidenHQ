@@ -93,7 +93,7 @@ test("the Fleet Steward's grants: reads, its predecessors' writes and settling s
   // Roster merge 5.3 (Fleet Ops, Agent Coach, Librarian). It reads every agent's evidence (fleet-audit), so it must never
   // gain a write that reaches outside the fleet: product bugs go to the Maintainer. Inside the fleet it settles stuck work
   // (fleet-settle: task_route, and task_finish/task_cancel on any agent's task) and ends its own part of the owner's task
-  // with task_handoff (WOR-10233). An edit that widens this fails here.
+  // with task_handoff. An edit that widens this fails here.
   const dir = mkdtempSync(join(tmpdir(), "inst-"));
   mkdirSync(join(dir, "agents"));
   writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "github", "meetings", "grafana", "maintainer", "agent-builder"], settings: owner }));
@@ -109,14 +109,14 @@ test("the Fleet Steward's grants: reads, its predecessors' writes and settling s
   assert.ok(!a.enabled_tools.apps.includes("web_view"));
   // product-issues: the digest's live-fix check reads the product-bug issues' status (github_product_issue_status); filing is the Maintainer's.
   assert.deepEqual(a.roles, ["kernel.fleet-read", "kernel.fleet-settle", "kernel.fleet-audit", "kernel.librarian", "kernel.routing-tuner", "product-issues"]);
-  // security-watch: the Maintainer's security report comes back through here (#2377); the default bundle has the module on.
+  // security-watch: the Maintainer's security report comes back through here; the default bundle has the module on.
   assert.deepEqual(a.delegate_to, ["engineer", "app-maintainer", "app-owners", "architect", "maintainer", "chief-of-staff", "security-watch"]);
   assert.ok(r.paperclip.agents.maintainer.enabled_tools.github.includes("github_product_issue"), "the Maintainer files product bugs");
 });
 
 test("the security module's agents may hand a fix task to the Fleet Steward, and only to it", () => {
   // Security Watch and the Red Teamer file their fixes as tasks for the Fleet Steward, which routes them to the owner's
-  // engineer (#815). Without the list `delegateIds` falls back to their reports and the Engineers, so the task_create with
+  // engineer. Without the list `delegateIds` falls back to their reports and the Engineers, so the task_create with
   // `assignee: fleet-steward` is refused and the task lands on the owner's board. `fleet-steward?` resolves only when the
   // module is on, so an instance running security without it still compiles with an empty list.
   const dir = mkdtempSync(join(tmpdir(), "inst-"));
@@ -124,7 +124,7 @@ test("the security module's agents may hand a fix task to the Fleet Steward, and
   writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "warehouse", "security"], settings: owner }));
   const r = compile(product, dir);
   for (const key of ["security-watch", "red-teamer"]) assert.deepEqual(r.paperclip.agents[key].delegate_to, ["fleet-steward"], key);
-  // And the Steward may hand a Maintainer's security report back to Security Watch (#2377). `security-watch?` resolves only
+  // And the Steward may hand a Maintainer's security report back to Security Watch. `security-watch?` resolves only
   // with the module on, so this holds only in the compile above.
   assert.ok(r.paperclip.agents["fleet-steward"].delegate_to.includes("security-watch"), "the Steward's delegate_to includes security-watch");
   const without = mkdtempSync(join(tmpdir(), "inst-"));

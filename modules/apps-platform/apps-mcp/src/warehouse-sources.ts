@@ -19,7 +19,7 @@ type Entry = { schema: string; login?: string; views?: unknown[]; extensions?: b
  * and whether it uses the extensions), then sql/sources.sql. Every value is checked to a closed alphabet, so the JSON literal
  * holds no quote.
  */
-export function sourcesScript(points: string, sql: string): { script: string; count: number } {
+function sourcesScript(points: string, sql: string): { script: string; count: number } {
   const list = ((JSON.parse(points) as { sources?: Entry[] }).sources ?? []).map((s) => {
     if (!SCHEMA.test(s.schema)) throw new Error(`warehouse.sources: ${String(s.schema)} is not a source schema`);
     if (s.login !== undefined && !VERIFIER.test(s.login)) throw new Error(`warehouse.sources: ${s.schema}'s login is not a SCRAM verifier`);
@@ -28,7 +28,7 @@ export function sourcesScript(points: string, sql: string): { script: string; co
   return { script: `SELECT set_config('aidenhq.sources', '${JSON.stringify(list)}', false);\n${sql}`, count: list.length };
 }
 
-export interface SourcesDeps {
+interface SourcesDeps {
   points: string; // config/points/warehouse.json
   sql: string; // sql/sources.sql
   container: () => Promise<string | undefined>; // the warehouse container's id once its final server takes connections, else undefined

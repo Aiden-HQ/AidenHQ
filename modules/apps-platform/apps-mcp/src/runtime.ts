@@ -5,7 +5,7 @@ import type { ComposeJson } from "./policy.js";
 import type { App } from "./registry.js";
 import { runArgv } from "./run.js";
 
-export type Exec = (args: string[], opts?: { env?: Record<string, string>; timeout?: number; both?: boolean; input?: string }) => Promise<string>;
+type Exec = (args: string[], opts?: { env?: Record<string, string>; timeout?: number; both?: boolean; input?: string }) => Promise<string>;
 /** One container of an app as `docker compose ps --format json` names its fields. */
 export interface Container { Service: string; State: string; Health?: string; ExitCode?: number }
 export interface Stats { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number }

@@ -2,7 +2,7 @@
 // Read in code, never by a model: UID, RECURRENCE-ID, attendee, answer and times are exactly what the message says. Times are UTC instants.
 import { validZone, wallInstant } from "./zones.js";
 
-export type Itip = {
+type Itip = {
   method: "REPLY" | "COUNTER";
   uid: string;
   recurrence_id?: string;

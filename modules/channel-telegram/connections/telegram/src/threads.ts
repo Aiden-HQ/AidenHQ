@@ -8,7 +8,7 @@ export interface AgentLite {
   lifecycleHolds?: string[];
   metadata?: { setupKey?: unknown } | null;
 }
-export type OwnerRoute = { kind: "reply"; issueId: string } | { kind: "new"; agentId: string; note?: string } | { kind: "aiden" };
+type OwnerRoute = { kind: "reply"; issueId: string } | { kind: "new"; agentId: string; note?: string } | { kind: "aiden" };
 
 const norm = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 

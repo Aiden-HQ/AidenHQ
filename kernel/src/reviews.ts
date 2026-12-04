@@ -1,4 +1,4 @@
-// K7, the AI reviewer's slot (reviewer@1, spec §3.3.3; sdk/src/reviewer.ts): a requester's review goes to the bound reviewer
+// K7, the AI reviewer's slot (reviewer@1; sdk/src/reviewer.ts): a requester's review goes to the bound reviewer
 // module with a fresh review token and a reviewer model token, and the module's verdict comes back on POST /v1/reviews/:id
 // with that token, which burns on use. Reviews live in memory only: a kernel restart drops them, the requester's call fails,
 // and its retry is a new review with a new token, so a token from before the restart opens nothing.

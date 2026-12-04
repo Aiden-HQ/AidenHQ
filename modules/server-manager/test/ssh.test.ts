@@ -1,4 +1,4 @@
-// The transport (spec §4), driven by a stand-in `ssh` binary that records its argv and answers like a host. Nothing here leaves the
+// The transport, driven by a stand-in `ssh` binary that records its argv and answers like a host. Nothing here leaves the
 // machine: the key in these tests is generated text, never a real one, and the assertion that matters is that it never shows up in
 // a command line, an error or a returned value.
 import { test } from "node:test";
@@ -83,7 +83,7 @@ test("batch, a pinned host file, fixed timeouts, and the key by path only", asyn
     assert.ok(args.includes(o), `ssh runs with -o ${o}`);
   assert.ok(args.some((a) => /UserKnownHostsFile=/.test(a)), "the pin is a file, never the default known_hosts");
   // Every connection in the run — the opening one and each command after it — checks the run's private copy of the pin, taken once
-  // from the machine's file, so a re-pin mid-run cannot move the trust anchor under a write already in flight (§4).
+  // from the machine's file, so a re-pin mid-run cannot move the trust anchor under a write already in flight.
   for (const [i, a] of [["opening", open!], ["later", run!]] as const)
     assert.ok(a.some((x) => /UserKnownHostsFile=.*sm-[^/]+\/known_hosts$/.test(x)), `the ${i} connection checks the run's frozen copy`);
   assert.ok(![...open!, ...run!].some((a) => /UserKnownHostsFile=.*known_hosts\/vm-one$/.test(a)), "never the live file a re-pin could rewrite");
@@ -124,7 +124,7 @@ test("a changed host key refuses the run and names both fingerprints", async () 
   await assert.rejects(() => withConnection(t, machine, keys(), async () => "ran"), (e: Error) => {
     assert.ok(e instanceof HostKeyChanged);
     assert.match(e.message, /changed since it was pinned/);
-    // §10: the refusal names the key the host presents now, which is not the stored one.
+    // The refusal names the key the host presents now, which is not the stored one.
     assert.ok(e.message.includes(OLD_PIN), "the pinned fingerprint is named");
     assert.ok(e.message.includes(PIN), "the presented fingerprint is named");
     assert.equal((e as HostKeyChanged).seen, PIN);
@@ -190,7 +190,7 @@ test("a command word outside the allowed characters is refused before ssh runs",
   assert.equal(f.calls().length, 2, "the scan and the opening connection ran, and the refused command did not");
 });
 
-// §11.1, §5 — the Debian version separators `~` and `:`. A `name=version` word with them is a legal, permissively quoted word: the
+// The Debian version separators `~` and `:`. A `name=version` word with them is a legal, permissively quoted word: the
 // host's shell expands neither, so the version reaches apt exactly as the record wrote it.
 test("a Debian name=version with ~ and : reaches the host intact and is never shell-expanded", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sm-ssh-"));
@@ -207,7 +207,7 @@ test("a Debian name=version with ~ and : reaches the host intact and is never sh
   assert.ok(` ${sent} `.includes(" 'openssl=3.0.11-1~deb12u2' "), "a word with a shell-special character is quoted");
 });
 
-// §4, §10 — a run keeps the pin it verified. The owner re-pinning the machine while a write is in flight is a *future* run's
+// A run keeps the pin it verified. The owner re-pinning the machine while a write is in flight is a *future* run's
 // trust anchor, never the one a command already past the check is judged by.
 test("a re-pin during a run does not move the key that run's later commands are checked against", async () => {
   const dir = mkdtempSync(join(tmpdir(), "sm-ssh-"));

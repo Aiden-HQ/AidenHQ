@@ -74,7 +74,7 @@ function mergeExploitation(a: Exploitation, b: Exploitation): Exploitation {
   return { kev: a.kev || b.kev, kev_added: dates[0] ?? null, epss: hi.epss, epss_percentile: hi.epss_percentile };
 }
 
-export function parseGrype(target: string, out: any): Row[] {
+function parseGrype(target: string, out: any): Row[] {
   if (!Array.isArray(out?.matches)) throw new Error("grype output has no matches array");
   const rows = new Map<string, Row>();
   for (const m of out.matches) {
@@ -107,7 +107,7 @@ export function parseGrype(target: string, out: any): Row[] {
 }
 
 /** Writes one clean scan of a target for one tool: its rows present, earlier present rows now gone marked present = false, and last_seen bumped outside upsert (a daily re-sighting must not re-deliver the row to source_new). */
-export async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date()): Promise<number> {
+async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date()): Promise<number> {
   let written = 0;
   const seen = new Set<string>();
   for (const { epss: _e, epss_percentile: _p, ...r } of rows) {
@@ -140,7 +140,7 @@ async function resolveGone(store: SourceStore, target: string, tool: string, kee
 }
 
 /** Retired image targets and the live target that replaced them: cross-repository renames (Slack, codehost, MCP) only, since nothing in a batch shows which repository took over another. A tag renamed in the same repository needs no entry. */
-export const RETIRED_TARGETS: Readonly<Record<string, string>> = {
+const RETIRED_TARGETS: Readonly<Record<string, string>> = {
   "image:aidenhq/channel-slack-slack:local": "image:aidenhq/slack-live:local",
   "image:aidenhq/codehost-github-codehost-github:local": "image:aidenhq/github-github:local",
   "image:aidenhq/github-codehost-github:local": "image:aidenhq/github-github:local",
@@ -200,7 +200,7 @@ export function readSbomBatch(dir: string): Batch {
   return { finishedAt, targets: parseTargets(index, dir, (f) => viaDir(fd, f)), imagesComplete, close: () => closeSync(fd) };
 }
 
-export function closeBatch(batch: Batch): void {
+function closeBatch(batch: Batch): void {
   try {
     batch.close?.();
   } catch {
@@ -251,10 +251,10 @@ export interface PassDeps {
 
 export class Skip extends Error {}
 
-export const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
+const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
 
 /** The repository an `image:` target names: the reference with its platform suffix (`@linux/arm64/v8`), digest and tag removed. Null for a bare image id, which names no repository and can never be a replacement. */
-export function imageRepository(target: string): string | null {
+function imageRepository(target: string): string | null {
   const m = /^image:(.+)$/.exec(target);
   if (!m) return null;
   let ref = m[1]!;

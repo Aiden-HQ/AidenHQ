@@ -38,7 +38,7 @@ const ROWS = 200; // warehouse_query row cap
 const BYTES = 200_000; // warehouse_query result cap, enforced in SQL (capped below)
 // source_new may ask for up to 500 rows, so its page gets a larger byte budget that the documented limit can reach. It
 // is still a cap: a page ended by it returns fewer rows and says so (`capped`).
-export const SOURCE_BYTES = 1_000_000;
+const SOURCE_BYTES = 1_000_000;
 const ROW_CHARS = 20_000; // one row's JSON at most (a longer row comes back as {_truncated_row: <its first ROW_CHARS characters>})
 
 /**
@@ -210,7 +210,7 @@ export async function warehouseQuery(d: WarehouseDeps, sql: string): Promise<{ r
  * The cursor a read keeps: '' unfiltered, else a hash of its scopes and words, so acking a filtered read never moves
  * another read's cursor past rows that filter didn't return. include_baseline only adds rows, so it isn't part of it.
  */
-export function filterKey(f: Filter): string {
+function filterKey(f: Filter): string {
   const list = (x?: string[]) => [...new Set(x ?? [])].sort();
   const n = { channels: list(f.channels), repos: list(f.repos), projects: list(f.projects), q: f.q?.trim() ?? "" };
   if (!n.channels.length && !n.repos.length && !n.projects.length && !n.q) return "";

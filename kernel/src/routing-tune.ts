@@ -5,7 +5,7 @@
 // - evidence: the decisions in a window, each with outcomes the kernel recorded (task status and completion time, reopen wakes,
 //   finish-gate reopens such as the grader's), never task prose; the team's current values and the open experiment.
 // - replay: code re-runs the recorded decisions (each decision's candidate snapshot) with other weights or repos.
-// - tune (routing.tune): the typed change, written by the kernel as a commit to instance.yaml (the #742 writer's code host) and
+// - tune (routing.tune): the typed change, written by the kernel as a commit to instance.yaml and
 //   filed as one kernel.apply with the Steward as its requester: its tier is computeTier's alone (apply-tier.ts proposes
 //   Tier 1 "routing-only" for a commit of this loop that its routingDiff proves). Anything outside those leaves is refused
 //   here, never escalated.
@@ -36,7 +36,7 @@ const same = (a: unknown, b: unknown) => canonical(a ?? null) === canonical(b ??
 /** The revert criterion: a metric over the team's decisions since the change applied, above `threshold` on at least `min_sample`. */
 export const METRICS = { reopen_rate: "share of finished or reopened tasks that were reopened", cycle_hours: "mean hours from routing to done", blocked_rate: "share of decisions with no member to take the task" } as const;
 export type Criterion = { metric: keyof typeof METRICS; min_sample: number; threshold: number; deadline_days: number };
-export function criterionProblem(c: unknown): string | undefined {
+function criterionProblem(c: unknown): string | undefined {
   if (!isMap(c) || Object.keys(c).some((k) => !["metric", "min_sample", "threshold", "deadline_days"].includes(k))) return "revert: { metric, min_sample, threshold, deadline_days }";
   if (!Object.hasOwn(METRICS, String(c.metric))) return `revert.metric: one of ${Object.keys(METRICS).join(", ")}`;
   if (!Number.isInteger(c.min_sample) || c.min_sample < 1 || c.min_sample > 200) return "revert.min_sample: 1 to 200";
@@ -90,7 +90,7 @@ const REJECT_COOLDOWN_MS = 3 * DAY_MS;
 const fence = (t: string) => { const f = "`".repeat(maxOf([...t.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${t}\n${f}`; };
 const show = (v: unknown) => (v === undefined ? "(unset)" : JSON.stringify(v));
 
-export type RoutingDeps = {
+type RoutingDeps = {
   db: DatabaseSync; records: Pick<Records, "get" | "list">;
   /** The instance repo, its main (settings-change.ts checkoutMain), the code host's write and the kernel.apply filing (as `requester`). */
   instanceRepo: () => string | undefined;

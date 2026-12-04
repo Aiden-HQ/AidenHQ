@@ -23,17 +23,17 @@ async function call(fetchImpl: Fetch, managementKey: string, method: string, url
   return json;
 }
 
-export async function createKey({ fetch: fetchImpl = fetch, managementKey, name }: { fetch?: Fetch; managementKey: string; name: string }) {
+async function createKey({ fetch: fetchImpl = fetch, managementKey, name }: { fetch?: Fetch; managementKey: string; name: string }) {
   const j = await call(fetchImpl, managementKey, "POST", API, { name });
   if (!j.key || !j.data?.hash) throw new Error("OpenRouter's answer had no key");
   return { key: j.key, hash: j.data.hash };
 }
 
-export async function revokeKey({ fetch: fetchImpl = fetch, managementKey, hash }: { fetch?: Fetch; managementKey: string; hash: string }) {
+async function revokeKey({ fetch: fetchImpl = fetch, managementKey, hash }: { fetch?: Fetch; managementKey: string; hash: string }) {
   await call(fetchImpl, managementKey, "DELETE", `${API}/${encodeURIComponent(hash)}`);
 }
 
-export async function checkKey({ fetch: fetchImpl = fetch, key }: { fetch?: Fetch; key: string }) {
+async function checkKey({ fetch: fetchImpl = fetch, key }: { fetch?: Fetch; key: string }) {
   let res: Response;
   try {
     res = await fetchImpl("https://openrouter.ai/api/v1/key", { headers: { authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15_000) });

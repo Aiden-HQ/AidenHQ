@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { SettingDef } from "./settings.js";
-export type ModuleState = "core" | "on" | "dependency" | "off";
+type ModuleState = "core" | "on" | "dependency" | "off";
 
 interface CatalogEntry {
   name: string;
@@ -28,7 +28,7 @@ interface CatalogEntry {
   /** Its handbook sections (id and file) and the start of its README. */
   prompts?: { id: string; file: string }[];
   readme?: string;
-  /** Where it comes from and its computed tier (spec §6.5: official, verified, community, unlisted or local). */
+  /** Where it comes from and its computed tier (: official, verified, community, unlisted or local). */
   marketplace?: string;
   tier?: string;
   /** A third-party listing the instance doesn't install (compile's browse): shown as Available, turned on by its `id`. */
@@ -90,6 +90,6 @@ export function moduleAuthority(catalogJson: string, row: { name: string; browse
 }
 
 /** rebuilt.json (kernel/src/local-images.ts) in the board's read-only state folder; empty when there is none. */
-export function readRebuilt(file = join(dirname(process.env.AIDENHQ_GENERATIONS_FILE ?? "/generations/generations.jsonl"), "rebuilt.json")): Record<string, { at?: string; commit?: string }> {
+function readRebuilt(file = join(dirname(process.env.AIDENHQ_GENERATIONS_FILE ?? "/generations/generations.jsonl"), "rebuilt.json")): Record<string, { at?: string; commit?: string }> {
   try { return JSON.parse(readFileSync(file, "utf8")) as Record<string, { at?: string; commit?: string }>; } catch { return {}; }
 }

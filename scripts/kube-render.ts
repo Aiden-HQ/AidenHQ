@@ -12,7 +12,7 @@ import type { KubeObject } from "../kernel/src/kube/client.ts";
 import { STATE_SECRET_DIR, stateSecretName } from "../kernel/src/kube/state-secret-name.ts";
 
 type Dict = Record<string, any>;
-export type RenderOptions = {
+type RenderOptions = {
   ns: string; instance: string;
   /** The release's image digests by name (`<module>-<service>`, `remote-mcp`: the connections module's connector). */
   images: Record<string, string>;
@@ -39,7 +39,7 @@ export type RenderOptions = {
 };
 /** The modules compile says save state (`secrets.state`, official or local), from kernel/modules.json's `modules`. */
 export const stateModulesOf = (kernelModules: Record<string, { state?: boolean }> = {}) => Object.entries(kernelModules).filter(([, m]) => m.state === true).map(([k]) => k);
-export const MANAGED = { "aidenhq.ai/managed": "modules" };
+const MANAGED = { "aidenhq.ai/managed": "modules" };
 const fail = (m: string): never => { throw new Error(`kube-render: ${m}`); };
 /** compose's `${NAME}`, `${NAME:-default}`, `${NAME:?msg}` and `$$`, from the host env. */
 const interp = (v: string, env: Record<string, string | undefined>) => v.replace(/\$\$|\$\{([A-Z0-9_]+)(?::?([-?])([^}]*))?\}/g, (m, name, op, rest) => (m === "$$" ? "$" : env[name] || (op === "-" ? rest : "")));

@@ -246,7 +246,7 @@ describe("github_issue_read reviews", () => {
     });
     // An old "#<id>" cursor filters both sides at that time and ID, as it did before the sides were split.
     const old = (await reader().read(REF, { since: "2026-01-03T00:00:00Z#102" })) as any;
-    // Only after the cursor: with "#102", review 102 (at Jan 3) is not past it; a bare time at Jan 3+1s still includes review
+    // Only after the cursor: with "#<n>", review 102 (at Jan 3) is not past it; a bare time at Jan 3+1s still includes review
     // 102 at Jan 3, and both leave the reply at six of the seven.
     const older = ["2026-01-04T00:00:00Z", "2026-01-05T00:00:00Z", "2026-01-06T00:00:00Z", "2026-01-07T00:00:00Z"];
     expect(old.pull_request.reviews.map((r: any) => r.submitted_at)).toEqual(older);

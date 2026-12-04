@@ -1,4 +1,4 @@
-// A task's one state (docs: the task-state spec, §3), computed on read from its facts (facts.ts) by a pure function, so every
+// A task's one state (docs: the task-state spec), computed on read from its facts (facts.ts) by a pure function, so every
 // surface shows the same thing and no agent ever types it. Separate from flow.ts: flow explains history over windows, this
 // says where one task is now. Rules, in order:
 //   1. closed or cancelled → done; closure ends every obligation, and a reopen starts fresh (nothing before it counts again)
@@ -26,10 +26,10 @@ import type { Attention, Lane, Reason, TaskState } from "../sdk/src/task-state-t
 
 export /** How long after a job ends its reply may still arrive (the kernel posts it a few seconds later). */
 const REPLY_GRACE_MS = 60_000;
-export const ATTENTION_AFTER_MS = 15 * 60_000;
+const ATTENTION_AFTER_MS = 15 * 60_000;
 /** A module's wait (CI checks, a merge queue) open this long needs an agent (attention `stalled_wait`). */
-export const MODULE_WAIT_STALLED_MS = 6 * 3600_000;
-export const STAGE_HINT_MS = 24 * 3600_000;
+const MODULE_WAIT_STALLED_MS = 6 * 3600_000;
+const STAGE_HINT_MS = 24 * 3600_000;
 /** A due wake nothing bound this long after it was due (or known) no longer counts as queued (flow.ts PENDING_MAX). */
 const PENDING_MAX = 2.5 * 3600_000;
 const CLOSED = new Set(["done", "cancelled"]);
@@ -175,7 +175,7 @@ export function taskState(task: string, facts: FactRow[], now: number, stages: S
     }
   }
 
-  // A delegator's answer can reach the task as a comment wake with no comment fact the state reads (WOR-9335, #1326): a comment
+  // A delegator's answer can reach the task as a comment wake with no comment fact the state reads: a comment
   // wake opened after a wait by anyone but its holder and the kernel ends it, as the comment would have, and an agent's answer to it
   // settles that wait's question, so a re-arm of it is not raised again. Each delegator wait is checked against the wakes before the
   // next one, so a re-arm after an answered question is still told from the answer.

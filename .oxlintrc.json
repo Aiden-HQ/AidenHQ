@@ -4,6 +4,7 @@
   "categories": { "correctness": "off" },
   "rules": {
     "aidenhq/no-todo-comments": "error",
+    "aidenhq/no-ticket-refs": "error",
     "aidenhq/no-disabled-tests": "error",
     "aidenhq/no-test-retries": "error",
     "aidenhq/no-test-env": "error",

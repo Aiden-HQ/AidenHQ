@@ -10,8 +10,8 @@ import type { Store } from "./store.js";
 import type { HireRow, TrialState } from "./teammates.js";
 
 export const STEPS = ["model", "teammate", "reach"] as const;
-export type StepId = (typeof STEPS)[number];
-export type StepState = "todo" | "done" | "skipped";
+type StepId = (typeof STEPS)[number];
+type StepState = "todo" | "done" | "skipped";
 /** The model step can't be skipped: nothing a model does works without it. */
 const SKIPPABLE: readonly StepId[] = ["teammate", "reach"];
 
@@ -70,7 +70,7 @@ const Act = z.discriminatedUnion("action", [
   z.object({ action: z.literal("tips"), hidden: z.boolean() }).strict(),
 ]);
 
-export interface GetStartedDeps {
+interface GetStartedDeps {
   accounts: Pick<KernelAuth, "modelReady">;
   store: Store;
   /** The marker file an install that finished the old onboarding carries (data/board/welcome-sent). */

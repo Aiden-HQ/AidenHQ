@@ -16,7 +16,7 @@ const TREE_CAP = 5000;
 const TREE_DEPTH = 20;
 const FILE_CAP = 256 * 1024;
 
-// A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #12" counts as no citation. The span decides, not what precedes the token: "acme/foo-PR#12" is one citation, while a real link beside a "PR #700" leaves that token uncited.
+// A close's note must cite a PR as owner/name#number or its full /pull/ URL: a bare "PR #<n>" counts as no citation. The span decides, not what precedes the token: "acme/foo-PR#<n>" is one citation, while a real link beside a "PR #<n>" leaves that token uncited.
 const PR_TOKEN = /(?<!\w)PR\s*#\s*\d+\b/gi;
 const OWNER_NAME_PR = /(?<![\w./:-])[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+#\d+\b/g;
 
@@ -70,7 +70,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 // case-insensitive reading.
 const named = (x: string, label: string) => (label === BUILD_LABEL || label === DECISION_LABEL ? x === label : same(x, label));
 
-export interface MaintainerPr {
+interface MaintainerPr {
   number: number;
   author: string;
   /** bot: an App or automation (Dependabot); fleet: in AidenHQ's records; human: anyone else. */

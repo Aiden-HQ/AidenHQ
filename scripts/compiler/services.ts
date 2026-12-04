@@ -1,4 +1,4 @@
-// A module's compose services generated from its validated `services:` (spec §5.11). Modules ship no compose: a field outside kernel/schemas/services.json is a compile error, so a manifest can't express a bind mount, socket, capability, host namespace, DNS override or another module's network. Every service gets hardened settings, its module's internal network (aidenhq-mod-<module>), its own egress network if declared, its secrets, and if declared the module's data dir and own vault dir.
+// A module's compose services generated from its validated `services:`. Modules ship no compose: a field outside kernel/schemas/services.json is a compile error, so a manifest can't express a bind mount, socket, capability, host namespace, DNS override or another module's network. Every service gets hardened settings, its module's internal network (aidenhq-mod-<module>), its own egress network if declared, its secrets, and if declared the module's data dir and own vault dir.
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
@@ -35,9 +35,6 @@ export function contextHash(dir: string): string {
 export const localInput = (builder: string, hash: string) => createHash("sha256").update(`${builder}\0${hash}`).digest("hex");
 export const localTag = (service: string, input: string) => `aidenhq-local/${service}:${input.slice(0, 16)}`;
 
-/** A saved build input: a build folder's content hash (instance.yaml `modules: - { inputs: { <service>: … } }`). */
-export const SOURCE_HASH = /^[0-9a-f]{64}$/;
-
 /** Fails unless every image a box build's Dockerfile names is one of its stages or pinned by digest (`at` names the build). */
 export function dockerfilePins(at: string, context: string, dockerfile: string): void {
   const problems = scanFile(`${context}/Dockerfile`, dockerfile).problems;
@@ -46,7 +43,7 @@ export function dockerfilePins(at: string, context: string, dockerfile: string):
 }
 
 /** A `build:` service's box build: its folder in the module (`.` or `./…`, with a Dockerfile whose images are all pinned by digest), content hash, cache key and tag. `repoDir`: the folder `context` is relative to. */
-export function boxBuild(module: string, svc: string, build: unknown, root: string, repoDir: string, builder: string): Omit<LocalBuild, "from"> {
+function boxBuild(module: string, svc: string, build: unknown, root: string, repoDir: string, builder: string): Omit<LocalBuild, "from"> {
   const at = `${module}: services.run.${svc}.build`;
   const b = typeof build === "string" && /^\.(\/[\w./-]+)?$/.test(build) && noDots(build.slice(1)) ? resolve(root, build) : fail(`${at} must be the module's folder or a folder in it (. or ./…)`);
   if (!(b === root || b.startsWith(root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at}: ${String(build)} has no Dockerfile in the module`);
@@ -85,12 +82,12 @@ function unpinnedSources(dockerfile: string): string[] {
 /** What the compiler still lets this module reach of the root stack before its kernel routes exist (closed, shrink-only legacy lists): `links`: root compose services (one network per pair) or networks; `secrets`: root secrets; `hostEnv`: host variables its env may read; `opsNetwork`: the ops shell's network (fixed bridge, subnet, firewall rule), which its services join alone. */
 export type Legacy = { links?: string[]; secrets?: string[]; hostEnv?: string[]; opsNetwork?: string };
 
-/** The closed privileged list (spec §5.6): each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
+/** The closed privileged list: each entry a product module uses; host-metrics is read-only host /, /sys and /proc for collectors. */
 export const PRIVILEGED = ["speaks-as-owner", "git-credential", "reviewer", "host-metrics"];
 
-export const SERVICE_FIELDS = ["connector", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
+const SERVICE_FIELDS = ["connector", "image", "build", "command", "entrypoint", "env", "secrets", "port", "ui_port", "healthcheck", "cpus", "memory", "pids", "user", "read_only", "tmp", "data", "state", "points", "workspaces", "host_mounts", "egress", "links", "join", "on_demand", "when", "share"];
 /** The gate's public keys (scripts/identity.ts), which a shared service verifies people's identity with, as apps do. */
-export const IDENTITY_KEYS_SECRET = "aidenhq_identity_keys";
+const IDENTITY_KEYS_SECRET = "aidenhq_identity_keys";
 /** Code host (privileged: [git-credential]): job workspaces (kernel work_dir/tasks) read-only, plus host variables naming the product and instance repos. */
 const GIT_CREDENTIAL_HOST_ENV = ["AIDENHQ_PRODUCT_REPO", "AIDENHQ_INSTANCE_REPO"];
 const SERVICES_FIELDS = ["run", "data"];

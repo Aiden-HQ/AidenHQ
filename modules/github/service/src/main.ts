@@ -1,5 +1,5 @@
 // The GitHub process (module.yaml services.github): github-mcp's two connections and sign-in (8086, 8087) and the code host
-// (8100) in one Node process, sharing the owner's one sign-in (spec 2026-11-20-github-owner-identity §1). Reads its files and
+// (8100) in one Node process, sharing the owner's one sign-in. Reads its files and
 // settings, then serves service.ts.
 //   CODEHOST_KEY_FILE       the module's own token: the kernel calls the executor with it, and it reports outcomes with it
 //   TASKS_DIR               the job workspaces (work/tasks, read-only: their boxes' bundles); absent: push and pr fail, saying so

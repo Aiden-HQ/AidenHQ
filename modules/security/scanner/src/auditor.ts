@@ -5,12 +5,12 @@
 import { capText, type Row, type SourceStore } from "@aidenhq/sdk/source-store";
 import { findingId, FINDING, Skip } from "./scan.js";
 
-export interface AuditorConfig {
+interface AuditorConfig {
   url: string;
   clientId: string;
   clientSecret: string;
 }
-export type CallAuditor = (tool: string, args: Record<string, unknown>) => Promise<any>;
+type CallAuditor = (tool: string, args: Record<string, unknown>) => Promise<any>;
 
 export function auditorClient(cfg: AuditorConfig): CallAuditor {
   let id = 0;
@@ -44,7 +44,7 @@ const SEV: Record<string, string> = { P0: "critical", P1: "high", P2: "medium", 
 const WEEK = 7 * 86_400_000;
 
 /** App Auditor findings of one completed job as src_security rows; version is empty so a finding keeps its key across runs. */
-export function auditorRows(app: string, findings: any[]): Row[] {
+function auditorRows(app: string, findings: any[]): Row[] {
   const target = `app:${app}`;
   return findings.filter((f) => f?.id).map((f) => {
     const pkg = String(f.component || "(app)");

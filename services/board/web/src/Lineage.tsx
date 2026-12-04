@@ -233,7 +233,7 @@ export function LineageStrip({ data, refId, title, agent, crew, prefix, href, on
 }
 
 /** The side chat, as a popover under what was asked about or as a right drawer. Its messages live only here. */
-export function AsidePanel({ target, anchor, drawer, thread, keep, onExpand, onClose, prefix, onSignIn }: { target: Target; anchor?: DOMRect; drawer: boolean; thread: AsideMessage[]; keep: (m: AsideMessage[]) => void; onExpand?: () => void; onClose: () => void; prefix: string; onSignIn: () => void }) {
+function AsidePanel({ target, anchor, drawer, thread, keep, onExpand, onClose, prefix, onSignIn }: { target: Target; anchor?: DOMRect; drawer: boolean; thread: AsideMessage[]; keep: (m: AsideMessage[]) => void; onExpand?: () => void; onClose: () => void; prefix: string; onSignIn: () => void }) {
   const [messages, setMessages] = useState(thread);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);

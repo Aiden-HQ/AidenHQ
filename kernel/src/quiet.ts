@@ -1,4 +1,4 @@
-// A quiet routine run (spec §4): a routine's job that ended done having only closed or parked its own task: every record it filed
+// A quiet routine run: a routine's job that ended done having only closed or parked its own task: every record it filed
 // is a task_finish or task_wait call, and it created no task. Recorded in its job.ended fact (jobs.ts), and the board's Activity
 // tab leaves it out, so a routine that found nothing to do doesn't fill the agent's timeline.
 import type { DatabaseSync } from "node:sqlite";

@@ -21,7 +21,7 @@ type Posted =
   | { kind: "card"; card: string; identifier: string; approve: string; reject: string }
   | { kind: "options"; options: string[]; task?: string; since?: string };
 /** A queued delivery to the kernel (the outbox's `owner` target). `key`: the owner's WhatsApp message id, so a redelivered row posts once (a decision is keyed by its token). */
-export type OwnerPayload =
+type OwnerPayload =
   | { t: "message"; text: string; task?: string; forward?: { from: string; date: string }; key?: string }
   | { t: "decide"; token: string; identifier: string }
   | { t: "notice"; text: string }

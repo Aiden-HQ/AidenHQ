@@ -3,9 +3,9 @@
 // it has under 48 hours left, or fails to verify, the owner hears it, at most once every 12 hours.
 import tls from "node:tls";
 
-export type CertProbe = (ip: string) => Promise<{ validTo: number } | { error: string }>;
+type CertProbe = (ip: string) => Promise<{ validTo: number } | { error: string }>;
 
-export const probeCert: CertProbe = (ip) =>
+const probeCert: CertProbe = (ip) =>
   new Promise((resolve) => {
     const s = tls.connect({ host: ip, port: 443, timeout: 15_000 }, () => {
       const validTo = Date.parse(s.getPeerCertificate().valid_to);

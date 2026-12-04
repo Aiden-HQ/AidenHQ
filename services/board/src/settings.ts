@@ -11,7 +11,7 @@ import { EFFORTS, compiledEngine } from "./board.js";
 /** The hours a heartbeat may run every (scripts/modules.ts HEARTBEAT_HOURS), and the tools it needs (HEARTBEAT_TOOLS). */
 export const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
 /** Hours between a `heartbeat: true` agent's runs (scripts/modules.ts HEARTBEAT_EVERY_HOURS). */
-export const HEARTBEAT_DEFAULT_HOURS = 4;
+const HEARTBEAT_DEFAULT_HOURS = 4;
 export const HEARTBEAT_TOOLS = ["task_list", "task_comments", "task_approvals", "task_comment", "task_finish"];
 
 
@@ -60,7 +60,7 @@ interface Schedule {
   label?: string;
 }
 /** A recurring task's schedule on its agent's Settings: its cadence in words, the next run (none when paused) and the task to manage it on. */
-export interface RecurringRow {
+interface RecurringRow {
   agent: string;
   title: string;
   task: string;

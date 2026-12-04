@@ -5,7 +5,7 @@ import { ModelError, respond } from "@aidenhq/sdk/responses";
 export const DEFAULT_MODEL = "role:default";
 export const CALL_TIMEOUT_MS = 180_000;
 
-export type AskOptions = {
+type AskOptions = {
   model: string; system: string; text: string; images: string[]; schema: object;
   validate?: (answer: unknown) => void;
   base?: string; key?: string;
@@ -17,7 +17,7 @@ export const spend = { usd: 0, calls: 0 };
 
 const dataUri = (path: string) => `data:image/${path.endsWith(".png") ? "png" : "jpeg"};base64,${readFileSync(path).toString("base64")}`;
 
-export const VISION_UNAVAILABLE = "vision unavailable";
+const VISION_UNAVAILABLE = "vision unavailable";
 export class VisionUnavailable extends Error {
   verdict = VISION_UNAVAILABLE;
   constructor(why: string) { super(`${VISION_UNAVAILABLE}: ${why}`); }

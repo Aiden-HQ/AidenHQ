@@ -20,7 +20,7 @@ import type { Blocked, Capture, Measures, Page, QueueItem, RuleHit, ShotDiff, St
 export const MAX_STEPS = 6;
 const NOT_MEASURED: Measures = { fonts: [], colours: [], radii: [], shadows: [], spacing: { values: [], offScale: [] }, nearMisses: [], content: { width: 0, viewport: 0 }, ctas: [], contrastFails: 0, signatures: { button: [], card: [], heading: [], input: [] } };
 
-export type CaptureOptions = {
+type CaptureOptions = {
   out: string; frozenAt: string; commit?: string; tree?: string;
   slug: string;             
   waitText?: string;        
@@ -33,7 +33,7 @@ export type CaptureOptions = {
   blocked?: () => Blocked[];
 };
 
-export const shotName = (slug: string, item: QueueItem, step: number) => `${slug}-${item.width}-${item.theme}${item.state === "default" ? "" : `-${item.state}`}${step ? `-s${step + 1}` : ""}.png`;
+const shotName = (slug: string, item: QueueItem, step: number) => `${slug}-${item.width}-${item.theme}${item.state === "default" ? "" : `-${item.state}`}${step ? `-s${step + 1}` : ""}.png`;
 
 export function urlOf(base: string, path: string, theme: string): string {
   const u = new URL(path === "/" ? base : new URL(path, base).href);
@@ -158,7 +158,7 @@ export function stampPng(buf: Buffer, stamp: object): Buffer {
 const unstamped = (buf: Buffer) => buf.length > 48 && buf.toString("latin1", 37, 48) === "tEXtaidenhq" ? Buffer.concat([buf.subarray(0, 33), buf.subarray(33 + 12 + buf.readUInt32BE(33))]) : buf;
 
 /** Each shot against the baseline's same-named shot, in Chrome (a canvas, no image library): share of pixels differing (a channel off by >24/255); for a changed shot (CHANGED_PCT, CHANGED_PX) a red diff picture and a side-by-side before|after (JPEG: a 2560px pair encodes several times faster than PNG). */
-export async function diffShots(dp: PwPage, baseline: string, out: string, shots: string[]): Promise<ShotDiff[]> {
+async function diffShots(dp: PwPage, baseline: string, out: string, shots: string[]): Promise<ShotDiff[]> {
   const diffs: ShotDiff[] = [];
   for (const shot of shots) {
     const before = join(baseline, shot);

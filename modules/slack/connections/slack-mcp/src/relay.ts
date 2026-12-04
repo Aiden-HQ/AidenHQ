@@ -13,11 +13,11 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { bearer } from "@aidenhq/sdk/service-kit";
 import type { Posted } from "./posted.js";
 
-export const RELAYED = new Set(["users.list", "users.info", "users.conversations", "conversations.history", "conversations.replies", "conversations.info"]);
+const RELAYED = new Set(["users.list", "users.info", "users.conversations", "conversations.history", "conversations.replies", "conversations.info"]);
 
 const text = (v: unknown, max: number): v is string => typeof v === "string" && v.length > 0 && v.length <= max;
 /** The two writes' fixed bodies; nothing outside these fields reaches Slack. */
-export function writeCall(path: string, b: Record<string, unknown>): { method: string; body: Record<string, unknown> } | string {
+function writeCall(path: string, b: Record<string, unknown>): { method: string; body: Record<string, unknown> } | string {
   if (path === "/internal/post-message") {
     if (!text(b.channel, 40) || !text(b.text, 40_000) || (b.thread_ts !== undefined && !text(b.thread_ts, 40))) return "channel and text are required; thread_ts is a timestamp";
     return { method: "chat.postMessage", body: { channel: b.channel, text: b.text, unfurl_links: false, unfurl_media: false, ...(b.thread_ts ? { thread_ts: b.thread_ts } : {}) } };
@@ -26,14 +26,14 @@ export function writeCall(path: string, b: Record<string, unknown>): { method: s
   return { method: "reactions.add", body: { channel: b.channel, timestamp: b.timestamp, name: b.name } };
 }
 
-export interface RelayAccount {
+interface RelayAccount {
   team_id: string;
   user_id?: string;
   headers: () => Promise<Record<string, string>>;
   posted: Posted;
 }
 
-export interface RelayDeps {
+interface RelayDeps {
   key: string | undefined;
   account: (team: string | undefined) => RelayAccount | undefined;
   workspaces: () => unknown;

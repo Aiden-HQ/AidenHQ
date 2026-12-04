@@ -1,4 +1,4 @@
-// Agent memory (spec §2): one document per agent on the kernel's data volume, <data>/kernel/memory/agents/<key>.json, its
+// Agent memory: one document per agent on the kernel's data volume, <data>/kernel/memory/agents/<key>.json, its
 // facts and tombstones together, always replaced whole (a temp file, then a rename). The only writer: memory_note,
 // memory_forget and memory_rewrite reach it through POST /v1/memory/:op (backplane.ts), and a job's handbook and the chat
 // lane read its view, fenced as data, in their `{{memory}}` (fillMemory). Every fact passes one check (checkLine): its
@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { ownerDay } from "../sdk/src/owner-day.ts";
 export { fillMemory } from "../sdk/src/fence.ts";
 
-export const MEMORY_MAX = 4096, FACT_MAX = 500, SOURCE_MAX = 300, WRITES_PER_JOB = 10;
+const FACT_MAX = 500, SOURCE_MAX = 300, WRITES_PER_JOB = 10;
+export const MEMORY_MAX = 4096;
 export type Line = { date: string; src: string; fact: string };
 export type Imported = { at: string; from: string; lines: number; merged: number; refused: number; dropped: number };
 export type Doc = { facts: Line[]; forgotten: string[]; imported?: Imported };
@@ -47,7 +48,7 @@ const REFUSE: [RegExp, string][] = [
 export const refusal = (fact: string): string | undefined => REFUSE.find(([re]) => re.test(fact))?.[1];
 
 /** The one check for a fact and its source: length, secrets redacted, refusal(). `migration`: the import's instance sha. */
-export function checkLine(l: Line, o: { migration?: string } = {}): Line {
+function checkLine(l: Line, o: { migration?: string } = {}): Line {
   const fact = redact(String(l.fact ?? "").replace(/\s+/g, " ").trim());
   const src = redact(String(l.src ?? "").replace(/\s+/g, " ").trim());
   if (!DATE.test(String(l.date))) throw new MemoryError(400, "a memory line's date is YYYY-MM-DD");

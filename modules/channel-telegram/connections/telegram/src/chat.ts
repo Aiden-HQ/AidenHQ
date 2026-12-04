@@ -15,7 +15,7 @@ import { chatAgentOf, routeOwnerMessage, type AgentLite } from "./threads.js";
 import { markOwnerMessage } from "./send.js";
 import { makeTyping } from "./typing.js";
 
-export interface ChatConfig {
+interface ChatConfig {
   telegramToken: string;
   telegramChatId: string;
 }
@@ -39,7 +39,7 @@ const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (
 const plainName = (n: string) => n.replace(/[\u0000-\u001f\u007f<>"`|*?:\\/]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 100);
 
 /** The photo (its largest size) or document the owner sent; null for anything else. */
-export function attachmentOf(update: unknown): ChatMessage["attach"] | null {
+function attachmentOf(update: unknown): ChatMessage["attach"] | null {
   const msg = rec(rec(update).message);
   const sizes = Array.isArray(msg.photo) ? (msg.photo as Record<string, any>[]) : [];
   const photo = sizes.reduce<Record<string, any> | undefined>((big, p) => (!big || (Number(p.file_size) || 0) >= (Number(big.file_size) || 0) ? p : big), undefined);
@@ -49,7 +49,7 @@ export function attachmentOf(update: unknown): ChatMessage["attach"] | null {
   return { fileId: str(doc.file_id), name: plainName(str(doc.file_name)) || `document-${rec(update).update_id}`, type: str(doc.mime_type) || "application/octet-stream", ...(doc.file_size ? { size: Number(doc.file_size) } : {}) };
 }
 
-export function fromTelegram(update: unknown, ownerChatId: string): ChatMessage | null {
+function fromTelegram(update: unknown, ownerChatId: string): ChatMessage | null {
   const msg = rec(rec(update).message);
   const text = str(msg.text) || str(msg.caption);
   const attach = attachmentOf(update);
@@ -113,13 +113,13 @@ export async function answerUnpaired(
   return true;
 }
 
-export function voiceReplyTo(update: unknown): string | undefined {
+function voiceReplyTo(update: unknown): string | undefined {
   const id = rec(rec(rec(update).message).reply_to_message).message_id;
   return id ? String(id) : undefined;
 }
 
 /** The file id of a voice note recorded in the owner chat; null for anything else (an attached audio file may be someone else's voice). */
-export function voiceFileId(update: unknown, ownerChatId: string): string | null {
+function voiceFileId(update: unknown, ownerChatId: string): string | null {
   const msg = rec(rec(update).message);
   if (!ownerChatId || String(rec(msg.chat).id) !== ownerChatId || msg.forward_origin) return null;
   return str(rec(msg.voice).file_id) || null;
@@ -170,9 +170,9 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
   return Object.assign(deliver, { stop, company: companyId });
 }
 
-export const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Modules page (or ask Aiden). Until then, please type it.";
+const VOICE_OFF = "Voice notes are off. To turn them on, install Voice notes from the board's Modules page (or ask Aiden). Until then, please type it.";
 
-export interface TelegramExtras {
+interface TelegramExtras {
   command: (text: string) => Promise<QuickReply | null>;
   transcribe?: (fileId: string) => Promise<string | null>;
   reply: (r: QuickReply) => Promise<unknown>;
@@ -192,13 +192,13 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   return claimed === "ok" ? "sent" : claimed;
 }
 
-export const FILE_MAX = 10 * 1024 * 1024; // what a task can hold (the kernel and the board refuse more); the Bot API itself stops at 20 MB
+const FILE_MAX = 10 * 1024 * 1024; // what a task can hold (the kernel and the board refuse more); the Bot API itself stops at 20 MB
 /** What the agent can view of an image: tasks-mcp's task_file_read refuses a bigger one, and the model API caps an image near here. */
-export const IMAGE_MAX = 5 * 1024 * 1024;
-export const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, so it didn't reach Aiden. Send a smaller one.";
-export const IMAGE_TOO_BIG = "That image is over 5 MB, the most Aiden can view, so it didn't reach Aiden. Send a smaller one.";
-export const IMAGE_FORMAT = "I can't view that image format (Aiden reads JPEG, PNG, GIF and WebP). Send it as a JPEG or PNG.";
-export const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
+const IMAGE_MAX = 5 * 1024 * 1024;
+const FILE_TOO_BIG = "That file is over 10 MB, the most a task can hold, so it didn't reach Aiden. Send a smaller one.";
+const IMAGE_TOO_BIG = "That image is over 5 MB, the most Aiden can view, so it didn't reach Aiden. Send a smaller one.";
+const IMAGE_FORMAT = "I can't view that image format (Aiden reads JPEG, PNG, GIF and WebP). Send it as a JPEG or PNG.";
+const FILE_FAILED = "I couldn't download that file from Telegram, so it didn't reach Aiden. Please send it again.";
 const isImage = (type: string) => type.startsWith("image/");
 /** The image types the agent can view (tasks-mcp's task_file_read): anything else is refused rather than delivered unreadable. */
 const VIEWABLE_IMAGE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"]);

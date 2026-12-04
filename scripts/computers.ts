@@ -24,7 +24,7 @@ export const COMPUTER_CONTEXTS: Record<string, Record<string, string>> = {
 export const CONTEXT_SKIP = ["node_modules", "dist", ".aidenhq", "test-results", ".git"];
 
 /** The fields of a compiled agent that this file reads. */
-export interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
+interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
 
 const AGENT_IMAGES = ["agent-base", "engineer", "session"];
 

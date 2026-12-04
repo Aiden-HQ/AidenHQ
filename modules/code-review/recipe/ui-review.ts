@@ -16,7 +16,7 @@ import { bound } from "./review.ts";
 import { toolEnv } from "./tools.ts";
 
 /** The spec ($AIDENHQ_SPEC) of the `code-review-ui-review` check (`ui`: the bundle's sha256; the file is at /aidenhq-out/ui). */
-export interface UiReviewSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string; effort?: string; ui?: string }
+interface UiReviewSpec { repo?: string; head: string; base: string; run?: string; option: string; model: string; effort?: string; ui?: string }
 export interface UiReport {
   coverage?: { done: number; total: number; failed: number; deferred: number };
   captures: { page: string; width: number; theme: "light" | "dark"; state?: string; shots?: string[]; rules: { rule: string; blocking: boolean; text: string }[] }[];

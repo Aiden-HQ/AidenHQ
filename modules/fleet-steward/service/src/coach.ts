@@ -11,7 +11,7 @@ type Comment = { id: string; body: string; authorAgentId?: string | null; create
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-export const DUE_CAP = 3;
+const DUE_CAP = 3;
 const NEW_EVERY_RUN = 2 * DAY; // a new agent: every run for its first 2 days
 const NEW_DAILY = 9 * DAY; // then daily until day 9
 const DAILY = 22 * HOUR; // "daily" on a 6-hour routine: a little slack, or it slips to 30 hours
@@ -29,7 +29,7 @@ const clip = (s: unknown, n: number) => {
 
 export interface Review { agentId: string; at: string; outcome: "reviewed" | "inconclusive" }
 
-export function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | "createdAt" | "deletedAt">[], coachId: string): Review[] {
+function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | "createdAt" | "deletedAt">[], coachId: string): Review[] {
   const out: Review[] = [];
   for (const c of comments) {
     if (c.authorAgentId !== coachId || c.deletedAt) continue;
@@ -44,7 +44,7 @@ export function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | 
   return out;
 }
 
-export interface DueInput {
+interface DueInput {
   agents: { id: string; key: string; name: string; createdAt?: string | null }[];
   reviews: Review[];
   corrections: { agentId: string; at: string }[];
@@ -87,7 +87,7 @@ export function dueList(i: DueInput): { due: Due[]; waiting: number } {
   return { due: picked.map(({ agent_key, agent_id, name, reasons, last_reviewed }) => ({ agent_key, agent_id, name, reasons, last_reviewed })), waiting: rows.length - picked.length };
 }
 
-export function flagsByAgent(keys: { key: string; at: string }[], agents: { id: string; key: string }[], apps: { name: string; owner?: string }[]): { agentId: string; at: string; key: string }[] {
+function flagsByAgent(keys: { key: string; at: string }[], agents: { id: string; key: string }[], apps: { name: string; owner?: string }[]): { agentId: string; at: string; key: string }[] {
   const byKey = new Map(agents.map((a) => [a.key, a.id]));
   const byApp = new Map(apps.map((a) => [a.name, byKey.get(a.owner ?? "") ?? ""]));
   const ids = new Set(agents.map((a) => a.id));
@@ -244,9 +244,9 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
   };
 }
 
-export const LIMITS = { runs: 10, traces: 4, failures: 6, timeline: 12, wakes: 5, corrections: 5, flags: 10, fixes: 10, done: 10, apps: 10, text: 300 };
+const LIMITS = { runs: 10, traces: 4, failures: 6, timeline: 12, wakes: 5, corrections: 5, flags: 10, fixes: 10, done: 10, apps: 10, text: 300 };
 
-export interface EvidenceParts {
+interface EvidenceParts {
   agent: { key: string; name: string; id: string; status: string; createdAt: string | null; engine: string | null; model: string | null };
   grants?: unknown;
   runs?: { id: string; status: string; startedAt: string | null; finishedAt: string | null; error: string | null; task: string | null }[];
@@ -262,7 +262,7 @@ export interface EvidenceParts {
   unavailable: string[];
 }
 
-export function packEvidence(p: EvidenceParts) {
+function packEvidence(p: EvidenceParts) {
   const truncated: string[] = [];
   const cut = <T>(name: keyof typeof LIMITS, xs: T[] | undefined): T[] | undefined => {
     if (!xs) return undefined;

@@ -11,7 +11,7 @@ import YAML from "yaml";
 
 const repoRoot = resolve(import.meta.dirname, "../../..");
 /** Modules a hosted instance doesn't run: they need the host (its sessions box, metrics, CI runners, the server itself). */
-export const HOST_ONLY = ["sessions", "monitoring", "ci", "server-manager"];
+const HOST_ONLY = ["sessions", "monitoring", "ci", "server-manager"];
 
 const run = (cmd: string, args: string[], env: NodeJS.ProcessEnv) => new Promise<void>((ok, no) => {
   const c = spawn(cmd, args, { cwd: repoRoot, env, stdio: "inherit" });

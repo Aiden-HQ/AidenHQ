@@ -32,13 +32,13 @@ import type { Kind } from "./flow.ts";
 
 type Json = any;
 /** GitHub as the owner (the process's one client, background reads). */
-export type FeedGh = (method: string, path: string, body?: unknown, o?: { background?: boolean; etag?: string; caller?: string; deadline?: number }) => Promise<{ status: number; body: any; headers?: Headers }>;
+type FeedGh = (method: string, path: string, body?: unknown, o?: { background?: boolean; etag?: string; caller?: string; deadline?: number }) => Promise<{ status: number; body: any; headers?: Headers }>;
 /** JSON drops an undefined value: what the kernel validates is the rest. */
-export type FeedData = Record<string, string | number | boolean | null | undefined | (string | number)[]>;
+type FeedData = Record<string, string | number | boolean | null | undefined | (string | number)[]>;
 /** An event as the kernel takes it (kernel/src/events.ts SourceEvent), connection "github". */
 export type FeedEvent = { resource: string; id: string; kind: string; author?: string; text?: string; truncated?: boolean; labels?: string[]; bot?: boolean; url?: string; data?: FeedData };
 /** What the hooks get beside an event: the closed PR as GitHub returned it (`pull_request.closed`). */
-export type FeedContext = { pr?: Json };
+type FeedContext = { pr?: Json };
 export type Hook = (e: FeedEvent, ctx: FeedContext) => void | Promise<void>;
 
 type Pr = { n: number; head: string; base: string; base_ref: string; head_ref: string; draft: boolean; fork: boolean; title: string; body: string; author: string; association: string; labels: string[]; created_at: string; url: string; author_kind?: Kind };
@@ -59,7 +59,8 @@ type RepoState = {
 type State = { gen: string; k: Record<string, number>; outbox: (FeedEvent & { at: number })[]; repos: Record<string, RepoState>; own: Record<string, { head: string; ids: Record<string, string>; at: number }> };
 type Window = { passes: number; ok: number; sent: number; loss?: string; err?: string };
 
-export const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, YOUNG_MS = 10 * 60_000, PAGES_MAX = 10;
+const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, YOUNG_MS = 10 * 60_000;
+export const PAGES_MAX = 10;
 /** How recent a pass (or a head's read) must be for its snapshot to stand in for a read of GitHub (openPrs, checkRuns). */
 const SNAPSHOT_MS = 2 * QUIET_MAX_MS;
 /** A head whose CI is still running keeps its repo read every QUICK_MS, for this long after the head was first seen (a wedged run doesn't). */
@@ -72,7 +73,7 @@ const clip = (t: string) => (t.length > TEXT_MAX ? { text: t.slice(0, TEXT_MAX),
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
 const bot = (login: string) => /\[bot\]$/i.test(login);
 
-export type FeedOptions = {
+type FeedOptions = {
   gh: FeedGh; cacheDir: string;
   /** The kernel with this module's token: GET /v1/events/sources. */
   kernel: { call(method: string, path: string, body?: unknown): Promise<any> };

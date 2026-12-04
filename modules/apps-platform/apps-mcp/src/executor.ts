@@ -11,7 +11,7 @@ import { assertOwner, RUN_TIMEOUT_MS } from "./run.js";
 import type { Executor, PlanResult, Requester } from "@aidenhq/sdk/executor";
 
 /** Where a deploy card's details end and the author's commit message begins (the runner's reviewer splits on it). */
-export const DEPLOY_CLAIM = "\n\nCommit message (written by the app's author): ";
+const DEPLOY_CLAIM = "\n\nCommit message (written by the app's author): ";
 /** A deploy whose diff touches a migration, .sql or schema file (file names from `diff --git` headers only, which a hunk can't forge). */
 export const touchesMigrations = (diff: string) => diff.split("\n").some((l) => l.startsWith("diff --git ") && /migrat|\.sql\b|schema/i.test(l));
 const oneLine = (s: unknown, max: number) => String(s ?? "").replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);

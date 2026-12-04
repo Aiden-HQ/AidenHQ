@@ -48,7 +48,7 @@ function button(store: Kv, text: string, ids: string[], decision: "approve" | "r
   store.setKv(`appr:${cb}`, JSON.stringify({ ids, decision }));
   return { text, callback_data: cb };
 }
-export const cardButtons = (store: Kv, id: string) => ({ inline_keyboard: [[button(store, "Approve", [id], "approve"), button(store, "Reject", [id], "reject")]] });
+const cardButtons = (store: Kv, id: string) => ({ inline_keyboard: [[button(store, "Approve", [id], "approve"), button(store, "Reject", [id], "reject")]] });
 
 /** /waiting's Apply buttons: one per task whose single pending card was shown here and is decidable here; a press decides that card with its own token. */
 export async function applyButtons(kernel: Pick<Kernel, "cards">, store: Kv, tasks: string[]): Promise<{ inline_keyboard: { text: string; callback_data: string }[][] } | undefined> {
@@ -157,7 +157,7 @@ export async function decideList(kernel: Pick<Kernel, "decide">, store: Kv, ids:
 const BATCH_MAX = 10;
 
 /** Batch approvals: when 2 or more cards sent here are pending and decidable here and a new one joined, one more message lists the oldest 10 with Approve all / Reject all; a newer list replaces the older. A card that changed or was decided meanwhile is skipped and named. */
-export async function sendBatch(cards: Card[], store: Kv, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
+async function sendBatch(cards: Card[], store: Kv, send: (text: string, markup: unknown) => Promise<boolean | number>, edit?: (messageId: number, text: string) => Promise<unknown>): Promise<boolean> {
   const carded = cards.filter((a) => store.getKv(`card:${a.id}`) && held(store, a.id)).slice(0, BATCH_MAX);
   const last = new Set((store.getKv("batch:last") ?? "").split(",").filter(Boolean));
   if (carded.length < 2 || carded.every((a) => last.has(a.id))) return false;

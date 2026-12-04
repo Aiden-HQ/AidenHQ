@@ -22,7 +22,7 @@ import { ensureColumns } from "./schema.ts";
 type Project = { id: string; name: string; archivedAt?: string | null };
 type Issue = { id: string; companyId: string; projectId?: string | null; status?: string; updatedAt?: string; completedAt?: string | null; cancelledAt?: string | null };
 /** The control plane with the owner key: status and parsed JSON (null when the body isn't JSON). */
-export type OwnerCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
+type OwnerCall = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 /** The instance's products: a project's name → its repos (owner/name). */
 export type Products = Record<string, string[]>;
 

@@ -139,7 +139,7 @@ export interface Organisations {
 }
 
 /** A module's advanced flow: the person's own app, for what the basic sign-in can't do. */
-export interface AdvancedFlowView {
+interface AdvancedFlowView {
   title: string;
   why: string;
   effort: string;
@@ -222,7 +222,7 @@ export interface SetupAppView {
   /** This flow's secrets the chosen organisation supplies (its app is the sign-in's). */
   org_secrets: string[];
 }
-export interface SetupAppStatus {
+interface SetupAppStatus {
   app_id: string | null;
   part: "basic" | "advanced" | null;
   /** The app has today's manifest for its part. */

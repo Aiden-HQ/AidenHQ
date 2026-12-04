@@ -1,4 +1,4 @@
-// Spend (spec §5.12) end to end against a fake upstream: reservations in one transaction (A11), settlement and fail
+// Spend end to end against a fake upstream: reservations in one transaction (A11), settlement and fail
 // closed (A12), and the ledger's move from the old data/gateway/usage.db into kernel.db.
 import { test } from "node:test";
 import assert from "node:assert/strict";

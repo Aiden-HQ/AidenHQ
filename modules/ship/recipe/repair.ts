@@ -18,14 +18,14 @@ const LOCK_CMD: Record<string, string> = {
 const LOCKS = ["bun.lock", "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "go.sum", "Cargo.lock", "poetry.lock", "uv.lock"];
 /** A failed command's words as github keeps them (its outcome holds 2,000 characters after its own prefix): the command, then the tail of stderr and of stdout, each within its own budget. */
 const STDERR_TAIL = 1000, STDOUT_TAIL = 500, CMD_SHOWN = 200;
-export function failedText(cmd: string, dir: string, status: number | string, stderr: string, stdout: string, tool?: string): string {
+function failedText(cmd: string, dir: string, status: number | string, stderr: string, stdout: string, tool?: string): string {
   const tail = (s: string, n: number) => (s.length > n ? `…${s.slice(-n)}` : s);
   const parts = [stderr.trim() && `stderr:\n${tail(stderr.trim(), STDERR_TAIL)}`, stdout.trim() && `stdout:\n${tail(stdout.trim(), STDOUT_TAIL)}`].filter(Boolean);
   return `${tool ? `toolchain missing: ${tool}\n` : ""}\`${tail(cmd, CMD_SHOWN)}\` in ${dir.slice(0, 100)} exited ${status}:\n${parts.join("\n") || "(no output)"}`;
 }
 
 /** The tool a command's output says is missing, from the shell's or a launcher's own words only (`sh: 1: x: not found`, `command not found`, `No such file or directory`, Go's `executable file not found in $PATH`). */
-export function missingTool(out: string): string | undefined {
+function missingTool(out: string): string | undefined {
   const m = /exec: "([\w.+-]{1,60})": executable file not found/.exec(out)
     ?? /^(?:\/bin\/)?(?:sh|bash|dash|zsh)(?:: line \d+:|: \d+:|:) ([\w.+-]{1,60}): (?:command )?not found$/m.exec(out)
     ?? /^\S+: (?:line )?\d+: ([\w.+-]{1,60}): (?:command )?not found$/m.exec(out)

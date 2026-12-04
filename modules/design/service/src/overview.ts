@@ -9,7 +9,7 @@ import { readApps, type App, type Login } from "./passes.ts";
 type Dict = Record<string, unknown>;
 const obj = (properties: object, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
 
-export interface OverviewDeps {
+interface OverviewDeps {
   store: Store;
   apps: () => App[];
   logins: () => Record<string, Login>;

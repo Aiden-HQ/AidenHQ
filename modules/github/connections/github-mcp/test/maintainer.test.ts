@@ -498,14 +498,14 @@ it("a close whose note carries owner data rejects at the comment step, before th
 it("a close whose note cites a PR only as a bare PR #N is refused before anything is written", async () => {
   const f = fake({ issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }], timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] } });
   const m = maintainer(f);
-  // The exact shape WOR-8689 failed on: PRs merged and live, cited as "PR #722" and "PR #733".
+  // The exact shape that failed live: PRs merged and live, cited as "PR #<n>".
   await expect(m.state(PRODUCT, 1, "closed", "completed", "Fixed by PR #722 (merge 0ba0db1) and PR #733 (merge 1cd2e3f).")).rejects.toThrow(
     /cite the PR as owner\/name#number or its full \/pull\/ URL; a bare 'PR #N' is not read as a citation/,
   );
   await expect(m.state(PRODUCT, 1, "closed", "not_planned", "duplicate of the PR #9 fix")).rejects.toThrow(/bare 'PR #N'/);
   await expect(m.state(PRODUCT, 1, "closed", "completed", "Fixed by PR#12, merge 0ba0db1.")).rejects.toThrow(/bare 'PR #N'/);
-  // A bare form is still bare when something is prefixed to it: nothing before "PR" makes "PR #12" a citation the
-  // parser reads (`abc/PR #12` reads as no PR at all), so the prefix must not buy it a pass.
+  // A bare form is still bare when something is prefixed to it: nothing before "PR" makes "PR #<n>" a citation the
+  // parser reads (`abc/PR #<n>` reads as no PR at all), so the prefix must not buy it a pass.
   for (const note of [
     "Fixed by abc/PR #12, merge 0ba0db1.",
     "see acme/product/PR #12",

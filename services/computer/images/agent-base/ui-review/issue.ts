@@ -6,13 +6,13 @@ import { parseArgs } from "node:util";
 import type { Bug, Improvement, Report } from "./types.ts";
 
 export type Issue = { marker: string; title: string; body: string };
-export type IssueOptions = { app: string; runUrl?: string; run: string };
+type IssueOptions = { app: string; runUrl?: string; run: string };
 
 export const BODY_MAX = 55_000;
 const DIFF_MAX = 6_000;
 
-export const designMarker = (app: string) => `aidenhq-ui:design:${app}`;
-export const bugMarker = (app: string, b: Pick<Bug, "page" | "kind" | "repro">) =>
+const designMarker = (app: string) => `aidenhq-ui:design:${app}`;
+const bugMarker = (app: string, b: Pick<Bug, "page" | "kind" | "repro">) =>
   `aidenhq-ui:bug:${app}:${createHash("sha256").update(`${b.page}\n${b.kind ?? "bug"}\n${(b.repro ?? []).join("\n")}`).digest("hex").slice(0, 12)}`;
 
 const quote = (s: unknown, max = 600) => String(s ?? "").slice(0, max).replace(/[<>]/g, (c) => (c === "<" ? "&lt;" : "&gt;")).replace(/[\\`*_~#|[\]()!]/g, "\\$&")

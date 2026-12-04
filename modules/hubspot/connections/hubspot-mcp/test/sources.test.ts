@@ -132,8 +132,8 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   // behind that id, so a record published late just below it is read again (the upsert is a no-op) rather than skipped.
   const part = fakeStore();
   part.scopes.set("contacts", { baselined: true, cursor: TIE });
-  // The first id page completes and the query above it confirms #200; the request above #200 then runs past the deadline, so
-  // #200 is the last confirmed checkpoint.
+  // The first id page completes and the query above it confirms id 200; the request above it then runs past the deadline, so
+  // Id 200 is the last confirmed checkpoint.
   let ties = 0;
   const slowTie = async (tool: string, args: Record<string, any>) => {
     if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
@@ -343,7 +343,7 @@ it("a resumed bulk-edit pass that spends its budget still records the tie range 
   const TIE = "2026-09-01T04:00:00.000Z";
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
-  // The pass starts inside the tie (#200), reads a full id page (201-400 of 600), and the budget runs out before the next
+  // The pass starts inside the tie, reads a full id page (201-400 of 600), and the budget runs out before the next
   // query answers: it measured 400 of 600 in this range and must record that with finished false.
   const call = async (_tool: string, args: Record<string, any>) => {
     const [mod, idf] = args.filterGroups[0].filters;
@@ -425,7 +425,7 @@ it("a resumed bulk-edit pass whose writes spend the budget records the range it 
     vi.useRealTimers();
   }
   expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
-  // The page's id was never confirmed, so #200 stays the checkpoint: the next pass resumes inside the tie instead of its start.
+  // The page's id was never confirmed, so id 200 stays the checkpoint: the next pass resumes inside the tie instead of its start.
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` });
 });
 
@@ -453,7 +453,7 @@ it("a resumed tie that ends on a short page reports the whole range it read, not
   const TIE = "2026-09-01T04:00:00.000Z";
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
-  // The pass resumes at #100, reads a full page (101-300 of 600), then a short page of 50 whose retry the budget refuses. It
+  // The pass resumes at id 100, reads a full page (101-300 of 600), then a short page of 50 whose retry the budget refuses. It
   // measured 250 distinct ids of the 600 the range's first query counted; the row must not record only the last page's 400/50.
   const call = async (_tool: string, args: Record<string, any>) => {
     const [mod, idf] = args.filterGroups[0].filters;
@@ -585,7 +585,7 @@ it("a full id page that begins above ids the index has not published is no check
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   // The index counts all 450 ids at TIE from the first query, but publishes ids 1-200 only after the first pass. The first
   // id page served is 201-400 — full and equal to what it started from — but the query above id 400 reports 50 ids it did
-  // not serve below that boundary, so #400 is no checkpoint. Saving it would make every later pass query only ids above 400.
+  // not serve below that boundary, so id 400 is no checkpoint. Saving it would make every later pass query only ids above 400.
   let lower = false; // ids 1-200 published
   const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
   const visible = () => (lower ? all : all.filter((id) => id >= 201));
@@ -606,7 +606,7 @@ it("a full id page that begins above ids the index has not published is no check
   expect(pass.finished).toBe(true); // it ended its search, short of HubSpot's total
   expect(pass.fetched).toBeLessThan(pass.total); // the shortfall stays visible to the detector
   // The counts (450 above the tie's start, 50 above id 400) prove rows below 400 were counted but not served: the cursor
-  // holds the tie's own time, not `${TIE}#400`, so the ids below 400 are reachable on the next pass.
+  // holds the tie's own time, not the tie's id key, so the ids below 400 are reachable on the next pass.
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE });
 
   lower = true; // ids 1-200 are published; a read from the tie's first id reaches every id
@@ -623,8 +623,8 @@ it("a budget spent straight after a full id page, before the query above it conf
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
   // The first id answer counts 500 above the tie's start but serves 201-400 (full). The query above 400 is the one that would
-  // prove whether 1-200 were published; the budget runs out before it answers. The page's ids are written, but #400 is
-  // unconfirmed, so the cursor must not save `T#400`: it stays at the tie's own time and the next pass reads from its first id.
+  // prove whether 1-200 were published; the budget runs out before it answers. The page's ids are written, but id 400 is
+  // unconfirmed, so the cursor must not save the tie's id key: it stays at the tie's own time and the next pass reads from its first id.
   let idCalls = 0;
   const call = async (_tool: string, args: Record<string, any>) => {
     const [mod, idf] = args.filterGroups[0].filters;
@@ -641,7 +641,7 @@ it("a budget spent straight after a full id page, before the query above it conf
   scopes.set("contacts", { baselined: true, cursor: TIE });
   await syncObject(store, call, "contacts", opts({ deadline: Date.now() + 20 }));
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200); // 201-400 were served and written
-  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not `${TIE}#400`: the boundary was never confirmed
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not the tie's id key: the boundary was never confirmed
 });
 
 it("a gap proven at a boundary keeps the tie's time instead of advancing past the tie", async () => {
@@ -673,7 +673,7 @@ it("an id published below a checkpoint, inside the resume overlap, is re-read by
   const TIE = "2026-09-01T04:00:00.000Z";
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
   const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
-  // Pass 1 reads two full id pages (1-200, then 201-400) and gives up on the third, so #400 is a confirmed checkpoint. Id 350
+  // Pass 1 reads two full id pages (1-200, then 201-400) and gives up on the third, so id 400 is a confirmed checkpoint. Id 350
   // is published only afterwards, below that checkpoint but within the resume overlap (100 ids): the next pass starts at
   // GT 300 and reads it again instead of skipping it.
   let pass = 1;

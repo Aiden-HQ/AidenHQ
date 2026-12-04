@@ -6,7 +6,7 @@ import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, sig
 import { readFileSync, statSync } from "node:fs";
 
 export const IDENTITY_HEADER = "x-aidenhq-identity";
-export const TTL_S = 300;
+const TTL_S = 300;
 export interface Scope { role: "admin" | "member"; methods: string[]; path?: string }
 /** The signed-in member identity app_view uses; app_api's member role reuses it for one request. */
 export const memberScope = (methods: string[] = ["GET", "HEAD"]): Scope => ({ role: "member", methods });

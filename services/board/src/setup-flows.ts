@@ -8,7 +8,7 @@ import { appliedKey } from "./organisations.js";
 import type { Store } from "./store.js";
 
 /** A pair code's life when the channel doesn't say: the 15 minutes every pairing module keeps. */
-export const PAIR_CODE_TTL_S = 15 * 60;
+const PAIR_CODE_TTL_S = 15 * 60;
 
 /** One compiled flow (modules/board/schemas/setup_flows.json) plus the module's name. */
 export interface SetupFlowPoint {
@@ -52,7 +52,7 @@ export interface SetupFlowPoint {
   app?: AppSpec;
 }
 
-export interface AppSpec {
+interface AppSpec {
   url: string;
   label: string;
   pattern: string;
@@ -72,13 +72,13 @@ export interface AppStatus {
 
 /** A saved secret's services are still being recreated: the board's pairing waits on this, not on every module 409. */
 const RESTARTING = (module: string) => `setup_restarting:${module}`;
-export const RESTART_MS = 5 * 60_000;
+const RESTART_MS = 5 * 60_000;
 
 /** How long a module's pairing endpoint may take to answer before the board calls it a timeout (a POST may have minted). */
 const PAIR_TIMEOUT_MS = 15_000;
 
 /** A module's advanced flow (compile nests it in the basic one): what it unlocks, its steps, secrets and pairing. */
-export interface AdvancedFlow {
+interface AdvancedFlow {
   title: string;
   why: string;
   effort: string;
@@ -91,7 +91,7 @@ export interface AdvancedFlow {
   pair_url?: string;
 }
 
-export interface ChooseSpec {
+interface ChooseSpec {
   setting: string;
   options: {
     value: string;
@@ -106,7 +106,7 @@ export interface ChooseSpec {
 export type SettingsView = Record<string, { value: unknown; set: boolean }> | undefined;
 
 /** The one change type a choice files (the board's typed settings change). */
-export type SettingChangeInput = { kind: "setting"; key: string; value: string };
+type SettingChangeInput = { kind: "setting"; key: string; value: string };
 
 /**
  * The compiled board.setup_flows, ordered. A flow's pairing and app calls go through the kernel's /v1/signin/<module> (pair,
@@ -121,7 +121,7 @@ export function setupFlowPoints(file: string, kernel: { url: string; token: stri
     .sort((a, b) => a.order - b.order);
 }
 
-export interface SetupFlowDeps {
+interface SetupFlowDeps {
   flows: (SetupFlowPoint & { token?: string })[];
   accounts: KernelAuth;
   store: Store;

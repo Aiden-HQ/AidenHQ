@@ -5,7 +5,7 @@
 // retries rather than recording a refusal it didn't make.
 //
 // The product repo here is a real git repo whose checksum differs between two commits: commit ONE understands the instance's
-// `code_review` setting, commit TWO refuses it (the pre/post risk-tier shape, #1730). Nothing is compiled from the running
+// `code_review` setting, commit TWO refuses it (the pre/post risk-tier shape). Nothing is compiled from the running
 // tree, so the test proves the preflight runs the *target's* compiler and not the kernel's own.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
 function productRepo() {
   const dir = mkdtempSync(join(tmpdir(), "compile-check-product-"));
   // The target tree is the real product, so its compiler, scripts and modules are the ones the apply would run. Only the
-  // setting it reads is narrowed, per commit, to the shape the instance has (the #1730 break in miniature).
+  // setting it reads is narrowed, per commit, to the shape the instance has.
   const write = (p: string, t: string) => (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
   // One compiler, two versions: the first accepts the pre-tier setting, the second refuses it (its `REFUSE` line).
   write("scripts/compile.ts", compiler(false));
@@ -144,7 +144,7 @@ test("a compiler that never finished (a timeout) is an operational error, not a 
 
 test("an instance with product_fork is compiled from the fork, not the pin it descends from", async () => {
   // The apply runs the fork's tree (kernelRun, ops/apply-config-work.sh). A preflight that compiled the pin would pass here while
-  // the apply then runs a fork that refuses the instance: the same fails-open class as #1730.
+  // the apply then runs a fork that refuses the instance: the same fails-open class as the compile check's.
   const { dir, one, two } = productRepo();
   // The fork descends from commit one and carries commit two's refusing compiler.
   git(dir, "checkout", "-q", one);
@@ -297,7 +297,7 @@ test("the instance is compiled with the pin the bump writes, not the one it has 
 
 test("a refusal that merely names TLS or SSL is the target's verdict, not a network failure", async () => {
   // A new product that dropped a setting says so in its own words: "kernel TLS module … is gone". Matching a bare SSL/TLS token
-  // would read that as operational and retry the tip for ever instead of refusing it (#1730's own class of refusal).
+  // would read that as operational and retry the tip for ever instead of refusing it.
   const { dir, one } = productRepo();
   writeFileSync(join(dir, "scripts", "compile.ts"), `#!/usr/bin/env node
 if (process.env.AIDENHQ_COMPILE_STAGE !== "1") { console.error("compile: not staged"); process.exit(1); }

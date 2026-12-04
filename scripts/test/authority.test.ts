@@ -1,4 +1,4 @@
-// The authority diff (spec §5.7): every module change is the AI reviewer's first; new authority adds the owner after it.
+// The authority diff: every module change is the AI reviewer's first; new authority adds the owner after it.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";

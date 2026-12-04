@@ -1,11 +1,11 @@
-// The authority diff (spec §5.7): what a module change hands out that it did not before, read from its manifest and code diff, never its description. Every change goes to the AI reviewer (blocks only malice); new authority is marked `owner`, and from foreign code (marketplace, fork) `ownerOnly`: the owner decides it after the reviewer (kernel/src/apply-tier.ts).
+// The authority diff: what a module change hands out that it did not before, read from its manifest and code diff, never its description. Every change goes to the AI reviewer (blocks only malice); new authority is marked `owner`, and from foreign code (marketplace, fork) `ownerOnly`: the owner decides it after the reviewer (kernel/src/apply-tier.ts).
 // Lines are built from code-chosen words and ids cleaned to [\w.:@/-], never manifest prose: they show on the owner's card and in the apply log.
 import { ownSecrets } from "./services.ts";
 import { forksOf, marketplacesOf, OFFICIAL, OFFICIAL_URL, pinsOf } from "./sources.ts";
 import { heir } from "../../kernel/src/successor.ts";
 
 type Dict = Record<string, unknown>;
-export type ModuleDef = Dict;
+type ModuleDef = Dict;
 /** `ownerOnly`: new authority from foreign code (a marketplace's module, a fork), which the owner decides after the reviewer. */
 export type Change = { what: string; owner: boolean; ownerOnly?: true };
 /** `official`: read from the product's own modules/ (marketplace and fork lines never are). */
@@ -495,8 +495,8 @@ export function current(listed: unknown[], defs: Record<string, ModuleDef>): str
   return [...new Set(listed.map(moduleName).map((n) => (has(defs, n) ? n : replacement(n))))];
 }
 
-/** Enabled modules: `always`, the instance's `modules:` and every `requires`, closed over. A virtual name (one some module `provides`) never enables a module: the provider is listed itself (spec §5.7.1). */
-export function enabledModules(instance: Dict, defs: Record<string, ModuleDef>, always: string[] = []): string[] {
+/** Enabled modules: `always`, the instance's `modules:` and every `requires`, closed over. A virtual name (one some module `provides`) never enables a module: the provider is listed itself. */
+function enabledModules(instance: Dict, defs: Record<string, ModuleDef>, always: string[] = []): string[] {
   const virtual = new Set(Object.values(defs).flatMap((d) => list(d.provides).map(String)));
   const out = new Set<string>();
   const visit = (n: string) => {
@@ -508,7 +508,7 @@ export function enabledModules(instance: Dict, defs: Record<string, ModuleDef>, 
   return [...out].sort();
 }
 
-/** The module side of an apply: for each module enabled before or after, or whose folder changed, its def on each enabled side and whether code (anything but module.yaml and Markdown) changed. `replacing` lists each A that B `replaces` and this change stops running (§5.7.1); its def only when B is A's one enabled official successor (successor.ts heir), then B is diffed against A's authority too, else the claim is the owner's. */
+/** The module side of an apply: for each module enabled before or after, or whose folder changed, its def on each enabled side and whether code (anything but module.yaml and Markdown) changed. `replacing` lists each A that B `replaces` and this change stops running; its def only when B is A's one enabled official successor (successor.ts heir), then B is diffed against A's authority too, else the claim is the owner's. */
 export function moduleInputs(a: { baseInstance: Dict; headInstance: Dict; baseDefs: Record<string, ModuleDef>; headDefs: Record<string, ModuleDef>; changed: string[]; always?: string[]; origins?: { base: Record<string, string>; head: Record<string, string> }; official?: { base: string[]; head: string[] } }): Record<string, ModuleInput> {
   const before = new Set(enabledModules(a.baseInstance, a.baseDefs, a.always));
   const after = new Set(enabledModules(a.headInstance, a.headDefs, a.always));
@@ -578,7 +578,6 @@ export function withGrantOverrides(defs: Record<string, ModuleDef>, instance: Di
 
 export const grantOverrides = (instance: Dict) => Object.fromEntries(Object.entries(map(map(instance.overrides).agents)).filter(([, o]) => map(o).connections != null).map(([k, o]) => [k, map(o).connections]));
 
-/** instance.yaml `marketplaces:` changes (§5.7, §6.4): a new or moved marketplace is where code comes from: the owner's; a sha bump or a removal is the reviewer's (modules' own diffs carry authority; compile refuses a removal whose modules are still listed). The official `aidenhq` marketplace moving between ./modules and the official repository is no line (modules' diffs by folder tree id, sources.ts officialSides); pointed anywhere else it is the owner's. */
 /** Who reaches each app beyond agents, as the owner set it: instance.yaml `apps.<name>` (and a leftover apps.yaml entry's own share and panel, compiler/apps-move.ts). */
 const sharingOf = (instance: Dict, appsYaml: Dict) => {
   const out = new Map<string, Dict>();
@@ -600,6 +599,7 @@ export function appSharingChanges(base: { instance: Dict; apps?: Dict }, head: {
   return changes.length ? [{ module: "apps", changes, code: false }] : [];
 }
 
+/** instance.yaml `marketplaces:` changes: a new or moved marketplace is where code comes from: the owner's; a sha bump or a removal is the reviewer's (modules' own diffs carry authority; compile refuses a removal whose modules are still listed). The official `aidenhq` marketplace moving between ./modules and the official repository is no line (modules' diffs by folder tree id, sources.ts officialSides); pointed anywhere else it is the owner's. */
 export function marketplaceChanges(base: Dict, head: Dict): ModuleDiff[] {
   const [b, h] = [marketplacesOf(base), marketplacesOf(head)].map((l) => new Map(l.map((m) => [m.name, m.at])));
   const changes: Change[] = [];
@@ -617,7 +617,7 @@ export function marketplaceChanges(base: Dict, head: Dict): ModuleDiff[] {
   return changes.length ? [{ module: "marketplaces", changes, code: false }] : [];
 }
 
-/** instance.yaml fork changes (§6.9b): entering or moving a fork is new code provenance, the owner's; leaving one is the reviewer's ("fork → official"), as is a changed branch or upstream_pr alone. Read from both instance.yaml sides so a fork whose code reads unchanged still has its line. */
+/** instance.yaml fork changes: entering or moving a fork is new code provenance, the owner's; leaving one is the reviewer's ("fork → official"), as is a changed branch or upstream_pr alone. Read from both instance.yaml sides so a fork whose code reads unchanged still has its line. */
 export function forkChanges(base: Dict, head: Dict): ModuleDiff[] {
   const [b, h] = [forksOf(base), forksOf(head)];
   const out: ModuleDiff[] = [];

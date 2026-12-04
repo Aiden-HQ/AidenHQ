@@ -1,4 +1,4 @@
-// Repos on this server (codehost-local, product docs/design/codehost-local.md §6): the org `local`'s bare repos, mounted
+// Repos on this server: the org `local`'s bare repos, mounted
 // read-only at /codehost. apps-mcp only reads them: an app's branch for its deploys, and its change requests (refs
 // refs/changes/<n>/{head,base,meta,merged,closed}, written by the kernel alone: codehost-local/src/host.ts) for previews and the board's PR reads.
 // GitHub repos go through the kernel's typed code host operations (`codeHostOps`), each run as the owner inside the github module:
@@ -41,7 +41,7 @@ export function localRepo(root: string, repo: string): string {
 const git = (bare: string, args: string[]) =>
   run("git", ["-c", `safe.directory=${bare}`, "--git-dir", bare, ...args], { env: { PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" }, maxBuffer: 8e6 }).then((o) => o.stdout.trim());
 
-export type LocalChange = { repo: string; number: number; state: "open" | "merged" | "closed"; head: string; base: string; into: string; branch: string; draft: boolean; opened_at: string; closed_at: string | null };
+type LocalChange = { repo: string; number: number; state: "open" | "merged" | "closed"; head: string; base: string; into: string; branch: string; draft: boolean; opened_at: string; closed_at: string | null };
 
 /** Every change request of `local/<name>`, newest first; none when the repo isn't there. */
 export async function localChanges(root: string, repo: string): Promise<LocalChange[]> {

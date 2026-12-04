@@ -6,14 +6,14 @@ import { BRIEF_LABEL, REPORT_LABEL } from "./board.js";
 import type { Issue } from "./paperclip.js";
 import type { Store } from "./store.js";
 
-export const STALE_DAYS = 14;
+const STALE_DAYS = 14;
 const DAY = 86_400_000;
-export const STALE_REASON = `No activity for ${STALE_DAYS} days`;
+const STALE_REASON = `No activity for ${STALE_DAYS} days`;
 
 const idleDays = (i: Issue, now: number) => Math.floor((now - Date.parse(i.lastActivityAt ?? i.updatedAt)) / DAY);
 /** The brief's one "Moving to Later" line (the part the owner is told about); a cut brief names nothing. */
 const laterLine = (b: Issue) => /(?:^|\n)\s*(?:[-*]\s*)?(?:\*\*)?Moving to Later:?(?:\*\*)?[^\n]*/i.exec(String(b.description ?? ""))?.[0] ?? "";
-/** Exact identifiers on that line: `WOR-12` does not stand for `WOR-123`. */
+/** Exact identifiers on that line: a short identifier does not stand for a longer one that starts with it. */
 const namedLater = (b: Issue, identifier: string) => new Set(laterLine(b).match(/\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g) ?? []).has(identifier);
 
 /** The owner's open tasks still in New and idle for STALE_DAYS or more, oldest activity first. */

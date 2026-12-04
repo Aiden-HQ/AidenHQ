@@ -19,7 +19,7 @@ export const STATE = "code-review/state"; // the commit status this workflow set
 const MAX_STEPS = 3;
 const MAX_LINES = 2000;
 // package-lock.json is not counted as changed lines (npm-age.ts validates what it changes) but stays in the patch. Nor are an agent's screenshots under .aidenhq/out/ (the workflow's image types), and a binary file counts 20 (the workflow's rule).
-export const NOLOCK = [":(exclude,glob)**/package-lock.json", ...["png", "jpg", "jpeg", "webp", "gif"].map((t) => `:(exclude,glob).aidenhq/out/**/*.${t}`)];
+const NOLOCK = [":(exclude,glob)**/package-lock.json", ...["png", "jpg", "jpeg", "webp", "gif"].map((t) => `:(exclude,glob).aidenhq/out/**/*.${t}`)];
 const FULL = { mode: "full", from: "", n: 0, lines: 0 };
 const CI_FILES = [".github/workflows/ci.yml", ".github/codegenie-gate.ts", ".github/codegenie-prior.ts", ".github/code-review.ts", ".github/review-tools.ts", ".github/tiers.ts", ".github/codegenie-tier.ts"];
 // Files that shape the review but an app may not have: the same on both sides, absent included.

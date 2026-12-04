@@ -66,7 +66,7 @@ export function claudeCommand(spec: JobSpec, jobDir: string, base: NodeJS.Proces
 
 export const userLine = (text: string) => `${JSON.stringify({ type: "user", message: { role: "user", content: text } })}\n`;
 
-export type TurnEnd = { text: string; error: boolean; subtype: string };
+type TurnEnd = { text: string; error: boolean; subtype: string };
 
 // Cost per result is the delta since the last result: `total_cost_usd` counts up over the process.
 export function claudeEvents(spec: JobSpec, emit: (e: EngineEvent) => void, onEnd: (end: TurnEnd) => void = () => {}) {

@@ -45,7 +45,7 @@ import { isLogTask, logTasks, scopeOf as taskScopeOf } from "./task-scope.ts";
 // One path segment: never a dot segment, which URL resolution would turn into another route.
 const ID = "(?!\\.+(?:/|$))[A-Za-z0-9_.:-]{1,100}";
 /** The control plane's agent routes a module may use as the caller, by method (query strings are passed as they are). */
-export const CP_AGENT_PATHS: [string, RegExp][] = [
+const CP_AGENT_PATHS: [string, RegExp][] = [
   ["GET", /^\/api\/agents\/me$/],
   ["GET", new RegExp(`^/api/agents/${ID}/instructions-bundle/file$`)],
   ["GET", new RegExp(`^/api/companies/${ID}$`)],
@@ -83,7 +83,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 }
 /** Evidence a close cites: a link, or a task identifier (a duplicate's survivor, the report that supersedes it). */
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
-export const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
+const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
 export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
@@ -423,7 +423,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
 }
 
 /** The control plane's routes the board reads as the owner (GET /v1/cp/read/<path> with the board's key). */
-export const BOARD_READ_PATHS: RegExp[] = [
+const BOARD_READ_PATHS: RegExp[] = [
   /^\/api\/cli-auth\/me$/,
   new RegExp(`^/api/companies/${ID}$`),
   new RegExp(`^/api/companies/${ID}/(agents|labels|issues|live-runs|heartbeat-runs|routines|approvals|projects)$`),
@@ -435,7 +435,7 @@ export const BOARD_READ_PATHS: RegExp[] = [
   new RegExp(`^/api/agents/${ID}/instructions-bundle/file$`),
 ];
 /** The owner's writes the board makes (ANY /v1/cp/owner/<path> with the board's key), by method. */
-export const BOARD_WRITE_PATHS: [string, RegExp][] = [
+const BOARD_WRITE_PATHS: [string, RegExp][] = [
   ["POST", new RegExp(`^/api/companies/${ID}/(labels|approvals|issues)$`)],
   ["POST", new RegExp(`^/api/companies/${ID}/issues/${ID}/attachments$`)],
   ["POST", new RegExp(`^/api/agents/${ID}/(pause|resume|clear-error|wakeup)$`)],

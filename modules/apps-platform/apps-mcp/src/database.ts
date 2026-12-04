@@ -10,13 +10,13 @@ import { PREVIEW_NAME, type App } from "./registry.js";
 export const WAREHOUSE = { app: "warehouse", service: "postgres", container: "app-warehouse-postgres-1", port: 5432, db: "warehouse" };
 
 /** Registry names are [a-z][a-z0-9-]: one plain postgres identifier. */
-export const dbName = (app: string): string => {
+const dbName = (app: string): string => {
   const n = `app_${app.replace(/-/g, "_")}`;
   if (!/^app_[a-z][a-z0-9_]{0,58}$/.test(n)) throw new Error(`bad app name for a database: ${app}`);
   return n;
 };
 
-export interface DbDeps {
+interface DbDeps {
   secretsDir: string; // the vault's apps/ dir (read-write here)
   sql: (script: string) => Promise<void>; // runs as the warehouse superuser; must fail on any error
 }

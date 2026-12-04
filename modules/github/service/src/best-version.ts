@@ -27,7 +27,7 @@ import { gunzipSync } from "node:zlib";
 
 export const DAY = 86400000;
 
-export interface VersionInfo { version: string; published: string; digest?: string; via?: string; source?: string; sha?: string }
+interface VersionInfo { version: string; published: string; digest?: string; via?: string; source?: string; sha?: string }
 export interface Best extends VersionInfo { name: string; ageDays: number; note?: string }
 export interface Exception { owner?: string; package?: string; ecosystem?: string; version?: string; advisory?: string; [k: string]: string | undefined }
 interface PypiFile { yanked?: boolean; upload_time_iso_8601: string }
@@ -35,10 +35,10 @@ interface GhcrVersion { name: string; created_at: string; metadata?: { container
 interface OsvVuln { id: string; affected?: { package?: { name?: string }; ranges?: { events?: { fixed?: string }[] }[] }[] }
 type AptPackage = Record<string, string> & { url: string; Package: string; Version: string; Filename: string };
 // gVisor's repo keeps each weekly release in its own suite (dists/<yyyymmdd>); `release` holds only the newest.
-export const GVISOR_URL = "https://storage.googleapis.com/gvisor/releases";
+const GVISOR_URL = "https://storage.googleapis.com/gvisor/releases";
 const gvisorSource = (version: string) => `${GVISOR_URL} ${String(version).split(".")[0]} main`;
 
-export interface FetchInit extends RequestInit { timeout?: number }
+interface FetchInit extends RequestInit { timeout?: number }
 export interface FetchError extends Error { status?: number; response?: Response; undated?: boolean; notListed?: boolean; mismatch?: boolean; noIndex?: boolean }
 // Registry JSON is untyped, so the result is any.
 export async function getJson(url: string, headers: Record<string, string> = {}): Promise<any> {
@@ -64,7 +64,7 @@ export async function fetchRetry(url: string, init: FetchInit = {}): Promise<Res
 }
 
 // Semver-ish compare: -1, 0, 1. A leading "v" is ignored; a prerelease sorts before its release.
-export function cmpVersion(a: string, b: string): number {
+function cmpVersion(a: string, b: string): number {
   const parse = (v: string) => { const [core, pre] = String(v).replace(/^v/, "").split("+")[0]!.split(/-(.+)/); return { n: core!.split(".").map((x) => parseInt(x, 10) || 0), pre }; };
   const x = parse(a), y = parse(b);
   for (let i = 0; i < Math.max(x.n.length, y.n.length); i++) if ((x.n[i] || 0) !== (y.n[i] || 0)) return (x.n[i] || 0) < (y.n[i] || 0) ? -1 : 1;
@@ -75,7 +75,7 @@ export function cmpVersion(a: string, b: string): number {
 }
 
 // dpkg's version order (epoch:upstream-revision; "~" sorts before everything, even the end).
-export function cmpDeb(a: string, b: string): number {
+function cmpDeb(a: string, b: string): number {
   const split = (v: string) => { const m = /^(?:(\d+):)?(.*?)(?:-([^-]*))?$/.exec(v)!; return [Number(m[1] || 0), m[2]!, m[3] || "0"] as [number, string, string]; };
   const order = (c: string | undefined) => (c === undefined ? 0 : c === "~" ? -1 : /[A-Za-z]/.test(c) ? c.charCodeAt(0) : c.charCodeAt(0) + 256);
   const part = (x: string, y: string): number => {
@@ -206,11 +206,11 @@ async function dockerVersions(name: string): Promise<VersionInfo[]> {
 // One download per index per run: a Dockerfile's apt pins share their few indexes, and a large one (noble's main is tens of
 // megabytes uncompressed) fetched once per pin timed out. The compressed index first, with a longer timeout.
 const aptIndexes = new Map<string, Promise<AptPackage[]>>();
-export function aptIndex(source: string): Promise<AptPackage[]> {
+function aptIndex(source: string): Promise<AptPackage[]> {
   if (!aptIndexes.has(source)) aptIndexes.set(source, readAptIndex(source).catch((e) => { aptIndexes.delete(source); throw e; }));
   return aptIndexes.get(source)!;
 }
-export async function readAptIndex(source: string): Promise<AptPackage[]> {
+async function readAptIndex(source: string): Promise<AptPackage[]> {
   const [named, dist, comp = "main"] = source.trim().split(/\s+/) as [string, string, string?];
   // Debian serves its -security suite from the debian-security archive, even when a sources line names deb.debian.org;
   // the caller's scheme is kept (https stays https).
@@ -303,7 +303,7 @@ const OSV: Record<string, string> = { npm: "npm", pypi: "PyPI", "github-action":
 const exceptionKind = (kind: string) => (kind === "apt-gvisor" ? "apt" : kind === "github-release" ? "github-action" : kind);
 
 // Known vulnerabilities in this version (OSV), and the lowest version that fixes them all: {ids, fixed} or null.
-export async function osvFix(kind: string, name: string, version: string): Promise<{ ids: string[]; fixed: string | null } | null> {
+async function osvFix(kind: string, name: string, version: string): Promise<{ ids: string[]; fixed: string | null } | null> {
   if (!OSV[kind]) return null;
   const r = await fetchRetry("https://api.osv.dev/v1/query", { method: "POST", headers: { "content-type": "application/json" },
     body: JSON.stringify({ package: { name, ecosystem: OSV[kind] }, version: version.replace(/^v/, "") }) });
@@ -357,7 +357,7 @@ export async function bestVersion(kind: string, name: string, { minDays = 7, now
 }
 
 // The exceptions file nearest the current directory (the repo's .github/supply-chain-exceptions.yaml), or none.
-export function localExceptions(dir = process.cwd()): Exception[] {
+function localExceptions(dir = process.cwd()): Exception[] {
   for (let d = resolve(dir); ; d = dirname(d)) {
     const f = join(d, ".github", "supply-chain-exceptions.yaml");
     if (existsSync(f)) return readExceptions(readFileSync(f, "utf8"));

@@ -38,7 +38,7 @@
 // Credentials: a kernel job's token `ahqj_` (token.ts, kind job: its agent on its task while the job lives), a
 // system token of the same format (reviewer/grader/source/check), a fast chat lane's turn token (same format, signed with
 // gateway_lane_secret, agent kind only), or the source writers' key (gateway_source_key). The run key is the credential's sha256.
-// Spend (spec §5.12): one limit for the whole install, on every call of every kind (agents, checks, the reviewer, the grader,
+// Spend: one limit for the whole install, on every call of every kind (agents, checks, the reviewer, the grader,
 // CI, sources): the owner's day's and calendar month's real cost (midnight in settings.timezone) (config/gateway.json `install_day_usd` and
 // `install_month_usd`, from settings.spend_day_usd and spend_month_usd). A call goes ahead while what is spent is below both
 // (so one call can take a limit past it, never two in a row); its output is bounded to what the tighter limit's room buys at
@@ -78,7 +78,7 @@ import { minOf } from "../extent.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 /** A run key: the sha256 of the caller's own credential (or the board aside's day key). The ledger keys on it. */
-export type RunKey = Brand<string, "RunKey">;
+type RunKey = Brand<string, "RunKey">;
 /**
  * Who a model call is for, settled by identify() from the credential alone (a checked token, a stored CI token): only
  * identify() makes one, and nothing in the request body ever feeds it.
@@ -281,7 +281,7 @@ export function spendOf(db: DatabaseSync) {
  * IGNORE), so a partial or repeated move never counts a call twice or loses one; run at every start while the old file is
  * there, which also picks up what a rolled-back kernel wrote to it. The old file is left as it is. Returns the rows added.
  */
-export function moveLedger(db: DatabaseSync, legacy?: string): number {
+function moveLedger(db: DatabaseSync, legacy?: string): number {
   if (!legacy || !existsSync(legacy)) return 0;
   db.prepare("ATTACH DATABASE ? AS legacy").run(legacy);
   try {
@@ -304,7 +304,7 @@ export function moveLedger(db: DatabaseSync, legacy?: string): number {
 }
 
 /** An SSE line's `data` field (the space after the colon is optional, a trailing CR dropped), or undefined for any other line. */
-export const sseData = (line: string): string | undefined => (line.startsWith("data:") ? line.slice(line[5] === " " ? 6 : 5).replace(/\r$/, "") : undefined);
+const sseData = (line: string): string | undefined => (line.startsWith("data:") ? line.slice(line[5] === " " ? 6 : 5).replace(/\r$/, "") : undefined);
 
 /** Error codes and types that name a passing upstream condition (overload, rate limit, provider fault): worth another attempt. */
 const TRANSIENT_ERRORS = new Set(["server_error", "api_error", "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "timeout"]);
@@ -315,7 +315,7 @@ const TRANSIENT_ERRORS = new Set(["server_error", "api_error", "overloaded_error
  * → its reason (the error's code, else its type: a short word, never the message) and whether it is transient (a code in
  * RETRY_STATUS or TRANSIENT_ERRORS); undefined when the field is no failure.
  */
-export function streamError(data: string): { reason: string; transient: boolean } | undefined {
+function streamError(data: string): { reason: string; transient: boolean } | undefined {
   if (!data.includes('"error"') && !data.includes("response.failed")) return undefined;
   try {
     const j = JSON.parse(data) as { error?: { code?: unknown; type?: unknown }; type?: unknown; code?: unknown; response?: { error?: { code?: unknown; type?: unknown } } } | null;

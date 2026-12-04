@@ -6,7 +6,7 @@
 export type Weights = { repo: number; continuity: number; load: number };
 export const DEFAULT_WEIGHTS: Weights = { repo: 3, continuity: 1, load: 1 };
 /** Fields a member, or the team's `defaults`, may set over its template. */
-export const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook"] as const;
+const MEMBER_FIELDS = ["name", "repos", "model", "reasoning_effort", "max_parallel", "handbook"] as const;
 const TEAM_FIELDS = ["template", "members", "defaults", "caps", "routing"];
 const KEY = /^[a-z][a-z0-9-]{0,39}$/;
 const NAME = /^\p{L}[\p{L} .'-]{0,29}$/u;
@@ -14,8 +14,8 @@ const NAME = /^\p{L}[\p{L} .'-]{0,29}$/u;
 const PATTERN = /^([\w.-]+|\*)\/([\w.-]+|\*)$/;
 const REPOS_MAX = 20;
 /** Weight bounds (the learning loop moves weights within them): each 0 to 10, and load at least 1, so load always counts. */
-export const WEIGHT_MAX = 10;
-export const LOAD_MIN = 1;
+const WEIGHT_MAX = 10;
+const LOAD_MIN = 1;
 /** Continuity: whether a member finished a task in the task's repo within this window. */
 export const CONTINUITY_MS = 7 * 86_400_000;
 
@@ -58,7 +58,7 @@ export function teamProblems(name: string, t: unknown): string[] {
 }
 
 export const weightsOf = (routing?: { weights?: Partial<Weights> }): Weights => ({ ...DEFAULT_WEIGHTS, ...(routing?.weights ?? {}) });
-export const repoMatches = (pattern: string, repo: string) => {
+const repoMatches = (pattern: string, repo: string) => {
   const [po, pn] = pattern.toLowerCase().split("/"), [ro, rn] = repo.toLowerCase().split("/");
   return (po === "*" || po === ro) && (pn === "*" || pn === rn);
 };
@@ -71,7 +71,7 @@ export type Candidate = {
   /** Whether it finished a task in one of the task's repos within CONTINUITY_MS (1) or not (0); older snapshots hold a count, read as at most 1. */
   done: number;
 };
-export type Scored = { key: string; id: string; score: number; repo: number; continuity: number; load: number };
+type Scored = { key: string; id: string; score: number; repo: number; continuity: number; load: number };
 export type Decision = { pick?: Scored; scored: Scored[]; excluded: { key: string; why: string }[] };
 
 /**

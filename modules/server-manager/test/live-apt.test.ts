@@ -1,4 +1,4 @@
-// §14's one live smoke test: the exact commands the adapter runs, against a real `apt` on a throwaway Ubuntu LTS container. Every
+// The one live smoke test: the exact commands the adapter runs, against a real `apt` on a throwaway Ubuntu LTS container. Every
 // other test in this module is a recorded fixture; this is the only one that touches a real apt, and it is the only one that can
 // prove the two things a fixture cannot: that the words the SSH transport sends reach apt intact (the `-o`/`Dpkg::Options::=`
 // pairs in particular), and that an install really moves a package to the pinned `name=version`.
@@ -7,7 +7,7 @@
 // module's Connection. The container has no network at all (`--network none`), so the only apt source is a repository the script
 // builds inside it. Where no container runtime is available, or the pinned image is not already local, the test is skipped, so a bare
 // `bun run test` stays offline-safe; in CI it fails instead of skipping, because a smoke test that silently never runs is not the test
-// §14 asks for.
+// the spec asks for.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -107,7 +107,7 @@ test("§14 live smoke: the exact UPDATE_ARGV and installCommand run against real
     const sim = section(out, "simulate");
     assert.match(sim, /^Inst smoke-pkg \[1\.0\] \(2\.0 /m, "the real simulation names the exact move");
     assert.deepEqual(simulationProblems(parseSimulation(sim), [PINNED]), [], "parseSimulation finds nothing outside the approved list");
-    // The run's space gate (§11.3) needs the download size of this exact list. Real apt prints no `Need to get` line for `-s`: it
+    // The run's space gate needs the download size of this exact list. Real apt prints no `Need to get` line for `-s`: it
     // stops before the download summary. The module reads the estimate from `--print-uris` (which prints the summary without
     // fetching) instead, so `-s` still proves the plan and `--print-uris` answers the space. The test asserts both halves against
     // real apt: the `-s` output carries no estimate, and the `--print-uris` output of the exact install words parses to a positive

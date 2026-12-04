@@ -17,7 +17,7 @@ import { Icon, type IconName } from "./ui/icons";
 import { ago, agoLabel, clockOpts, dayDate, shortName, sourceDate, todayIn, when, useMedia } from "./util";
 import "./tasks.css";
 
-export interface TasksProps {
+interface TasksProps {
   tab: "mine" | "work";
   board: Board;
   /** The owner's own tasks by bucket, after the filters. */
@@ -56,7 +56,7 @@ type Block = { id: string; name: string; glyph: Glyph; edge: string; count: numb
 const EDGE: Record<Glyph, string> = { new: "var(--triage)", today: "var(--today)", upcoming: "var(--tomorrow)", later: "var(--later)", working: "var(--working)", waiting: "var(--warn)", blocked: "var(--urgent)", queued: "var(--later)", done: "var(--working)" };
 
 /** The status glyph of a section: the same drawing in a header, on a row and in the drawer. */
-export function SectionGlyph({ glyph }: { glyph: Glyph }) {
+function SectionGlyph({ glyph }: { glyph: Glyph }) {
   const c = EDGE[glyph];
   return (
     <svg className="tk-glyph" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden>

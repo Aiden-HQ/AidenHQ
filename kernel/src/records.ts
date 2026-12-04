@@ -1,4 +1,4 @@
-// K2: approval records for every write, in data/kernel/kernel.db (spec §2.6, §5.2). A record is filed once with its digest
+// K2: approval records for every write, in data/kernel/kernel.db. A record is filed once with its digest
 // over {kind, args, targets, executor, policy}; its content never changes after that, only its state, and each state move
 // is one conditional UPDATE, so two deciders (a channel, the reviewer, a restart) can't both win.
 //   review → (approve) approved | (escalate) owner | (reject) rejected | stale        owner → approved | rejected | stale
@@ -38,7 +38,7 @@ export type Card = { sentence: string; changes: string; reads: string; cost: str
  * (the grading module reads it: a full 30-PR batch is about 4,300 characters), so the cap holds that whole and the human summary
  * after it is what gets cut. A caller waiting inline gets the whole text either way.
  */
-export const OUTCOME_MAX = 6_000;
+const OUTCOME_MAX = 6_000;
 export type Rec = {
   id: string; kind: string; module: string; args: unknown; targets: Record<string, unknown>; executor: { module: string; url?: string; rev?: string }; policy: string;
   digest: string; tier: 0 | 1 | 2; card: Card;
@@ -87,7 +87,7 @@ const OPEN: State[] = ["review", "owner", "approved"];
 /** Records past this are expired: decided within a week of filing, and run within a week of the approval (an approved record retries a transient failure meanwhile). */
 export const TTL_MS = 7 * 86_400_000;
 /** Decided by the owner: never the reviewer, a stale close, the code (kernel) or a Tier 0 run. */
-export const OWNER_SQL ="decided_by IS NOT NULL AND decided_by NOT LIKE 'reviewer:%' AND decided_by NOT LIKE 'stale:%' AND decided_by NOT LIKE 'kernel%'";
+const OWNER_SQL ="decided_by IS NOT NULL AND decided_by NOT LIKE 'reviewer:%' AND decided_by NOT LIKE 'stale:%' AND decided_by NOT LIKE 'kernel%'";
 
 /** A kind as people read it: the kernel's and the runner's own by their short names (push, apply), others whole. */
 export const actionOf = (kind: string) => kind.replace(/^(runner|kernel)\./, "");

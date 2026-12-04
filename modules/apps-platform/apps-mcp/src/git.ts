@@ -223,7 +223,7 @@ export async function resolveCommit(env: GitEnv, app: App, sha: string): Promise
  * What a deploy changes (the deploy card's diff, read for destructive migrations and by the reviewer): the diff from
  * the running commit (or the empty tree, for a first deploy) to `sha`, in the bare repo resolveCommit fetched. Capped.
  */
-export async function diffSince(env: GitEnv, app: App, from: string | undefined, sha: string, max = 60_000): Promise<{ diff: string; truncated: boolean }> {
+async function diffSince(env: GitEnv, app: App, from: string | undefined, sha: string, max = 60_000): Promise<{ diff: string; truncated: boolean }> {
   return diffRange(env, app, from, sha, max);
 }
 

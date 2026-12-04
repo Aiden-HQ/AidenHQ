@@ -56,7 +56,7 @@ const POLL_MS = 5_000;
 /** A silence this long (the module off, a long outage) may have missed events the kernel never logged: every repo is read afresh. */
 const SILENT_MS = 30 * MIN;
 
-export interface MaintainerIssue {
+interface MaintainerIssue {
   number: number;
   trusted: boolean;
   labeled_at?: string;
@@ -66,7 +66,7 @@ export interface MaintainerIssue {
   labels?: string[];
 }
 /** github-mcp's bootstrap answer for one repo: its open labelled issues, or why they couldn't be read. */
-export interface BootstrapRow {
+interface BootstrapRow {
   repo: string;
   error?: string;
   /** The fix label's issues (duty `fixes`). */
@@ -209,7 +209,7 @@ const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 const errorText = (err: unknown) => String(err instanceof Error ? err.message : err).slice(0, 300);
 const keepAttempts = (attempts: Record<string, EventAttempt>) => Object.fromEntries(Object.entries(attempts).sort(([a], [b]) => Number(a) - Number(b)).slice(-EVENT_KEEP));
 
-export interface PumpDeps {
+interface PumpDeps {
   /** The kernel's log of the feed events this module subscribes to, after a seq (no seq: the watermark). */
   feed: (after?: number) => Promise<FeedPage>;
   /** `repos`: the repos to read (lower case), else every listed one. */

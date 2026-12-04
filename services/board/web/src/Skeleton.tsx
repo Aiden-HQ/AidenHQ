@@ -22,7 +22,7 @@ export function SkeletonLines({ lines = 3, className = "" }: { lines?: number; c
 const widths = ["58%", "44%", "66%", "50%", "38%", "61%"];
 
 /** One Agents-page row: face, name and title, status pill, then the Now / Next run / Last result cells. */
-export function FleetRowSkeleton({ i = 0, cells = true }: { i?: number; cells?: boolean }) {
+function FleetRowSkeleton({ i = 0, cells = true }: { i?: number; cells?: boolean }) {
   return (
     <div className="fleet-row" aria-hidden>
       <div className="fleet-main sk-row">

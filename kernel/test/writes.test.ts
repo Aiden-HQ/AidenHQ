@@ -1,4 +1,4 @@
-// Records for every write (spec §5.2-§5.4), end to end through the proxy: a fixture module with a write kind and an executor
+// Records for every write, end to end through the proxy: a fixture module with a write kind and an executor
 // served by the SDK (the twin), a conn.tool write and a destructive tool, and a record's review (the kernel's review loop).
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -154,7 +154,7 @@ test("a module files another module's kind only when that kind's filed_by names 
 });
 
 test("a module-filed write on a task records that task's identifier, and GET /v1/work?record= reads it", async (t) => {
-  // A task's canonical id is a UUID (the control plane's own form); the identifier (WOR-8637) is what people and pr-tasks.json
+  // A task's canonical id is a UUID (the control plane's own form); the identifier is what people and pr-tasks.json
   // use. A module files on the UUID (ship's github.merge: no job, no workspace), so the record keeps the UUID as `task` and
   // carries the identifier beside it.
   const uuid = "3f2a6b8e-27c1-4f0d-9a41-6d5e0c7b9a12";

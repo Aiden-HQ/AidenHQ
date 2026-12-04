@@ -44,7 +44,7 @@ export const MUTATIONS = {
   /** target: the org project `project` */
   SET_PROJECT_FIELD: `mutation($project: ID!, $item: ID!, $field: ID!, $option: String!) { updateProjectV2ItemFieldValue(input: { projectId: $project, itemId: $item, fieldId: $field, value: { singleSelectOptionId: $option } }) { projectV2Item { id } } }`,
 } as const;
-export type Mutation = keyof typeof MUTATIONS;
+type Mutation = keyof typeof MUTATIONS;
 export const RESOLVE_MAX = 100;
 /** RESOLVE_THREAD for `n` threads (target: the threads' PR): aliased mutations `t0..t<n-1>`, each with its own `$t<i>`. */
 export const resolveThreadsDoc = (n: number) => `mutation(${Array.from({ length: n }, (_, i) => `$t${i}: ID!`).join(", ")}) { ${Array.from({ length: n }, (_, i) => `t${i}: resolveReviewThread(input: { threadId: $t${i} }) { thread { id isResolved } }`).join(" ")} }`;
@@ -103,7 +103,7 @@ export function needResult(e: GitHubNeed): { isError: true; content: { type: "te
 /** One row of the board's sign-in card (what works, or what is wrong and its one fix), rendered as given. `time`: ISO instant shown after `value` in local time; `href`: GitHub's page, a board path (`#/...`) or an `admin` path on the kernel's admin listener. A suggestion (`hint` and its action) carries a `dismiss` key: once dismissed the board drops both for good. */
 export type StatusLine = { label: string; value: string; time?: string; state: "ok" | "warn" | "error"; hint?: string; dismiss?: string; action?: { label: string; href?: string; admin?: string; reconnect?: true } };
 
-export type GitHubStatus = {
+type GitHubStatus = {
   login?: string;
   scopes: string[];
   problems: { org: string; cause: "sso" | "restricted"; url: string; message?: string }[];

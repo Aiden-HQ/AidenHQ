@@ -1,4 +1,4 @@
-// The platform's kill switch and offboarding (hosted: spec §3; self-hosted installs without an `ops_key` never serve it). Four
+// The platform's kill switch and offboarding (self-hosted installs without an `ops_key` never serve it). Four
 // routes on the admin listener, each behind `Authorization: Bearer <ops_key>` (constant-time; a missing or empty key refuses), each
 // audited (an `ops_audit` row and an `ops.audit` event):
 //   POST /v1/ops/pause {agent?}    an agent: its Paperclip lifecycle hold and a stop for its running jobs. No agent: the instance

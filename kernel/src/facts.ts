@@ -1,4 +1,4 @@
-// Flow's fact log (docs/design/flow.md §1): what happened to each piece of work, when, and who did it, appended as it happens
+// Flow's fact log: what happened to each piece of work, when, and who did it, appended as it happens
 // by the kernel (in the same transaction as the change it describes) and by modules (POST /v1/facts). Facts only: stages,
 // idle time and their reasons are derived from them (flow.ts), so a definition can change without re-instrumenting.
 // The id is `<type>:<subject>:<version>`: a duplicate delivery, a poll that sees the same change, or a re-run backfill
@@ -41,7 +41,7 @@ export function openFacts(db: DatabaseSync, now = () => new Date()) {
   const insert = db.prepare("INSERT OR IGNORE INTO facts (id, type, subject, version, task, at, seen_at, actor, source, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
   const newest = db.prepare("SELECT * FROM facts WHERE subject = ? AND type = ? ORDER BY at DESC, seq DESC LIMIT 1");
   const row = (r: any): FactRow => ({ ...r, data: JSON.parse(r.data) });
-  // A writer may name the task by its identifier (a code host knows the workspace, WOR-12): the log keeps the id every other fact
+  // A writer may name the task by its identifier (a code host knows the workspace): the log keeps the id every other fact
   // uses, from the records that know both. Kept once resolved (an identifier never moves).
   const ids = new Map<string, string>();
   let byIdent: StatementSync | undefined;

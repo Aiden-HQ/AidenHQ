@@ -13,11 +13,11 @@ export type Message = { kind: string; text: string; head?: { agent: string; task
   card?: { id: string } };
 
 // & < > start link/mention syntax; *_~` are neutralised with a zero-width space so senders can't restyle the DM.
-export function escapeMrkdwn(s: string): string {
+function escapeMrkdwn(s: string): string {
   return escape(s).replace(/([*_~`])/g, "$1​");
 }
 
-export function alertBlocks(text: string): Record<string, unknown>[] {
+function alertBlocks(text: string): Record<string, unknown>[] {
   const prefix = text.match(/^\[([CGD][A-Z0-9]+)\]\s*/);
   const summary = prefix ? `<#${prefix[1]}> · ${escapeMrkdwn(text.slice(prefix[0].length))}` : escapeMrkdwn(text);
   return [
@@ -42,7 +42,7 @@ export async function postMessage(cfg: SlackConfig, payload: Record<string, unkn
   return false;
 }
 
-export const TEST_NOTE = "Slack delivers messages and one-tap answers here; approval cards go to your next channel, else the board.";
+const TEST_NOTE = "Slack delivers messages and one-tap answers here; approval cards go to your next channel, else the board.";
 
 export async function transportSend(cfg: SlackConfig, m: Message): Promise<{ sent: boolean; off?: true; note?: string }> {
   // Slack doesn't render approval cards: off, so the owner's router tries the next channel (else the card stays on the board).

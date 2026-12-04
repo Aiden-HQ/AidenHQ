@@ -5,9 +5,9 @@ type Obj = Record<string, any>;
 
 export const CONNECTOR_MODULE = "connections";
 export const CONNECTOR_SERVICE = "connections-connector";
-export const CONNECTOR_BASE = "http://connector:8080";
-export const CONNECTOR_KEY = "connections_service_key";
-export const connectorStatusUrl = (conn: string) => `${CONNECTOR_BASE}/c/${conn}/auth/status`;
+const CONNECTOR_BASE = "http://connector:8080";
+const CONNECTOR_KEY = "connections_service_key";
+const connectorStatusUrl = (conn: string) => `${CONNECTOR_BASE}/c/${conn}/auth/status`;
 const FIELDS = ["url", "auth", "instructions", "deny", "lead", "timeout_s"];
 const SETTING = /^\$\{settings\.([a-z][a-z0-9_]*)\}$/;
 const SECRET = /^\$\{secrets\.([a-z][a-z0-9_]*)\}$/;

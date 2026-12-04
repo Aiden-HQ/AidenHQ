@@ -1,4 +1,4 @@
-// The service's own state dir (SERVERS_STATE_DIR, a volume at /data): the last readout per machine (one file, rewritten atomically), the due-slot records and known_hosts/. Nothing secret: a status row carries name, distro, counts, disk and times, never a key, address, user name or package list (spec §8).
+// The service's own state dir (SERVERS_STATE_DIR, a volume at /data): the last readout per machine (one file, rewritten atomically), the due-slot records and known_hosts/. Nothing secret: a status row carries name, distro, counts, disk and times, never a key, address, user name or package list.
 import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
 
 export interface StatusRow {
@@ -10,7 +10,7 @@ export interface StatusRow {
   security_known: boolean | null;
   reboot_needed: boolean | null;
   disk: { root_free_gb: number | null; boot_free_gb: number | null } | null;
-  /** The host key the last read saw, when it changed (§10): what the page offers to re-pin, never an address or a key. */
+  /** The host key the last read saw, when it changed: what the page offers to re-pin, never an address or a key. */
   fingerprint?: string | null;
   updated_at: string | null;
 }

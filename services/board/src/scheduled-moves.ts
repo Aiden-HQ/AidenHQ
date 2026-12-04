@@ -25,7 +25,7 @@ export const ScheduleSchema = z.union([
   z.object({ clear: z.literal(true) }).strict(),
 ]);
 
-export interface ScheduleView {
+interface ScheduleView {
   date: string;
   bucket: string;
   position: "top" | "bottom";

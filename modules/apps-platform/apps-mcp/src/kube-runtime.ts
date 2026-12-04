@@ -22,7 +22,7 @@ import type { App } from "./registry.js";
 import { runCommand, SERVICE } from "./run.js";
 import type { Container, Runtime } from "./runtime.js";
 
-export interface KubeRuntimeOptions {
+interface KubeRuntimeOptions {
   kube: Kube;
   /** The chart's release name: the kernel's pods carry it (the volume's node), and the gate's and apps-mcp's. */
   instance: string;
@@ -65,13 +65,13 @@ const mem = (v: unknown) => (/^\d+$/.test(String(v)) ? String(v) : String(v).rep
 const dur = (s: unknown) => { const m = /^(\d+(?:\.\d+)?)(ms|s|m)?$/.exec(String(s ?? "")); return m ? Math.max(1, Math.round(Number(m[1]) * (m[2] === "m" ? 60 : m[2] === "ms" ? 0.001 : 1))) : undefined; };
 /** A compose network as a pod label: pods sharing a label reach each other (the app's Cilium policy, kube-render's for `sources`). */
 const netLabel = (network: string) => `aidenhq.ai/net-${dns(network.replace(/^aidenhq_/, ""), 40)}`;
-export const longRunning = (s: { restart?: unknown }) => ["always", "unless-stopped"].includes(String(s.restart ?? ""));
+const longRunning = (s: { restart?: unknown }) => ["always", "unless-stopped"].includes(String(s.restart ?? ""));
 const deploymentOf = (app: { name: string }) => `app-${app.name}`;
-export const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
+const serviceName = (app: { name: string }, service: string) => dns(`app-${app.name}-${service}-1`);
 
 /** Where a render's browser sits: on the public Internet alone, or also next to one app's pod. `internet` (an app's setting)
  * is false for an app whose own pods reach no public address, so its render is held to the same rule. */
-export type RenderAt = { app?: string; internet?: boolean };
+type RenderAt = { app?: string; internet?: boolean };
 
 /** `run`: this deploy's own suffix for its one-shot Jobs (a Job's pod template can't change, and a redeploy runs them again). */
 /** Thrown by kubeObjects when the app's own config is refused before any object is built: `up()` has applied nothing. */

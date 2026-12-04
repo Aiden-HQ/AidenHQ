@@ -9,7 +9,7 @@ import { type Adapter, type Signin, type SigninResult } from "./gateway/provider
 import type { Picks, ProviderState } from "../sdk/src/provider.ts";
 import type { ProviderSwitch } from "./provider-switch.ts";
 
-export type ModelState = "ready" | "quota" | "auth";
+type ModelState = "ready" | "quota" | "auth";
 type Failure = Extract<SigninResult, { ok: false }>;
 type Outcome = { ok: true; switching?: true } | Failure;
 const fail = (why: string): Failure => ({ ok: false, why });
@@ -19,7 +19,7 @@ export type Role = (typeof ROLES)[number];
 /** A device sign-in in progress, for one admin session: the code the owner types at `url`, until `expiresAt` (ms). */
 export type DeviceAttempt = { id: string; account: string; code: string; url: string; expiresAt: number };
 /** `lost`: this session has no attempt at all (they live in memory: a kernel restart drops them); `none`: a newer one replaced it. */
-export type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state: "done"; id: string; outcome: Outcome } | { state: "none" } | { state: "lost" };
+type DevicePoll = { state: "pending"; attempt: DeviceAttempt } | { state: "done"; id: string; outcome: Outcome } | { state: "none" } | { state: "lost" };
 
 export function createModelStep(o: {
   signins: () => Signin[];

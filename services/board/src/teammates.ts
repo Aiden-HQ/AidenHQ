@@ -47,7 +47,7 @@ export function teammateFor(key: string, keys: Map<string, Teammate>): string {
 // (config/modules.json `teammates`, browse rows included) and config; a selection is always a `ref`, `<id>:<key>`.
 
 /** A teammate's face as the roster draws it: a shipped file, a kit spec, or null (features hashed from the key). */
-export type HireFace = { src: string } | { kit: FaceKit } | null;
+type HireFace = { src: string } | { kit: FaceKit } | null;
 export interface HireRow {
   key: string; name: string; job: string; sample: string; description: string; department: string;
   /** Its module, and how a module change names that module: `name`, or `name@marketplace` for a third-party one. */
@@ -71,7 +71,7 @@ type CatalogTeammate = { key: string; name: string; job: string; sample: string;
 export type HireCatalogRow = { name: string; enabled?: boolean; marketplace?: string; browse?: boolean; requires?: string[]; agents?: string[]; routines?: string[]; teammates?: CatalogTeammate[] };
 export type HireGrants = { agents?: Record<string, { key: string; roles?: string[] }>; routine_keys?: Record<string, string> } | null;
 
-export type TeammatesDeps = {
+type TeammatesDeps = {
   pc: Pick<Paperclip, "request" | "routine" | "tasksSince">;
   store: Store;
   states: Pick<TaskStates, "read">;

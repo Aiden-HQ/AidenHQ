@@ -7,7 +7,7 @@ import { PASS_MS, ownerDayStart, passSource, type App, type Passes } from "./pas
 import type { Store } from "./store.ts";
 
 const FILING_MS = 2 * 60_000;
-export const FAILED_MAX = 3;
+const FAILED_MAX = 3;
 
 export type FeedEvent = { seq: number; kind: string; resource: string; data?: Record<string, unknown> };
 type FeedPage = { events: FeedEvent[]; next: number; gap?: boolean; more?: boolean };

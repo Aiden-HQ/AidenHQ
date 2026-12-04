@@ -15,7 +15,7 @@ type Api = (method: string, path: string, body?: unknown) => Promise<{ status: n
 /** A connection's /healthz answer, or undefined when it has no service to ask. */
 type Probe = (connection: string) => Promise<{ ok: boolean; state?: string } | undefined>;
 
-export const WAITING_STATES = ["missing", "empty"];
+const WAITING_STATES = ["missing", "empty"];
 
 export function createRoutineNeeds(o: { needs: () => RoutineNeeds; probe: Probe; api: Api; log?: Log }) {
   const log = o.log ?? (() => {});
@@ -53,4 +53,3 @@ export function createRoutineNeeds(o: { needs: () => RoutineNeeds; probe: Probe;
     },
   };
 }
-export type RoutineNeedsReconciler = ReturnType<typeof createRoutineNeeds>;

@@ -12,7 +12,7 @@ export const CHAT_GAP_MS = 10_000;
 const POLL_MS = 100;
 const POLL_TIMEOUT_MS = 60_000;
 
-export type SendArgs = {
+type SendArgs = {
   action: "send" | "reply" | "react" | "forward" | "edit" | "delete" | "delete_incoming" | "block";
   chat_id: string;
   agent: string;
@@ -34,9 +34,9 @@ const fromOwner = (m: any, me: { user_id: number } | undefined): boolean =>
   !!me && (m.is_outgoing === true || (m.sender_id?._ === "messageSenderUser" && m.sender_id.user_id === me.user_id));
 const bodyOf = (m: any): string => m?.content?.text?.text || m?.content?.caption?.text || `[${String(m?.content?._ ?? "message").replace(/^message/, "").toLowerCase()}]`;
 
-export const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete", "telegram.delete_incoming": "delete_incoming", "telegram.block": "block" };
+const KIND_ACTION: Record<string, SendArgs["action"]> = { "telegram.send": "send", "telegram.reply": "reply", "telegram.react": "react", "telegram.forward": "forward", "telegram.edit": "edit", "telegram.delete": "delete", "telegram.delete_incoming": "delete_incoming", "telegram.block": "block" };
 /** An agent's forward is refused: Telegram's native forward carries the source's message, with no room for a signature. */
-export const FORWARD_UNSIGNED = "An agent can't forward on Telegram: a native forward carries the source's message, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
+const FORWARD_UNSIGNED = "An agent can't forward on Telegram: a native forward carries the source's message, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 

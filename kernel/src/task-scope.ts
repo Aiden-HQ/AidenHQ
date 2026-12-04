@@ -1,7 +1,7 @@
 // What a job may write on, in one place: the control plane's rule (cp.ts) and the kernel's own when a conn.tool call names
 // the task its record belongs to (writes.ts fileTool). A task is a job's to write on when it is assigned to the job's agent,
 // was created by it, or is a child of a task assigned to it. Nothing else; naming a task never widens authority.
-export type TaskIssue = { id: string; identifier?: string | null; assigneeAgentId?: string | null; createdByAgentId?: string | null; parentId?: string | null; status?: string };
+type TaskIssue = { id: string; identifier?: string | null; assigneeAgentId?: string | null; createdByAgentId?: string | null; parentId?: string | null; status?: string };
 
 /** The grants table as setup writes it: each agent's log tasks, and the shared Fleet issues log (its identifier). */
 export type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string };

@@ -7,7 +7,7 @@
 // apply planner already makes).
 //
 // It compiles with the *target's* compiler, never the running one: a product that changes what a setting means refuses the
-// instance in its own scripts/modules.ts, and only its compiler catches that (#1730 is exactly that break).
+// instance in its own scripts/modules.ts, and only its compiler catches that.
 import { execFile } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +23,7 @@ const SHA = /^[0-9a-f]{40}$/;
  */
 const NETWORK = /(could not resolve host|unable to access ['"]|failed to connect|connection (timed out|refused|reset)|operation timed out|could not read from remote repository|the remote end hung up|network is unreachable|\b(ENOTFOUND|EAI_AGAIN|ETIMEDOUT|ECONNRESET|EHOSTUNREACH|ERR_TLS_[A-Z_]+|UNABLE_TO_VERIFY_LEAF_SIGNATURE|SELF_SIGNED_CERT_IN_CHAIN|DEPTH_ZERO_SELF_SIGNED_CERT|CERT_HAS_EXPIRED)\b|ssl certificate problem|(ssl|tls)[^.\n]{0,40}handshake|certificate verify failed|self[- ]signed certificate|unable to (get|verify) (the )?(local )?issuer)/i;
 /** The apply's compiler (ops/apply-config-work.sh validate), run from the product tree it applies. */
-export const COMPILER = "scripts/compile.ts";
+const COMPILER = "scripts/compile.ts";
 
 /** What a staged compile says of its inputs: it compiles, or the compiler's own first message line. */
 export type Verdict = { ok: true } | { ok: false; error: string };
@@ -31,12 +31,12 @@ export type Verdict = { ok: true } | { ok: false; error: string };
  * What the check answers: the verdict, with the instance commit it compiled (`base`), so the caller's commit builds on exactly
  * that revision — never a main that moved since.
  */
-export type CompileCheck = Verdict & { base: string };
+type CompileCheck = Verdict & { base: string };
 /** The host's inputs the apply's compile reads, as absolute paths. */
 export type Inputs = { configDir: string; dataDir: string; secretsDir: string };
 /** What the staged compile is handed: the two trees and the env the apply's own staged compile runs with. */
-export type RunInput = { productDir: string; instanceDir: string; repo: string; env: NodeJS.ProcessEnv; until?: number };
-export type CompileDeps = {
+type RunInput = { productDir: string; instanceDir: string; repo: string; env: NodeJS.ProcessEnv; until?: number };
+type CompileDeps = {
   /** This host's product checkout (AIDENHQ_DIR): its git has the product commits, its .env and data are the host's inputs. */
   repo: string;
   /** The instance repo's main, fetched first (settings-change.ts checkoutMain). */
@@ -116,7 +116,7 @@ function snapshotInputs(i: Inputs, to: string, host: NodeJS.ProcessEnv = process
     const f = join(i.secretsDir, n);
     if (existsSync(f) && statSync(f).isFile() && statSync(f).size > 0) writeFileSync(join(secretsDir, n), "present\n", { mode: 0o600 });
   }
-  // data_version markers: the staged compile's only data read (checkDataVersion, spec §6.4.1). Names, not contents, matter.
+  // data_version markers: the staged compile's only data read (checkDataVersion). Names, not contents, matter.
   try {
     for (const m of readdirSync(join(i.dataDir, "modules"))) {
       const marker = join(i.dataDir, "modules", m, ".data_version");

@@ -3,7 +3,7 @@
 import { hueClass, tone } from "./hue";
 
 /** Up to two letters: the first of the first two words ("Slack Scout" → "SS"), else the first two of one ("Aiden" → "Ai"). */
-export function initials(name: string): string {
+function initials(name: string): string {
   const words = name.replace(/^Engineer · /, "").trim().split(/[\s·_-]+/).filter((w) => /\p{L}|\d/u.test(w));
   if (!words.length) return "?";
   if (words.length === 1) {

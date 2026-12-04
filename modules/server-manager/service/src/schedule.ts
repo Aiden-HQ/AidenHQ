@@ -1,4 +1,4 @@
-// The schedule (spec §12): per-machine due slots in the instance's timezone (DST read by the wall clock), missed runs coalesced, a weekly pass and an hourly check in one slot run once as the larger (a full patch),
+// The schedule: per-machine due slots in the instance's timezone (DST read by the wall clock), missed runs coalesced, a weekly pass and an hourly check in one slot run once as the larger (a full patch),
 // and one durable record per slot so a restart can't start a slot twice. Nothing here touches a host: the service records the slot before the run and marks it done after.
 import { join } from "node:path";
 import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
@@ -8,7 +8,7 @@ export interface Slot { machine: string; kind: "security" | "full"; slot: string
 
 interface SlotRow { key: string; machine: string; kind: string; slot: string; started_at: string; done_at?: string; ok?: boolean; detail?: string }
 
-/** The wall clock in a zone: local date, weekday (0 Sun…6 Sat) and minutes of the day. A DST-skipped time doesn't exist, so the caller walks minutes forward to the first `at` at or past the due minute (the §12 skip rule). */
+/** The wall clock in a zone: local date, weekday (0 Sun…6 Sat) and minutes of the day. A DST-skipped time doesn't exist, so the caller walks minutes forward to the first `at` at or past the due minute. */
 export function localParts(at: Date, timeZone: string): { date: string; weekday: number; minutes: number } {
   const p = new Intl.DateTimeFormat("en-GB", { timeZone, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23", weekday: "short" }).formatToParts(at);
   const get = (t: string) => p.find((x) => x.type === t)?.value ?? "";
@@ -24,19 +24,19 @@ function localDay(date: string, back: number): { date: string; weekday: number }
   return { date: `${at.getUTCFullYear()}-${two(at.getUTCMonth() + 1)}-${two(at.getUTCDate())}`, weekday: at.getUTCDay() };
 }
 
-export const DAY_INDEX: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
+const DAY_INDEX: Record<string, number> = { sun: 0, mon: 1, tue: 2, wed: 3, thu: 4, fri: 5, sat: 6 };
 
 const hhmm = (s: string) => { const m = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(s); if (!m) throw new Error(`not a time: ${s}`); return Number(m[1]) * 60 + Number(m[2]); };
 
 const hm = (minutes: number) => `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
-/** The slots at or before `at`: the latest hourly (or N-minutely) check of the local day and the latest weekly occurrence; a run missed while down is these two, never one per hour (§12). `firstSeen`: a weekly occurrence older than the machine's listing is not missed. */
+/** The slots at or before `at`: the latest hourly (or N-minutely) check of the local day and the latest weekly occurrence; a run missed while down is these two, never one per hour. `firstSeen`: a weekly occurrence older than the machine's listing is not missed. */
 function dueSince(m: Machine, at: Date, timeZone: string, firstSeen?: Date): { security?: string; weekly?: string } {
   const now = localParts(at, timeZone);
   const out: { security?: string; weekly?: string } = {};
   const step = m.security_minutes;
   const lastCheck = Math.floor(now.minutes / step) * step;
-  // Quiet start (§9): the first check is the first interval strictly after the machine was listed (added at 10:00:30 is due at 11:00, not for the 10:00 slot).
+  // Quiet start: the first check is the first interval strictly after the machine was listed (added at 10:00:30 is due at 11:00, not for the 10:00 slot).
   const seen = firstSeen ? localParts(firstSeen, timeZone) : undefined;
   const listedBeforeThisSlot = !seen || seen.date < now.date || (seen.date === now.date && seen.minutes < lastCheck);
   if (listedBeforeThisSlot) out.security = `${now.date}@${hm(lastCheck)}`;
@@ -46,7 +46,7 @@ function dueSince(m: Machine, at: Date, timeZone: string, firstSeen?: Date): { s
     if (p.weekday !== day) continue;
     // Today's slot is due once the local clock reaches it; an earlier date's is a missed pass. The date is walked, so "earlier" is a calendar day, not 24 elapsed hours on a DST day.
     if (back === 0 && now.minutes < want) continue;
-    // The weekly pass is due only for a day the machine was already listed on (quiet start, §9).
+    // The weekly pass is due only for a day the machine was already listed on (quiet start).
     if (seen) {
       if (`${p.date}` < seen.date || (`${p.date}` === seen.date && want <= seen.minutes)) continue;
     }
@@ -56,7 +56,7 @@ function dueSince(m: Machine, at: Date, timeZone: string, firstSeen?: Date): { s
   return out;
 }
 
-/** What a machine is due for now: nothing or one slot. A weekly pass and a check in the same wall-clock slot are one `full` run (§12; the weekly read includes the check's). A started slot is never due again. */
+/** What a machine is due for now: nothing or one slot. A weekly pass and a check in the same wall-clock slot are one `full` run (the weekly read includes the check's). A started slot is never due again. */
 export function dueFor(m: Machine, at: Date, timeZone: string, store: SlotStore): Slot | undefined {
   if (!m.enabled) return undefined;
   const d = dueSince(m, at, timeZone, store.seenAt(m.name));
@@ -72,7 +72,7 @@ export function dueFor(m: Machine, at: Date, timeZone: string, store: SlotStore)
 }
 
 
-/** The durable slot records (§12), `<machine>:<kind>:<slot>`, written before the run and marked done after: a restart neither repeats a done slot nor forgets a started one (resolved from the host's state before a retry: `dpkg --audit`, the boot ID). */
+/** The durable slot records, `<machine>:<kind>:<slot>`, written before the run and marked done after: a restart neither repeats a done slot nor forgets a started one (resolved from the host's state before a retry: `dpkg --audit`, the boot ID). */
 export class SlotStore {
   private readonly rows: Record<string, SlotRow>;
   private readonly first: Record<string, string>;
@@ -121,7 +121,7 @@ export class SlotStore {
   }
   unfinished(): SlotRow[] { return this.all().filter((r) => !r.done_at); }
   /** At startup, releases every slot a previous process started and never finished: a crash between `start` and `finish` would leave it "started" for good and `dueFor` would skip it (a missed weekly pass not again for a week).
-   * The next tick files a fresh record whose plan re-derives the set from the host (§12). Only before the first tick: within one process an unfinished row is a run in flight. */
+   * The next tick files a fresh record whose plan re-derives the set from the host. Only before the first tick: within one process an unfinished row is a run in flight. */
   reconcile(): SlotRow[] {
     const left = this.unfinished();
     if (!left.length) return left;

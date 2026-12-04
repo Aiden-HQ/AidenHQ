@@ -1,4 +1,4 @@
-// Journeys (docs/design/flow-insights.md §2): the ordered phases a subject's facts pass through, as a module declares them in
+// Journeys: the ordered phases a subject's facts pass through, as a module declares them in
 // module.yaml `journeys:`; the kernel knows none by name. One item per subject:
 //   - `<subject>:<key>` (a PR): its `<subject>:<key>@<head>` facts included, with the facts of its tasks (a `record.filed` whose
 //     data field named like the subject kind names it, the subject's own `task`, the records' own links) and of the issue a task
@@ -251,7 +251,7 @@ function buckets(t0: number, t1: number) {
 const ymd = (n: number) => iso(n).slice(0, 10);
 
 /**
- * Insights over the journey's items for [t0, t1) (flow-insights.md §3). A block counts once it is over (a later block began or
+ * Insights over the journey's items for [t0, t1). A block counts once it is over (a later block began or
  * the item ended), in the window its end falls in; an open item's last block is still running and counts only in `aging` and
  * the cumulative flow. `dora`: Flow's five over any period; `previous`: whether the period before is inside what was loaded.
  */

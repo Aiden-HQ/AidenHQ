@@ -22,7 +22,7 @@ export interface SourceRef {
 
 export const meetingMarker = (eventId: string): string => `<!-- paperclip-meeting:${eventId} -->`;
 
-export function safeTitle(title: string): string {
+function safeTitle(title: string): string {
   const cleaned = title
     .replace(/<>|<|>/g, " ")
     .replace(/[\\/:*?"|#^[\]{}]/g, " ")

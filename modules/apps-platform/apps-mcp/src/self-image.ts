@@ -7,10 +7,10 @@
 import { readFileSync } from "node:fs";
 
 /** The platform-owned tag repository that keeps apps-mcp's own image id present while apps-mcp runs. */
-export const HELPER_REPO = "aidenhq/apps-mcp-helper";
+const HELPER_REPO = "aidenhq/apps-mcp-helper";
 
 /** This container's id: the one in /proc/self/mountinfo (/docker/containers/<id>/), else its hostname (Docker's default). */
-export function ownContainerId(read: (path: string) => string = (p) => readFileSync(p, "utf8")): string {
+function ownContainerId(read: (path: string) => string = (p) => readFileSync(p, "utf8")): string {
   const fromMounts = /\/docker\/containers\/([0-9a-f]{64})\//.exec(read("/proc/self/mountinfo"))?.[1];
   return fromMounts ?? read("/etc/hostname").trim();
 }

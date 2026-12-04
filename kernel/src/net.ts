@@ -36,13 +36,13 @@ export function createResolver({ project = "aidenhq", inspect = dockerAddress(pr
 const run = (args: string[]): Promise<string> => new Promise((ok) => execFile("docker", args, { timeout: 10_000 }, (err, out) => ok(err ? "" : String(out))));
 
 /** The container's address: on its module's network (aidenhq-mod-*) if it has one, else the backplane, else any. */
-export function pickAddress(networks: Record<string, { IPAddress?: string }>, project: string): string {
+function pickAddress(networks: Record<string, { IPAddress?: string }>, project: string): string {
   const names = Object.keys(networks).sort();
   const pick = names.find((n) => n.startsWith("aidenhq-mod-") && !n.endsWith("-egress")) ?? names.find((n) => n === `${project}_backplane`) ?? names[0];
   return (pick && networks[pick]?.IPAddress) || "";
 }
 
-export function dockerAddress(project: string): Inspect {
+function dockerAddress(project: string): Inspect {
   return async (name) => {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(name)) return "";
     // Two containers declaring one name is a config compile refuses: answer nothing rather than pick one.

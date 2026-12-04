@@ -7,9 +7,9 @@ import type { DatabaseSync } from "node:sqlite";
 /** The kernel's pino-style log (kernel/src/auth-rules.ts Log). */
 type Log = { info: (o: object, m: string) => void; warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
 
-export const CORE_ROLES = ["blocked", "member", "admin"] as const;
+const CORE_ROLES = ["blocked", "member", "admin"] as const;
 /** A custom role's name (the manifest's charset); core names are reserved. */
-export const ROLE_NAME = /^[a-z][a-z0-9-]{1,30}$/;
+const ROLE_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 const EMAIL = /^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9-]+(\.[a-z0-9-]+)+$/;
 const REQUEST_ID = /^req_[0-9a-f]{12}$/;
 
@@ -26,13 +26,13 @@ export interface SharedApp {
   service?: boolean;
 }
 /** A member's account, when there is one (in `access` mode there may be none). */
-export interface MemberAccount {
+interface MemberAccount {
   role: "admin" | "user";
   disabled: boolean;
 }
-export type RequestStatus = "open" | "done" | "declined" | "answered";
+type RequestStatus = "open" | "done" | "declined" | "answered";
 
-export interface AppAccessDeps {
+interface AppAccessDeps {
   db: DatabaseSync;
   /** The shared apps by name (undefined: gate.json unreadable, so nothing is pruned) and whether login is password. */
   gate: () => { password: boolean; apps?: Record<string, SharedApp> } | undefined;
@@ -69,7 +69,7 @@ export class AccessError extends Error {
 
 const RATE = { perHour: 20, openCap: 50 };
 /** At most one feedback wake per app in this long (so 6 an hour); what arrives meanwhile goes in the next (the minute retry fires it). */
-export const FEEDBACK_GAP_MS = 10 * 60_000;
+const FEEDBACK_GAP_MS = 10 * 60_000;
 
 export function createAppAccess(d: AppAccessDeps) {
   const { db, log } = d;
@@ -369,7 +369,6 @@ export function createAppAccess(d: AppAccessDeps) {
     },
   };
 }
-export type AppAccess = ReturnType<typeof createAppAccess>;
 
 /**
  * The owner's words relayed as a request (Aiden's app_request_from_owner) must name the app they're for, by its name or its

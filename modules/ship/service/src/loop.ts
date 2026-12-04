@@ -22,7 +22,7 @@ type Json = any;
 type Gh = (method: string, path: string, body?: unknown, o?: { background?: boolean; deadline?: number }) => Promise<{ status: number; body: any }>;
 /** The default branch as the list read has it. */
 export type Main = { name: string; oid?: string; rollup: Json };
-export type LoopOptions = {
+type LoopOptions = {
   /**
    * The repos to watch, owner/name: `all` for the ones ship works, `dependabot` for a repo ship doesn't work, where only the
    * Dependabot duty runs (no rounds, no recoveries). `dependabot`: which bumps get an Engineer task: `all` once their
@@ -250,7 +250,8 @@ export function watchSet(o: { repos: string[]; settings: (repo: string) => { ena
 }
 
 /** How often the kernel's log is read (a local call, no GitHub cost), and when a repo that couldn't be read is read again. */
-export const FEED_MS = 5_000, RETRY_MS = 60_000;
+const FEED_MS = 5_000;
+export const RETRY_MS = 60_000;
 
 /**
  * The watch's driver: the github change feed's events on every repo (module.yaml `subscribes:`), read from the kernel's log every

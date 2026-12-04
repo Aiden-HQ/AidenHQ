@@ -5,7 +5,7 @@ import { bindings } from "./bind.js";
 import { toSlackMrkdwn } from "./mrkdwn.js";
 import type { Kv } from "@aidenhq/sdk/sqlite";
 
-export interface PostConfig {
+interface PostConfig {
   botToken: string;
   allowed: Set<string>; // channel ids
 }
@@ -14,7 +14,7 @@ export interface PostArgs {
   text: string;
   thread_ts?: string | undefined;
 }
-export type PostResult = { ok: true; channel: string; ts: string; duplicate?: true };
+type PostResult = { ok: true; channel: string; ts: string; duplicate?: true };
 
 const DUPLICATE_MS = 10 * 60_000;
 

@@ -11,7 +11,7 @@ const MODEL = z.string().regex(/^~?[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.:~-]{1,100
 const EFFORT = z.enum(["minimal", "low", "medium", "high", "xhigh", "max"]);
 export const comboText = (c: { engine: string; model: string; effort: string }) => `${c.engine} · ${c.model} · ${c.effort} effort`;
 
-export const FindingSchema = z.object({
+const FindingSchema = z.object({
   id: z.string().regex(/^[A-Za-z0-9_-]{6,64}$/),
   severity: z.enum(["important", "nit", "pre_existing"]),
   path: oneLine.min(1),
@@ -22,7 +22,7 @@ export const FindingSchema = z.object({
   evidence: z.string().max(4000),
   fix_brief: z.string().max(2000),
 });
-export const ReviewSchema = z.object({
+const ReviewSchema = z.object({
   version: z.literal(1),
   repo: z.string().regex(new RegExp(`^${NAME}/${NAME}$`)),
   pr: z.number().int().min(1),
@@ -64,7 +64,7 @@ export type PostArgs = z.infer<typeof PostArgsSchema>;
 /** Commands people may write (a comment whose first word is `aiden`); never with `@`, which would ping a user. */
 export const COMMANDS = "`aiden review` (again) · `aiden review full` · `aiden review always` / `stop` · `aiden review focus: <text>` · `aiden review status` / `help`";
 /** Fixed vocabulary, so a notice carries no text a model or an author wrote. */
-export const SKIP_REASONS = {
+const SKIP_REASONS = {
   draft: "this is a draft pull request",
   fork: "this pull request comes from a fork; a maintainer asks for a review with `aiden review`",
   superseded: "a newer commit arrived",
@@ -75,12 +75,12 @@ export const SKIP_REASONS = {
   no_access: "the pull request can't be read",
 } as const;
 /** Why a review that ran wasn't posted (its approval record was refused: stale, rejected or failed). Fixed words, as above. */
-export const REFUSED_REASONS = {
+const REFUSED_REASONS = {
   post_refused: "its post was refused or did not go through",
 } as const;
 const NOTICE_REASONS = { ...SKIP_REASONS, ...REFUSED_REASONS };
 type NoticeReason = keyof typeof NOTICE_REASONS;
-export const ANSWERS = {
+const ANSWERS = {
   help: `commands (a comment that starts with one): ${COMMANDS}`,
   always: "every push to this pull request will be reviewed",
   focus: "the next reviews on this pull request look hardest at the focus given",
@@ -158,7 +158,7 @@ export function renderStatus(a: StatusArgs): { state: "pending" | "failure" | "s
 export const MARK = { review: "aidenhq-review", finding: "aidenhq-finding", run: "aidenhq-review-run", ack: "aidenhq-review-ack" } as const;
 export const FINDING_MARK = /<!-- aidenhq-finding: ([A-Za-z0-9_-]{6,64}) -->/;
 export const RUN_MARK = (run: string) => `<!-- ${MARK.run}: ${run} -->`;
-export const ACK_MARK = `<!-- ${MARK.ack} -->`;
+const ACK_MARK = `<!-- ${MARK.ack} -->`;
 /** Start of a notice's bold status line in every phase: fixed, so only a comment `renderNotice` wrote matches. */
 const STATUS_STARTS = ["Review (?:queued|running|not started yet|skipped|failed|finished)", "Partial review", "No review needed", "No important findings", "\\d+ important findings?\\*\\*", "Commands", ...Object.values(ANSWERS).filter((a) => a !== ANSWERS.help).map((a) => (a[0]!.toUpperCase() + a.slice(1)).replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))];
 /** A notice's header exactly as `renderNotice` writes it: the marker, then a bold status (a fixed start) on the next line. A comment quoting a notice carries the marker further down and an ordinary comment opening with bold text lacks it, so neither matches. */
@@ -216,7 +216,7 @@ export const counts = (findings: readonly { severity: Finding["severity"] }[]) =
   pre_existing: findings.filter((f) => f.severity === "pre_existing").length,
 });
 
-export const commandsBlock = () => `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`;
+const commandsBlock = () => `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`;
 
 export function modelName(model: string): string {
   const words = (model.split("/").pop() ?? model).replace(/^~/, "").split(/[-_]/).filter((w) => w && !/^(claude|latest)$/i.test(w));

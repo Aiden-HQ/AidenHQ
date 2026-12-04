@@ -15,11 +15,11 @@ const judgePrompt = readFileSync(new URL("./prompts/repro-judge.md", import.meta
 const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
 const judgeSchema = { type: "object", additionalProperties: false, required: ["shows", "why"], properties: { shows: { type: "boolean" }, why: { type: "string" } } };
 
-export type ReproOptions = { out: string; model?: string; session?: string; mode: Mode; maxUsd?: number; base?: string; key?: string };
+type ReproOptions = { out: string; model?: string; session?: string; mode: Mode; maxUsd?: number; base?: string; key?: string };
 type Replay = { ok: true; before: string; after: string; changed: { text: boolean; url: boolean }; writes: number; refused: number } | { ok: false; why: string };
 
 const SECRET = /pass|secret|token|otp|totp|pin\b/i;
-export function stepText(s: Step): string {
+function stepText(s: Step): string {
   if ("open" in s) return `open ${s.open}`;
   if ("click" in s) return `click ${s.click}`;
   if ("fill" in s) return `fill ${s.fill[0]} = ${SECRET.test(s.fill[0]) ? "***" : s.fill[1]}`;
@@ -100,7 +100,7 @@ async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o:
   return a.shows;
 }
 
-export type ReproResult = { bugs: Bug[]; friction: number; dropped: string[] };
+type ReproResult = { bugs: Bug[]; friction: number; dropped: string[] };
 
 export async function repro(base: string, clicksFile: string, o: ReproOptions): Promise<ReproResult> {
   const list = JSON.parse(readFileSync(clicksFile, "utf8")) as unknown;

@@ -54,9 +54,9 @@ export function parseBunLock(text: string): BunLock {
 // The bunfig.toml every directory with a bun.lock carries: its `[install]` is exactly exact saves and the 7-day minimum
 // release age, nothing that changes where packages come from (registry, scopes, cafile...). Its only other table is `[test]`
 // (bun test's settings, e.g. a preload); nothing outside a table. Compared line by line, comments and blank lines aside.
-export const BUNFIG = ["[install]", "exact = true", "minimumReleaseAge = 604800"];
+const BUNFIG = ["[install]", "exact = true", "minimumReleaseAge = 604800"];
 // The one name that may skip the age rule: our own package, published from reviewed main (a bunfig may carry this line, nothing else).
-export const AGE_EXEMPT = 'minimumReleaseAgeExcludes = ["@aidenhq/sdk"]';
+const AGE_EXEMPT = 'minimumReleaseAgeExcludes = ["@aidenhq/sdk"]';
 export const bunfigProblem = (file: string, text: string | undefined) => {
   if (text === undefined) return `${file}: missing; every bun.lock has a bunfig.toml beside it (${BUNFIG.join("; ")})`;
   const tables = new Map<string, string[]>();
@@ -191,7 +191,7 @@ export function npmChangedEntries(prev: Lock | null | undefined, next: Lock | nu
 // Whether a changed lockfile can be fully checked, one problem per reason; fail closed. changedEntries reads only the
 // `packages` map, so a lockfile it can't read, a pre-v2 one (no `packages`), or a `dependencies` tree naming something
 // `packages` doesn't back would let entries through unchecked. `text` is the file at head, or undefined when git can't show it.
-export function npmLockProblems(file: string, text: string | undefined): string[] {
+function npmLockProblems(file: string, text: string | undefined): string[] {
   let lock: Lock;
   try { lock = JSON.parse(text!); } catch { return [`${file}: cannot be parsed as JSON, so its entries can't be age-checked`]; }
   const v = lock?.lockfileVersion;

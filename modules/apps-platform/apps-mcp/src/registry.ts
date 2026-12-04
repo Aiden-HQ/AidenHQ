@@ -137,7 +137,7 @@ export function loadRegistry(path: string): App[] {
 }
 
 /** No app may join a shared app's network: the gate is its only caller. */
-export function checkConnects(apps: App[]): void {
+function checkConnects(apps: App[]): void {
   for (const a of apps) {
     const t = a.connects.find((c) => apps.find((b) => b.name === c)?.share?.host);
     if (t) throw new Error(`${a.name} connects to ${t}, a shared app: shared apps are reached only through the gate`);

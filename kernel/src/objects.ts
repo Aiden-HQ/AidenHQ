@@ -14,7 +14,7 @@ export function ensureObjects(db: DatabaseSync) {
   db.exec("CREATE TABLE IF NOT EXISTS write_objects (ref TEXT PRIMARY KEY, record TEXT NOT NULL, at TEXT NOT NULL); CREATE INDEX IF NOT EXISTS write_objects_at ON write_objects (at);");
 }
 /** The well-formed refs in `v`, lower-cased and at most MAX_REFS; anything else is dropped. */
-export const cleanRefs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase()).filter((x) => REF.test(x)).slice(0, MAX_REFS) : []);
+const cleanRefs = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === "string").map((x) => x.toLowerCase()).filter((x) => REF.test(x)).slice(0, MAX_REFS) : []);
 /** Remembers `refs` as made by `record` (a write record's id, or `fact:<type>`); the first record to name a ref keeps it. */
 export function addObjects(db: DatabaseSync, record: string, refs: unknown, at: string) {
   const insert = db.prepare("INSERT OR IGNORE INTO write_objects (ref, record, at) VALUES (?, ?, ?)");

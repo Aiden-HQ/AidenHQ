@@ -1,4 +1,4 @@
-// A job's outcome posted on its task as the job's agent, once (one-way spec §4.2a; phase 2 Task F5). Paperclip refuses an
+// A job's outcome posted on its task as the job's agent, once. Paperclip refuses an
 // agent key's comment or status without a heartbeat run, so the kernel calls the paperclip-events plugin's `post` action
 // (services/paperclip-events/post.js) with the agent's own key (secrets paperclip-agents/<agentId>, minted by setup): the plugin
 // writes as the authenticated agent, which Paperclip shows as the agent's own words, and an agent-attributed plugin comment
@@ -24,7 +24,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const JOB_KINDS = ["reply", "status", "notice"];
 export const tag = (job: string, kind: string) => `<!-- aidenhq:job=${job} kind=${kind} -->`;
 /** A turn's 16-hex hash: the board's `answersOf` reads it after the job id (`..._<n>_<hash>`, app.ts), so a run's turns fold as parts of it. */
-export const turnHash = (turn: string) => createHash("sha1").update(turn).digest("hex").slice(0, 16);
+const turnHash = (turn: string) => createHash("sha1").update(turn).digest("hex").slice(0, 16);
 const CLOSED = new Set(["done", "cancelled"]);
 
 export class OutcomeError extends Error {
@@ -33,7 +33,7 @@ export class OutcomeError extends Error {
   constructor(status: number, code: string, message: string) { super(message); this.status = status; this.code = code; }
 }
 export interface Outcome { comment: string | null; status: string | null; again?: boolean }
-export interface PostRequest { kind: string; body: string; status?: string; blockedBy?: string[]; /** A run's finished turn (its text's id): one reply per turn, where a job otherwise has one per kind. */ turn?: string; /** When that turn began (epoch ms), and the owner's comments it read: the relay routes its reply where those words came from. */ turnStart?: number; turnReads?: string[]; child?: { title: string; description?: string; assigneeAgentId?: string }; scope?: "listed" }
+interface PostRequest { kind: string; body: string; status?: string; blockedBy?: string[]; /** A run's finished turn (its text's id): one reply per turn, where a job otherwise has one per kind. */ turn?: string; /** When that turn began (epoch ms), and the owner's comments it read: the relay routes its reply where those words came from. */ turnStart?: number; turnReads?: string[]; child?: { title: string; description?: string; assigneeAgentId?: string }; scope?: "listed" }
 
 /**
  * One signed call to the plugin's `post` action as `agent`, with the agent's own Paperclip key (secrets paperclip-agents/<id>,
@@ -139,7 +139,7 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
     // A closed task takes no reply, and none is relayed: not a new comment on it, and not the channel copy of one posted
     // before it closed. The decision is made here, before the write, because the plugin has no conditional write and no way
     // to delete a comment (`post.js` reads, then writes: a window, not a guard). A close landing inside that window is refused
-    // by Paperclip at the write itself, and dispatch acknowledges that refusal without paging the owner (#1676). A read that
+    // by Paperclip at the write itself, and dispatch acknowledges that refusal without paging the owner. A read that
     // fails is a 502, so the dispatcher's retry decides later; a reply on an open task is never dropped because a read was short.
     // A done close's finish gate judges writes that were open or running before this post reads the task for its reply:
     // take the snapshot now, so one rejected during that read still refuses the close.

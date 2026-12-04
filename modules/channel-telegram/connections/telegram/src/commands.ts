@@ -1,7 +1,7 @@
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 // Quick commands answered from Paperclip and the kernel's task state (no model, no wake): /waiting, /status, /brief, /help.
 export type Api = (method: string, path: string) => Promise<any>;
-export type OpenState = () => Promise<{ tasks: { identifier: string | null; kind: string; since: string; attention: { who: string }[] }[]; counts: { needs_you: number; failed: number; unexplained_idle: number } }>;
+type OpenState = () => Promise<{ tasks: { identifier: string | null; kind: string; since: string; attention: { who: string }[] }[]; counts: { needs_you: number; failed: number; unexplained_idle: number } }>;
 export interface QuickReply {
   text: string;
   actions?: string[];

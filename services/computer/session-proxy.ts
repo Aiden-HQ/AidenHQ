@@ -5,12 +5,12 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { connect } from "node:net";
 import type { Duplex } from "node:stream";
 
-export interface LeaseTarget { host: string; ports: { serve: number; term: number }; secrets: { serve: string; term: string } }
+interface LeaseTarget { host: string; ports: { serve: number; term: number }; secrets: { serve: string; term: string } }
 
 const ROUTE = /^\/session\/(l-[0-9a-f]{8})\/(term)(\/[^?]*)?(\?.*)?$/;
-export const isSessionRoute = (url: string | undefined) => ROUTE.test(url ?? "");
+const isSessionRoute = (url: string | undefined) => ROUTE.test(url ?? "");
 
-export const termCredential = (secret: string) => `aidenhq:${secret}`;
+const termCredential = (secret: string) => `aidenhq:${secret}`;
 const b64 = (v: string) => Buffer.from(v).toString("base64");
 const basic = (secrets: LeaseTarget["secrets"]) => `Basic ${b64(termCredential(secrets.term))}`;
 

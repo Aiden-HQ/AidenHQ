@@ -20,7 +20,7 @@ const stored = (): Theme => {
     return "system";
   }
 };
-export const getTheme = (): Theme => (chosen ??= stored());
+const getTheme = (): Theme => (chosen ??= stored());
 
 function apply(t: Theme) {
   chosen = t;

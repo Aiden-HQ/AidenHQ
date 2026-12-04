@@ -6,7 +6,7 @@
 export const DEFAULT_SIGNATURE = "Sent by {agent} from [AidenHQ](https://aidenhq.ai)";
 /** Text as a person reads it: markdown and Slack links down to their labels, whitespace folded (an echo comes back in the source's own markup). */
 export const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)\s]*\)/g, "$1").replace(/<[^|>\s]+\|([^>]*)>/g, "$1").replace(/\s+/g, " ").trim();
-export const signatureOf = (template: string, agent: string) => template.replaceAll("{agent}", agent);
+const signatureOf = (template: string, agent: string) => template.replaceAll("{agent}", agent);
 /** The text's last line, raw: a signature has to end the text outside any quotation. */
 const lastLine = (t: string) => t.slice(t.lastIndexOf("\n") + 1);
 /** Whether the text opens a `<blockquote>` it hasn't closed: words from then on are a quotation. */

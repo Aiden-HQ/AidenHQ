@@ -8,9 +8,9 @@ const hash = (js: string) => `'sha256-${createHash("sha256").update(js).digest("
 
 // The theme choice is this browser's (localStorage "aidenhq.theme": light or dark; absent follows the device), the same key and
 // before-paint apply as the board's public/theme.js.
-export const THEME_JS = `try{var t=localStorage.getItem("aidenhq.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
+const THEME_JS = `try{var t=localStorage.getItem("aidenhq.theme");if(t==="light"||t==="dark")document.documentElement.dataset.theme=t}catch(e){}`;
 // A submitted form's button shows it is working (its data-pending text), so a slow step isn't clicked twice.
-export const PEND_JS = `addEventListener("submit",function(e){var b=e.target.querySelector("button[data-pending]");if(b)setTimeout(function(){b.disabled=true;b.setAttribute("aria-busy","true");b.innerHTML='<span class="spin" aria-hidden="true"></span>'+b.dataset.pending},0)});`;
+const PEND_JS = `addEventListener("submit",function(e){var b=e.target.querySelector("button[data-pending]");if(b)setTimeout(function(){b.disabled=true;b.setAttribute("aria-busy","true");b.innerHTML='<span class="spin" aria-hidden="true"></span>'+b.dataset.pending},0)});`;
 /** The CSP script-src of every page: these two scripts, by hash. */
 export const SCRIPT_SRC = `${hash(THEME_JS)} ${hash(PEND_JS)}`;
 

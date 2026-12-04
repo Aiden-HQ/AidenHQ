@@ -5,11 +5,11 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, RequestListener } from "node:http";
 
 export const MAX_BODY = 1_000_000;
-export const TOLERANCE_S = 300;
+const TOLERANCE_S = 300;
 
-export type Envelope = { type: string; body: unknown; ack: () => Promise<void> };
+type Envelope = { type: string; body: unknown; ack: () => Promise<void> };
 
-export interface EventsHttp {
+interface EventsHttp {
   signingSecret: () => string;
   /** The envelope's body: it calls `ack()` once the event is durable (or needs no more care), and a failure leaves it unacked. */
   handle: (msg: Envelope) => Promise<void>;

@@ -1,4 +1,4 @@
-// kernel.apply (spec §4.4 "Land"): what an apply may land, and its executor. An apply lands one instance commit on the
+// kernel.apply: what an apply may land, and its executor. An apply lands one instance commit on the
 // instance repo's main (instance.yaml, local modules, handbook additions only) through the code host, then queues an apply on
 // this host through ops/aidenhq-apply (a transient user unit, which outlives the kernel restart the apply itself causes).
 // Product code and official module handbooks change only upstream (a product issue); the instance pins the product (`product: <sha>`), so
@@ -50,14 +50,14 @@ export function bumpTitle({ from, to, forward, back }: { from?: string; to: stri
 /** Where the code host reads the commit: its own copy when it made it, else the task's workspace (the record's identifier). */
 export type Source = { repo: string; branch: string; sha: string; workspace?: string };
 /** The official modules' pin on one side of an apply: the `aidenhq` marketplace's repository and commit, or null without one. */
-export type OfficialPin = { repo: string; sha: string } | null;
+type OfficialPin = { repo: string; sha: string } | null;
 
 /**
  * The official modules' pin an instance.yaml sets, read structurally (duplicate keys and a twice-listed marketplace throw):
  * the reviewer code the instance runs comes from there, so the code host's land runs the reviewer-eval gate on its move.
  * Throws for anything but a GitHub repository at a full sha.
  */
-export function officialPinOf(text: string): OfficialPin {
+function officialPinOf(text: string): OfficialPin {
   const doc = YAML.parse(text, { uniqueKeys: true }) ?? {};
   const at = marketplacesOf(doc).find((m) => m.name === OFFICIAL)?.at;
   if (!at) return null;
@@ -321,7 +321,7 @@ export function hostApply({ repo, stateDir, instanceDir, resolver, codehost, loc
 }
 
 // `node apply.ts product-pin <instance.yaml>`: the pin, for ops/apply-config.sh (one parser for both). `product-fork`: the
-// kernel's fork (product_fork:, spec §6.9b) as "<url> <sha>", or nothing; a malformed one exits 1.
+// kernel's fork (product_fork:) as "<url> <sha>", or nothing; a malformed one exits 1.
 // `setting <instance.yaml> <key>`: one settings.<key> as YAML (the compiler's own parser), for ops/apply-config-work.sh's
 // revert of settings.exposure; a scalar only, quoted or plain, printed with no trailing newline.
 if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).href && ["product-pin", "product-fork", "setting"].includes(process.argv[2]!)) {

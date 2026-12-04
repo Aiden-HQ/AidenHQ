@@ -12,7 +12,7 @@ import type { App } from "./registry.js";
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 export const TIMEOUT_MS = 30_000;
-export const BODY_CAP = 50_000;
+const BODY_CAP = 50_000;
 /** An app's answer can carry a live session in these headers; they outlive the 300 s identity token, so the agent never
  * gets them. Everything else (a `Retry-After`, a content type) is the app's real answer. */
 const SESSION_HEADERS = new Set(["set-cookie", "set-cookie2"]);

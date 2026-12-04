@@ -32,7 +32,7 @@ const BUSY_RETRY_MS = 30_000;
 const POLL_MS = 1_000;
 
 /** Hosted (kube/computers.ts): a check's command runs in its own Kubernetes Job, followed by follow.ts, reattached after a restart. */
-export type KubeChecks = { checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number; readOnly?: boolean }): string[]; reattach(log: string): number | undefined };
+type KubeChecks = { checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number; readOnly?: boolean }): string[]; reattach(log: string): number | undefined };
 export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), pollMs = POLL_MS, pool, kube }: { call: Call; spawnRun?: Spawn; sleep?: (ms: number) => Promise<void>; pollMs?: number; pool?: Pool; kube?: KubeChecks }): CheckBox {
   // The boxes this kernel's checks hold in the pool's check computers, from their slot until their release.
   const holding = new Set<string>();

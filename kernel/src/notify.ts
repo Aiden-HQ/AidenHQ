@@ -42,7 +42,7 @@ export function notice(b: { kind?: unknown; text?: unknown; task?: unknown; dedu
 }
 
 /** A transport's host: a compose service name (compile checks the same), never an address or localhost. */
-export const SERVICE_HOST = /^[a-z][a-z0-9-]*$/;
+const SERVICE_HOST = /^[a-z][a-z0-9-]*$/;
 /** Text a person would read as nothing: empty, whitespace, or only hidden markers and the NO_REPLY sentinel. */
 const blank = (text: unknown) => silentReply(String(text ?? "").replace(/<!--[\s\S]*?-->/g, "")).text.trim() === "";
 const loopback = (ip: string) => /^127\./.test(ip) || ip === "::1" || ip === "0.0.0.0" || ip === "localhost";
@@ -53,7 +53,7 @@ const TAKE_LEASE_MS = 2 * 60_000;
  * every channel carries — a message — so a channel that takes messages but not approval cards (Slack) doesn't read as if
  * decisions arrived there; such a transport adds its own `note` to the test's answer (post()).
  */
-export const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
+const TEST_MESSAGE = { kind: "decision", text: "Test from AidenHQ: this is how messages from AidenHQ reach you. The buttons do nothing.", inert: ["Looks good", "Not now"] } as const;
 /** An owner message nobody acknowledged in a week (no router installed): dropped, and logged. */
 const KEEP_MS = 7 * 86_400_000;
 

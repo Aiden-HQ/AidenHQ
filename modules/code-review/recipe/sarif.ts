@@ -19,7 +19,7 @@ const some = (text: string, out: Raw[], what: string) => { if (!out.length && te
 const num = (v: unknown, fallback = 1) => (Number.isInteger(v) && (v as number) >= 1 ? (v as number) : fallback);
 
 /** SARIF 2.1: level error is important, warning and note are nits; `cap: "nit"` (a tool that marks everything an error) makes all nits. */
-export function readSarif(text: string, root: string, cap?: "nit"): Raw[] {
+function readSarif(text: string, root: string, cap?: "nit"): Raw[] {
   const doc = JSON.parse(text);
   if (!doc || !Array.isArray(doc.runs)) throw new Error("not SARIF: no runs");
   const out: Raw[] = [];
@@ -45,7 +45,7 @@ export function readSarif(text: string, root: string, cap?: "nit"): Raw[] {
 }
 
 /** vulture's lines: `path:line: unused function 'name' (60% confidence)`, `, 4 lines` inside the brackets with sort_by_size. Output with no such line isn't vulture's. */
-export function readVulture(text: string): Raw[] {
+function readVulture(text: string): Raw[] {
   const out: Raw[] = [];
   for (const l of text.split("\n")) {
     const m = /^(.+?):(\d+): (.+) \((\d+)% confidence(?:, \d+ lines?)?\)$/.exec(l);
@@ -55,9 +55,9 @@ export function readVulture(text: string): Raw[] {
 }
 
 /** scc --by-file -f json: the most complex files, as nits at line 1. */
-export const HOTSPOT_COMPLEXITY = 50;
-export const HOTSPOTS = 10;
-export function readScc(text: string): Raw[] {
+const HOTSPOT_COMPLEXITY = 50;
+const HOTSPOTS = 10;
+function readScc(text: string): Raw[] {
   const doc = JSON.parse(text);
   if (!Array.isArray(doc)) throw new Error("not scc's JSON: a list of languages");
   const files = doc.flatMap((l: any) => (Array.isArray(l?.Files) ? l.Files : []));
@@ -68,7 +68,7 @@ export function readScc(text: string): Raw[] {
 }
 
 /** `path:line:col: message` lines (gcc style; squawk --reporter gcc). `warning:`, `note:` or a trailing `[Warning/…]` makes a nit, anything else is important. Other lines beside them are ignored; output with none of these lines isn't the format. */
-export function readLines(text: string): Raw[] {
+function readLines(text: string): Raw[] {
   const out: Raw[] = [];
   for (const l of text.split("\n")) {
     const m = /^([^\s:][^:]*?):(\d+):(?:(\d+):)?\s*(?:(error|warning|note|info):\s*)?(.+)$/i.exec(l);

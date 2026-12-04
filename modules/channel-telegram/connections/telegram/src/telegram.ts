@@ -51,7 +51,7 @@ export function toTelegramHtml(text: string, taskUrl?: string, boardUrl?: string
     .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!);
 }
 
-export type InlineKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
+type InlineKeyboard = { inline_keyboard: { text: string; callback_data: string }[][] };
 
 function checked(labels: string[]): string[] {
   if (labels.length > 4) throw new Error("at most 4 buttons");
@@ -92,7 +92,7 @@ export function answerMarkup(store: Store, task: string, since: string, labels: 
 
 const rec = (v: unknown): Record<string, any> => (v && typeof v === "object" ? (v as Record<string, any>) : {});
 
-export interface ButtonPress {
+interface ButtonPress {
   message: ChatMessage;
   chatId: string;
   messageId: number;

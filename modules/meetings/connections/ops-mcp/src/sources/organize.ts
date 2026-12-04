@@ -6,7 +6,7 @@ import { isWithin, resolveAbsoluteWithin } from "../util/paths.js";
 import { localParts } from "../util/time.js";
 import { siblingAudio } from "./audio.js";
 
-export interface OrganizeMeeting {
+interface OrganizeMeeting {
   title: string;
   start_at: string; // UTC ISO
   attendees: { name?: string; email?: string; self?: boolean }[];
@@ -17,12 +17,12 @@ function others(m: OrganizeMeeting, cfg: Config): OrganizeMeeting["attendees"] {
   return m.attendees.filter((a) => !a.self && !selfEmails.includes((a.email ?? "").toLowerCase()) && !/resource\.calendar\.google\.com$/i.test(a.email ?? ""));
 }
 
-export function isOneOnOne(m: OrganizeMeeting, cfg: Config): boolean {
+function isOneOnOne(m: OrganizeMeeting, cfg: Config): boolean {
   return others(m, cfg).length === 1 || /\b1\s*[:/-]\s*1\b|\b1on1\b/i.test(m.title);
 }
 
 /** The title part of a transcript filename: words joined by hyphens, minus the user's own name, "1:1" markers and parentheticals ("Alex / Monir" becomes "Monir"); falls back to the other person of a 1:1, then "Meeting". */
-export function transcriptTitle(m: OrganizeMeeting, cfg: Config): string {
+function transcriptTitle(m: OrganizeMeeting, cfg: Config): string {
   let t = m.title.replace(/\([^)]*\)|\[[^\]]*\]/g, " ").replace(/\b1\s*[:/-]\s*1\b|\b1on1\b/gi, " ");
   for (const name of [...cfg.self.names].sort((a, b) => b.length - a.length)) {
     t = t.replace(new RegExp(`(^|[^\\p{L}])${escapeRegExp(name)}(?=$|[^\\p{L}])`, "giu"), "$1 ");
@@ -44,7 +44,7 @@ export function transcriptTitle(m: OrganizeMeeting, cfg: Config): string {
   return "Meeting";
 }
 
-export type OrganizeOutcome = { to?: string; skipped?: string };
+type OrganizeOutcome = { to?: string; skipped?: string };
 
 /** Renames a recorder-named transcript after its meeting (1:1s into the 1-1s folder), never overwriting. Returns the new absolute path, or why not. `relocate` records the new path before the file moves, so a crash leaves the database ahead of the disk, which the scanner's move detection repairs. */
 export function renameTranscript(cfg: Config, roots: string[], path: string, m: OrganizeMeeting, relocate: (to: string) => void, undo: () => void): OrganizeOutcome {

@@ -1,5 +1,5 @@
 // ensureEventsPlugin decides a reinstall on the plugin directory's content, not only the manifest version: Paperclip's
-// GET /api/plugins reports the version, and post.js has changed without a bump before (#1986: evidence/source scopes).
+// GET /api/plugins reports the version, and post.js has changed without a bump before.
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

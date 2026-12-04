@@ -15,10 +15,10 @@ export const builderOf = (env: (k: string) => string | undefined) => (env("AIDEN
 export const BUILDER_REF = /^docker\.io\/moby\/buildkit:[\w.-]+@sha256:[0-9a-f]{64}$/;
 export const LOCAL_TAG = /^aidenhq-local\/[a-z0-9][a-z0-9-]{0,127}:[0-9a-f]{16}$/;
 export const BUILD_ID = /^b-[0-9a-f]{16}$/;
-export const BUILD_LABELS = { "aidenhq.keep": "true", "aidenhq.local": "1" };
-export const BUILD_USER = "1000:1000";
+const BUILD_LABELS = { "aidenhq.keep": "true", "aidenhq.local": "1" };
+const BUILD_USER = "1000:1000";
 
-export function buildArgv(tag: string): string[] {
+function buildArgv(tag: string): string[] {
   return ["build", "--frontend", "dockerfile.v0", "--local", "context=/ctx", "--local", "dockerfile=/ctx",
     ...Object.entries(BUILD_LABELS).flatMap(([k, v]) => ["--opt", `label:${k}=${v}`]),
     "--output", `type=docker,name=${tag},dest=/out/image.tar`, "--metadata-file", "/out/meta.json"];

@@ -7,7 +7,7 @@ import { inOrgOrder } from "./org-observations.js";
 
 type NeedBody = { connection: "github"; need: { cause: string; detail: string; scope?: string; org?: string; url?: string } };
 /** `retry`: the kernel couldn't take it now (network, timeout, 5xx), keep it. `refused`: a 4xx, which a retry can never fix. */
-export type NeedReport = "taken" | "retry" | "refused";
+type NeedReport = "taken" | "retry" | "refused";
 type WarnLog = { warn: (o: object, m: string) => void };
 
 function bodyOf(err: GitHubNeed): NeedBody {

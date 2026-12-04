@@ -1,4 +1,4 @@
-// ops/vm/ufw-rules.sh: an active host ufw lets AidenHQ's containers reach the kernel in every exposure mode (issue #1296).
+// ops/vm/ufw-rules.sh: an active host ufw lets AidenHQ's containers reach the kernel in every exposure mode.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";

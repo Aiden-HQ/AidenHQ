@@ -197,7 +197,7 @@ test("an ops-mcp vault that is not configured is skipped, never a failed check",
   assert.doesNotMatch(r.out, /^  FAIL  ops-mcp vault/m, r.out);
 });
 
-// The module-service probe (WOR-14006): a module turned on must not land "container up, nobody knows if it answers". The
+// The module-service probe: a module turned on must not land "container up, nobody knows if it answers". The
 // model is `docker compose config`'s (MODULES), the verdict Docker's own HEALTHCHECK (STATE), so a module whose image
 // declares none is listed, never failed, and an `on_demand` service (a profile) is not a service the host runs.
 const moduleModel = (entries) => JSON.stringify({ services: Object.fromEntries(entries.map(([label, mod, extra = {}]) => [
@@ -214,7 +214,7 @@ test("a module service whose container is running and healthy passes", async () 
 });
 
 test("two modules that each declare a service named api are two checks, never one", async () => {
-  // The check's name is <module>/<service>: a baseline line for one module's `api` must not excuse the other's (WOR-14006
+  // The check's name is <module>/<service>: a baseline line for one module's `api` must not excuse the other's 
   // review). One healthy and one unhealthy, in one model, prints one ok and one FAIL.
   const dir = checkout();
   writeFileSync(join(dir, "modules.json"), moduleModel([["api", "alpha"], ["api", "beta"]]));

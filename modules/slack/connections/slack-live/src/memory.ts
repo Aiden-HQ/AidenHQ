@@ -3,7 +3,7 @@ import type { Executor } from "@aidenhq/sdk/executor";
 import { bindings, CHANNEL } from "./bind.js";
 import type { Kv } from "@aidenhq/sdk/sqlite";
 
-export const NOTE_MAX = 2048; // bytes
+const NOTE_MAX = 2048; // bytes
 export type Memory = { note: string; revision: number; updated_at: number; provenance: string };
 
 export const channelMemoryOf = (store: Kv, channel: string): Memory => {
@@ -12,7 +12,7 @@ export const channelMemoryOf = (store: Kv, channel: string): Memory => {
 };
 export const clearMemory = (store: Kv, channel: string) => store.del(`mem:${channel}`);
 
-export type ConversationOf = (task: string) => Promise<{ resource: string; thread: string } | undefined>;
+type ConversationOf = (task: string) => Promise<{ resource: string; thread: string } | undefined>;
 
 const check = async (store: Kv, a: any, requester: { key?: string; task?: string } | undefined, conversationOf: ConversationOf) => {
   const channel = String(a?.channel ?? "");

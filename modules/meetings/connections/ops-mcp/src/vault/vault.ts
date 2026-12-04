@@ -6,7 +6,7 @@ import { ConflictError, UserFacingError } from "../util/errors.js";
 import { sha256 } from "../util/ids.js";
 import { isWithin, resolveVaultPath, walkMarkdown } from "../util/paths.js";
 
-export interface NoteSnapshot {
+interface NoteSnapshot {
   path: string;
   content: string;
   version: string;
@@ -23,7 +23,7 @@ export type AppendResult =
   | { status: "exists" };
 
 /** Hook for tests: runs after the pre-image is read and before the commit check. */
-export type BeforeCommitHook = (absPath: string, attempt: number) => void;
+type BeforeCommitHook = (absPath: string, attempt: number) => void;
 
 const MAX_NOTE_BYTES = 5 * 1024 * 1024;
 
@@ -208,7 +208,7 @@ export class Vault {
 
 }
 
-export function parseHeadings(content: string): Heading[] {
+function parseHeadings(content: string): Heading[] {
   const out: Heading[] = [];
   let inFence = false;
   let inFrontmatter = content.startsWith("---\n");
@@ -230,7 +230,7 @@ export function parseHeadings(content: string): Heading[] {
   return out;
 }
 
-export function insertUnderHeading(
+function insertUnderHeading(
   content: string,
   heading: string,
   entry: string,

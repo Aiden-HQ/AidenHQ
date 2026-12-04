@@ -1,4 +1,4 @@
-// The public contract types (spec §3.3.1). engine@1 additions marked "minor": optional for engines, always written by the runner.
+// The public contract types. engine@1 additions marked "minor": optional for engines, always written by the runner.
 
 export interface ExecutorDecl { contract: "executor@1"; url: string; auth: string }
 export interface ReviewerDecl { contract: "reviewer@1"; url: string; auth: string }

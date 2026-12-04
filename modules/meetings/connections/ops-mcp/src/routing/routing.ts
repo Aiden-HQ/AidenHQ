@@ -27,32 +27,32 @@ const RoutingFileSchema = z.object({
   // Meetings whose title matches are never routed to a project note (canonical note only).
   skip_title_regex: z.array(z.string()).default([]),
 });
-export type RoutingFile = z.infer<typeof RoutingFileSchema>;
+type RoutingFile = z.infer<typeof RoutingFileSchema>;
 
-export type RoutingMethod = "rule" | "memory_series" | "memory_title" | "topic" | "manual" | "guess";
+type RoutingMethod = "rule" | "memory_series" | "memory_title" | "topic" | "manual" | "guess";
 
-export interface RouteTarget {
+interface RouteTarget {
   path: string;
   method: RoutingMethod;
   confidence: number;
   reason: string;
 }
 
-export interface RoutingResult {
+interface RoutingResult {
   targets: RouteTarget[]; // confident targets to write
   candidates: { path: string; reason: string }[]; // low-confidence targets that were not written
   skipped: boolean; // skip rule matched or user said "no target"
   missing: string[]; // configured targets that do not exist
 }
 
-export interface RoutingInput {
+interface RoutingInput {
   title: string;
   series_id?: string | null;
   attendee_emails: string[];
   topics: string[];
 }
 
-export function compileRegex(pattern: string): RegExp {
+function compileRegex(pattern: string): RegExp {
   let flags = "";
   let src = pattern;
   if (src.startsWith("(?i)")) {
@@ -62,7 +62,7 @@ export function compileRegex(pattern: string): RegExp {
   return new RegExp(src, flags);
 }
 
-export const titleKey = (title: string): string =>
+const titleKey = (title: string): string =>
   title
     .toLowerCase()
     .replace(/\d{4}-\d{2}-\d{2}/g, "")
