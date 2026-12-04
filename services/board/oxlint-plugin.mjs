@@ -1,5 +1,5 @@
 // Keeps the board's pages on its design system (web/src/ui, docs/design/board-ui.md): colour literals, fixed font sizes and
-// the classes the design system replaced. Each rule is a list of selectors with a message that says how to fix it.
+// the classes the design system replaced, and browser dialogs (prompt, alert, confirm). Each rule is a list of selectors with a message that says how to fix it.
 // CSS has its own checks: .stylelintrc.mjs.
 import legacy from "./web/legacy-classes.json" with { type: "json" }
 
@@ -26,5 +26,9 @@ export default {
     ])),
     "no-font-size-literal": restricted([{ selector: "Property[key.name='fontSize'] > Literal", message: "Use a type-scale token (fontSize: \"var(--text-sm)\") from web/src/ui/tokens.css, not a fixed size." }]),
     "no-legacy-class": restricted(replaced),
+    "no-browser-dialog": restricted([
+      { selector: "CallExpression[callee.name=/^(prompt|alert|confirm)$/]", message: "No browser dialogs: ask in the page (a field, a bar's row, a Dialog from \"./ui\"); say results with a toast or a Banner." },
+      { selector: "CallExpression > MemberExpression.callee[object.name=/^(window|globalThis|self)$/][property.name=/^(prompt|alert|confirm)$/]", message: "No browser dialogs: ask in the page (a field, a bar's row, a Dialog from \"./ui\"); say results with a toast or a Banner." },
+    ]),
   },
 }

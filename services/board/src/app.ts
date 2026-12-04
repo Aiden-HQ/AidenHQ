@@ -4208,10 +4208,17 @@ const compress = (body: Buffer, enc: "br" | "gzip") => (enc === "br" ? brotli(bo
 async function sendCompressed(req: IncomingMessage, res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store", encoded?: (enc: "br" | "gzip") => Promise<Buffer>) {
   const raw = typeof body === "string" ? Buffer.from(body) : body;
   const enc = encodingFor(req, type, raw.length);
-  if (!enc) return send(res, status, raw, type, cache);
+  const headers = { ...SECURITY_HEADERS, ...(type.startsWith("text/html") ? { "content-security-policy": pageCsp(req) } : {}), "content-type": type, "cache-control": cache };
+  if (!enc) return void res.writeHead(status, headers).end(raw);
   const out = await (encoded ?? ((e) => compress(raw, e)))(enc);
-  res.writeHead(status, { ...SECURITY_HEADERS, "content-type": type, "cache-control": cache, "content-encoding": enc, vary: "accept-encoding" });
+  res.writeHead(status, { ...headers, "content-encoding": enc, vary: "accept-encoding" });
   res.end(out);
+}
+
+/** The page may frame its own host name on any port: the Primer module door, at the board's host on its own port (the Studio's Plan pane). */
+function pageCsp(req: IncomingMessage) {
+  const host = new URL(`http://${String(req.headers.host ?? "localhost")}`).hostname;
+  return SECURITY_HEADERS["content-security-policy"]!.replace("frame-ancestors", `frame-src 'self' ${host}:*; frame-ancestors`);
 }
 
 /** Each built file's compressed copies, made on first request (a deploy restarts the board, so they never go stale). */

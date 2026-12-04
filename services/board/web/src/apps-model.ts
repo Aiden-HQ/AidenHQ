@@ -1,0 +1,73 @@
+import type { AppAdmins } from "./api";
+import type { AppRow, BuildRow } from "./types";
+import type { StatusTone } from "./ui";
+
+// What the Apps page and the Studio show, from GET /api/apps: the apps and the build records (apps-mcp), in one place.
+
+export const STAGES = ["plan", "design", "build", "live"] as const;
+export type Stage = (typeof STAGES)[number];
+export const STAGE_WORD: Record<Stage, string> = { plan: "Plan", design: "Design", build: "Build", live: "Live" };
+
+/** "velocity-tracker" → "Velocity tracker", for an app whose registry names no title. */
+export const titleOf = (x: { name: string; title?: string }) => x.title || x.name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
+
+/** apps-mcp's state (healthy, unhealthy, failed, not deployed, unknown) in the board's status words. */
+export function appStatus(a: AppRow): { tone: StatusTone; word: string } {
+  if (a.healthy) return { tone: "ok", word: "Live" };
+  if (a.state === "unhealthy") return { tone: "failed", word: "Not running" };
+  if (a.state === "failed") return { tone: "failed", word: "Its last deploy failed" };
+  if (a.state === "not deployed") return { tone: "idle", word: "Not deployed yet" };
+  return { tone: "idle", word: "Checking" };
+}
+
+/** The owner's next step on a build, when it has one: comments on a new plan, or the design pick. */
+export function needsYou(b: BuildRow): string | null {
+  if (b.stage === "design" && b.designs?.length && !b.picked) return "Designs ready for you";
+  if (b.stage === "plan" && b.plan_url) return "Plan ready for you";
+  return null;
+}
+
+/** Where a build stands, in a few words. */
+export function buildWords(b: BuildRow): string {
+  if (b.stage === "plan") return b.plan_url ? "Plan written · design in progress" : "Writing the plan";
+  if (b.stage === "design") return b.designs?.length ? (b.picked ? `Going with “${b.picked}”` : "Pick a design") : "Designing";
+  if (b.stage === "build") return b.builder === "claude" ? "Building in Claude Code" : "Being built";
+  return "Going live";
+}
+
+/** The builds the page shows: one per app, unless its app is already listed and live (a finished build is the app's card). */
+export function openBuilds(apps: AppRow[], builds: BuildRow[]): BuildRow[] {
+  return builds.filter((b) => !(b.stage === "live" && apps.some((a) => a.name === b.name)));
+}
+
+/** What the bar's text opens: the apps and builds whose name or title holds it, exact names and titles first (none for empty text). */
+export function matching(q: string, apps: AppRow[], builds: BuildRow[]): { name: string; title: string }[] {
+  const t = q.trim().toLowerCase();
+  if (!t) return [];
+  const hits = [...builds, ...apps].map((x) => ({ name: x.name, title: titleOf(x) })).filter((x) => x.name.toLowerCase().includes(t) || x.title.toLowerCase().includes(t));
+  const exact = (x: { name: string; title: string }) => (x.name.toLowerCase() === t || x.title.toLowerCase() === t ? 0 : 1);
+  const seen = new Set<string>();
+  return hits.sort((x, y) => exact(x) - exact(y)).filter((x) => !seen.has(x.name) && (seen.add(x.name), true));
+}
+
+export type Lately = { key: string; name: string; title: string; text: string; at: number; needs: boolean };
+
+/** Builds moving on and healthy deploys, newest first. */
+export function lately(apps: AppRow[], builds: BuildRow[], max = 6): Lately[] {
+  const fromBuilds = builds.map((b) => {
+    const needs = !!needsYou(b);
+    const text = needs ? (b.stage === "design" ? "designs are ready for you" : "plan is ready for your comments") : { plan: "plan is being written", design: "is being designed", build: "is being built", live: "is live" }[b.stage];
+    return { key: `b:${b.name}`, name: b.name, title: b.title, text, at: b.updated_at, needs };
+  });
+  const fromDeploys = apps.flatMap((a) => {
+    const healthy = (a.deploys ?? []).filter((d) => d.status === "healthy");
+    return healthy.map((d, i) => ({ key: `d:${a.name}:${d.at}`, name: a.name, title: titleOf(a), text: i === healthy.length - 1 ? "is live" : "new version live", at: d.at, needs: false }));
+  });
+  return [...fromBuilds, ...fromDeploys].sort((x, y) => y.at - x.at).slice(0, max);
+}
+
+/** Who may open it, in a few words, from its sign-in (the gate's default for it); nothing when it isn't shared through one. */
+export function whoOpens(admins?: AppAdmins): string | undefined {
+  if (!admins) return undefined;
+  return admins.default === "blocked" ? "People its admins add" : "Everyone signed in";
+}

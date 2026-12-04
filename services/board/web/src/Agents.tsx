@@ -24,10 +24,9 @@ const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
 };
 const runStatus = (status: string) => STATUS[status] ?? { text: status, tone: "meh" as const };
 
-/** "+ New agent": the Agent Architect's page (found by role), its composer pre-filled with what the person needs. */
+/** "+ New agent": the Agent Architect's page (found by role), where the person says what the agent should do. */
 function newAgent(key: string) {
-  const text = window.prompt("What should the new agent do?", "I need an agent that ");
-  if (text?.trim()) location.hash = `#/team/${key}?text=${encodeURIComponent(text.trim())}`;
+  location.hash = `#/team/${key}`;
 }
 
 type Department = RosterAgent["department"];
@@ -120,7 +119,7 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
   const fleet = useQuery(QUERIES.roster, onSignIn);
   const runs = useQuery(QUERIES.agents, onSignIn);
   const builders = useQuery(QUERIES.builders, onSignIn);
-  const claude = useBuildInClaude("teammate", "What should the teammate do? (You can leave this empty.)");
+  const claude = useBuildInClaude("teammate");
   const [now, setNow] = useState(Date.now());
   const [open, setOpen] = useState<Set<string>>(new Set());
 

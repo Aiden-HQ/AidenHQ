@@ -98,8 +98,10 @@ A module service that declares `share` with no host (`services.run.<svc>.share`;
 `primer_host` is empty unless the owner shares it under `edge`) opens for AidenHQ admins at the board's own host name on
 port 8447: `https://<tailnet name>:8447` (tailscale), `https://<ip>:8447` (public), on a local install the gate's own port
 the SSH tunnel already forwards, `http://localhost:3130`, and in `cloudflare` its own name, `https://door.<domain>` (no 8447). A
-retained `edge` keeps it when `app_login` is `password` (a door signs in on the admin listener). One mechanism, the gate,
-behind each mode's existing front door:
+retained `edge` keeps it when `app_login` is `password` (a door signs in on the admin listener). At the board's host name (not
+`door.<domain>`), compile gives it `frame`: the board's origin, which the gate adds to every answer's `frame-ancestors` (beside the
+page's own; one that says `'none'` stays shut) and drops X-Frame-Options, so an app's Studio shows its plan inside the board; the
+board's page may frame its own host name on any port (`frame-src`). One mechanism, the gate, behind each mode's existing front door:
 
 | Mode | Front door for 8447 |
 |---|---|

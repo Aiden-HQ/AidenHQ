@@ -6,7 +6,7 @@ import { createServer, request } from "node:http";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createGate, mint, privateCache, signingKey, subOf, verifyToken } from "../gate.ts";
+import { createGate, framedBy, mint, privateCache, signingKey, subOf, verifyToken } from "../gate.ts";
 import { createIdentity } from "../../starter/aidenhq-identity.mjs";
 import { ensureIdentityKeys } from "../../../../scripts/identity.ts";
 
@@ -324,6 +324,17 @@ test("password mode: sign-in only on the my-apps host; app hosts get a host-only
     assert.equal(h["x-aidenhq-user"], undefined); // the forged header the client sent
     assert.equal(h.cookie, "theme=dark");
     assert.deepEqual(ok.headers["set-cookie"], ["theme=dark"]);
+    // `frame` (compile sets it on the module door alone): the board may frame it beside itself; any other host is untouched
+    assert.equal(ok.headers["content-security-policy"], undefined);
+    cfg.hosts["roadmap.example.com"].frame = ["https://board.example.com"];
+    assert.equal((await send("/", { cookie: appCookie })).headers["content-security-policy"], "frame-ancestors 'self' https://board.example.com");
+    delete cfg.hosts["roadmap.example.com"].frame;
+    const primer = { "content-security-policy": "default-src 'none'; frame-ancestors 'self'; base-uri 'self'", "x-frame-options": "SAMEORIGIN" };
+    framedBy(primer, ["https://board.example.com"]);
+    assert.deepEqual(primer, { "content-security-policy": "default-src 'none'; frame-ancestors 'self' https://board.example.com; base-uri 'self'" });
+    const shut = { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" };
+    framedBy(shut, ["https://board.example.com"]);
+    assert.deepEqual(shut, { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" });
     assert.equal((await send("/", { cookie: `${AC}=s-gone` })).status, 403);
     assert.equal((await send("/", { cookie: `${AC}=s-nobody` })).status, 403); // a session but no account
     assert.equal((await send("/", { cookie: `${SC}=s-ann` })).status, 302); // Better Auth's own cookie counts only on the my-apps host
