@@ -2247,7 +2247,7 @@ function ownerAppSettings(owned: Obj, apps: Obj[], declared: string[]) {
   if (owned == null || typeof owned !== "object" || Array.isArray(owned)) fail("instance.yaml apps: a map of app name to its settings (share, panel)");
   for (const [name, s] of Object.entries<Obj>(owned)) {
     const at = `instance.yaml apps.${name}`;
-    if (s == null || typeof s !== "object" || Array.isArray(s)) fail(`${at}: a map of share and panel`);
+    if (s == null || typeof s !== "object" || Array.isArray(s)) return fail(`${at}: a map of share and panel`);
     const extra = Object.keys(s).filter((k) => !(OWNER_FIELDS as readonly string[]).includes(k));
     if (extra.length) fail(`${at}: ${extra.join(", ")} ${extra.length === 1 ? "is" : "are"} not an owner setting (share, panel); the rest of an app is its module's`);
     if (s.share != null) {
