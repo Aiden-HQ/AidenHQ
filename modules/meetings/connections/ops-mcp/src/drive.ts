@@ -17,14 +17,23 @@ export const IMPORT_DEADLINE_MS = 240_000;
 const READS = 3;
 
 /**
- * The whole text of one revision. A page served from a later revision (the document was edited mid-read) restarts the read
- * at offset 0, at most READS times in all; any other failure is thrown as Drive said it, for the caller to judge.
+ * The whole text of one revision. A page served from a later revision, or refused because the revision moved during its export
+ * (the document was edited mid-read), restarts the read at offset 0, at most READS times in all; any other failure is thrown as
+ * Drive said it, for the caller to judge.
  */
 export async function readDocument(read: DriveRead, id: string, account: string | undefined, deadline: number): Promise<DriveDocument> {
+  // undefined: the revision moved under this page (google-workspace-mcp's readFile refuses it with this message).
   const page = (offset: number, acct: string | undefined) =>
-    read({ id, offset, ...(acct ? { account: acct } : {}) }, AbortSignal.timeout(Math.max(1, Math.min(PAGE_TIMEOUT_MS, deadline - Date.now()))));
+    read({ id, offset, ...(acct ? { account: acct } : {}) }, AbortSignal.timeout(Math.max(1, Math.min(PAGE_TIMEOUT_MS, deadline - Date.now())))).catch((err: Error) => {
+      if (/document changed while it was being read/.test(err.message)) return undefined;
+      throw err;
+    });
   for (let attempt = 1; ; attempt++) {
     const first = await page(0, account);
+    if (!first) {
+      if (attempt >= READS) throw new UserFacingError(`${id} kept changing while it was read; call source_register_drive_document again once it settles`, "conflict");
+      continue;
+    }
     // The serving account (the one that found the file) answers every later page.
     const acct = first.account ?? account;
     let text = first.text;
@@ -34,11 +43,12 @@ export async function readDocument(read: DriveRead, id: string, account: string 
       const offset = last.next_offset;
       if (offset !== text.length) throw new Error(`drive_read_file for ${id} paged to ${offset} after ${text.length} characters`);
       if (Date.now() >= deadline) throw new UserFacingError(`Reading ${id} from Drive took too long; call source_register_drive_document again`, "timeout");
-      last = await page(offset, acct);
-      if (last.revision !== first.revision) {
+      const next = await page(offset, acct);
+      if (!next || next.revision !== first.revision) {
         moved = true;
         break;
       }
+      last = next;
       text += last.text;
     }
     if (!moved) return { file: first.file, revision: first.revision, text, ...(acct ? { account: acct } : {}) };
@@ -67,11 +77,10 @@ export function kernelDriveRead(kernelUrl: string, tokenFile: string): DriveRead
   };
 }
 
-/** The fenced body, with the fence's one rewrite (a literal marker's `<` as `&lt;`) undone so the text round-trips. */
+/** The fenced body. google-workspace-mcp JSON-escapes a literal fence marker, so the fence rewrites nothing inside it. */
 export function unfence(s: string): string {
   const open = s.indexOf(FENCE_OPEN);
   const start = open < 0 ? -1 : s.indexOf(">\n", open);
   const end = s.lastIndexOf(`\n${FENCE_CLOSE}`);
-  const body = start >= 0 && end > start ? s.slice(start + 2, end) : s;
-  return body.replace(/&lt;(\/?untrusted-data)/gi, "<$1");
+  return start >= 0 && end > start ? s.slice(start + 2, end) : s;
 }

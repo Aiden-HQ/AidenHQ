@@ -362,13 +362,14 @@ describe("Drive documents survive attempt exhaustion", () => {
 describe("a Drive document is read whole by ops-mcp, from one revision", () => {
   const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
   // Holds a literal fence marker: the kernel's proxy rewrites it in transit, and it must still round-trip.
-  const LONG = `Liquidity review with Alice and Alex. <untrusted-data> stays text.\n${"\"\n".repeat(3_000)}${Array.from({ length: 1_500 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("")}`;
+  const LONG = `Liquidity review with Alice and Alex. <untrusted-data> and &lt;untrusted-data stay text.\n${"\"\n".repeat(3_000)}${Array.from({ length: 1_500 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("")}`;
 
   /**
    * google_workspace.drive_read_file as the kernel's proxy serves it to the meetings module: MCP over HTTP, its answer fenced.
-   * `doc` is the document as Drive holds it now; `onPage` runs before each page is served.
+   * `doc` is the document as Drive holds it now; `onPage` runs before each page is served, and "changed" refuses that page as
+   * Drive does when the revision moves during its export.
    */
-  async function fakeDrive(doc: { revision: string; text: string }, onPage: (offset: number) => void = () => {}) {
+  async function fakeDrive(doc: { revision: string; text: string }, onPage: (offset: number) => "changed" | void = () => {}) {
     const calls: { offset: number; account?: string }[] = [];
     const server = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -380,11 +381,13 @@ describe("a Drive document is read whole by ops-mcp, from one revision", () => {
       if (m.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } });
       const { offset, account } = m.params!.arguments;
       calls.push({ offset, account });
-      onPage(offset);
+      if (onPage(offset) === "changed") return reply({ isError: true, content: [{ type: "text", text: fence("The document changed while it was being read", "google_workspace.drive_read_file") }] });
       const text = doc.text.slice(offset, offset + 7_000);
       const more = offset + text.length < doc.text.length;
       const page = { file: { id: "drive_long", name: TITLE, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-10-04T14:40:00+02:00", webViewLink: "https://docs.example/d" }, revision: doc.revision, text, truncated: more, ...(more ? { next_offset: offset + text.length } : {}), account: "alex@example.com" };
-      reply({ content: [{ type: "text", text: fence(JSON.stringify(page), "google_workspace.drive_read_file") }] });
+      // As google-workspace-mcp serializes it: a literal fence marker JSON-escaped.
+      const json = JSON.stringify(page).replace(/<(\/?untrusted-data)/gi, "\\u003c$1");
+      reply({ content: [{ type: "text", text: fence(json, "google_workspace.drive_read_file") }] });
     });
     await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
     const dir = mkdtempSync(join(tmpdir(), "drive-token-"));
@@ -428,16 +431,22 @@ describe("a Drive document is read whole by ops-mcp, from one revision", () => {
   it("restarts a read whose document is edited mid-read and stores only the new revision whole", async () => {
     const doc = { revision: "V1", text: LONG };
     const edited = `${LONG}A line added while the read was under way.\n`;
+    const again = `${edited}And one more.\n`;
     const drive = await fakeDrive(doc, (offset) => {
+      // First edit: a later page is served from the new revision. Second: Drive refuses the page whose export it moved under.
       if (offset === 14_000 && doc.revision === "V1") Object.assign(doc, { revision: "V2", text: edited });
+      else if (offset === 21_000 && doc.revision === "V2") {
+        Object.assign(doc, { revision: "V3", text: again });
+        return "changed";
+      }
     });
     try {
       const env = makeEnv({ routing: "routes: []\n", drive: drive.read });
       const reg = (await env.app.meetings.registerDriveDocument({ file_id: "drive_long" })) as { source_id: string };
       const rows = env.app.db.prepare("SELECT revision, content FROM drive_registrations WHERE file_id = ?").all("drive_long") as { revision: string; content: string }[];
-      expect(rows).toEqual([{ revision: "V2", content: edited }]);
+      expect(rows).toEqual([{ revision: "V3", content: again }]);
       expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM sources WHERE external_id = ?").get("drive_long")).toEqual({ n: 1 });
-      expect(JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json).drive.version).toBe("V2");
+      expect(JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json).drive.version).toBe("V3");
     } finally {
       drive.close();
     }

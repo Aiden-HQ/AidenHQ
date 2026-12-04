@@ -23,6 +23,7 @@ Researcher keeps the reads, `meeting_note_correct` and the voice-note tools.
 
 `source_register_drive_document` takes a Drive file ID: ops-mcp reads the whole document itself, every page from one
 revision (`google_workspace.drive_read_file` through the kernel, the module's `calls:`), and `source_read` serves that text.
+Granting it is granting that import: any Drive document the connected accounts can read.
 
 ## New installs
 
