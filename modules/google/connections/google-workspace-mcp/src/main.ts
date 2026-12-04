@@ -64,7 +64,7 @@ const reachState = new ReachState(join(dirname(credsPath), "reach-state.json"));
 const sendLedger = new SendLedger(reachState);
 const identities = new Identities((account) => multi?.workspace(account));
 
-/** (Re)loads the accounts: at start, after a reconnect from the board, and when google-auth.sh rewrites the file. */
+/** (Re)loads the accounts: at start, and after a reconnect from the board. */
 function loadWorkspace(): Promise<void> | undefined {
   try {
     multi = new MultiWorkspace(credsPath, process.env.CALENDAR_ID ?? "primary", fetch, { ledger: sendLedger });

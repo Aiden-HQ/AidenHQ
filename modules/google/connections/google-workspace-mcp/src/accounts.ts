@@ -132,7 +132,7 @@ export function loadAccounts(path: string): { primary: string; accounts: Map<str
   if (!accounts.size && raw.client_id && raw.refresh_token) {
     accounts.set("default", { client_id: raw.client_id, client_secret: raw.client_secret, refresh_token: raw.refresh_token });
   }
-  if (!accounts.size) throw new NoGoogleAccounts(`no Google accounts in ${path} (run scripts/google-auth.sh)`);
+  if (!accounts.size) throw new NoGoogleAccounts(`no Google accounts in ${path} (connect one from the board)`);
   const primary = raw.primary && accounts.has(raw.primary) ? raw.primary : [...accounts.keys()][0]!;
   return { primary, accounts };
 }

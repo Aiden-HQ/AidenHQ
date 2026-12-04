@@ -40,7 +40,7 @@ export class Reconnect {
 
   start(account: string | undefined, redirectUri: string): { url: string } {
     const creds = this.creds();
-    if (!creds.client_id) throw new ReconnectError("no Google client yet (paste one at #/setup/google on the board, or run scripts/google-auth.sh once)");
+    if (!creds.client_id) throw new ReconnectError("no Google client yet (paste one at #/setup/google on the board)");
     if (account && !creds.accounts?.[account]) throw new ReconnectError(`${account} isn't a connected account`);
     if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/.test(redirectUri)) throw new ReconnectError("redirect must be a loopback address");
     const now = Date.now();

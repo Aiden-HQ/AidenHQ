@@ -523,7 +523,7 @@ an `ops/setup.sh` host.
 
 | Account | How |
 |---|---|
-| Google (Calendar, Drive, Gmail) | On an `ops/setup.sh` host: Connect Google on the board. By hand: `scripts/google-auth.sh <client.json>` with a Desktop-app OAuth client, once per account (`--email`, `--primary`). |
+| Google (Calendar, Drive, Gmail) | Open its setup on the board (`#/setup/google`): paste a Desktop-app OAuth client's id and secret, then press Connect Google once per account. The same page makes an account primary and reconnects an expired one. |
 | Slack (read) | Open its setup on the board (`#/setup/slack`): paste the Slack app's Client ID and press Connect. |
 | GitHub | Open its setup on the board (`#/setup/github`), press Connect GitHub and type the code at github.com/login/device. Pushes, PRs and merges use the same sign-in (step 8). |
 | Glean, Lightdash, Jira, Grafana, ClickHouse, Primer | Press Connect on the board (Settings, Connections, or the module's page). Jira, Glean, Lightdash, Grafana and an organization's Primer (`primer_mode: connect`) ask for their own address in the same dialog, prefilled from your email's company where the address follows a pattern (`https://<company>.lightdash.cloud/api/v1/mcp` and the like); ClickHouse asks for nothing. Grafana with `grafana_source: local` and the self-hosted Primer (the default) need no sign-in. |
