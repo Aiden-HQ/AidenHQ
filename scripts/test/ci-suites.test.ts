@@ -10,10 +10,10 @@ const root = fileURLToPath(new URL("../..", import.meta.url));
 const map = JSON.parse(readFileSync(`${root}.github/ci/areas.json`, "utf8"));
 
 for (const dir of ["scripts", "kernel"]) {
-  test(`every ${dir}/test/**/*.test.ts runs in exactly one suite`, () => {
+  test(`every ${dir}/test file Bun discovers runs in exactly one suite`, () => {
     const suites = map.suites.filter((s: { dir?: string }) => s.dir === dir);
     // Recursive, as `bun test ./test/` finds them: a file in a subfolder is listed by its path under test/.
-    for (const f of readdirSync(`${root}${dir}/test`, { recursive: true, encoding: "utf8" }).filter((f) => f.endsWith(".test.ts"))) {
+    for (const f of readdirSync(`${root}${dir}/test`, { recursive: true, encoding: "utf8" }).filter((f) => /[._](test|spec)\.[cm]?[jt]sx?$/.test(f))) {
       const in_ = suites.filter((s: { run: string }) => s.run.split(/\s+/).includes(`./test/${f}`)).map((s: { name: string }) => s.name);
       // A file split over several runners (TEST_SHARD=k/n in the run) is listed once per shard, k = 1..n.
       const shards = suites.filter((s: { name: string }) => in_.includes(s.name)).map((s: { run: string }) => /TEST_SHARD=(\d+)\/(\d+)/.exec(s.run));
