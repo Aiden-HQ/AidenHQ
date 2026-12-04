@@ -326,7 +326,7 @@ export function makeLane(d: LaneDeps) {
       await ackPost; // a late "on it" never lands after the answer
       // On an app thread a reply that only promises leaves the viewer's ask open: the continuation's answer closes it.
       const interim = Boolean(agent.thread) && !c && promise && (await deferred(agent, ask, answer));
-      await send(agent, base, body || NO_ANSWER, telegram, { answers: interim ? undefined : answered });
+      await send(agent, base, body.trim() ? body : NO_ANSWER, telegram, { answers: interim ? undefined : answered });
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
       if (interrupted) d.store.setKv(`interrupted:${agent.key}`, "");
