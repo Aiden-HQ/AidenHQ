@@ -2,6 +2,8 @@
 // deployments and default-branch commits, for delivery metrics (lead time, review wait, CI time, deploy frequency). It is part of the
 // one sync pass (sources.ts syncPass), as the owner or the App, background calls with the 20% rate reserve: no second poller, no LLM.
 // A repo's first read is 365 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
+// Review comments (no bodies), changed files, more timeline kinds, commit stats, workflow runs and jobs came later: they read with every PR / commit /
+// repo read, and old rows are filled by their own walks (`x`, `cstats`, `runs`) under one small hourly allowance, never by restarting the baseline.
 import type { Logger } from "pino";
 import { capText, USERS, type Row, type SourceStore, type Table, tableDdl } from "@aidenhq/sdk/source-store";
 import { aiTools } from "./ai-markers.js";
@@ -25,13 +27,30 @@ export const RELEASE = t("gh_release", ["repo", "release_id"], { repo: "text", r
 const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
 export const COMMIT = t("repo_commit", ["repo", "sha"], {
   repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text", ai_tools: "text[]",
+  additions: "integer", deletions: "integer", changed_files: "integer",
+});
+// Comment bodies are never read. Ids are GraphQL node ids, like pr_review's: they join across tables.
+const PR_COMMENT = t("pr_comment", ["repo", "comment_id"], {
+  repo: "text", pr_number: "integer", comment_id: "text", kind: "text", review_id: "text", author: "text", author_type: "text", path: "text", in_reply_to: "text", thread_id: "text", created_at_src: "timestamptz",
+});
+// GitHub gives who resolved a thread, not when: no resolved_at.
+const PR_THREAD = t("pr_thread", ["repo", "thread_id"], { repo: "text", pr_number: "integer", thread_id: "text", is_resolved: "boolean", resolved_by: "text", is_outdated: "boolean", path: "text", comment_count: "integer" });
+// The PR's files as of `head_sha`: a push that drops a file removes its row (writePr).
+const PR_FILE = t("pr_file", ["repo", "pr_number", "path"], { repo: "text", pr_number: "integer", path: "text", additions: "integer", deletions: "integer", status: "text", previous_path: "text", head_sha: "text" });
+const WF_RUN = t("wf_run", ["repo", "run_id"], {
+  repo: "text", run_id: "text", workflow: "text", event: "text", head_sha: "text", head_branch: "text", pr_numbers: "integer[]", run_attempt: "integer", status: "text", conclusion: "text",
+  created_at_src: "timestamptz", run_started_at: "timestamptz", updated_at_src: "timestamptz", jobs_attempt: "integer", // jobs_attempt: the attempt whose jobs were read
+});
+const WF_JOB = t("wf_job", ["repo", "job_id"], {
+  repo: "text", job_id: "text", run_id: "text", run_attempt: "integer", name: "text", status: "text", conclusion: "text", created_at_src: "timestamptz", started_at: "timestamptz", completed_at: "timestamptz", runner_name: "text",
 });
 const COVERAGE = t("coverage_repo", ["repo"], {
   repo: "text", default_branch: "text", pushed_at: "timestamptz", prs_from: "timestamptz", prs_done: "boolean", commits_through: "timestamptz", releases_through: "timestamptz", deployments_through: "timestamptz", baselined: "boolean",
+  details_done: "boolean", runs_through: "timestamptz",
 });
-export const TABLES = [PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, COVERAGE];
+export const TABLES = [PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, PR_COMMENT, PR_THREAD, PR_FILE, WF_RUN, WF_JOB, COVERAGE];
 /** Columns added after a table first shipped: tableDdl only creates, so a warehouse that has the table gets them here (idempotent). */
-const ADDED: [Table, string[]][] = [[PR_STAT, ["author_type", "ai_tools"]], [COMMIT, ["ai_tools"]]];
+const ADDED: [Table, string[]][] = [[PR_STAT, ["author_type", "ai_tools"]], [COMMIT, ["ai_tools", "additions", "deletions", "changed_files"]], [COVERAGE, ["details_done", "runs_through"]]];
 export const velocityTablesDdl = (schema: string) => [
   ...TABLES.map((x) => tableDdl(schema, x)),
   ...ADDED.flatMap(([x, cols]) => cols.map((c) => `ALTER TABLE ${schema}.${x.name} ADD COLUMN IF NOT EXISTS ${c} ${x.cols[c]};`)),
@@ -57,6 +76,33 @@ const RUNNING_DAYS = 3;
 const PUSH_RECHECK = 3_600_000;
 const LIVE_OVERLAP = 2 * 3_600_000;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
+/**
+ * The history backfills' one hourly allowance, GraphQL points (each query's own `rateLimit.cost`) and REST calls (1 each), shared by every org's pass: the GitHub budget (about 5,000 points
+ * an hour) is shared with Ship, the Maintainer and code review. Reads of what just changed are not charged; reading further back is. It is kept in memory: a restart gives a fresh hour.
+ */
+const BACKFILL_POINTS_PER_HOUR = 500;
+const allowance = { hour: -1, spent: 0 };
+const spendNow = (points = 0) => {
+  const hour = Math.floor(Date.now() / 3_600_000);
+  if (allowance.hour !== hour) Object.assign(allowance, { hour, spent: 0 });
+  allowance.spent += points;
+  return allowance.spent < BACKFILL_POINTS_PER_HOUR;
+};
+const backfillLeft = () => spendNow();
+/** Thrown where a backfill read finds the allowance (or the pass's time) used up: the pass ends there and the item is read again next time. */
+const allowanceUsed = () => Object.assign(new Error("the backfill allowance is used"), { allowance: true, need: { cause: "rate_limited" } });
+const usedUp = (e: unknown) => !!(e as { allowance?: boolean })?.allowance;
+/** For tests: a fresh hour. */
+export const resetBackfillAllowance = () => void Object.assign(allowance, { hour: -1, spent: 0 });
+const charge = (points: number) => void spendNow(points);
+/** The workflow runs and jobs window (21 weeks), how often a repo's newest runs are read, the overlap behind the saved place, and how old a run must be for its jobs to count as backfill. */
+const RUN_DAYS = 147;
+const RUNS_EVERY = 3_600_000;
+const RUN_OVERLAP = 2 * 3_600_000;
+const JOBS_LIVE = 2 * DAY;
+const JOBS_PER_REPO = 50;
+const JOBS_OLDEST = 10;
+const UNSETTLED_RUNS = 20;
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
 const lower = (s: unknown) => (typeof s === "string" ? s.toLowerCase() : null);
@@ -65,22 +111,90 @@ const limited = (e: unknown) => (e as { need?: { cause?: string } })?.need?.caus
 
 // Node ids, not databaseId: GraphQL's Int is 32-bit and GitHub's check run, review and deployment ids no longer fit it.
 const REVIEW = `id state submittedAt author{login __typename ... on User{databaseId}} commit{oid}`;
-const ITEM_TYPES = `itemTypes:[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
+/** The timeline kinds that came with the first version, and those added later (the details walk reads only the latter for PRs it already has). */
+const NEW_TYPES = "HEAD_REF_FORCE_PUSHED_EVENT, LABELED_EVENT, UNLABELED_EVENT, REVIEW_DISMISSED_EVENT, ADDED_TO_MERGE_QUEUE_EVENT, REMOVED_FROM_MERGE_QUEUE_EVENT, AUTO_MERGE_ENABLED_EVENT, BASE_REF_CHANGED_EVENT, ASSIGNED_EVENT";
+const NEW_ITEM_TYPES = `itemTypes:[${NEW_TYPES}]`;
+const ITEM_TYPES = `itemTypes:[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT, ${NEW_TYPES}]`;
 const TIMELINE = `__typename
     ... on ReviewRequestedEvent{id createdAt actor{login} requestedReviewer{__typename ... on User{login} ... on Team{slug}}}
     ... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}}
-    ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}`;
+    ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}
+    ... on HeadRefForcePushedEvent{id createdAt actor{login} afterCommit{oid}} ... on LabeledEvent{id createdAt actor{login} label{name}} ... on UnlabeledEvent{id createdAt actor{login} label{name}}
+    ... on ReviewDismissedEvent{id createdAt actor{login} review{author{login}}} ... on AddedToMergeQueueEvent{id createdAt actor{login}} ... on RemovedFromMergeQueueEvent{id createdAt actor{login}}
+    ... on AutoMergeEnabledEvent{id createdAt actor{login}} ... on BaseRefChangedEvent{id createdAt actor{login} previousRefName currentRefName}
+    ... on AssignedEvent{id createdAt actor{login} assignee{... on User{login} ... on Bot{login} ... on Mannequin{login}}}`;
 const CONTEXT = `__typename ... on CheckRun{id name status conclusion startedAt completedAt checkSuite{app{name}}} ... on StatusContext{context state createdAt}`;
 const PAGE = `pageInfo{hasNextPage endCursor}`;
+// A GraphQL query costs about its connections' sizes summed, over 100: 20 threads of 10 comments each keeps a 20-PR batch near 4 points. Past 20 threads (or 100 comments, 100 files)
+// the rest is paged in complete(); a thread's comments beyond 10 stay unread, and `pr_thread.comment_count` says how many there are.
+const THREAD = `id isResolved isOutdated path resolvedBy{login} comments(first:10){totalCount nodes{id createdAt path author{login __typename} replyTo{id} pullRequestReview{id}}}`;
+const COMMENT = `id createdAt author{login __typename}`;
+const FILE = `path additions deletions changeType`;
+const DETAIL = `comments(first:100){${PAGE} nodes{${COMMENT}}}
+  reviewThreads(first:20){${PAGE} nodes{${THREAD}}}
+  files(first:100){${PAGE} nodes{${FILE}}}`;
 const PR_FIELDS = `number url title body state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
   author{login __typename ... on User{databaseId}} mergedBy{login} labels(first:20){nodes{name}}
   fc: commits(first:1){totalCount nodes{commit{authoredDate committedDate}}}
   hc: commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){${PAGE} nodes{${CONTEXT}}}}}}}
   reviews(first:100){${PAGE} nodes{${REVIEW}}}
-  timelineItems(first:100, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}`;
+  timelineItems(first:100, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}
+  ${DETAIL}`;
 const PR_FRAGMENT = `fragment PR on PullRequest{${PR_FIELDS}}`;
+/** What the details walk reads of a PR already in the warehouse: its later timeline kinds, comments, threads and files. */
+const PRX_FRAGMENT = `fragment PRX on PullRequest{ number updatedAt headRefOid
+  timelineItems(first:100, ${NEW_ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}
+  ${DETAIL} }`;
 
 type Out = { table: Table; row: Row };
+
+const EVENT_KINDS: Record<string, string> = {
+  ReviewRequestedEvent: "review_requested", ReadyForReviewEvent: "ready_for_review", ConvertToDraftEvent: "convert_to_draft", MergedEvent: "merged", ClosedEvent: "closed", ReopenedEvent: "reopened",
+  HeadRefForcePushedEvent: "head_ref_force_pushed", LabeledEvent: "labeled", UnlabeledEvent: "unlabeled", ReviewDismissedEvent: "review_dismissed", AddedToMergeQueueEvent: "added_to_merge_queue",
+  RemovedFromMergeQueueEvent: "removed_from_merge_queue", AutoMergeEnabledEvent: "auto_merge_enabled", BaseRefChangedEvent: "base_ref_changed", AssignedEvent: "assigned",
+};
+/** What an event is about: a reviewer, a label, the dismissed review's author, an assignee, the pushed-to commit, or a changed base. */
+const eventSubject = (e: any): string | null =>
+  e.requestedReviewer?.login ?? e.requestedReviewer?.slug ?? e.label?.name ?? e.review?.author?.login ?? e.assignee?.login ?? e.afterCommit?.oid
+  ?? (e.previousRefName && e.currentRefName ? `${e.previousRefName}->${e.currentRefName}` : null);
+function timelineRows(repo: string, number: number, n: any, out: Out[]) {
+  for (const e of n.timelineItems?.nodes ?? []) {
+    const kind = EVENT_KINDS[e?.__typename];
+    if (!kind || !e.id || !e.createdAt) continue;
+    out.push({ table: PR_EVENT, row: { repo, pr_number: number, event_id: e.id, kind, actor: e.actor?.login ?? null, subject: eventSubject(e), at: e.createdAt } });
+  }
+}
+const personType = (a: any) => (a ? (a.__typename === "Bot" || /\[bot\]$/.test(a.login ?? "") ? "Bot" : "User") : null);
+/** GraphQL's changeType in REST's words (a copy or a mode change counts as modified). */
+const FILE_STATUS: Record<string, string> = { ADDED: "added", DELETED: "removed", RENAMED: "renamed", MODIFIED: "modified", CHANGED: "modified", COPIED: "modified" };
+/** Comment, thread and file rows of a PR node (no bodies). */
+function detailRows(repo: string, n: any, out: Out[]) {
+  const number: number = n.number;
+  for (const c of n.comments?.nodes ?? []) {
+    if (!c?.id || !c.createdAt) continue;
+    out.push({ table: PR_COMMENT, row: { repo, pr_number: number, comment_id: c.id, kind: "issue", review_id: null, author: c.author?.login ?? null, author_type: personType(c.author), path: null, in_reply_to: null, thread_id: null, created_at_src: c.createdAt } });
+  }
+  for (const th of n.reviewThreads?.nodes ?? []) {
+    if (!th?.id) continue;
+    out.push({ table: PR_THREAD, row: { repo, pr_number: number, thread_id: th.id, is_resolved: !!th.isResolved, resolved_by: th.resolvedBy?.login ?? null, is_outdated: !!th.isOutdated, path: th.path ?? null, comment_count: th.comments?.totalCount ?? null } });
+    for (const c of th.comments?.nodes ?? []) {
+      if (!c?.id || !c.createdAt) continue;
+      out.push({ table: PR_COMMENT, row: { repo, pr_number: number, comment_id: c.id, kind: "review", review_id: c.pullRequestReview?.id ?? null, author: c.author?.login ?? null, author_type: personType(c.author), path: c.path ?? th.path ?? null, in_reply_to: c.replyTo?.id ?? null, thread_id: th.id, created_at_src: c.createdAt } });
+    }
+  }
+  for (const f of n.files?.nodes ?? []) {
+    if (!f?.path) continue;
+    out.push({ table: PR_FILE, row: { repo, pr_number: number, path: f.path, additions: f.additions ?? null, deletions: f.deletions ?? null, status: FILE_STATUS[f.changeType] ?? lower(f.changeType), previous_path: null, head_sha: n.headRefOid ?? null } });
+  }
+}
+/** The rows of a PR the details walk read: later timeline kinds, comments, threads and files. */
+function prExtraRows(repo: string, n: any): Out[] {
+  if (!n || !Number.isInteger(n.number)) throw new Error("malformed pull request");
+  const out: Out[] = [];
+  timelineRows(repo, n.number, n, out);
+  detailRows(repo, n, out);
+  return out;
+}
 
 /** One pull request's rows: pure, so a malformed one throws before any of it is written. Timestamps are GitHub's. */
 function prRows(repo: string, n: any): Out[] {
@@ -101,19 +215,15 @@ function prRows(repo: string, n: any): Out[] {
       additions: n.additions ?? null, deletions: n.deletions ?? null, changed_files: n.changedFiles ?? null, commit_count: n.fc?.totalCount ?? null,
       first_commit_authored_at: first?.authoredDate ?? null, first_commit_committed_at: first?.committedDate ?? null, head_sha: n.headRefOid ?? head?.oid ?? null,
       base_ref: n.baseRefName ?? null, merge_commit_sha: n.mergeCommit?.oid ?? null, source_updated_at: n.updatedAt,
-      author_type: n.author ? (n.author.__typename === "Bot" || /\[bot\]$/.test(n.author.login ?? "") ? "Bot" : "User") : null, ai_tools: aiTools(n.body),
+      author_type: personType(n.author), ai_tools: aiTools(n.body),
     },
   });
   for (const r of n.reviews?.nodes ?? []) {
     if (!r?.id || !r.submittedAt) continue; // a pending review isn't submitted yet
     out.push({ table: PR_REVIEW, row: { repo, pr_number: number, review_id: String(r.id), reviewer: person(r.author), state: lower(r.state), submitted_at: r.submittedAt, commit_sha: r.commit?.oid ?? null } });
   }
-  const kinds: Record<string, string> = { ReviewRequestedEvent: "review_requested", ReadyForReviewEvent: "ready_for_review", ConvertToDraftEvent: "convert_to_draft", MergedEvent: "merged", ClosedEvent: "closed", ReopenedEvent: "reopened" };
-  for (const e of n.timelineItems?.nodes ?? []) {
-    const kind = kinds[e?.__typename];
-    if (!kind || !e.id || !e.createdAt) continue;
-    out.push({ table: PR_EVENT, row: { repo, pr_number: number, event_id: e.id, kind, actor: e.actor?.login ?? null, subject: e.requestedReviewer?.login ?? e.requestedReviewer?.slug ?? null, at: e.createdAt } });
-  }
+  timelineRows(repo, number, n, out);
+  detailRows(repo, n, out);
   const sha = head?.oid ?? n.headRefOid;
   for (const c of head?.statusCheckRollup?.contexts?.nodes ?? []) {
     if (!sha || !c) continue;
@@ -134,6 +244,7 @@ function commitRow(repo: string, c: any): Row {
     repo, sha: c.oid, author_login: c.author?.user?.login ?? null, author_email: realEmail(c.author?.email), authored_at: c.authoredDate ?? null, committed_at: c.committedDate,
     pr_number: c.associatedPullRequests?.nodes?.[0]?.number ?? null, is_revert: /^Revert "/.test(message) || /This reverts commit/.test(message),
     message_line: capText(c.messageHeadline ?? message.split("\n")[0] ?? null, 400).text, ai_tools: aiTools(message),
+    additions: c.additions ?? null, deletions: c.deletions ?? null, changed_files: c.changedFilesIfAvailable ?? null,
   };
 }
 
@@ -146,6 +257,19 @@ const deploymentRow = (repo: string, d: any): Row => {
   return { repo, deployment_id: String(d.id), environment: d.environment ?? null, sha: d.commit?.oid ?? null, created_at_src: d.createdAt, state: lower(d.latestStatus?.state), state_at: d.latestStatus?.createdAt ?? null };
 };
 
+const runRow = (repo: string, r: any): Row => {
+  if (!r?.id || !r.created_at) throw new Error("malformed workflow run");
+  return {
+    repo, run_id: String(r.id), workflow: capText(r.name ?? null, 200).text, event: r.event ?? null, head_sha: r.head_sha ?? null, head_branch: r.head_branch ?? null,
+    pr_numbers: (r.pull_requests ?? []).map((p: any) => p?.number).filter(Number.isInteger).sort((a: number, b: number) => a - b), run_attempt: r.run_attempt ?? 1, status: r.status ?? null, conclusion: r.conclusion ?? null,
+    created_at_src: r.created_at, run_started_at: r.run_started_at ?? null, updated_at_src: r.updated_at ?? null,
+  };
+};
+const jobRow = (repo: string, run: { run_id: string; run_attempt: number }, j: any): Row => ({
+  repo, job_id: String(j.id), run_id: run.run_id, run_attempt: j.run_attempt ?? run.run_attempt, name: capText(j.name ?? null, 200).text, status: j.status ?? null, conclusion: j.conclusion ?? null,
+  created_at_src: j.created_at ?? null, started_at: j.started_at ?? null, completed_at: j.completed_at ?? null, runner_name: j.runner_name ?? null,
+});
+
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
 /** What a read couldn't give, kept in the repo's place so a skipped item is visible instead of silent; `tries` bounds its retries. */
 type Unread = { at: string; error: string; tries?: number; /** the page it was on, so the walk replays it (a null node hides which item it was) */ after?: string | null; /** a retried PR's rows are history only if its first read was a baseline one */ history?: boolean };
@@ -154,12 +278,20 @@ type State = {
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
-  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
+  // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
+  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
   // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
   releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
   deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
   checked?: string;
+  /** The details walk (comments, threads, files and later timeline kinds of PRs read before they existed): newest-updated first back to `from`. */
+  x?: { from: string; after?: string | null; done?: boolean; unread?: Record<string, Unread> };
+  /** The commit stats walk over the baseline window. */
+  cstats?: { since?: string; after?: string | null; done?: boolean };
+  /** Workflow runs: `through` = where the next read starts (set once the window is walked: a first walk's start, so runs that arrived while it was paused are read next; later the newest created read), `page`/`top` = a walk part-way, `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
+  // `began`: when a first walk started; runs created after it are live news, not history.
+  runs?: { through?: string; page?: number; top?: string; checked?: string; blocked?: string; began?: string };
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
@@ -195,7 +327,7 @@ const UNREAD_LATER = 6 * 3_600_000;
 const retry = (u: Unread | undefined, now: number) => !u || (u.tries ?? 1) <= UNREAD_TRIES || now - Date.parse(u.at) >= UNREAD_LATER;
 
 /** Connections under a PR node that its own row doesn't come from: a page error on one leaves that row whole. */
-export const PR_SUBPAGE = new Set(["reviews", "timelineItems", "hc"]);
+export const PR_SUBPAGE = new Set(["reviews", "timelineItems", "hc", "comments", "reviewThreads", "files"]);
 /** What a page's GraphQL errors say about each item: the text, and whether the item's own fields survived it (an error under `reviews`, say, leaves the row whole). */
 type ItemErrors = Map<number, { text: string; rowSafe: boolean; fields: string[] }>;
 
@@ -324,6 +456,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
     s.rev = READ_REV;
   }
+  // A repo with no PR place yet reads its baseline with the details in every PR read; one that has one walks back over its PRs for them.
+  for (const r of repos) {
+    const s = states.get(r.full)!;
+    s.x ??= { from: iso(now - BASELINE_DAYS * DAY), ...(s.prs ? {} : { done: true }) };
+  }
   let written = 0;
   const put = async (table: Table, row: Row, baseline: boolean) => void ((await store.upsert(table, row, { baseline })) !== "same" && written++);
   /**
@@ -344,8 +481,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
   // `strict`: a read of one repo whose error would look like an empty answer (a null history or page) fails instead, so its place isn't saved past it.
   // `items`: a page whose errors name single nodes (`nodes[i]`, a field the sign-in can't read on one PR) is still usable: the page's other items land and the caller records each errored node.
-  const gql = async (query: string, strict = false, items = false): Promise<any> => {
+  // `backfill`: the read's cost is charged to the hourly allowance.
+  const gql = async (query: string, strict = false, items = false, backfill = false): Promise<any> => {
     const res = await gh.request(org, "POST", "/graphql", { query }, { deadline, partial: true });
+    if (backfill) charge(Number(res?.data?.rateLimit?.cost) || 1);
     if (Array.isArray(res?.errors) && res.errors.length) {
       const error = JSON.stringify(res.errors[0]).slice(0, 300);
       if (strict && !(items && namesEveryError(res.errors))) throw new Error(`GitHub answered with errors: ${error}`);
@@ -353,19 +492,25 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
     return res;
   };
-  /** The rest of a pull request's reviews, timeline events and head check contexts when GitHub paged them (each read gives 100). */
-  const complete = async (r: Repo, n: any) => {
+  /** The rest of a pull request's reviews, timeline events, comments, threads, files and head check contexts when GitHub paged them (each read gives 100; 20 threads). `types`: the timeline kinds the first page asked for (a cursor only pages the query that made it). */
+  const complete = async (r: Repo, n: any, types = ITEM_TYPES, backfill = false) => {
     const head = (conn: any) => conn?.pageInfo?.hasNextPage;
-    const more = async (conn: any, select: (after: string) => string, pick: (repo: any) => any) => {
-      for (let pages = 0; head(conn) && pages < 20; pages++) {
-        const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } rateLimit{cost remaining} }`, true)).data?.repository);
+    const more = async (conn: any, select: (after: string) => string, pick: (repo: any) => any, maxPages = 20) => {
+      for (let pages = 0; head(conn) && pages < maxPages; pages++) {
+        if (backfill && (!backfillLeft() || over())) throw allowanceUsed();
+        const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } rateLimit{cost remaining} }`, true, false, backfill)).data?.repository);
         if (!next) throw new Error("a pull request page was refused");
         conn.nodes.push(...(next.nodes ?? []));
         conn.pageInfo = next.pageInfo;
       }
     };
-    await more(n.reviews, (a) => `pullRequest(number:${Number(n.number)}){ reviews(first:100, after:${a}){${PAGE} nodes{${REVIEW}}} }`, (repo) => repo?.pullRequest?.reviews);
-    await more(n.timelineItems, (a) => `pullRequest(number:${Number(n.number)}){ timelineItems(first:100, after:${a}, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}} }`, (repo) => repo?.pullRequest?.timelineItems);
+    const pr = (n2: any, conn: string, args: string, nodes: string) => `pullRequest(number:${Number(n2.number)}){ ${conn}(${args}){${PAGE} nodes{${nodes}}} }`;
+    await more(n.reviews, (a) => pr(n, "reviews", `first:100, after:${a}`, REVIEW), (repo) => repo?.pullRequest?.reviews);
+    await more(n.timelineItems, (a) => pr(n, "timelineItems", `first:100, after:${a}, ${types}`, TIMELINE), (repo) => repo?.pullRequest?.timelineItems);
+    await more(n.comments, (a) => pr(n, "comments", `first:100, after:${a}`, COMMENT), (repo) => repo?.pullRequest?.comments);
+    await more(n.reviewThreads, (a) => pr(n, "reviewThreads", `first:20, after:${a}`, THREAD), (repo) => repo?.pullRequest?.reviewThreads, 100);
+    // GitHub lists at most 3,000 files of a PR: 30 pages. A PR with more shows fewer file rows than pr_stats.changed_files.
+    await more(n.files, (a) => pr(n, "files", `first:100, after:${a}`, FILE), (repo) => repo?.pullRequest?.files, 30);
     // The head the first page was read at, by its oid: a push between pages must not mix another commit's checks in.
     const oid = n.hc?.nodes?.[0]?.commit?.oid;
     await more(n.hc?.nodes?.[0]?.commit?.statusCheckRollup?.contexts, (a) => `object(oid:${JSON.stringify(oid)}){ ... on Commit{ statusCheckRollup{ contexts(first:100, after:${a}){${PAGE} nodes{${CONTEXT}}} } } }`, (repo) => repo?.object?.statusCheckRollup?.contexts);
@@ -378,6 +523,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: baselined(s),
+      details_done: !!s.x?.done && !!s.prs?.done && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
     }, false);
   };
   /**
@@ -395,6 +541,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       if (field === "reviews") tables.add(PR_REVIEW);
       else if (field === "timelineItems") tables.add(PR_EVENT);
       else if (field === "hc") tables.add(CI_CHECK);
+      else if (field === "comments") tables.add(PR_COMMENT);
+      else if (field === "reviewThreads") { tables.add(PR_THREAD); tables.add(PR_COMMENT); } // thread comments are comment rows
+      else if (field === "files") tables.add(PR_FILE);
       else if (["author", "commit", "submittedAt", "state", "id"].includes(field)) tables.add(PR_REVIEW);
       else if (["actor", "createdAt", "requestedReviewer", "__typename"].includes(field)) tables.add(PR_EVENT);
       else if (["statusCheckRollup", "contexts", "nodes", "checkSuite", "status", "conclusion"].includes(field)) tables.add(CI_CHECK);
@@ -402,17 +551,18 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
     return tables;
   };
-  const writePr = async (r: Repo, n: any, baseline: boolean, o: { record?: (key: string, error: string, history?: boolean) => void; keepDue?: boolean; skip?: Set<Table> } = {}): Promise<"ok" | "skipped" | "partial"> => {
+  const writePr = async (r: Repo, n: any, baseline: boolean, o: { record?: (key: string, error: string, history?: boolean) => void; keepDue?: boolean; skip?: Set<Table>; rows?: (repo: string, n: any) => Out[]; types?: string; backfill?: boolean } = {}): Promise<"ok" | "skipped" | "partial"> => {
     const { record, keepDue, skip } = o;
+    const rowsOf = o.rows ?? prRows;
     let rows: Out[];
     const key = String(n?.number ?? "unknown");
     // A row read from a node whose own fields GitHub refused would overwrite the stored one with nulls: record it, write nothing, and retry it.
-    try { rows = prRows(r.full, n); } catch (err) {
+    try { rows = rowsOf(r.full, n); } catch (err) {
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request was skipped");
       record?.(key, String(err), baseline);
       return "skipped";
     }
-    try { await complete(r, n); } catch (err) {
+    try { await complete(r, n, o.types, o.backfill); } catch (err) {
       if (limited(err)) throw err;
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's later pages couldn't be read; what the first page gave is written and the rest recorded");
       record?.(key, String(err), baseline);
@@ -421,12 +571,47 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       if (!keepDue) for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
       return "partial";
     }
-    rows = prRows(r.full, n); // again, now with every page
+    rows = rowsOf(r.full, n); // again, now with every page
+    if (!skip?.has(PR_FILE)) await previousPaths(r, n, rows, o.backfill);
     // A sub-page GitHub refused keeps its stored rows: only the tables this read could fill for the refused field are skipped.
     for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
+    // Comments and threads likewise: one deleted on GitHub no longer comes back, so it goes.
+    if (!skip?.has(PR_COMMENT) && !skip?.has(PR_THREAD) && n.comments && n.reviewThreads) {
+      const ids = (table: Table, col: string) => rows.filter((x) => x.table === table).map((x) => x.row[col]);
+      await store.pool.query(`DELETE FROM src_github.pr_comment WHERE repo = $1 AND pr_number = $2 AND NOT (comment_id = ANY($3::text[]))`, [r.full, n.number, ids(PR_COMMENT, "comment_id")]);
+      await store.pool.query(`DELETE FROM src_github.pr_thread WHERE repo = $1 AND pr_number = $2 AND NOT (thread_id = ANY($3::text[]))`, [r.full, n.number, ids(PR_THREAD, "thread_id")]);
+    }
+    // The files are what was just read whole: a path no longer in the PR goes (an empty list included).
+    if (!skip?.has(PR_FILE) && n.files) {
+      await store.pool.query(`DELETE FROM src_github.pr_file WHERE repo = $1 AND pr_number = $2 AND NOT (path = ANY($3::text[]))`, [r.full, n.number, rows.filter((x) => x.table === PR_FILE).map((x) => x.row.path)]);
+    }
     return "ok";
   };
+  /** GraphQL's changed files have no old path: a PR with a rename reads its files again over REST for `previous_filename` (null where that fails: a renamed row without one is the gap). */
+  const previousPaths = async (r: Repo, n: any, rows: Out[], backfill = false) => {
+    const renamed = rows.filter((x) => x.table === PR_FILE && x.row.status === "renamed");
+    if (!renamed.length) return;
+    const before = new Map<string, string>();
+    try {
+      for (let page = 1; page <= 30 && before.size < renamed.length; page++) {
+        if (backfill && (!backfillLeft() || over())) throw allowanceUsed();
+        const files = await gh.request(org, "GET", `/repos/${r.full}/pulls/${Number(n.number)}/files?per_page=100&page=${page}`, undefined, { deadline });
+        if (backfill) charge(1);
+        for (const f of Array.isArray(files) ? files : []) if (f?.previous_filename) before.set(f.filename, f.previous_filename);
+        if (!Array.isArray(files) || files.length < 100) break;
+      }
+    } catch (err) {
+      if (limited(err)) throw err;
+      log?.warn({ repo: r.full, number: n.number, err: String(err).slice(0, 200) }, "src_github velocity: a renamed file's old path couldn't be read");
+    }
+    for (const x of renamed) x.row.previous_path = before.get(String(x.row.path)) ?? null;
+  };
 
+  const historyQuery = (r: Repo, since: string, after: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ defaultBranchRef{ target{ ... on Commit{
+      history(first:100, since:${JSON.stringify(since)}${after ? `, after:${JSON.stringify(after)}` : ""}){ pageInfo{hasNextPage endCursor}
+        nodes{ oid message messageHeadline authoredDate committedDate additions deletions changedFilesIfAvailable author{ email user{login} } associatedPullRequests(first:1){nodes{number}} } } } } } } rateLimit{cost remaining} }`;
+  const prxPage = (r: Repo, after?: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${WALK_PAGE}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
+    pageInfo{hasNextPage endCursor} nodes{...PRX} } } rateLimit{cost remaining} } ${PRX_FRAGMENT}`;
   const prPage = (r: Repo, after?: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${WALK_PAGE}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`;
 
@@ -492,14 +677,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK)) continue;
       if (over()) { cut = true; break; }
       const first = !c.through;
+      const withStats = first && (c.stats ?? !c.since);
       const since = c.since ?? (c.through ? iso(Date.parse(c.through) - COMMIT_OVERLAP) : iso(now - BASELINE_DAYS * DAY));
       let after: string | null = c.after ?? null;
       let top: string | null = c.top ?? null;
       try {
         for (;;) {
-          const res = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ defaultBranchRef{ target{ ... on Commit{
-              history(first:100, since:${JSON.stringify(since)}${after ? `, after:${JSON.stringify(after)}` : ""}){ pageInfo{hasNextPage endCursor}
-                nodes{ oid message messageHeadline authoredDate committedDate author{ email user{login} } associatedPullRequests(first:1){nodes{number}} } } } } } } rateLimit{cost remaining} }`, true);
+          const res = await gql(historyQuery(r, since, after), true);
           const hist = res.data?.repository?.defaultBranchRef?.target?.history;
           for (const node of hist?.nodes ?? []) {
             let row;
@@ -512,13 +696,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           }
           if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
             after = hist.pageInfo.endCursor;
-            Object.assign(c, { since, after, top });
+            Object.assign(c, { since, after, top, stats: withStats });
             await save(r);
             if (over()) { cut = true; break; }
             continue;
           }
           const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
           s.commits = { through: end, pushed: r.pushed };
+          if (withStats) s.cstats = { done: true };
           await save(r);
           break;
         }
@@ -862,6 +1047,190 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (whole && !skippedAny) s.prs.live = started;
         else cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }
+    }
+    // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read. Charged to the hourly allowance.
+    // A PR that can't be read whole is recorded by number and read again (its tries, then every 6 hours); `details_done` waits for those.
+    details: for (const r of repos) {
+      const x = states.get(r.full)!.x!;
+      const record = (key: string, error: string) => remember((x.unread ??= {}), key, error, { at: iso(now), history: true });
+      const read = async (n: any, unread?: { text: string; fields: string[] }) => {
+        const outcome = await writePr(r, n, true, { record, skip: unread ? refusedTables(unread.fields) : undefined, rows: prExtraRows, types: NEW_ITEM_TYPES, backfill: true });
+        if (outcome === "ok" && !unread) delete x.unread?.[String(n.number)];
+        else if (unread && outcome === "ok") record(String(n.number), unread.text);
+      };
+      const again = () => Object.entries(x.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now)).slice(0, WALK_PAGE);
+      /** One page of PRs by cursor: what it holds is written; a null node (it hides which PR) is recorded with its cursor so the page is read again, and a page read whole clears its records. */
+      const readPage = async (after: string | null | undefined) => {
+        const res = await gql(prxPage(r, after), true, true, true);
+        const conn = res.data?.repository?.pullRequests;
+        const bad = pageErrors(res.errors).items;
+        const key = `page:${after ?? "start"}`;
+        let old = !conn;
+        let exhausted = false;
+        let gap = false;
+        for (const [i, n] of (conn?.nodes ?? []).entries()) {
+          const unread = bad.get(i);
+          if (!n) {
+            record(`${key}#${i}`, unread?.text ?? "no content");
+            x.unread![`${key}#${i}`]!.after = after ?? null;
+            gap = true;
+            continue;
+          }
+          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+          if (n.updatedAt && n.updatedAt < x.from) { old = true; continue; }
+          // The allowance ran out inside this page: the PRs not read yet go to the retry queue, so the page still counts and the walk moves on next hour.
+          if (exhausted) { record(String(n.number), "the backfill allowance was used up"); continue; }
+          try { await read(n, unread); } catch (err) {
+            if (!usedUp(err)) throw err;
+            exhausted = true;
+            record(String(n.number), "the backfill allowance was used up");
+          }
+        }
+        if (!gap) for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
+        return { conn, old, exhausted };
+      };
+      try {
+        while (!x.done) {
+          if (over() || !backfillLeft()) { cut = true; break details; }
+          const { conn, old, exhausted } = await readPage(x.after);
+          if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
+          else x.after = conn.pageInfo.endCursor;
+          await save(r);
+          if (exhausted) { cut = true; break details; }
+        }
+        // A page that held a null node is read again from its own cursor, once its wait has passed.
+        const page = Object.values(x.unread ?? {}).find((u) => u.error && u.after !== undefined && retry(u, now));
+        if (page) {
+          if (over() || !backfillLeft()) { cut = true; break details; }
+          await readPage(page.after);
+          await save(r);
+        }
+        const retries = again();
+        if (retries.length) {
+          if (over() || !backfillLeft()) { cut = true; break details; }
+          const body = retries.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PRX}`).join(" ");
+          const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PRX_FRAGMENT}`, true, true, true);
+          const bad = pageErrors(one.errors, PR_SUBPAGE, true).items;
+          for (const [i, [k]] of retries.entries()) {
+            const n = one.data?.repository?.[`p${i}`];
+            const unread = bad.get(i);
+            if (!n || (unread && !unread.rowSafe)) { record(k, unread?.text ?? "no content"); continue; }
+            await read(n, unread);
+          }
+          await save(r);
+        }
+      } catch (err) {
+        if (usedUp(err)) { cut = true; break details; }
+        if (limited(err)) throw err;
+        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
+        cut = true;
+      }
+    }
+
+    // 7. Commit stats (additions, deletions, files) of the commits read before they had them: the baseline window again, rows written as history. Charged to the allowance.
+    stats: for (const r of repos) {
+      const s = states.get(r.full)!;
+      if (!s.commits?.through || s.cstats?.done) continue;
+      const cs = (s.cstats ??= {});
+      cs.since ??= iso(now - BASELINE_DAYS * DAY);
+      try {
+        for (;;) {
+          if (over() || !backfillLeft()) { cut = true; break stats; }
+          const hist = (await gql(historyQuery(r, cs.since, cs.after ?? null), true, false, true)).data?.repository?.defaultBranchRef?.target?.history;
+          for (const node of hist?.nodes ?? []) {
+            let row;
+            try { row = commitRow(r.full, node); } catch { continue; } // the live read of that commit logged it
+            await put(COMMIT, row, true);
+          }
+          if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) cs.after = hist.pageInfo.endCursor;
+          else cs.done = true;
+          await save(r);
+          if (cs.done) break;
+        }
+      } catch (err) {
+        if (limited(err)) throw err;
+        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: the commit stats of a repo failed");
+        cut = true;
+      }
+    }
+
+    // 8. Workflow runs, then their jobs. A repo's newest runs are read at most hourly (a stable URL: an unchanged list is a free 304); its first walk back over 21 weeks and the jobs of runs older than two days are charged to the allowance.
+    // A repo GitHub won't answer for (no Actions access) is logged and left for later: it never fails the pass.
+    for (const r of repos) {
+      const s = states.get(r.full)!;
+      const rs = (s.runs ??= {});
+      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
+      const walking = !rs.through;
+      if (!walking && !rs.page && now - Date.parse(rs.checked ?? "") < RUNS_EVERY) continue;
+      if (over() || (walking && !backfillLeft())) { cut = true; break; }
+      const windowStart = iso(now - RUN_DAYS * DAY);
+      const since = rs.through ? iso(Math.max(Date.parse(windowStart), Date.parse(rs.through) - RUN_OVERLAP)) : windowStart;
+      try {
+        let page = rs.page ?? 1;
+        let top = rs.top ?? null;
+        const began = rs.began ?? iso(now);
+        const take = async (at: number) => {
+          const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
+          if (walking) charge(1);
+          const runs: any[] = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
+          let stale = false;
+          for (const run of runs) {
+            if (!run?.id || !run.created_at) continue;
+            if (run.created_at < since) { stale = true; continue; }
+            await put(WF_RUN, runRow(r.full, run), walking && run.created_at <= began);
+            if (!top || run.created_at > top) top = run.created_at;
+          }
+          return { count: runs.length, old: stale };
+        };
+        if (page > 1) await take(1); // the newest runs moved on while a walk was paused
+        for (;;) {
+          const { count, old } = await take(page);
+          if (old || count < 100) { s.runs = { through: walking ? began : top && (!rs.through || top > rs.through) ? top : rs.through, checked: iso(now) }; break; }
+          // The next page is the place to resume from, saved before it is asked for: a rate limit or the deadline ends the pass here.
+          page++;
+          s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}), ...(walking ? { began } : {}) };
+          await save(r);
+          if ((walking && !backfillLeft()) || over()) { cut = true; break; }
+        }
+        // A run still queued or running that fell behind the overlap is read on its own until it settles.
+        const unsettled = (await store.pool.query(
+          `SELECT run_id FROM src_github.wf_run WHERE lower(repo) = $1 AND status <> 'completed' AND created_at_src >= $2 AND created_at_src < $3 ORDER BY created_at_src DESC LIMIT ${UNSETTLED_RUNS}`,
+          [r.full.toLowerCase(), windowStart, iso(now - RUN_OVERLAP)])).rows as { run_id: string }[];
+        for (const u of unsettled) {
+          try { await put(WF_RUN, runRow(r.full, await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(u.run_id)}`, undefined, { deadline })), false); } catch (err) {
+            if (limited(err)) throw err;
+            log?.warn({ repo: r.full, run: u.run_id, err: String(err).slice(0, 200) }, "src_github velocity: an unsettled workflow run couldn't be read");
+          }
+        }
+        // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
+        const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
+          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
+           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
+        const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
+        for (const run of pending) {
+          const live = now - Date.parse(run.created_at_src) < JOBS_LIVE;
+          if (!live && !backfillLeft()) { cut = true; break; }
+          if (over()) { cut = true; break; }
+          try {
+            for (let jobPage = 1; jobPage <= 5; jobPage++) {
+              const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
+              if (!live) charge(1);
+              for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
+              if (!Array.isArray(jobs) || jobs.length < 100) break;
+            }
+          } catch (err) {
+            // A run deleted since it was listed has no jobs to read: it is marked read, and the repo's other runs go on.
+            if (!/failed \(404\)/.test(String(err))) throw err;
+            log?.warn({ repo: r.full, run: run.run_id }, "src_github velocity: a workflow run was deleted before its jobs were read");
+          }
+          await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
+        }
+      } catch (err) {
+        if (limited(err)) throw err;
+        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
+        s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
+      }
+      await save(r);
     }
   } catch (err) {
     if (!limited(err)) throw err;
