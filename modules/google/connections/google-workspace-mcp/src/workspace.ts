@@ -601,62 +601,51 @@ export class Workspace {
   }
 
   /**
-   * Every message id a thread holds, the one set the read and both write guards use. `threads.get` alone is not reliable: it
-   * answered a 16-message thread with 3 (the reported partial read). Gmail's search lists the thread's messages too, Trashed ones
-   * included, so the set is their union and is complete when either source is; a search Gmail won't run (400) leaves the thread
-   * resource. Rows are kept only for this thread, so a loose query can never put another thread's message in the set.
+   * Every message id a thread holds, the one set the read and both write guards use: `threads.get` is Gmail's documented
+   * thread resource and `format=minimal` returns each message's id and labels. The read must never trust the `format=full`
+   * response, which answered a 16-message thread with 3 — and the guard must never take a search result for the thread,
+   * which Gmail's API cannot scope to one thread. Both sides read this list, so code and guard compare the same thing.
    */
   private async threadMessageIds(threadId: string): Promise<string[]> {
-    const ids = new Set<string>();
-    let pageToken: string | undefined;
-    try {
-      // A thread far past this many pages is not one an agent read; stopping keeps a repeated page token from looping forever.
-      for (let page = 0; page < 20; page++) {
-        const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
-        for (const m of listed.messages ?? []) if (m.threadId === undefined || m.threadId === threadId) ids.add(m.id);
-        pageToken = listed.nextPageToken;
-        if (!pageToken) break;
-      }
-    } catch (err) {
-      if (!(err instanceof GoogleApiError && err.status === 400)) throw err;
-    }
     const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
-    for (const m of messages) ids.add(m.id);
-    return [...ids];
+    return messages.map((m) => m.id);
   }
 
-  async gmailThread(id: string, maxCharsPerMessage = 6000): Promise<Record<string, unknown>> {
+  /**
+   * A thread's messages, oldest first, one engine-sized page at a time. `cursor` is the previous page's `next_cursor`
+   * (its first message id) and names the id set the page was cut from: a thread that gained or lost a message since
+   * refuses the continuation instead of mixing two sets, so the caller re-reads from the start. Every page carries the
+   * thread's complete id list as `message_ids`, so a caller that reads every page has the whole set the write guard needs.
+   */
+  async gmailThread(id: string, maxCharsPerMessage = 6000, cursor?: string): Promise<Record<string, unknown>> {
     const [ids, profile] = await Promise.all([
       this.threadMessageIds(id),
       this.g.get<{ emailAddress: string }>("https://gmail.googleapis.com/gmail/v1/users/me/profile"),
     ]);
-    const messages: GmailMessage[] = [];
-    for (const messageId of ids) {
-      const m = await this.gmailMessage(messageId);
-      if (m) messages.push(m);
+    if (cursor !== undefined && !ids.includes(cursor)) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
+    const start = cursor === undefined ? 0 : ids.indexOf(cursor);
+    // Page in the id list's own order (the thread's) until the serialized page reaches the reply budget, then show this page
+    // oldest first by the message's own date. A caller that reads every page collects the complete `message_ids` the guard needs.
+    const envelope = (page: unknown[]) => JSON.stringify({ thread_id: id, me: profile.emailAddress, message_ids: ids, messages: page, next_cursor: "x".repeat(64) }).length;
+    const cap = Math.min(maxCharsPerMessage, THREAD_MESSAGE_CHARS);
+    const taken: GmailMessage[] = [];
+    let nextId = start;
+    while (nextId < ids.length) {
+      const m = await this.gmailMessage(ids[nextId]!);
+      nextId++;
+      if (!m) continue;
+      const row = threadRow(m, cap);
+      if (taken.length && envelope([...taken.map((x) => threadRow(x, cap)), row]) > THREAD_REPLY_CHARS) {
+        nextId--;
+        break;
+      }
+      // One message can still outgrow the page: keep it whole (its `truncated` names the cut) and continue at the next id rather
+      // than returning a page with no message and a cursor that never advances.
+      taken.push(m);
     }
-    // `threads.get` answers oldest first; the search answers newest first, so order by the message's own date.
-    messages.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
-    return {
-      thread_id: id,
-      me: profile.emailAddress,
-      messages: messages.map((m) => {
-        const text = messageText(m.payload);
-        return {
-          id: m.id,
-          from: header(m, "From"),
-          to: header(m, "To"),
-          cc: header(m, "Cc"),
-          subject: header(m, "Subject"),
-          date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : header(m, "Date"),
-          labels: m.labelIds ?? [],
-          from_me: (m.labelIds ?? []).includes("SENT"),
-          attachments: attachments(m.payload),
-          text: text.slice(0, maxCharsPerMessage),
-          truncated: text.length > maxCharsPerMessage,
-        };
-      }),
-    };
+    taken.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
+    const next = nextId < ids.length ? { next_cursor: ids[nextId] } : {};
+    return { thread_id: id, me: profile.emailAddress, message_ids: ids, messages: taken.map((m) => threadRow(m, cap)), ...next };
   }
 
   docsWrite(op: DocsOp) {
@@ -800,8 +789,8 @@ export class Workspace {
 
   /**
    * Refuses when the thread no longer holds exactly `messageIds`, the ids the caller read: a message gained while the
-   * write waited for review would otherwise be archived or trashed unseen. `threadMessageIds` is the same union the read
-   * used, so an unchanged thread compares equal however each source truncates it.
+   * write waited for review would otherwise be archived or trashed unseen. `threadMessageIds` is the same list the read
+   * used, so an unchanged thread compares equal.
    */
   private async assertSameMessages(threadId: string, messageIds: string[]): Promise<void> {
     const now = new Set(await this.threadMessageIds(threadId));
@@ -969,6 +958,10 @@ export class Workspace {
 
 
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
+/** gmail_read_thread's whole reply (id list, message rows, cursor) stays under the engine's cut, so no id is lost before a cursor can continue it. */
+const THREAD_REPLY_CHARS = 7_000;
+/** A single gmail_read_thread message body is capped well under the page budget, so every page carries at least one row. */
+const THREAD_MESSAGE_CHARS = 4_000;
 const FIND_MAX = 200;
 
 export interface FrozenMail { from: string; to: string[]; cc: string[]; subject: string; body: string; thread_id: string; in_reply_to: string; references: string }
@@ -1044,6 +1037,24 @@ const htmlQuote = new RegExp(`<blockquote\\b|<div\\b[^>]*\\b(?:class|id)\\s*=\\s
 
 /** Whether a part is a file, not the message's own body: a text/plain attachment's words are never the sender's message. */
 const attached = (p: GmailPart) => Boolean(p.filename) || (p.headers ?? []).some((h) => h.name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(h.value));
+
+/** A gmail_read_thread row: the fields the reply keeps, its body cut to `maxChars` and `truncated` naming the cut. */
+function threadRow(m: GmailMessage, maxChars: number) {
+  const text = messageText(m.payload);
+  return {
+    id: m.id,
+    from: header(m, "From"),
+    to: header(m, "To"),
+    cc: header(m, "Cc"),
+    subject: header(m, "Subject"),
+    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : header(m, "Date"),
+    labels: m.labelIds ?? [],
+    from_me: (m.labelIds ?? []).includes("SENT"),
+    attachments: attachments(m.payload),
+    text: text.slice(0, maxChars),
+    truncated: text.length > maxChars,
+  };
+}
 
 /** A message's text: its plain part, else its HTML flattened (`quotes: false` cuts the HTML at its first quoted block). */
 export function messageText(part: GmailPart | undefined, quotes = true): string {

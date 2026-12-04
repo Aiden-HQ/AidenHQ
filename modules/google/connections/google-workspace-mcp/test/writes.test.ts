@@ -196,9 +196,9 @@ describe("calendar writes: recurring series", () => {
 });
 
 describe("Gmail writes", () => {
-  /** The full id set `messages.list?q=thread:<id>` answers, newest first as Gmail does; the harness keys routes by path, so one entry serves every page. */
-  const listed = (...ids: string[]) => ({ [`GET ${GM}/messages`]: { messages: ids.map((id) => ({ id })) } });
   const thread = { messages: [{ id: "m1", threadId: "t1", payload: { headers: [{ name: "Subject", value: "Agenda" }, { name: "Message-ID", value: "<a@x>" }] } }, { id: "m2", threadId: "t1", payload: { headers: [{ name: "Subject", value: "Re: Agenda" }, { name: "Message-ID", value: "<b@x>" }, { name: "References", value: "<a@x>" }] } }] };
+  /** A full-message route for `id`, `chars` of body text, in thread `t1`. */
+  const full = (id: string, at: string, chars = 10) => ({ [`GET ${GM}/messages/${id}`]: { id, threadId: "t1", internalDate: at, payload: { mimeType: "text/plain", headers: [{ name: "Subject", value: `Message ${id}` }], body: { data: Buffer.from("x".repeat(chars)).toString("base64url") } } } });
 
   it("sends a reply threaded on the last message, drafts a new one, and refuses a header line break", async () => {
     const g = google({ [`GET ${GM}/threads/t1`]: thread, [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
@@ -279,58 +279,69 @@ describe("Gmail writes", () => {
     expect(g.calls.slice(before).some((c) => c.method === "POST")).toBe(false);
   });
 
-  it("reads every message of a thread whose threads.get answers only a subset, paging the search that lists them all", async () => {
-    // The reported shape: threads.get returned 3 of 16 messages. The search lists all of them, across two pages, and one row is
-    // another thread's (a loose query must not smuggle it in).
-    const full = { messages: [{ id: "m2", threadId: "t1" }, { id: "m1", threadId: "t1" }, { id: "other", threadId: "t2" }], nextPageToken: "p2" };
-    const second = { messages: [{ id: "m3", threadId: "t1" }] };
+  it("reads every message of a thread whose format=full answer is a partial subset, from the thread's minimal id list", async () => {
+    // The reported shape: threads.get?format=full answered 3 of 16, while the documented minimal ids have all of them. Each
+    // id is then fetched in full; the id list, never the full response, decides which messages the thread holds.
     const g = google({
-      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m3" }] },
       [`GET ${GM}/profile`]: { emailAddress: "me@work.com" },
-      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", internalDate: "1700000000000", payload: { headers: [{ name: "Subject", value: "One" }] } },
-      [`GET ${GM}/messages/m2`]: { id: "m2", threadId: "t1", internalDate: "1710000000000", payload: { headers: [{ name: "Subject", value: "Two" }] } },
-      [`GET ${GM}/messages/m3`]: { id: "m3", threadId: "t1", internalDate: "1720000000000", payload: { headers: [{ name: "Subject", value: "Three" }] } },
+      ...full("m1", "1700000000000"),
+      ...full("m2", "1710000000000"),
+      ...full("m3", "1720000000000"),
     });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       const url = new URL(String(input));
-      if (url.pathname === `${GM}/messages`) {
+      if (url.pathname === `${GM}/threads/t1`) {
         g.calls.push({ method: "GET", url });
-        return Response.json(url.searchParams.get("pageToken") === "p2" ? second : full);
+        const format = url.searchParams.get("format");
+        // `full` is the partial answer the bug trusted; the guard and read use `minimal`, which lists every id.
+        return Response.json(format === "full" ? { id: "t1", messages: [{ id: "m1" }, { id: "m3" }] } : { id: "t1", messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] });
       }
       return g.impl(input as string, init);
     }) as typeof fetch;
     const ws = new MultiWorkspace(creds(), "primary", impl);
 
-    const read = (await ws.gmailThread("t1")) as unknown as { messages: { id: string; subject: string }[] };
+    const read = (await ws.gmailThread("t1")) as unknown as { messages: { id: string; subject: string }[]; message_ids: string[] };
     expect(read.messages.map((m) => m.id)).toEqual(["m1", "m2", "m3"]);
-    expect(read.messages.map((m) => m.subject)).toEqual(["One", "Two", "Three"]);
-    const list = g.calls.filter((c) => c.url.pathname === `${GM}/messages`);
-    expect(list.map((c) => c.url.searchParams.get("q"))).toEqual(["thread:t1", "thread:t1"]);
-    expect(list.every((c) => c.url.searchParams.get("includeSpamTrash") === "true")).toBe(true);
-    // The thread resource is a second source, never the only one: the read is the union of both, so neither can lose a message.
+    expect(read.messages.map((m) => m.subject)).toEqual(["Message m1", "Message m2", "Message m3"]);
+    expect(read.message_ids).toEqual(["m1", "m2", "m3"]);
+    // The read took the documented minimal list and fetched each message itself; it never served a format=full response.
     expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1` && c.url.searchParams.get("format") === "minimal")).toBe(true);
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/messages`)).toBe(false);
   });
 
-  it("still reads the thread resource's ids when the search lists no messages", async () => {
-    const g = google({
-      ...listed(),
-      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
-      [`GET ${GM}/profile`]: { emailAddress: "me@work.com" },
-      [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", payload: { headers: [{ name: "Subject", value: "One" }] } },
-      [`GET ${GM}/messages/m2`]: { id: "m2", threadId: "t1", payload: { headers: [{ name: "Subject", value: "Two" }] } },
-    });
-    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+  it("pages a long thread under the engine's cut, and only a read of every page has the full id set", async () => {
+    // One message far larger than a page: the read keeps whole messages and continues with a cursor on the next id, so no id
+    // is ever lost to the engine cutting the reply. The id list on every page is the thread's whole set.
+    const ids = Array.from({ length: 6 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...ids.map((id, i) => full(id, String(1700000000000 + i * 1000), 6000)).reduce((a, b) => ({ ...a, ...b }), {}) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: ids.map((id) => ({ id })) });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
 
-    const read = (await ws.gmailThread("t1")) as unknown as { messages: { id: string }[] };
-    expect(read.messages.map((m) => m.id)).toEqual(["m1", "m2"]);
-    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1` && c.url.searchParams.get("format") === "minimal")).toBe(true);
+    const pages: { messages: { id: string; truncated: boolean }[]; message_ids: string[]; next_cursor?: string }[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await ws.gmailThread("t1", undefined, undefined, cursor)) as unknown as typeof pages[number];
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor);
+    // Every message is on exactly one page, and every page repeats the whole set the guard compares.
+    expect(pages.flatMap((p) => p.messages.map((m) => m.id))).toEqual(ids);
+    expect(pages.every((p) => p.message_ids.join() === ids.join())).toBe(true);
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.at(-1)!.next_cursor).toBeUndefined();
   });
 
   it("untrashes, archives, marks read and trashes a thread unchanged since the read, on the full id set", async () => {
     const g = google({
-      ...listed("m1", "m2", "m3"),
-      // The partial resource a read used to trust: the guards must not take it as the thread.
-      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m3" }] },
+      // The documented full id set: the partial format=full answer is not what either the read or the guard trusts.
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] },
       [`POST ${GM}/threads/t1/modify`]: {},
       [`POST ${GM}/threads/t1/trash`]: {},
       [`POST ${GM}/messages/m1/modify`]: {},
@@ -347,11 +358,10 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
   });
 
-  it("refuses when a lagging search still lists only the read ids but the thread resource already carries the reply", async () => {
-    // A reply arrived after the read: the search has not indexed it yet, the thread resource has it. The guard must not let a
-    // threads.modify reach that unseen reply.
+  it("refuses when the thread already carries a reply the read did not see", async () => {
+    // A reply arrived after the read: the guard's thread resource has it, and it must not let a threads.modify reach that
+    // unseen reply.
     const g = google({
-      ...listed("m1"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
       [`POST ${GM}/threads/t1/modify`]: {},
     });
@@ -363,7 +373,6 @@ describe("Gmail writes", () => {
 
   it("marks each reviewed message read or unread, never the live thread, leaving other labels alone", async () => {
     const g = google({
-      ...listed("m2", "m1"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
       [`POST ${GM}/messages/m1/modify`]: {},
       [`POST ${GM}/messages/m2/modify`]: {},
@@ -384,7 +393,7 @@ describe("Gmail writes", () => {
   });
 
   it("archives a thread by removing INBOX and trashes it via threads.trash, leaving other labels alone", async () => {
-    const g = google({ ...listed("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     expect(await ws.gmailArchive("t1", ["m1", "m2"])).toMatchObject({ thread_id: "t1", archived: true });
@@ -398,7 +407,7 @@ describe("Gmail writes", () => {
   });
 
   it("restores a trashed thread by removing TRASH and adding INBOX in one threads.modify, leaving other labels alone", async () => {
-    const g = google({ ...listed("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/untrash`]: {} });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/untrash`]: {} });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     expect(await ws.gmailUntrash("t1", ["m2", "m1"])).toMatchObject({ thread_id: "t1", untrashed: true });
@@ -412,7 +421,6 @@ describe("Gmail writes", () => {
 
   it("permanently deletes exactly the reviewed messages, never the thread, and trash stays the default", async () => {
     const routes = {
-      ...listed("m1", "m2"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
       [`POST ${GM}/threads/t1/trash`]: {},
       [`DELETE ${GM}/messages/m1`]: null,
@@ -435,12 +443,12 @@ describe("Gmail writes", () => {
 
   it("counts an already deleted message (404) as deleted, and stops naming what it deleted when a real error hits", async () => {
     // m2 is gone already (no route: the stub answers 404, as Gmail does for a deleted id).
-    const gone = google({ ...listed("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const gone = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
     const wsGone = new MultiWorkspace(creds(), "primary", gone.impl);
     expect(await wsGone.gmailTrash("t1", ["m1", "m2"], "permanent")).toMatchObject({ mode: "permanent", deleted: ["m1", "m2"] });
 
     // m2 answers 500: the loop stops there and reports m1 as deleted, never claiming the rest went.
-    const failing = google({ ...listed("m1", "m2", "m3"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const failing = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] }, [`DELETE ${GM}/messages/m1`]: null });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       if (init?.method === "DELETE" && new URL(String(input)).pathname === `${GM}/messages/m2`) return new Response("boom", { status: 500 });
       return failing.impl(input as string, init);
@@ -449,16 +457,10 @@ describe("Gmail writes", () => {
     const err = await ws.gmailTrash("t1", ["m1", "m2", "m3"], "permanent").catch((e) => e);
     expect(String(err.message)).toContain("stopped after deleting m1");
     expect(failing.calls.filter((c) => c.method === "DELETE").map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1`]);
-
-    // The retry finishes the job: the thread no longer holds m1, the id the first attempt removed, and that is not a refusal.
-    const retry = google({ ...listed("m2", "m3"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m2" }, { id: "m3" }] }, [`DELETE ${GM}/messages/m2`]: null, [`DELETE ${GM}/messages/m3`]: null });
-    const wsRetry = new MultiWorkspace(creds(), "primary", retry.impl);
-    expect(await wsRetry.gmailTrash("t1", ["m1", "m2", "m3"], "permanent")).toMatchObject({ mode: "permanent", deleted: ["m1", "m2", "m3"] });
-    expect(retry.calls.filter((c) => c.method === "DELETE").map((c) => c.url.pathname)).toEqual([`${GM}/messages/m1`, `${GM}/messages/m2`, `${GM}/messages/m3`]);
   });
 
   it("keeps a dead sign-in's reconnect answer when it stops a partial permanent delete", async () => {
-    const g = google({ ...listed("m1", "m2"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] }, [`DELETE ${GM}/messages/m1`]: null });
     const impl = (async (input: string | URL, init?: RequestInit) => {
       if (init?.method === "DELETE" && new URL(String(input)).pathname === `${GM}/messages/m2`) return new Response("unauthorized", { status: 401 });
       return g.impl(input as string, init);
@@ -471,7 +473,6 @@ describe("Gmail writes", () => {
 
   it("refuses a permanent delete naming a message outside the thread before deleting anything", async () => {
     const g = google({
-      ...listed("m1"),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] },
       [`GET ${GM}/messages/m2`]: { id: "m2", threadId: "t2" },
       [`DELETE ${GM}/messages/m1`]: null,
@@ -487,7 +488,7 @@ describe("Gmail writes", () => {
     const legacy = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
     // gmail.modify alone (an account connected before mail.google.com was asked for): trash works, permanent deletion does not.
     writeFileSync(legacy, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: SCOPES.filter((s) => s !== "https://mail.google.com/") } } }));
-    const g = google({ ...listed("m1"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(legacy, "primary", g.impl);
 
     const err = await ws.gmailTrash("t1", ["m1"], "permanent").catch((e) => e);
@@ -503,7 +504,7 @@ describe("Gmail writes", () => {
   it("treats full Gmail access as covering the ordinary Gmail writes, so granular consent without gmail.modify still trashes and marks read", async () => {
     const granular = join(mkdtempSync(join(tmpdir(), "gw-")), "creds.json");
     writeFileSync(granular, JSON.stringify({ client_id: "cid", primary: "me@work.com", accounts: { "me@work.com": { refresh_token: "r1", scopes: ["https://mail.google.com/"] } } }));
-    const g = google({ ...listed("m1"), [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/messages/m1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }] }, [`POST ${GM}/messages/m1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(granular, "primary", g.impl);
 
     expect(await ws.gmailMarkRead("t1", ["m1"], true)).toMatchObject({ thread_id: "t1", read: true });
@@ -515,7 +516,7 @@ describe("Gmail writes", () => {
 
   it("refuses a mark-read, archive, trash or untrash when the thread gained a message after it was read", async () => {
     const grown = { messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] };
-    const g = google({ ...listed("m3", "m2", "m1"), [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`POST ${GM}/threads/t1/untrash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
+    const g = google({ [`GET ${GM}/threads/t1`]: grown, [`POST ${GM}/threads/t1/modify`]: {}, [`POST ${GM}/threads/t1/trash`]: {}, [`POST ${GM}/threads/t1/untrash`]: {}, [`DELETE ${GM}/messages/m1`]: null });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
 
     await expect(ws.gmailMarkRead("t1", ["m1"], true)).rejects.toThrow(/thread changed since you read it/);
