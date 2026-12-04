@@ -296,6 +296,38 @@ describe("the lane's own notice survives an ask that quotes markup", () => {
   });
 });
 
+describe("a notice quotes an ask in its final context, the same on the board and in Telegram", () => {
+  it("a retry notice for a blockquoted call carries the same text to both channels, with no markup in either", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    store.owe("aria", "continue", "> <tool_call>search<arg_value>query", Date.now(), Date.now());
+    await lane.poke("aria");
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("Couldn't finish");
+    expect(line).toContain("Retrying in a minute.");
+    expect(line).not.toContain("<tool_call>");
+    expect(line).not.toContain("<arg_value>");
+    expect(telegram.at(-1)).toBe(line);
+  });
+
+  it("a stall notice for a blockquoted call carries the same text to both channels", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    store.owe("aria", "task", "> <tool_call>search<arg_value>query", Date.now() - 3600_000, Date.now() - 3600_000, undefined, "WOR-9");
+    await lane.tick();
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("it may have stalled");
+    expect(line).not.toContain("<tool_call>");
+    expect(line).not.toContain("<arg_value>");
+    expect(telegram.at(-1)).toBe(line);
+  });
+});
+
 describe("the lane's own stall notice quotes the ask but survives markup in it", () => {
   it("a stalled task's notice keeps its text when the ask quotes a bare <tool_call>{", async () => {
     const store = openLaneStore(":memory:");

@@ -215,7 +215,10 @@ export function makeLane(d: LaneDeps) {
     // A notice the lane adds to a cut-off partial is its own prose, kept after the model text's sanitised edge; a body of only markup
     // becomes a plain line, never an empty one.
     const own = sanitizeToolText(beforeUnclosedArgument(text)).trim();
-    const body = [own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n");
+    // The body is sanitised once more as the whole text that will be posted, so the board's copy (the kernel sanitises it again)
+    // and Telegram's copy carry the same words: an ask quoted after its leading ">" loses the quote context the first pass
+    // relied on, and a tag that survived there would otherwise reach Telegram raw.
+    const body = sanitizeToolText([own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n")).trim();
     await d.chat.reply(agent, key, body, x.answers, x.firstFor);
     if (agent.thread && x.answers) answeredLines.add(x.answers);
     if (telegram) await deliver(agent, body);
