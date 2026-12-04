@@ -52,13 +52,13 @@ registry, approval path or app-to-agent channel beside the ones below.
 6. In the first build: apps as agent tools; in-app Ask through the owning agent's fast lane; declared actions on the same
    path as Ask.
 7. No model calls inside apps.
-8b. Trust agents and users; no restrictions beyond real security boundaries (owner, 2026-12-04).
-8. **Build in Claude** (owner, 2026-12-04): the Apps page and the hiring page offer a button that copies a prompt; the
+8. Trust agents and users; no restrictions beyond real security boundaries (owner, 2026-12-04).
+9. **Build in Claude** (owner, 2026-12-04): the Apps page and the hiring page offer a button that copies a prompt; the
    user's own Claude builds the first version in Aiden's format over the owner MCP, and Aiden then runs, manages and
    improves it.
-9. Any app may declare any warehouse source, shared or not; the AI reviewer decides with the sharing in view.
-10. `source_sample` sends capped real rows of any source to the user's own Claude.
-11. The tracker: official opt-in module app, shared with engineering leads, team-level figures only (no per-person
+10. Any app may declare any warehouse source, shared or not; the AI reviewer decides with the sharing in view.
+11. `source_sample` sends capped real rows of any source to the user's own Claude.
+12. The tracker: official opt-in module app, shared with engineering leads, team-level figures only (no per-person
    views, no leaderboards). Starts with PR throughput and open-to-merge time; DORA figures are labelled proxies until
    deploy and incident data exist.
 
