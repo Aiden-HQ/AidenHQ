@@ -182,10 +182,6 @@ it("events from every workspace: the extra one's DMs and mentions are posted und
   sent.length = 0;
   await gapPass(store, relay, w, log, replay, undefined, NOW + 120_000);
   expect(sent).toEqual([]);
-  // Reconcile namespaces the same way (the same ids, tagged with the run).
-  const { reconcileSince } = await import("../src/sources.js");
-  await reconcileSince(relay, w, (S - 400) * 1000, "run-1", async (e) => void sent.push(e), { ownerId: "UA", log: { warn() {} } });
-  expect(sent.map((e) => e.id)).toEqual([`C1:${S - 300}.0`, `T2:C1:${S - 290}.0`, `T2:D1:${S - 280}.0`, `T2:D1:${S - 270}.0`]);
 });
 
 it("the primary's own events say when they are a DM or a mention of the owner, except in a bot's conversation", async () => {

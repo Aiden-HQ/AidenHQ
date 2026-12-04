@@ -30,6 +30,8 @@ Outcomes for `intake_decide` (`decisions: [{ item, outcome, agent?, task? }]`):
 - **`note`**: the item belongs to a task that is already open (`open_task`, or one `task_search` finds by its marker). Add one `task_comment` only when it holds genuinely new information; pass that task as `task`. When the owner's own message or the asked thing arriving answers that task, close it as skill `owner-triage` says, citing the item.
 - **`alert`**: production down, a security incident, or a direct ask from the owner's manager or a company executive needing an answer now: `notify` `kind: "alert"` as the source's reference says. Unsure: an owner task. Record it as `alert`.
 
+An item with `data.day0` came from a source's day 0: the latest message of a conversation from the last 7 days that looked open. `ask` is someone's ask of the owner; `waiting` is the owner's own ask of someone, which becomes a `waiting-on` task (titled by what is owed and by whom) when it is still unanswered. Read the thread before filing; nothing when it was answered since.
+
 An item marked as answering an open task (the owner writing in it, or the task's asker writing again) arrives with `open_task`: decide whether it answers that task (close it on its evidence) or adds to it (`note`).
 
 ## Rules

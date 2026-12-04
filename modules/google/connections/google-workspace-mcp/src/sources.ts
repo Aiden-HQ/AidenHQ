@@ -89,20 +89,20 @@ export function docsSink(store: SourceStore, drive: Pick<Drive, "modifiedSince">
       const st = await store.scope("drive");
       const baseline = !st.baselined;
       let written = 0;
-      const write = async (f: DriveFile) => {
-        if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline })) !== "same") written++;
+      const write = async (f: DriveFile, asBaseline = baseline) => {
+        if (f.mimeType !== FOLDER && (await store.upsert(DOC, docRow(f), { baseline: asBaseline })) !== "same") written++;
       };
       /** Every file modified since `from`. Drive sets incompleteSearch routinely with corpora=allDrives, so it is logged as a possible loss, never a failure. */
-      const list = async (from: number) => {
+      const list = async (from: number, asBaseline = baseline) => {
         let page: string | undefined;
         do {
           const r = await drive.modifiedSince(new Date(from).toISOString(), page);
           if (r.incompleteSearch) log?.warn({ account: "primary" }, "src_docs drive: Drive said the files listing is incomplete; unchanged files it skipped may be missing");
-          for (const f of r.files) await write(f);
+          for (const f of r.files) await write(f, asBaseline);
           page = r.nextPageToken;
         } while (page);
       };
-      if (baseline || rebaseline) await list(now - BASELINE_DAYS * DAY);
+      if (baseline || rebaseline) await list(now - BASELINE_DAYS * DAY, true); // a re-baseline's rows are history, never new in source_new
       for (const f of files) await write(f);
       // files.list lags behind Drive (a file can be listed hours late), and a late file predates the feed's token: re-list the visibility window; unchanged rows are no-ops.
       if (now - relisted >= RELIST_MINUTES * 60_000) {

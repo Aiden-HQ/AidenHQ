@@ -207,7 +207,6 @@ export const ROUTES = [
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
   { method: "PUT", path: "/v1/events/scope", auth: "module", role: "kernel.events" },
-  { method: "POST", path: "/v1/events/reconcile", auth: "module", role: "kernel.events" },
   { method: "GET", path: "/v1/events/range", auth: "module+assertion", role: "kernel.events" },
   { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion", role: "kernel.events" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
@@ -1009,7 +1008,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         try {
           if (hit.path === "/v1/events") return send(res, 200, await events.ingest(w.module!, await json(req, 1_100_000)));
           if (hit.path === "/v1/events/scope") { const b = await json(req, 1_000_000); events.scope(w.module!, String(b.connection ?? ""), b.resources); return send(res, 200, { ok: true }); }
-          if (hit.path === "/v1/events/reconcile") { const b = await json(req, 10_000); return send(res, 200, await events.reconcile(w.module!, String(b.connection ?? ""), b.since)); }
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);

@@ -66,7 +66,7 @@ const SNAPSHOT_MS = 2 * QUIET_MAX_MS;
 const RUNNING_MS = 30 * 60_000;
 /** How late GitHub may list an item after its creation and the feed still announce it (seen: over an hour for a new issue). */
 const VISIBLE_MS = 2 * 3600_000;
-const KEEP_SENT_MS = 2 * 86_400_000, HEALTH_MS = 5 * 60_000, STALL_MS = 10 * 60_000, BACKGROUND_MS = 15 * 60_000, WATCH_MS = 60_000;
+const KEEP_SENT_MS = 7 * 86_400_000, HEALTH_MS = 5 * 60_000, STALL_MS = 10 * 60_000, BACKGROUND_MS = 15 * 60_000, WATCH_MS = 60_000;
 const TEXT_MAX = 2000;
 const clip = (t: string) => (t.length > TEXT_MAX ? { text: t.slice(0, TEXT_MAX), truncated: true } : { text: t });
 const short = (v: unknown) => String(v ?? "").slice(0, 200);
@@ -195,7 +195,7 @@ export function createFeed(o: FeedOptions) {
     }
     return { items: items.reverse(), cut: true };
   }
-  /** Created at or after the repo's baseline second (GitHub's times have no milliseconds), inside the 2-day window, and never sent: a creation to announce (its key remembered). */
+  /** Created at or after the repo's baseline second (GitHub's times have no milliseconds), inside the 7-day window, and never sent: a creation to announce (its key remembered). */
   const fresh = (rs: RepoState, key: string, created: string) => {
     const at = Date.parse(created);
     if (!(at >= rs.base - (rs.base % 1000) && now() - at < KEEP_SENT_MS) || rs.sent[key]) return false;
@@ -287,9 +287,9 @@ export function createFeed(o: FeedOptions) {
     }
     rs.prs = now_;
 
-    // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 2-day window.
+    // 2-5. Creations, read back to the last completed pass minus VISIBLE_MS (a baseline: page one only), never past the 7-day window.
     const lookback = (rs.okAt ?? rs.base) - VISIBLE_MS;
-    if (!first && lookback < t - KEEP_SENT_MS) loss(repo, "no pass completed for over 2 days: creations older than that were not announced");
+    if (!first && lookback < t - KEEP_SENT_MS) loss(repo, "no pass completed for over 7 days: creations older than that were not announced");
     const floor = Math.max(rs.base - (rs.base % 1000), lookback, t - KEEP_SENT_MS);
     const creations = async (what: string, path: string) => {
       const r = await scan(rs, used, path, floor);
@@ -391,7 +391,7 @@ export function createFeed(o: FeedOptions) {
       for (const n of prs) {
         const reviews = await snapshot(h.pages, `/repos/${repo}/pulls/${n}/reviews`, reviewOf(n));
         for (const v of reviews) {
-          // Once per review (its key remembered, the 2-day window): a new head reads the PR's earlier reviews again.
+          // Once per review (its key remembered, the 7-day window): a new head reads the PR's earlier reviews again.
           if (v.state !== "PENDING" && fresh(rs, `review:${v.id}`, v.at)) emit(reviewed(repo, v));
           h.reviews[v.id] = v;
         }

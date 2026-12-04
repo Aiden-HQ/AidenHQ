@@ -8,7 +8,8 @@ import { apply, BUILTIN, settle, type Ctx, type Ev } from "../service/src/rules.
 import { BATCH_ITEMS, createJudgment, COALESCE_MS, REANNOUNCE_MS } from "../service/src/judgment.ts";
 import { drain, type Kernel } from "../service/src/effects.ts";
 import { corrections, ownerRule, proposeLearned, ruleExecutor } from "../service/src/learn.ts";
-import { lookback, lookbackRuns, settlePage } from "../service/src/reader.ts";
+import { settlePage } from "../service/src/reader.ts";
+import { DAY0_MAX, due, init } from "../service/src/day0.ts";
 import { intakeTools } from "../service/src/tools.ts";
 
 const T0 = Date.parse("2026-11-30T10:00:00Z");
@@ -221,31 +222,40 @@ test("an owner cancel fact makes one owner drop rule and removes a contradicting
   assert.equal(called.length, 2, "a replayed close clears nothing twice");
 });
 
-test("look-back settles replayed items through the same rules, once per object", async () => {
+test("day 0: once per source, an hour after its first item, at most 50 open conversations queued for judgment", async () => {
   const s = fresh();
-  settlePage(s, [mail({ id: "m1", object: "msg-1" })], 5, () => ctx(s), T0);
-  const replay = (id: string, run: string) => mail({ id, object: id === "m1" ? "msg-1" : `msg-${id}`, replay: run, thread: `th-${id}` });
-  assert.equal(settlePage(s, [replay("m1", "r1"), replay("m2", "r1"), replay("m3", "r1")], 8, () => ctx(s), T0), 2);
-  assert.equal(settlePage(s, [replay("m2", "r2")], 9, () => ctx(s), T0), 0);
-  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number }).n, 3);
-  assert.equal(s.get("cursor"), "9");
+  init(s, T0);
+  settlePage(s, [mail({ id: "m1" })], 5, () => ctx(s), T0);
+  due(s, T0 + 59 * 60_000);
+  assert.equal(outbox(s).filter((o) => o.body.kind === "day0").length, 0, "not before the hour");
+  due(s, T0 + 3600_000);
+  due(s, T0 + 7200_000);
+  assert.deepEqual(outbox(s).filter((o) => o.body.kind === "day0").map((o) => o.body.data), [{ connection: "google_workspace" }], "one wake per source");
 
-  const asked: unknown[] = [];
-  const kernel: Kernel = { call: async (_m, path, body) => { asked.push([path, body]); return { run: "r9", posted: 12, complete: true }; } };
-  const runs = lookback(kernel, s, 7, T0, log, ["google_workspace"]);
-  assert.deepEqual(runs.map((r) => r.connection), ["google_workspace"]);
-  await new Promise((r) => setTimeout(r, 10));
-  assert.deepEqual(asked, [["/v1/events/reconcile", { connection: "google_workspace", since: new Date(T0 - 7 * 864e5).toISOString() }]]);
-  // The source says it posted 12 items: the run is done only once Intake has read all 12 (replayed items already settled count too).
-  assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "running", 12, true]]);
-  settlePage(s, Array.from({ length: 12 }, (_, i) => replay(`n${i}`, "r9")), 20, () => ctx(s), T0);
-  assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "done", 12, true]]);
+  const tool = intakeTools({ store: s, judgment: createJudgment(s), now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_day0")!;
+  const caller = { agent: "inbox-agent", roles: [] };
+  const item = (n: number) => ({ resource: "owner@example.com", id: `owner@example.com:d${n}`, thread: `dt${n}`, author: "x@acme.com", text: "Can you approve?", at: new Date(T0 - n * 60_000).toISOString(), open: "ask" });
+  s.putMarker({ conv: "gmail:dt0", task: "task-0" }, T0); // a conversation with an open task is in hand already
+  const r = await tool.run({ connection: "google_workspace", found: 80, items: Array.from({ length: 60 }, (_, i) => item(i)) }, caller) as { queued: number; skipped: number; more: number };
+  assert.deepEqual([r.queued, r.skipped, r.more], [DAY0_MAX - 1, 1, 30]);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE json_extract(refs, '$.data.day0') = 'ask'").get() as { n: number }).n, DAY0_MAX - 1);
+  assert.equal(outbox(s).filter((o) => o.op === "notify").length, 1, "one line about the rest");
+  await assert.rejects(tool.run({ connection: "google_workspace", found: 1, items: [item(99)] }, caller), /already taken/);
+  await assert.rejects(tool.run({ connection: "slack", found: 1, items: [item(99)] }, caller), /no day 0 waiting/);
+
+  // An install that read its sources before day 0 existed files none for them.
+  const old = fresh();
+  old.set("cursor", "3");
+  old.markProcessed("slack:C1:1.0", T0);
+  init(old, T0);
+  due(old, T0 + 7200_000);
+  assert.equal(outbox(old).filter((o) => o.body.kind === "day0").length, 0);
 });
 
 test("intake_decide refuses missing, empty and non-array decisions instead of deciding nothing", async () => {
   const s = fresh();
   const j = createJudgment(s);
-  const tool = intakeTools({ store: s, judgment: j, now: () => T0, lookback: async () => [], status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_decide")!;
   const caller = { agent: "inbox-agent", roles: [] };
   const settles = async (args: Record<string, unknown>) => {
     try { return await tool.run(args, caller); } catch (e) { return { error: (e as Error).message }; }
@@ -261,7 +271,7 @@ test("intake_decide refuses missing, empty and non-array decisions instead of de
 test("intake_decide accepts one full queue batch and refuses more than the batch ceiling", async () => {
   const s = fresh();
   const j = createJudgment(s);
-  const tool = intakeTools({ store: s, judgment: j, now: () => T0, lookback: async () => [], status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_decide")!;
   const caller = { agent: "inbox-agent", roles: [] };
   const schema = tool.inputSchema as { properties: { decisions: { maxItems: number } } };
   assert.equal(schema.properties.decisions.maxItems, BATCH_ITEMS, "the schema's cap is the queue's batch ceiling");

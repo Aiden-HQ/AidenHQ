@@ -116,7 +116,7 @@ describe("src_slack", () => {
     expect(sent).toEqual([]);
   });
 
-  it("gap sync never replays a pairing code to the event router", async () => {
+  it("gap sync never posts a pairing code to the event router", async () => {
     const { store } = fakeStore();
     const history: any[] = [];
     const api: Api = async (method, p) => {
@@ -136,7 +136,7 @@ describe("src_slack", () => {
     expect(sent.slice(before).map((e) => e.text)).toEqual(["hello there", "ordinary"]);
   });
 
-  it("gap sync replays a code-shaped message that sat in a private channel: there it is ordinary text", async () => {
+  it("gap sync posts a code-shaped message that sat in a private channel: there it is ordinary text", async () => {
     const { store } = fakeStore();
     const history: any[] = [];
     const api: Api = async (method, p) => {
@@ -153,7 +153,7 @@ describe("src_slack", () => {
     expect(sent.slice(before).map((e) => e.text)).toEqual(["D".repeat(22)]);
   });
 
-  it("gap sync: a newly inserted message is replayed to the event router; the baseline is not", async () => {
+  it("gap sync: a newly inserted message is posted to the event router; the baseline is not", async () => {
     const { store } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "old", user: "U1" }];
     const api: Api = async (method, p) => {
@@ -170,7 +170,7 @@ describe("src_slack", () => {
     expect(sent).toEqual([expect.objectContaining({ connection: "slack", resource: "C1", id: "C1:150.0", kind: "message", author: "U2", text: "missed while down", bot: false })]);
   });
 
-  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and replayed once", async () => {
+  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and posted once", async () => {
     const { store, writes } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "first", user: "U1" }];
     const api: Api = async (method, p) => {
@@ -191,5 +191,29 @@ describe("src_slack", () => {
     expect(sent.map((e) => e.id)).toEqual(["C1:120.0"]);
     await gapSync(store, api, A, 380_000, undefined, undefined, forward);
     expect(sent).toHaveLength(1);
+  });
+  it("gap sync posts news however late it is read, never a reply from behind the cursor's overlap", async () => {
+    const { store } = fakeStore();
+    const history: any[] = [{ ts: "100.0", text: "seed", user: "U1" }];
+    const replies: any[] = [];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
+      if (method === "conversations.replies") return { ok: true, messages: replies };
+      return { ok: true, members: [], messages: [] };
+    };
+    const sent: any[] = [];
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    // Read 27 h later: a message 8 h after the cursor is still news.
+    history.push({ ts: "30000.0", text: "while away", user: "U2" });
+    await gapSync(store, api, A, 100_000_000, undefined, undefined, forward);
+    expect(sent.map((e) => e.text)).toEqual(["while away"]);
+    // A thread under a newer parent whose stored reply is new to us but from before the cursor's overlap is not news.
+    history.push({ ts: "40000.0", text: "parent", user: "U2", reply_count: 2, latest_reply: "40001.0" });
+    replies.push({ ts: "40000.0", text: "parent", user: "U2" }, { ts: "5000.0", text: "old reply", user: "U3", thread_ts: "40000.0" }, { ts: "40001.0", text: "new reply", user: "U3", thread_ts: "40000.0" });
+    sent.length = 0;
+    await gapSync(store, api, A, 100_060_000, undefined, undefined, forward);
+    expect(sent.map((e) => e.text).sort()).toEqual(["new reply", "parent"]);
   });
 });

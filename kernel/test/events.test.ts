@@ -12,7 +12,7 @@ import { matches } from "../sdk/src/selector.ts";
 const R1 = "11111111-1111-4111-8111-111111111111", R2 = "22222222-2222-4222-8222-222222222222";
 const ev = (id: string, o: Record<string, unknown> = {}) => ({ connection: "slack", resource: "C1", id, kind: "message", author: "U1", text: `hello ${id}`, ...o });
 
-async function rig(o: { pending?: () => { events: number; bytes: number }; replay?: (c: any, url: string, body: { since: string; run: string }) => Promise<{ status: number; json: unknown }> } = {}) {
+async function rig(o: { pending?: () => { events: number; bytes: number } } = {}) {
   let t = Date.parse("2026-11-30T10:00:00Z");
   const dir = mkdtempSync(join(tmpdir(), "events-"));
   const store: EventsDb = openEventsDb({ file: join(dir, "events.db"), now: () => t, pruneEveryMs: 3_600_000 });
@@ -39,8 +39,7 @@ async function rig(o: { pending?: () => { events: number; bytes: number }; repla
   const wake = (task: string, state = "open", job: string | null = null) => void kdb.prepare("INSERT OR REPLACE INTO wakes (key, task, agent, state, job) VALUES (?, ?, 'a1', ?, ?)").run(`w-${task}`, task, state, job);
   const events = createEvents({
     store, db: kdb, grants: () => grants, subscriptions: () => subs,
-    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"], reconcile: "http://slack-live:8090/reconcile" } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
-    ...(o.replay ? { replay: o.replay } : {}),
+    connections: () => ({ slack: { module: "slack", events: { reads: ["slack_read_channel"] } } as never, github: { module: "github", events: { reads: ["github_read"] } } as never }),
     run: async (routineId, key) => { runs.push({ routine: routineId, key }); return answer(key); },
     routine: (id) => routineLookup(id),
     issue: async (id) => (issues.has(id) ? { status: issues.get(id)! } : undefined),
@@ -577,20 +576,6 @@ test("a coalesced cancel releases the range without a try", async () => {
   } finally { await r.done(); }
 });
 
-test("reconcile is forwarded only for a granted connection, to its own service", async () => {
-  const asked: { module: string; url: string; body: { since: string; run: string } }[] = [];
-  const r = await rig({ replay: async (c, url, body) => (asked.push({ module: c.module, url, body }), { status: 200, json: { posted: 3, complete: true } }) });
-  try {
-    const out = await r.events.reconcile("watcher", "slack", "2026-11-23T10:00:00Z");
-    assert.deepEqual([out.posted, out.complete, asked.length, asked[0]!.module, asked[0]!.url, asked[0]!.body.since, asked[0]!.body.run], [3, true, 1, "slack", "http://slack-live:8090/reconcile", "2026-11-23T10:00:00.000Z", out.run]);
-    // A module that doesn't read the connection, and a connection without a reconcile URL, are refused before any call.
-    assert.equal(await status(() => r.events.reconcile("ship", "slack", "2026-11-23T10:00:00Z")), 403);
-    r.subs.ship!.github = { connection: "github", resource: "*" };
-    assert.equal(await status(() => r.events.reconcile("ship", "github", "2026-11-23T10:00:00Z")), 404);
-    assert.equal(asked.length, 1);
-  } finally { await r.done(); }
-});
-
 test("legacy router tables are moved aside on activation, their rows intact, and a second start is quiet", async () => {
   const dir = mkdtempSync(join(tmpdir(), "events-legacy-"));
   const store = openEventsDb({ file: join(dir, "events.db"), pruneEveryMs: 3_600_000 });
@@ -696,15 +681,12 @@ test("before activation finishes the 503 still says the log is starting, with it
   } finally { events.close(); await store.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
-test("a replay is its code readers' only, and a reader declared after an apply starts before the next batch", async () => {
+test("history from an older source build (replay, data.backfill) is answered duplicate and never stored; a reader declared after an apply starts before the next batch", async () => {
   const r = await rig();
   try {
-    await r.post("slack", ev("old", { replay: "run-1" }));
-    await r.events.wake();
-    assert.equal(r.runs.length, 0, "a live routine is never fired by a look-back's replay");
-    const first = await r.events.log("watcher", "slack");
-    assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => e.id), ["old"], "the code reader that asked reads it");
-    assert.equal(first.events.length, 0);
+    const a = await r.post("slack", ev("old", { replay: "run-1" }), ev("older", { data: { backfill: true } }), ev("news"));
+    assert.deepEqual(a.results.map((x) => ("duplicate" in x ? "duplicate" : "seq" in x ? "stored" : "refused")), ["duplicate", "duplicate", "stored"]);
+    assert.deepEqual((await r.events.log("watcher", "slack", 0)).events.map((e) => e.id), ["news"]);
     // A subscription the apply just added: its reader exists before the next batch, so that batch is its to read.
     r.subs.late = { slack: { connection: "slack", resource: "*" } };
     await r.post("slack", ev("seed"));

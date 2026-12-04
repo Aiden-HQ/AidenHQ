@@ -29,8 +29,8 @@ enums and the name rule: [configuration.md](../docs/configuration.md) "teammate"
   save.
 - **First run after Connect.** A routine with `after_connect: <connection>` also runs once the first time that connection connects (the chief of staff's `daily-brief` after Google), so a new owner sees a first result without waiting for its schedule; the kernel retries a refused start under a fixed key until Paperclip answers.
 - **Trial routines.** A product routine with `trial: true` (no `schedules`, no `event`) runs once when the owner sets up a
-  teammate of its module, or of a module that requires it, so he sees a first result on his own data (Intake's
-  `inbox-lookback`). Setting a teammate up also resumes its own paused routines and its hidden staff's in its module and
+  teammate of its module, or of a module that requires it, so he sees a first result on his own data (Aria's
+  `aria-setup`). Setting a teammate up also resumes its own paused routines and its hidden staff's in its module and
   required modules, never another teammate's.
 - **Hiring sees every listing.** The catalog lists every module's teammates, on or off, and every third-party
   marketplace's modules the instance doesn't install (`browse: true`: module.yaml only, read at the

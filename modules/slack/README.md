@@ -86,11 +86,7 @@ summon path). slack-live is the Slack side of the contract:
   the token is the sign-in's, and they must be one person. Connect Slack as the paired account.
 - The sign-in needs the user scopes `chat:write` and `reactions:write`: the advanced manifest adds them; an app connected
   before needs Connect again (a refused call says so).
-- Messages the gap sync replays that the kernel didn't take are kept and retried on the next pass for six hours.
-- **Reconcile.** The kernel asks slack-live to replay a window (`POST /reconcile { since, run }`, with the `slack` connection's key; the
-  answer is `{ posted, complete }`): the same read as the gap sync, from `since` in every connected workspace, forwarded as events of that
-  run with their original ids. It writes nothing to `src_slack`, skips messages addressed to one of our bots (a replay never summons) and
-  answers `complete: false` when the time budget ran out or a workspace could not be read.
+- Messages the gap sync finds that the kernel didn't take are kept and retried on the next pass. The gap sync posts only news: what is new to the store and past the channel's saved position (its cursor less two hours); a first pass or a look-back is history and goes to the warehouse alone.
 
 ## What agents get
 

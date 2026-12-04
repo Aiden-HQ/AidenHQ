@@ -206,9 +206,9 @@ test("the web for every crew agent: web_view and app_view granted (an agent may 
   for (const [k, a] of intake) {
     assert.equal(a.web_search, "disabled", k);
     assert.ok(!a.enabled_tools.apps?.includes("web_view"), k);
-    // Reads only, plus the owner's page, its own tasks, its own source cursors, Intake's own decisions and look-back and the owner's own Gmail labels
+    // Reads only, plus the owner's page, its own tasks, its own source cursors, Intake's own decisions and day 0 and the owner's own Gmail labels
     // (gmail_label: no system label, no new one, nobody else sees it): no tool a connection tags write that reaches anyone else.
-    const own = ["notify", "source_ack", "gmail_label", "intake_decide", "intake_lookback"];
+    const own = ["notify", "source_ack", "gmail_label", "intake_decide", "intake_day0"];
     const writes = Object.entries(a.enabled_tools).flatMap(([c, list]) => list.filter((t) => c !== "paperclip_tasks" && !own.includes(t) && writeTools(r.paperclip.mcp_servers[c]).includes(t)).map((t) => `${c}.${t}`));
     assert.deepEqual(writes, [], k);
   }
@@ -300,7 +300,7 @@ test("app incidents, app requests and security scans wake their agent through th
 test("intake compiles one live judgment routine and no per-source triage routines; Aria reads calendar replies live and Intake leaves them to her", () => {
   const r = compile(product, withAgents({}, ["slack", "intake", "telegram", "whatsapp"]));
   const intake = Object.entries(r.paperclip.routines).filter(([, x]) => (x as { agent: string }).agent === "inbox-agent").map(([k]) => k).sort();
-  assert.deepEqual(intake, ["inbox-lookback", "intake-judgment", "primer-digest"].filter((k) => r.paperclip.routines[k]));
+  assert.deepEqual(intake, ["inbox-day0", "intake-judgment", "primer-digest"].filter((k) => r.paperclip.routines[k]));
   assert.ok(!intake.some((k) => /triage|inbox-scan/.test(k)));
   assert.deepEqual([r.paperclip.routines["intake-judgment"].live, r.paperclip.routines["intake-judgment"].event.connection], [true, "intake"]);
   const aria = r.paperclip.routines["calendar-replies"];

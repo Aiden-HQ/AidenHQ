@@ -27,7 +27,7 @@ import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { kv, openDb } from "@aidenhq/sdk/sqlite";
 import { SourceStore } from "@aidenhq/sdk/source-store";
-import { kernelQueue, primaryTeam, reconcileSince, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
+import { kernelQueue, primaryTeam, slackApi as relayApi, slackTee, startGapSync, type Workspaces } from "./sources.js";
 import { attest, postedByAgent, relayWrites, summon, SummonError } from "./summon.js";
 import { AppError, apps as appsOf, type Part } from "./apps.js";
 import { adoptLegacy } from "./installs.js";
@@ -38,8 +38,6 @@ const jwks = kernelJwks();
 const kernelUrl = (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/$/, "");
 
 const port = Number(process.env.PORT ?? 8089);
-// The `slack` connection's own key: the kernel presents it on /reconcile (its gap replay), as it does on every call to a connection.
-const connectionKey = env("SLACK_SERVICE_KEY");
 const inboundToken = env("MCP_BEARER_TOKEN");
 if (!inboundToken) throw new Error("MCP_BEARER_TOKEN(_FILE) is required");
 const kernel = kernelClient(kernelUrl, inboundToken);
@@ -286,21 +284,6 @@ const http = createServer(async (req, res) => {
       return void res.writeHead(500).end();
     }
   }
-  if (url.pathname === "/reconcile") {
-    // The kernel's gap replay (POST /v1/events/reconcile forwards here): the messages since `since` of every connected workspace, replayed as run `run`.
-    if (!bearer(req, connectionKey)) return void res.writeHead(401).end();
-    if (req.method !== "POST") return void res.writeHead(405).end();
-    if (!relayKey || !channelToken || !bot) return json(res, 503, { error: "Slack's events are off here (no sign-in relay, module token or bot)" });
-    try {
-      const b = ((await readJson(req)) ?? {}) as { since?: unknown; run?: unknown };
-      const since = typeof b.since === "string" ? Date.parse(b.since) : NaN;
-      if (!Number.isFinite(since) || typeof b.run !== "string" || !b.run || b.run.length > 100) return json(res, 400, { error: "since (an ISO time) and run are required" });
-      return json(res, 200, await reconcileSince((team) => relayApi(slackMcp, relayKey, team), await workspaces(), since, b.run, (e) => forward(e), { ...(botIdentity.team ? { bot: botIdentity.team } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route(), log, ...(sources ? { active: async (team, channel, at) => (await sources.pool.query(`SELECT DISTINCT thread_ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND thread_ts IS NOT NULL AND source_ts > $3`, [team, channel, new Date(at)])).rows.map((r: { thread_ts: unknown }) => String(r.thread_ts)) } : {}) }));
-    } catch (err) {
-      log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
-      return json(res, 500, { error: "reconcile failed" });
-    }
-  }
   if (url.pathname.startsWith("/summon/")) {
     // The kernel's summon calls (summon.ts), with the connection's key.
     if (!bearer(req, inboundToken)) return void res.writeHead(401).end();
@@ -418,9 +401,9 @@ const binding = cfg.botToken ? {
 
 // Routines' events, and every message addressed to an agent (`to_agent`, whichever entry it came through: the instance bot, a bound
 // channel, an agent's own app): each kept event is stored in the outbox (`queue`, in this module's sqlite) first, which is what lets
-// Slack's envelope be acked or a gap replay move on; the drain posts the outbox to the kernel's event log in batches with this
+// Slack's envelope be acked or a gap pass move on; the drain posts the outbox to the kernel's event log in batches with this
 // module's own token (role kernel.events), and removes an event only once the kernel answered for it (a refusal is logged and set aside).
-// An addressed message is one event: its `message` and `app_mention` envelopes, and a gap replay, share the id and the seen mark.
+// An addressed message is one event: its `message` and `app_mention` envelopes, and a gap pass, share the id and the seen mark.
 const agentPosted = postedByAgent(slackMcp, relayKey);
 const nameOf = namer();
 const NAME_MS = 1500;

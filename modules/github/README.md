@@ -45,8 +45,8 @@ events instead of polling.
   (ETags; a `304` is free): open PRs, issues, issue events, conversation and review comments, the default branch, and per head
   its check runs, statuses and reviews. Issues, issue events and both comment lists are read newest first by creation, page by
   page (each page conditional on its own ETag), back to the last completed pass minus 2 hours, at most 10 pages and never past
-  2 days: an item GitHub lists late (seen: over an hour for a new issue) is still announced once (by id), and an `issues.opened`
-  carries the issue's current `state`. A scan the page budget cuts short, or a feed down over 2 days, is recorded as a loss.
+  7 days: an item GitHub lists late (seen: over an hour for a new issue) is still announced once (by id), and an `issues.opened`
+  carries the issue's current `state`. A scan the page budget cuts short, or a feed down over 7 days, is recorded as a loss.
   A repo is read 15 s after a change (and every 15 s while a head's checks or statuses run, for up
   to 30 minutes), then at doubling intervals up to 60 s; settled heads every 5 minutes. A secondary rate limit pauses the whole scheduler. The `src_github` sync and Flow's churn and
   backfill run on the same scheduler, never ahead of a repo's pass.

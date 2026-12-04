@@ -6,14 +6,14 @@ requires:
   - google
   - board
 contributes:
-  # Intake's page: the queue, the look-back and every rule with its counts (Undo on the owner's and learned ones).
+  # Intake's page: the queue and every rule with its counts (Undo on the owner's and learned ones).
   board.pages:
     - { id: intake, title: Intake, icon: list, order: 30, connection: intake, view: "ui://intake/page", tools: [ intake_rules, intake_rule_add, intake_rule_undo ] }
 # Other modules' rules for their own items (Aria leaves calendar replies to herself): config/points/intake.json, read at start.
 points:
   rules: { schema: schemas/rules.json }
 roles:
-  # kernel.events: its wake events, and the look-back's reconcile. kernel.tasks: the tasks its rules file, note on and close.
+  # kernel.events: its wake events (judgment batches and day 0). kernel.tasks: the tasks its rules file, note on and close.
   # kernel.flow-read: the fact log (the owner's corrections) and the judgment routine's reader row. kernel.owner-notice: the digest.
   requests: [ kernel.events, kernel.tasks, kernel.flow-read, kernel.owner-notice ]
   declares:
@@ -31,17 +31,17 @@ agents:
     title: Turns your inbox, Slack, Telegram and WhatsApp into your tasks.
     description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
     reports_to: chief-of-staff
-    skills: [ intake.triage, intake.look-back, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
+    skills: [ intake.triage, intake.day0, primer.primer-digest, tasks.delegate-work, tasks.owner-triage ]
     department: intake
     roles: [ intake-judge ]
     reasoning_effort: high
     timeout_sec: 1200
-    # A judgment run never waits behind the look-back or the Primer digest.
+    # A judgment run never waits behind day 0 or the Primer digest.
     max_parallel: 3
     web_search: disabled
     connections:
       # No web: it reads untrusted email/Slack, so no outbound fetch (owner, 2026-11-11). app_view only.
-      apps: [ app_view, source_new, source_ack ]
+      apps: [ app_view, source_new, source_ack, warehouse_query ]
       primer?: [ primer_get_digest ]
       slack: read
       # The owner's Slack user id, for the items it judges, and the Slack DM page for an urgent one (slack, when installed).
@@ -50,7 +50,7 @@ agents:
       whatsapp_account?: read
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
       google_workspace: [ gmail_search, gmail_read_thread, gmail_label ]
-      intake: [ intake_items, intake_rules, intake_decide, intake_lookback ]
+      intake: [ intake_items, intake_rules, intake_decide, intake_day0 ]
       owner_channel: [ notify ]
       # task_schedule: first-pass triage places each owner task it files (skill owner-triage; the board allows only its own, from New).
       paperclip_tasks: [ routine_events, task_team, task_current, task_get, task_search, task_list, task_comments, task_create, task_update, task_comment, task_block, task_cancel, task_finish, task_schedule ]
@@ -65,15 +65,16 @@ routines:
       Today is {{date}}. Your user's email address is ${settings.owner_email}. Items wait for your judgment. Follow your skill triage:
       read each batch with intake_items, decide every item, record the outcomes with intake_decide, then finish with a count line.
     event: { connection: intake, resource: "*", kind: judgment }
-  # Run once when the owner sets up a teammate that needs Intake: the board's setup runs it (no schedule, no event).
-  inbox-lookback:
-    title: Inbox look-back
+  # Day 0, once per source: an hour after Intake first reads a source, the service wakes this with that source's connection (day0.ts).
+  inbox-day0:
+    title: Inbox day 0
     agent: inbox-agent
-    trial: true
+    wake: live
     concurrency: skip_if_active
     description: |
-      Today is {{date}}. Your user's email address is ${settings.owner_email}. Follow your look-back skill: replay the last 7 days
-      through Intake, then finish with a count line.
+      Today is {{date}}. Your user's email address is ${settings.owner_email}. Follow your skill day0 for each source this run's
+      events name, then finish with a count line.
+    event: { connection: intake, resource: "*", kind: day0 }
   # Intake's routines for the source modules it consumes: each exists only while its module is enabled.
   primer-digest:
     title: Primer digest
@@ -90,8 +91,8 @@ labels:
   # Intake's tasks: `waiting-on` (a promise made to the owner, which open-loops chases) and `email` (a thread labelled Aiden).
   - { name: waiting-on, color: "#7c3aed" }
   - { name: email, color: "#ea580c" }
-# The judgment queue's connection: the routine's reads and decisions, the look-back, and the page's own two tools (the owner's
-# "Never show me this" and Undo, which no agent is granted). Its events are the queue's wake-ups (kind judgment, resource queue).
+# The judgment queue's connection: the routines' reads and decisions, day 0, and the page's own two tools (the owner's
+# "Never show me this" and Undo, which no agent is granted). Its events are the queue's wake-ups (kinds judgment and day0, resource queue).
 connections:
   intake:
     setup: "Built in: nothing to connect."
@@ -100,8 +101,8 @@ connections:
     returns: untrusted
     tools:
       read: [ intake_items, intake_rules ]
-      write: [ intake_decide, intake_lookback, intake_rule_add, intake_rule_undo ]
-    events: { resource: "queue", kinds: [ judgment ], filter: [ kind ], reads: [ intake_items ] }
+      write: [ intake_decide, intake_day0, intake_rule_add, intake_rule_undo ]
+    events: { resource: "queue", kinds: [ judgment, day0 ], filter: [ kind ], reads: [ intake_items ] }
 # A learned rule (service/src/learn.ts): filed by the service after the same decision on one sender or channel 20 times in a row,
 # applied only after the AI reviewer approves it (floor 1; a fail-open approval never activates one).
 providers:

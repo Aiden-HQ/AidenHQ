@@ -5,11 +5,11 @@
 //   batches    each offered batch: when it was announced, and the log seq of its wake event
 //   decisions  the agent's outcomes per narrow key (a sender or a channel, with its connection), for learned rules
 //   effects    the stable keys of kernel writes already done (a retry after a lost answer is a no-op)
-//   processed  every object settled (a replayed item is settled only once)
+//   processed  every object settled
 //   outbox     kernel writes owed (file, comment, close, notify, event), drained in order, each under its effect key
 //   proposals  learned-rule proposals per key (filed, active, or dropped until the next 20 decisions)
 //   counts     settled items per UTC day and outcome (the page's numbers)
-//   meta       the log cursor, the facts cursor, the holder task, the look-back runs
+//   meta       the log cursor, the facts cursor, the holder task, each source's day 0
 // Times are epoch ms (UTC instants).
 import { DatabaseSync } from "node:sqlite";
 

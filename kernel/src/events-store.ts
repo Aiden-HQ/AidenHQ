@@ -96,15 +96,14 @@ function selects(a: PageArgs, r: { connection: string; resource: string; held: n
   if (!a.code && r.held) return false;
   // A code reader got the held original already (flagged): a summons' hand-back of it is the routines' only.
   if (a.code && r.release === "reoffer") return false;
-  // A source's replay of a gap (a look-back) is for the code reader that asked for it: routines act on live items only.
-  if (!a.code && r.release.startsWith("replay:")) return false;
+  // One release: history from sources built before the log carried only news (delete next release).
+  if (r.release.startsWith("replay:")) return false;
   // A legacy batch PR A's cutover carried over is its routine's only (such rows leave with the 3-day retention).
   if (r.release.startsWith("only:") && r.release !== `only:${a.reader ?? ""}`) return false;
   const g = a.grants.find((x) => x.connection === r.connection);
   if (!g || (g.resources !== "*" && !g.resources.some((x) => x.toLowerCase() === r.resource.toLowerCase()))) return false;
   const e = { connection: r.connection, ...JSON.parse(r.body) };
-  // A source's backfill (history it imported) is never live work: a routine reads it only when its selector asks for it.
-  if (!a.code && e.data?.backfill === true && a.sel.data?.backfill !== true) return false;
+  if (e.data?.backfill === true) return false;
   return matches(a.sel, e);
 }
 

@@ -82,7 +82,8 @@ The rules every change to this repository follows. Part 1 of 2; [conventions-saf
 - **New items flow through the event log** (`kernel/src/events.ts`). One source finds what's new and posts it; every
   reader subscribes (`subscribes:`, a routine's `event:`): never a second poller, nor a hand-kept cursor in a skill.
   A poller re-reads an overlap behind its position with id dedupe and never jumps a cursor to the newest item seen: lists
-  and search indexes lag. One bad item never fails a pass (skip only permanent errors); passes are time-bounded. Probe a vendor MCP's real tool shapes live before trusting guessed params
+  and search indexes lag. The log carries only news: what a source reads forward from its own saved position, however
+  late; history (a first connect, a new scope, a re-baseline) goes only to the warehouse as baseline rows, never to the log. One bad item never fails a pass (skip only permanent errors); passes are time-bounded. Probe a vendor MCP's real tool shapes live before trusting guessed params
   (`docker compose exec jira-mcp node dist/src/probe.js [tool '<json>']`).
 - **Tool replies and agent reading stay small.** A tool reply stays under ~8k characters and pages with a cursor; a repeat
   read answers "unchanged since"; a tool description stays under ~600 characters. A skill, prompt or doc agents must read

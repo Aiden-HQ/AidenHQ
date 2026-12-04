@@ -60,7 +60,7 @@ describe("gap sync", () => {
     };
     return store as unknown as SourceStore;
   }
-  it("replays the same fields as live, once, and never a message older than the cutoff", async () => {
+  it("posts the same fields as live, once", async () => {
     const store = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "old", user: OWNER }];
     const api: Api = async (method, p) => {
@@ -75,11 +75,7 @@ describe("gap sync", () => {
     await gapSync(store, api, { team: "T1", domain: "acme" }, 260_000, undefined, undefined, forward, OWNER);
     expect(sent).toEqual([expect.objectContaining({ id: "C1:150.0", from_owner: true, thread: "150.0", text: "ok, cc Aria" })]);
     await gapSync(store, api, { team: "T1", domain: "acme" }, 320_000, undefined, undefined, forward, OWNER);
-    expect(sent).toHaveLength(1); // replayed once
-    // A message older than the cutoff by its own timestamp is not replayed.
-    history.push({ ts: "1000.0", text: "cc Aria", user: OWNER });
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 1000_000 + 7 * 3_600_000, undefined, undefined, forward, OWNER);
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(1); // posted once
   });
 
 });

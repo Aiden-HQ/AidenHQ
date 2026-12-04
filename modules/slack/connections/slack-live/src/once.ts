@@ -1,6 +1,6 @@
 import type { Kv } from "@aidenhq/sdk/sqlite";
 
-/** One addressed message is one event: Slack sends `message` and `app_mention` as two envelopes (a gap replay may find it again), classified the same (map.ts) with one id. `run` delivers the first; a second in flight shares its outcome; one already taken is skipped. The taken mark is durable, so a restart does not repeat it; an id the earlier service marked under its own key (`slack_chat:<ts>`) counts too. */
+/** One addressed message is one event: Slack sends `message` and `app_mention` as two envelopes (a gap pass may find it again), classified the same (map.ts) with one id. `run` delivers the first; a second in flight shares its outcome; one already taken is skipped. The taken mark is durable, so a restart does not repeat it; an id the earlier service marked under its own key (`slack_chat:<ts>`) counts too. */
 export function once(store: Pick<Kv, "get" | "set">) {
   const flying = new Map<string, Promise<void>>();
   return (id: string, deliver: () => Promise<void>): Promise<void> => {

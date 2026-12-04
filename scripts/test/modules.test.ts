@@ -412,9 +412,8 @@ test("destructive tools: `write` never grants them, a list must name them; compi
   assert.deepEqual(agents.wd.enabled_tools.wconn, ["w_get", "w_delete"]);
   assert.throws(() => compile(mods, finst(["sloppy"])), /deleteIssue looks destructive/);
 });
-test("a connection's events: reconcile is its own module service's URL; filter may list data keys", () => {
-  assert.equal(compile(mods, finst(["evok"])).paperclip.mcp_servers.econn.events.reconcile, "http://e-mcp:1/reconcile");
-  assert.throws(() => compile(mods, finst(["evbad"])), /events\.reconcile must be one of evbad's own services/);
+test("a connection's events filter may list data keys", () => {
+  assert.deepEqual(compile(mods, finst(["evok"])).paperclip.mcp_servers.econn.events.filter, ["kind", "data.room"]);
 });
 test("enumeration (spec §9): every shipped write or destructive tool maps to a kind or to conn.tool, each tool to at most one kind", () => {
   const product = join(here, "../..");

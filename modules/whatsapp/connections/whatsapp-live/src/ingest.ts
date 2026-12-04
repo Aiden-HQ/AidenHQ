@@ -142,7 +142,7 @@ export function createIngest(o: {
       return store.tx(() => {
         q.revoke.run(chat, d.revoke_target!);
         pushRow({ t: "tombstone", row: tombstone(chat, d.revoke_target!), alt: aliases.lidsOf(chat) });
-        push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.revoke_target}:deleted`, kind: "message", object: `${chat}:${d.revoke_target}`, deleted: true } satisfies SourceEvent);
+        if (!history) push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.revoke_target}:deleted`, kind: "message", object: `${chat}:${d.revoke_target}`, deleted: true } satisfies SourceEvent);
         return true;
       });
     }
@@ -155,7 +155,7 @@ export function createIngest(o: {
         pushRow({ t: "message", row: editedRow(chat, d.edit_target!, text, d.ts) });
         // Its revision is the edit's own timestamp: a redelivered edit is the same event, a later one another.
         const shown = text ?? "";
-        push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.edit_target}:edit:${d.ts}`, kind: "message", object: `${chat}:${d.edit_target}`, revision: String(d.ts), text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}) } satisfies SourceEvent);
+        if (!history) push("kernel", { connection: "whatsapp_account", resource: chat, id: `${chat}:${d.edit_target}:edit:${d.ts}`, kind: "message", object: `${chat}:${d.edit_target}`, revision: String(d.ts), text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}) } satisfies SourceEvent);
         return true;
       });
     }
@@ -187,14 +187,14 @@ export function createIngest(o: {
         const k = q.contact.get(sender) as { name: string | null; push_name: string | null } | undefined;
         pushRow({ t: "user", row: userRow(sender, k?.name ?? null, k?.push_name ?? null) }, `user:${sender}`);
       }
-      if (verdict.event) {
+      if (verdict.event && !history) {
         const shown = text ?? `[${stored.media_kind ?? "message"}]`;
         const thread = quoted ? root : undefined;
         const e: SourceEvent = {
           connection: "whatsapp_account", resource: chat, id: `${chat}:${d.id}`, kind: "message", author: sender,
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}),
           from_owner: d.from_me && !d.forwarded, labels: verdict.labels,
-          data: { chat_type: kind, ...(chatRow(chat).name ? { resource_name: String(chatRow(chat).name).slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}), ...(history ? { backfill: true } : {}) },
+          data: { chat_type: kind, ...(chatRow(chat).name ? { resource_name: String(chatRow(chat).name).slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: d.from_me && !d.forwarded, ...(thread ? { thread } : {}) },
         };
         push("kernel", e);
       }

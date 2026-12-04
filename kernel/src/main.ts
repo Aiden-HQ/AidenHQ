@@ -186,8 +186,6 @@ const runRoutine = routineRun(async (p, body) => { const r = await cpApi(p, { me
 const events = createEvents({
   store: eventsStore, db: records.db, grants: grantsTable as never, connections: connections as never, log, issue: issueStatus,
   subscriptions: () => Object.fromEntries(Object.entries(modulesFile().modules ?? {}).flatMap(([m, d]) => (d.subscribes ? [[m, d.subscribes]] : []))),
-  // A source's replay of a gap (a look-back): its own reconcile URL with its connection's key, given minutes for a long listing.
-  replay: async (c, url, body) => { const a = await forward(resolver, secret, c.module, c, url, "POST", "", "", JSON.stringify(body), 15 * 60_000); return { status: a.status, json: (() => { try { return JSON.parse(a.body); } catch { return undefined; } })() }; },
   run: runRoutine,
   // The summon path (summon.ts, below): claims an owner's summons and its conversation's follow-ups before any routine sees them.
   summon: { attests: (m, c) => summon.attests(m, c), claim: (ev, t) => summon.claim(ev, t), claimed: () => setImmediate(pumpSummons) },
