@@ -70,9 +70,12 @@ test("an event over the batch byte limit is refused on its own; the events behin
   const big: SourceEventLike = { ...ev("big"), text: "x".repeat(1_100_000) };
   store.save([big, ev("small")]);
   const post: EventPost = (body) => limits(k)(body);
+  // Inside the kernel's list limit, though its request envelope pushes the body past it: deliverable, never refused.
+  const edge: SourceEventLike = { ...ev("edge"), text: "x".repeat(999_920) };
 
-  assert.deepEqual(await sendEvents(post, [big, ev("small")]), { sent: ["small"], refused: [{ id: "big", why: "too large" }] });
-  assert.deepEqual(k.seen, ["small"]);
+  assert.deepEqual(await sendEvents(post, [big, edge, ev("small")]), { sent: ["edge", "small"], refused: [{ id: "big", why: "too large" }] });
+  assert.deepEqual(k.seen, ["edge", "small"]);
+  k.seen.length = 0;
 
   const reported: { id: string; why: string }[] = [];
   const r = await flushEvents(store, post, (x) => reported.push(x));

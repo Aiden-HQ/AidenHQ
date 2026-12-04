@@ -435,6 +435,30 @@ test("the check's child exits non-zero when a pass hits an operational failure, 
   }
 });
 
+test("the real child exits non-zero for an operational failure the pass recorded (not only one it threw), so a stalled train pages", async () => {
+  // A release-following checkout whose distro can't be reached: the pass records the failure in its state and returns it. Before,
+  // that path exited 0, so the kernel's runCheck read a stalled release train as a clean pass and `failing` never reached its page.
+  const dir = mkdtempSync(join(tmpdir(), "upd-recorded-")), src = join(dir, "src");
+  mkdirSync(src);
+  git(src, "init", "-q");
+  writeFileSync(join(src, "instance.yaml"), `product: ${"a".repeat(40)}\nrelease: { name: "2026.11.2", source: { source: github, repo: Aiden-HQ/aidenhq-distro }, sha: ${"b".repeat(40)} }\n`);
+  git(src, "add", "-A"); git(src, "commit", "-qm", "instance");
+  git(dir, "clone", "-q", "--bare", src, join(dir, "inst.git"));
+  git(dir, "clone", "-q", join(dir, "inst.git"), "inst");
+  const data = join(dir, "data"), state = join(dir, "state");
+  const env = {
+    ...process.env, AIDENHQ_INSTANCE_DIR: join(dir, "inst"), AIDENHQ_DATA_DIR: data, AIDENHQ_STATE_DIR: state,
+    // git's own URL rewrite: the official distro fetch lands on a path that doesn't exist (an unreachable host in miniature).
+    GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: `url.${join(dir, "missing-distro")}.insteadOf`, GIT_CONFIG_VALUE_0: "https://github.com/Aiden-HQ/aidenhq-distro.git",
+  };
+  const code = await new Promise((ok) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(import.meta.dirname, "../src/updates.ts"), "check"], { env, timeout: 60_000 }, (e) => ok(e ? (e as { code?: unknown }).code : 0)));
+  assert.notEqual(code, 0, "the recorded operational failure is a failed pass");
+  assert.notEqual(code, 3, "not a refusal: the host's answer is not this");
+  const recorded = readState(join(data, "updates"));
+  assert.equal(recorded.checkFailed, true);
+  assert.match(String(recorded.error), /ls-remote|fetch failed/);
+});
+
 test("a refused main move is the answer for that pass: a release-lookup failure in the same pass doesn't turn it into a failed pass", async () => {
   // Update now for a main commit: release discovery runs first in the pass, then the move is verified. When the host refuses the
   // move (not on main, already running, …) that is the answer; a discovery failure from the same pass must not leave
