@@ -981,13 +981,16 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   const kernel = (waiting, last) => ({ call: async () => ({ waiting, last_started_at: last }) });
   const kv = kvOf();
   const sent = [];
-  const owner = async (text) => void sent.push(text);
+  const keys: (string | undefined)[] = [];
+  const owner = async (text, key) => { sent.push(text); keys.push(key); };
   const at = (m) => new Date(NOW + m * MIN);
   const run = async (waiting, last, m) => {
     const c = checks({ kernel: kernel(waiting, last), kv, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner, now: () => at(m).getTime() });
     return c.dispatch();
   };
   const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment" };
+  // A later outage: its oldest waiting wake is newer, so it is a distinct incident with a distinct router key.
+  const stalledAgain = { count: 3, oldest_at: minsAgo(30), oldest_cause: "comment" };
   const healthy = { count: 0, oldest_at: null, oldest_cause: null };
   await run(stalled, ago(2), 0);
   await run(stalled, ago(2), 60); // an hour into the same stall
@@ -999,8 +1002,12 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   assert.equal(sent.length, 1, "a blip inside the stall does not re-page");
   await run(healthy, ago(0.1), 180); // healthy for a while
   await run(healthy, ago(0.1), 220); // past the 30-minute recovery window
-  await run(stalled, ago(2), 220); // a genuinely new stall
+  await run(stalledAgain, ago(2), 220); // a genuinely new stall
   assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
+  // Each page carries the router a key of its own incident, not one hashed from the text: two stalls an hour apart with the same
+  // count and rounded age would otherwise collide in the router's one-hour dedupe and be dropped while `announce` recorded a page.
+  assert.equal(keys.length, 2, "two incidents, two pages");
+  assert.notEqual(keys[0], keys[1], "and each has its own router dedupe key");
 });
 
 // A flag filed to a task is heard already, so it is never counted unheard; a recovered flag loses its mark with its open entry,

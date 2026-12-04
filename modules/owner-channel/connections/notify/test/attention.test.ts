@@ -2,6 +2,7 @@ import { expect, it } from "bun:test";
 import { dropQueuedNeeds, flushDigest, queueDigest } from "../src/attention.js";
 import { openStore } from "../src/store.js";
 import { notify, sendDigest, type Deps } from "../src/notify.js";
+import { buildServer } from "../src/mcp.js";
 
 // Attention control end to end through notify: decisions pass, the chief of staff is never digested, crew fyi/done wait for
 // the digest (and still reach their chat).
@@ -78,6 +79,17 @@ it("a report from a crew agent passes at once, with no buttons", async () => {
   expect(dms[0]!.text).toBe("3 PRs need you; [WOR-12](#/t/WOR-12) is late, `WOR-13` and [WOR-14](#/t/WOR-14) stay as written");
   expect(dms[0]!.actions ?? []).toEqual([]);
   expect(JSON.parse(store.getKv("digest:queue") || "[]")).toHaveLength(1); // only the done one waits
+});
+
+// `owner` is the kernel's own digest-type notice: an agent picking it would look caller-less and pass a channel it should wait
+// for. The tool's schema leaves it out while the kernel's queue still accepts it (AidenHQ#2684 review nit).
+it("an agent's notify tool does not offer the kernel-only owner kind", async () => {
+  const d: Deps = { store: openStore(":memory:"), transports: [], send: async () => ({ sent: true }) };
+  const server = buildServer(d, { id: "w", name: "Worker", key: "worker", assertion: "j", roles: [] });
+  const registered = (server as unknown as { _registeredTools: Record<string, { inputSchema: { shape: { kind: { options: string[] } } } }> })._registeredTools;
+  const offered = registered.notify!.inputSchema.shape.kind.options;
+  expect(offered).toContain("done");
+  expect(offered).not.toContain("owner");
 });
 
 it("digest items stay one line, so text can't forge another agent's item", async () => {
@@ -338,6 +350,23 @@ it("the phone-app split never runs a part past 300 code points when an emoji sit
   expect(sent.every((s) => Array.from(s.m.text).length <= 300)).toBe(true);
   expect(sent.at(-1)!.m.text).toContain("END");
   expect(sent.map((s) => s.m.text).join("")).toContain("🚀");
+});
+
+// A fragment that is only Markdown control characters (a `***` divider landing at the split) renders an empty push body, which the
+// phone app reports as not sent: the splitter drops it instead of holding the whole batch forever (AidenHQ#2684 review).
+it("the phone-app split drops a fragment that renders empty, so a divider cannot wedge the batch", async () => {
+  const inner = `Digest: 1 update\n\n- Worker: ${"x".repeat(270)}\n***`;
+  const store = openStore(":memory:");
+  queueDigest(store, { agent: "Worker", task: "WOR-1", text: "***" }, Date.UTC(2026, 10, 17, 8));
+  queueDigest(store, { agent: "Worker", text: inner.slice(inner.indexOf("- Worker") + 2) }, Date.UTC(2026, 10, 17, 8));
+  const seen: { to: string; m: { text: string } }[] = [];
+  // Every non-empty part is taken; any part whose body renders empty would come back `sent: false` and stall the queue.
+  const d: Deps = { store, transports: ["channel-push"], send: async (to, m) => (seen.push({ to, m }), { sent: m.text.replace(/[*_`#>\s]/g, "").length > 0 }) };
+  const at = Date.UTC(2026, 10, 17, 9);
+  expect(await flushDigest(store, { timezone: "UTC" }, (t) => sendDigest(d, t), at)).toBe(true);
+  expect(JSON.parse(store.getKv("digest:queue")!)).toEqual([]); // every item left the queue
+  expect(seen.every((s) => s.m.text.replace(/[*_`#>\s]/g, "").length > 0)).toBe(true); // no empty part was handed to the phone app
+  expect(seen.length).toBeGreaterThan(1);
 });
 
 // A single line longer than the phone app's body cap is split too, so a long release notice's "Every change" link survives.

@@ -14,7 +14,11 @@ import { clip, TOLD_MAX, type Store, type Told } from "./store.js";
  * one routine digest a day (a kernel, board or runner notice with no caller, batched instead of paged).
  */
 export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "owner" | "report";
+/** Every kind the router accepts on the kernel's queue. */
 export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "owner", "report"];
+/** What an agent may pick for `notify`: `owner` is the kernel's own digest-type notice (`done`/`fyi` already digest from an agent),
+ * so exposing it would let an agent's routine update look like a caller-less one and pass a channel it should wait for. */
+export const AGENT_KINDS: Kind[] = KINDS.filter((k) => k !== "owner");
 /** A multiple-choice question: the recommended option first; the owner may always answer in their own words instead. */
 export type Question = { question: string; options: string[]; multi?: boolean | undefined };
 /** Where the owner's words came from: a channel's id (its module name minus `channel-`), or the board. */
@@ -344,6 +348,9 @@ async function retryPass(d: Pick<Deps, "send" | "store" | "transports" | "silent
 /** The phone app's notification body (`channel-push` payload.ts) is cut to this: deliver() stops at the first channel that takes
  * a message, so a digest batch that only the phone app can take is split under this, not left with its later notices cut off. */
 const PUSH_BODY_MAX = 300;
+/** What the phone app's `plain()` leaves of a fragment: Markdown control characters stripped, whitespace collapsed. Mirrors
+ * `plain` in channel-push/payload.ts, which returns no payload at all for an empty body (a `***` divider on its own). */
+const pushVisible = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 /** One digest text as messages small enough for `to`: under the phone app's body cap, split between lines and, for a single line
  * longer than the cap (a release notice, a connection line), inside it, so its tail — the link the owner needs — is in a later push
  * rather than cut off. Only the phone app needs this; the chat channels take a digest whole. */
@@ -367,7 +374,9 @@ const digestParts = (text: string, to: string): string[] => {
     parts.push(chars.slice(start, end).join(""));
     start = end;
   }
-  return parts.map((p) => p.trim()).filter(Boolean);
+  // A part the phone app would render empty (nothing but Markdown control characters, e.g. a `***` divider alone in a fragment)
+  // has nothing to show and would report not sent, holding the whole batch forever: drop it, its visible text is empty anyway.
+  return parts.map((p) => p.trim()).filter((p) => pushVisible(p).length > 0);
 };
 
 /** The digest of routine messages: done once a channel took it, or when none is set up to. Tries each of the owner's channels in

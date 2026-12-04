@@ -578,7 +578,7 @@ export function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   }).map((s) => s.name);
 }
 
-export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
+export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string, key?: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
   const now = d.now ?? (() => Date.now());
   let appsOkAt = now(); // apps-mcp's last answer: a restart (an apply) is not an outage
   const companies = async () => (await d.kernel.read("/api/companies")) as Company[];
@@ -770,7 +770,9 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       if (!stalled) return [];
       const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)}).`;
-      if (decide.page) await announce("dispatch-stalled", text, (x) => d.owner?.(x));
+      // Each incident gets its own router dedupe key: two stalls an hour apart with the same count and rounded age hash to the same
+      // text, and the router would drop the second page while `announce` recorded it as told. The oldest waiting wake dates the stall.
+      if (decide.page) await announce("dispatch-stalled", text, (x) => d.owner?.(x, `steward:dispatch-stalled:${w.waiting!.oldest_at ?? ""}`));
       return [{ key: "stalled", critical: true, reason: text }];
     },
     // Orphaned work: the kernel's task state (nothing running, filed or waiting on the task: unpolled, orphaned, unknown or
