@@ -144,3 +144,49 @@ describe("a cut-off answer's notice stays, and the markup before it goes", () =>
     expect(agentLine).not.toContain("<tool_call>");
   });
 });
+
+describe("a cut-off call's half-written argument is not posted as prose", () => {
+  it("the output limit lands inside <arg_value>: the interruption notice goes, the argument does not", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => {
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      for (const delta of ["Here's what I found", "\n<tool_call>glean<arg_key>query</arg_key><arg_value>unfinished search query"])
+        res.write(`data: ${JSON.stringify({ type: "response.output_text.delta", delta })}\n\n`);
+      res.end(`data: ${JSON.stringify({ type: "response.incomplete", response: { model: "m", incomplete_details: { reason: "max_output_tokens" }, usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+    }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    const line = m.texts().at(-1)!;
+    expect(line).toBe("Here's what I found\n\nInterrupted: the answer was cut off (max_output_tokens). Reply \"Resume\" and I'll run it again.");
+    expect(line).not.toContain("unfinished search query");
+    expect(telegram.at(-1)).toBe(line);
+  });
+
+  it("a <parameter> tag the reply names in prose keeps the words after it", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "Wrap it in <parameter> tags." }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Wrap it in tags.");
+  });
+});
+
+describe("a continuation whose whole answer was markup is still no answer", () => {
+  it("an owed continuation posts the could-not-finish line and stays owed, never posts the markup", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    store.owe("aria", "continue", "find the HR directory", Date.now(), Date.now());
+    await lane.poke("aria");
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("Couldn't finish");
+    expect(line).not.toContain("<tool_call>");
+    expect(store.owesContinue("aria")).toBe(true); // the retry path, not a settled success
+  });
+});

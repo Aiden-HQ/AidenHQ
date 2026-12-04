@@ -33,6 +33,20 @@ const TASK_GRACE_MS = 30 * 60_000;
 export const ACK = "On it: this needs a little longer. I'll follow up here.";
 /** Posted when the model's whole reply was model-format markup and nothing else, so a lane post is never empty or raw markup. */
 const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
+/** A call cut off by the output limit stops inside the argument it was writing: that payload is not the reply's words. */
+const CALL_OPEN = /<(?:tool_calls?|invoke|function_calls)\b[^<>]*>|(?:\uff5c|\|)DSML(?:\uff5c|\|)tool_calls\b[^<>]*>/i;
+const PAYLOAD_TAG = /<(arg_key|arg_value|parameter)\b[^<>]*>/gi;
+function beforeUnclosedArgument(text: string): string {
+  const call = CALL_OPEN.exec(text);
+  if (!call) return text; // a tag named in prose ("Wrap it in <parameter> tags.") is not a call
+  const from = call.index + call[0].length;
+  for (const m of text.slice(from).matchAll(PAYLOAD_TAG)) {
+    const at = from + m.index!;
+    const name = m[1]!.toLowerCase();
+    if (!new RegExp(`</${name}\\s*>`, "i").test(text.slice(at + m[0].length))) return text.slice(0, at);
+  }
+  return text;
+}
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
 const PROMISE = /\b(on it|follow up|get back to you|working on (it|this)|looking into (it|this))\b/i;
@@ -110,7 +124,7 @@ export function makeLane(d: LaneDeps) {
     // The lane's one way out: a model that writes tool-call markup instead of calling a tool never shows it, on the task or in Telegram.
     // A notice the lane adds to a cut-off partial is its own prose, kept after the model text's sanitised edge; a body of only markup
     // becomes a plain line, never an empty one.
-    const own = sanitizeToolText(text).trim();
+    const own = sanitizeToolText(beforeUnclosedArgument(text)).trim();
     const body = [own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n");
     await d.chat.reply(agent, key, body, x.answers, x.firstFor);
     if (agent.thread && x.answers) answeredLines.add(x.answers);
@@ -269,18 +283,20 @@ export function makeLane(d: LaneDeps) {
         return;
       }
       if (wake !== undefined && /^skip\.?$/i.test(r.text)) return done("ok");
+      // The reply the owner would see: markup is not an answer, so the checks and the promise verdict read this, not the raw text.
+      const answer = sanitizeToolText(r.text).trim();
       // A continuation's reply is checked before it is sent: another promise is a failure, not a message.
-      const promise = !tasked && !woke && Boolean(r.text) && wake === undefined;
-      if (c && (!r.text || (promise && (await deferred(agent, ask, r.text))))) {
-        done("error", r.text ? "promised again" : "no answer");
-        return await failed(agent, c, r.text ? "I only got as far as saying I was on it" : "no answer came out of it");
+      const promise = !tasked && !woke && Boolean(answer) && wake === undefined;
+      if (c && (!answer || (promise && (await deferred(agent, ask, answer))))) {
+        done("error", answer ? "promised again" : "no answer");
+        return await failed(agent, c, answer ? "I only got as far as saying I was on it" : "no answer came out of it");
       }
-      const text = r.text || "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
+      const text = answer || NO_ANSWER;
       if (!first) d.store.firstSent(turnId, now());
       first = true;
       await ackPost; // a late "on it" never lands after the answer
       // On an app thread a reply that only promises leaves the viewer's ask open: the continuation's answer closes it.
-      const interim = Boolean(agent.thread) && !c && promise && (await deferred(agent, ask, r.text));
+      const interim = Boolean(agent.thread) && !c && promise && (await deferred(agent, ask, answer));
       await send(agent, base, text, telegram, { answers: interim ? undefined : answered });
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
@@ -294,7 +310,7 @@ export function makeLane(d: LaneDeps) {
       } else if (!c && promise && !agent.thread) {
         // Owed before the judge runs (a restart in its few seconds keeps it), held a retry period out; the verdict releases or settles it.
         const owedId = d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered);
-        if (await deferred(agent, ask, r.text)) {
+        if (await deferred(agent, ask, answer)) {
           d.store.retryAt(owedId, now());
           d.log.info({ agent: agent.key }, "lane reply only promised; continuing");
         } else d.store.settle(owedId, now());
