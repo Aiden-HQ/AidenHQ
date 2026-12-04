@@ -398,7 +398,15 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         state.windowDropped = state.windowUnusable.size;
       }
       if (returned < SEARCH_LIMIT) break; // the tie time is read whole
-      if (Date.now() >= deadline) return void (state.ended = false);
+      // The budget ran out while this page was being written: no next query is made, so record the range this pass measured
+      // before stopping. The page's ids are real; the range's total is the one this pass's first id query reported.
+      if (Date.now() >= deadline) {
+        if (tieTotal !== null) {
+          state.tieTotal = tieTotal;
+          state.tieFetched = tieRead.size + tieDropped;
+        }
+        return void (state.ended = false);
+      }
     }
     // Fewer returned than the range's total means a row is still unindexed: the time is not read whole and the cursor stays. No narrower second search explains the total away (a lower count doesn't prove the rows were read, and the request could throw after rows were written).
     if (tieTotal !== null && tieRead.size + tieDropped < tieTotal) {

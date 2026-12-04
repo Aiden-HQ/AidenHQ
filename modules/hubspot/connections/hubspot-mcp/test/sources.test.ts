@@ -343,6 +343,32 @@ it("a resumed bulk-edit pass that spends its budget still records the tie range 
   expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
 });
 
+it("a resumed bulk-edit pass whose writes spend the budget records the range it read, unfinished", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const page = Array.from({ length: 200 }, (_, i) => contact(201 + i, TIE));
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
+  let left = page.length;
+  // Writing the last row of the page takes the rest of the budget: no further query is made, so the timeout handler never runs
+  // and the pass must still report the range it read (201-400 of the 600 the id query counted).
+  const slowWrites = {
+    ...store,
+    upsert: async (...args: Parameters<typeof store.upsert>) => {
+      if (--left === 0) await new Promise((r) => setTimeout(r, 60)); // the last write outlasts the pass budget
+      return store.upsert(...args);
+    },
+  } as typeof store;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    return Number(idf.value) === 100 ? answer(page, 200, 600) : answer([], 0, 0);
+  };
+  const pass = {} as any;
+  await syncObject(slowWrites, call, "contacts", { ...opts({ pass }), deadline: Date.now() + 40 });
+  expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+});
+
 it("a short page whose retry the budget refuses leaves the pass unfinished, with its counters recorded", async () => {
   const T = new Date(NOW - 60_000).toISOString();
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
