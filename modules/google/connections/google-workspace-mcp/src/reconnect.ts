@@ -8,7 +8,7 @@ import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Red
 
 /** Connect or reconnect a Google account from the board. Same flow as src/auth.ts (PKCE, SCOPES, the client on file), except the board receives Google's redirect at its loopback address (a Desktop client) and hands the code back here. Only this service sees the refresh token. */
 export class Reconnect {
-  private readonly pending = new Map<string, { verifier: string; redirectUri: string; account?: string; expires: number }>();
+  private readonly pending = new Map<string, { verifier: string; redirectUri: string; account?: string; clientId: string; clientSecret?: string; expires: number }>();
 
   constructor(
     private readonly credsPath: string,
@@ -40,17 +40,22 @@ export class Reconnect {
 
   start(account: string | undefined, redirectUri: string): { url: string } {
     const creds = this.creds();
-    if (!creds.client_id) throw new ReconnectError("no Google client yet (paste one at #/setup/google on the board, or run scripts/google-auth.sh once)");
-    if (account && !creds.accounts?.[account]) throw new ReconnectError(`${account} isn't a connected account`);
+    if (!creds.client_id) throw new ReconnectError("no Google client yet (paste one at #/setup/google on the board)");
+    // "default" is a pre-multi-account file's lone sign-in: it signs in again as the same mailbox and is then saved under its email.
+    if (account && !creds.accounts?.[account] && !(account === DEFAULT && this.legacy(creds))) throw new ReconnectError(`${account} isn't a connected account`);
+    // An account reconnects with the client it signed in with, not the one pasted last.
+    const own = account ? creds.accounts?.[account] : undefined;
+    const clientId = own?.client_id ?? creds.client_id!;
+    const clientSecret = own?.client_id ? own.client_secret : creds.client_secret;
     if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/.test(redirectUri)) throw new ReconnectError("redirect must be a loopback address");
     const now = Date.now();
     for (const [k, p] of this.pending) if (p.expires < now) this.pending.delete(k);
     const verifier = randomBytes(48).toString("base64url");
     const state = randomBytes(24).toString("base64url");
-    this.pending.set(state, { verifier, redirectUri, account, expires: now + this.ttlMs });
+    this.pending.set(state, { verifier, redirectUri, account, clientId, clientSecret, expires: now + this.ttlMs });
     const url = new URL("https://accounts.google.com/o/oauth2/v2/auth");
     url.search = new URLSearchParams({
-      client_id: creds.client_id,
+      client_id: clientId,
       redirect_uri: redirectUri,
       response_type: "code",
       scope: SCOPES.join(" "),
@@ -59,35 +64,66 @@ export class Reconnect {
       code_challenge: createHash("sha256").update(verifier).digest("base64url"),
       code_challenge_method: "S256",
       state,
-      ...(account ? { login_hint: account } : {}),
+      ...(account && account !== DEFAULT ? { login_hint: account } : {}),
     }).toString();
     return { url: url.toString() };
   }
 
   /** Stores the new refresh token for the account the flow started for, or a new one (the first connected becomes the primary). */
-  async finish(state: string, code: string, error?: string): Promise<{ email: string }> {
+  async finish(state: string, code: string, error?: string): Promise<{ email: string; migrated?: string }> {
     const p = this.pending.get(state);
     this.pending.delete(state);
     // Google sent the browser back with an error (the person refused, or the project doesn't allow them): say why in words.
-    if (error) throw new ReconnectError(explainGoogle(error), redoFor(error, this.clientId()));
+    if (error) throw new ReconnectError(explainGoogle(error), redoFor(error, p?.clientId ?? this.clientId()));
     if (!p || p.expires < Date.now()) throw new ReconnectError("this sign-in link expired or was already used; start again from the board");
     const creds = this.creds();
-    const body = new URLSearchParams({ code, client_id: creds.client_id!, code_verifier: p.verifier, grant_type: "authorization_code", redirect_uri: p.redirectUri });
-    if (creds.client_secret) body.set("client_secret", creds.client_secret);
+    const wasLookup = this.legacy(creds) ? this.legacyEmail(creds) : undefined; // alongside the exchange below, inside the board's deadline
+    wasLookup?.catch(() => undefined);
+    const body = new URLSearchParams({ code, client_id: p.clientId, code_verifier: p.verifier, grant_type: "authorization_code", redirect_uri: p.redirectUri });
+    if (p.clientSecret) body.set("client_secret", p.clientSecret);
     const res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
     const tokens = (await res.json()) as { refresh_token?: string; access_token?: string; scope?: string; error?: string; error_description?: string };
     if (!res.ok || !tokens.refresh_token || !tokens.access_token) {
       const code = tokens.error ?? String(res.status);
-      throw new ReconnectError(explainGoogle(code, tokens.error_description), redoFor(code, creds.client_id));
+      throw new ReconnectError(explainGoogle(code, tokens.error_description), redoFor(code, p.clientId));
     }
     // Saved as granted: Google adds scopes the client already holds and the owner may untick one; a write checks its own scope (MultiWorkspace.write).
     const granted = (tokens.scope ?? "").split(" ").filter(Boolean);
-    const email = await this.emailFor(tokens.access_token, creds.client_id);
+    const email = await this.emailFor(tokens.access_token, p.clientId);
     // The chooser can sign in as someone else; that must not replace (or add) a different account.
-    if (p.account && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
-    const name = p.account ?? email;
-    await this.merge(name, creds.client_id!, creds.client_secret, tokens.refresh_token!, granted);
-    return { email: name };
+    // A legacy single sign-in is migrated under its own email by any account change, so adding another account never drops it.
+    const was = (await wasLookup) ?? undefined; // undefined when its token no longer works
+    if (p.account === DEFAULT) {
+      if (!was) throw new ReconnectError("the saved sign-in no longer works, so its mailbox can't be confirmed; use Add a Google account to sign in again; nothing changed");
+      if (email.toLowerCase() !== was.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, but the saved sign-in is ${was}; nothing changed`);
+    } else if (p.account && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
+    const name = p.account && p.account !== DEFAULT ? p.account : email;
+    await this.merge(name, p.clientId, p.clientSecret, tokens.refresh_token!, granted, was);
+    return { email: name, ...(was ? { migrated: was } : {}) };
+  }
+
+  private legacy(creds: CredentialsFile): boolean {
+    return !Object.keys(creds.accounts ?? {}).length && Boolean(creds.refresh_token);
+  }
+
+  /** The mailbox the legacy token belongs to, or null when Google refuses the token for good (any 4xx answer: revoked, or its client changed): that token is dropped. Only a failure that may pass (network, timeout, 5xx, 429) fails the sign-in, so a good token is never dropped on a hiccup. */
+  private async legacyEmail(creds: CredentialsFile): Promise<string | null> {
+    const again = () => new ReconnectError("couldn't check the saved Google sign-in just now; try again; nothing changed");
+    const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: creds.refresh_token!, client_id: creds.client_id!, ...(creds.client_secret ? { client_secret: creds.client_secret } : {}) });
+    let res: Response;
+    try {
+      res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
+    } catch {
+      throw again();
+    }
+    if (res.status >= 500 || res.status === 429) throw again();
+    const t = (await res.json().catch(() => ({}))) as { access_token?: string };
+    if (!t.access_token) return null;
+    try {
+      return await this.emailFor(t.access_token);
+    } catch {
+      throw again();
+    }
   }
 
   private saving: Promise<unknown> = Promise.resolve();
@@ -107,10 +143,15 @@ export class Reconnect {
     return run;
   }
 
-  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[]): Promise<void> {
+  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[], legacyEmail?: string): Promise<void> {
     return this.edit((latest) => {
+      if (latest.refresh_token && !Object.keys(latest.accounts ?? {}).length && legacyEmail) {
+        latest.accounts = { [legacyEmail]: { client_id: latest.client_id, client_secret: latest.client_secret, refresh_token: latest.refresh_token } };
+        latest.primary = legacyEmail;
+      }
       latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, scopes } };
       if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
+      delete latest.refresh_token; // the legacy single sign-in is now an account
     });
   }
 
@@ -129,6 +170,8 @@ export class Reconnect {
     return j.emailAddress;
   }
 }
+
+const DEFAULT = "default";
 
 export class ReconnectError extends Error {
   constructor(message: string, readonly redo?: Redo) {

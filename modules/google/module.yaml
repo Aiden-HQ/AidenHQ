@@ -91,7 +91,7 @@ contributes:
         - { name: changes, time: observed_at, project: scope }
 connections:
   google_workspace:
-    setup: "Follow the steps at #/setup/google on the board (one Desktop-app client per Workspace), then press Connect Google (from the board's loopback address, http://127.0.0.1:3121, or paste the redirected address back). By hand: `scripts/google-auth.sh <client.json>` once per account (`--email`, `--primary`)."
+    setup: "Follow the steps at #/setup/google on the board (one Desktop-app client per Workspace), then press Connect Google (from the board's loopback address, http://127.0.0.1:3121, or paste the redirected address back)."
     guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), and untrash (restore a trashed thread to the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
@@ -163,7 +163,7 @@ secrets:
         public_client: true # a Desktop client's secret is not confidential (Google's definition), so the catalog may carry it
         pattern: '^GOCSPX-[A-Za-z0-9_-]{20,60}$'
         help: "Starts with GOCSPX-."
-  # Its own vault dir, read-write at /state: google_oauth.json, rewritten by a board reconnect (or google-auth.sh on the host) with the new refresh token; the service reloads on change.
+  # Its own vault dir, read-write at /state: google_oauth.json, rewritten by a board reconnect with the new refresh token; the service reloads on change.
   state: true
 services:
   run:

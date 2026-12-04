@@ -1,5 +1,5 @@
 {
-  "title": "github.retitle: this adopted PR's title, replaced with a Conventional Commit title at exactly this head, so the `policy` job's title check can pass without a commit.",
+  "title": "github.retitle: this adopted PR's title, replaced with a Conventional Commit title at exactly this head, so the `title` check can pass without a commit.",
   "type": "object",
   "additionalProperties": false,
   "required": [

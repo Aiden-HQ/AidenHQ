@@ -35,23 +35,22 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
 }
 
 /**
- * A test job's shards: the fewest (at most MAX_SHARDS) whose heaviest runs in about TARGET seconds. Its suites run side by side
- * on a 4-CPU runner, so a shard's time is its suites' `secs` summed: each is the suite's share of the time a shard took on CI,
- * its log group's time scaled so a shard's shares add up to the shard's own time (areas.json; the run's `##[group]<suite>
- * (exit 0, Ns)` lines, 2026-11-27). Filled heaviest first into the lightest shard so they finish together. A split must save
- * more than a quarter of the longest suite's time (a job costs ~10 s of checkout and install), so a suite longer than the
- * target is the goal itself.
+ * A test job's shards: the fewest (at most `max`) whose heaviest runs in about TARGET seconds. Its suites run side by side on a
+ * 4-CPU runner, so a shard's time is its suites' `secs` summed: each is the suite's share of the time a shard took on CI, its
+ * log group's time scaled so a shard's shares add up to the shard's Test step (areas.json; the run's `##[group]<suite> (exit 0,
+ * Ns)` lines and the job's step timings). Filled heaviest first into the lightest shard so they finish together. A suite longer
+ * than the target sets the goal (a tenth over it): no split makes a shard faster than its longest suite.
  */
-// At most 5: a full run (a push to main, a change to CI or shared code) spreads over more runners, since seconds matter more than
-// runner starts (owner, 2026-11-28); a change that touches little still gets one or two.
-const MAX_SHARDS = 5, TARGET = 30;
+// A full run (a push to main, a change to CI or shared code) spreads over more runners, since seconds matter more than runner
+// starts (owner, 2026-11-28); a change that touches little still gets one or two. Packages at most 7, modules at most 5.
+const TARGET = 16;
 type Test = { name: string; dir: string; run?: string; secs: number };
-export function shard(tests: Test[]) {
+export function shard(tests: Test[], max: number) {
   const sorted = [...tests].sort((a, b) => b.secs - a.secs || a.name.localeCompare(b.name));
   if (!sorted.length) return [];
-  const goal = Math.max(TARGET, sorted[0]!.secs * 1.25);
+  const goal = Math.max(TARGET, sorted[0]!.secs * 1.1);
   let shards: { shard: number; load: number; entries: Test[] }[] = [];
-  for (let k = 1; k <= MAX_SHARDS; k++) {
+  for (let k = 1; k <= max; k++) {
     shards = Array.from({ length: k }, (_, i) => ({ shard: i + 1, load: 0, entries: [] }));
     for (const t of sorted) {
       const s = shards.reduce((lo, x) => (x.load < lo.load ? x : lo));
@@ -69,7 +68,7 @@ export function shard(tests: Test[]) {
  * (ci.yml's `runner` step; the count is `heavy`), `contract` the one job that checks the contract lock.
  */
 export function plan(tests: (Test & { job?: string })[]) {
-  const pk = shard(tests.filter((t) => t.job == null)), md = shard(tests.filter((t) => t.job === "modules"));
+  const pk = shard(tests.filter((t) => t.job == null), 7), md = shard(tests.filter((t) => t.job === "modules"), 5);
   const board = tests.filter((t) => t.job === "board");
   const shards = [
     ...pk.map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, kind: "packages", heavy: true, contract: s.shard === 1, entries: s.entries })),

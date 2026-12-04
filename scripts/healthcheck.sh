@@ -147,7 +147,7 @@ if echo "$g_health" | grep -q '"ok":true'; then
     accounts="$(curl -s -m 10 -H "Authorization: Bearer $atoken" "$(svc google-workspace-mcp 8081)/auth/status" | node -e "let d='';process.stdin.on('data',c=>d+=c).on('end',()=>{try{for(const a of JSON.parse(d).accounts)console.log(a.email+' '+a.state)}catch(e){console.log('? '+e.message)}})" 2>/dev/null)"
     while read -r email state; do
       [ -n "$email" ] || continue
-      check "google sign-in $email" sh -c "[ '$state' = ok ] || { echo '$state: reconnect it from the board (http://127.0.0.1:3121) or run scripts/google-auth.sh --email $email'; exit 1; }"
+      check "google sign-in $email" sh -c "[ '$state' = ok ] || { echo '$state: reconnect it from the board (http://127.0.0.1:3121)'; exit 1; }"
     done <<< "$accounts"
   fi
 else

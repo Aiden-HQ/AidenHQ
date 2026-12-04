@@ -50,6 +50,7 @@ async function main() {
     if (s.job === "modules") installs.add("kernel"); // module suites read the kernel's code, as CI's modules job installs it
     if (["scripts", "kernel", "kernel/sdk"].includes(dir)) installs.add("kernel");
     if (["kernel/sdk", "fixtures/twin"].includes(dir)) installs.add("kernel/sdk");
+    if (dir === "kernel") for (const d of ["modules/dispatch/service", "modules/github"]) installs.add(d); // the modules the kernel's tests import, as run-suites.sh installs them
   }
   for (const d of installs) {
     console.log(`bun install in ${d}`);

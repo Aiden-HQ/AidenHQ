@@ -44,6 +44,76 @@ describe("reconnect from the board", () => {
     expect(q.get("access_type")).toBe("offline");
   });
 
+  it("reconnects an account with the client it signed in with, not the one pasted last", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+    writeFileSync(path, JSON.stringify({ client_id: "latest", client_secret: "s2", accounts: { "me@work.com": { refresh_token: "old", client_id: "workspace", client_secret: "s1" } } }));
+    const g = google("me@work.com");
+    const r = new Reconnect(path, g.impl);
+    const url = r.start("me@work.com", redirect).url;
+    expect(new URL(url).searchParams.get("client_id")).toBe("workspace");
+    await r.finish(stateOf(url), "c");
+    expect(g.calls[0]!.body).toContain("client_id=workspace");
+  });
+
+  it("re-signs a legacy single sign-in under its email, refuses another mailbox, and reports the rename", async () => {
+    const legacy = () => {
+      const p = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+      writeFileSync(p, JSON.stringify({ client_id: "cid", client_secret: "sec", refresh_token: "old" }));
+      return p;
+    };
+    const path = legacy();
+    // The saved token still works and belongs to me@work.com; the browser signed in as someone else.
+    const asOther = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith("https://oauth2.googleapis.com/token")) return json(String(init?.body).includes("grant_type=refresh_token") ? { access_token: "legacy-at" } : { refresh_token: "new", access_token: "at", scope: SCOPES.join(" ") });
+      return json({ emailAddress: (init?.headers as Record<string, string>).authorization === "Bearer legacy-at" ? "me@work.com" : "someone@else.io" });
+    }) as typeof fetch;
+    const wrong = new Reconnect(path, asOther);
+    await expect(wrong.finish(stateOf(wrong.start("default", redirect).url), "c")).rejects.toThrow(/nothing changed/);
+    expect(JSON.parse(readFileSync(path, "utf8")).accounts).toBeUndefined();
+    const g = new Reconnect(path, google("me@work.com").impl); // its saved token answers as the same mailbox
+    expect(await g.finish(stateOf(g.start("default", redirect).url), "c")).toEqual({ email: "me@work.com", migrated: "me@work.com" });
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(Object.keys(saved.accounts)).toEqual(["me@work.com"]);
+    expect(saved.refresh_token).toBeUndefined();
+  });
+
+  it("adding a second account to a legacy file keeps the first mailbox's token under its own email", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+    writeFileSync(path, JSON.stringify({ client_id: "cid", client_secret: "sec", refresh_token: "old" }));
+    // The saved token answers as me@work.com; the new sign-in is other@x.com.
+    const impl = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith("https://oauth2.googleapis.com/token")) return json(String(init?.body).includes("grant_type=refresh_token") ? { access_token: "legacy-at" } : { refresh_token: "new", access_token: "at", scope: SCOPES.join(" ") });
+      return json({ emailAddress: (init?.headers as Record<string, string>).authorization === "Bearer legacy-at" ? "me@work.com" : "other@x.com" });
+    }) as typeof fetch;
+    const r = new Reconnect(path, impl);
+    expect(await r.finish(stateOf(r.start(undefined, redirect).url), "c")).toEqual({ email: "other@x.com", migrated: "me@work.com" });
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(saved.accounts["me@work.com"].refresh_token).toBe("old");
+    expect(saved.accounts["other@x.com"].refresh_token).toBe("new");
+    expect(saved.primary).toBe("me@work.com");
+    expect(loadAccounts(path).accounts.size).toBe(2);
+  });
+
+  it("drops a legacy token Google refuses for good and signs the new account in; a passing failure refuses instead", async () => {
+    const make = (refresh: () => Response) => {
+      const path = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+      writeFileSync(path, JSON.stringify({ client_id: "cid", client_secret: "sec", refresh_token: "old" }));
+      const impl = (async (url: string | URL, init?: RequestInit) => {
+        if (String(url).startsWith("https://oauth2.googleapis.com/token")) return String(init?.body).includes("grant_type=refresh_token") ? refresh() : json({ refresh_token: "new", access_token: "at", scope: SCOPES.join(" ") });
+        return json({ emailAddress: "other@x.com" });
+      }) as typeof fetch;
+      return { path, r: new Reconnect(path, impl) };
+    };
+    const dead = make(() => json({ error: "invalid_client" }, 401));
+    expect(await dead.r.finish(stateOf(dead.r.start(undefined, redirect).url), "c")).toEqual({ email: "other@x.com" });
+    const saved = JSON.parse(readFileSync(dead.path, "utf8"));
+    expect(Object.keys(saved.accounts)).toEqual(["other@x.com"]);
+    expect(saved.refresh_token).toBeUndefined();
+    const hiccup = make(() => json({ error: "backend_error" }, 503));
+    await expect(hiccup.r.finish(stateOf(hiccup.r.start(undefined, redirect).url), "c")).rejects.toThrow(/try again/);
+    expect(JSON.parse(readFileSync(hiccup.path, "utf8")).refresh_token).toBe("old");
+  });
+
   it("makes any connected account the primary, and refuses one that isn't connected", async () => {
     const path = credsFile();
     const r = new Reconnect(path);

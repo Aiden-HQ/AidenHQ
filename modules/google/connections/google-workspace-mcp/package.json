@@ -10,7 +10,6 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "start": "node dist/src/main.js",
-    "auth": "node --experimental-strip-types src/auth.ts",
     "test": "bun test --parallel --timeout=30000 ./test/",
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },

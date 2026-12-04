@@ -8,7 +8,7 @@
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, POLICY_CHECK, contextChecks, contextStatus, gateJudgedNothing, judgedOnHead, judgedSomething, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks, contextStatus, gateJudgedNothing, latestChecks, namedChecks, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
@@ -18,11 +18,10 @@ export type Verdict = Awaited<ReturnType<ReviewGate>>;
 /** The one product-merge eligibility rule (owner, 2026-11-23), used when planning (plan.ts) and again right before the merge (merges.ts): the product repo, `ci-required` successful on this exact head, and code review's real pass (an ungated repo or a wait is not one). Eligible, a product merge skips the AI reviewer. */
 export function productMergeEligible(p: { repo: string; head: string; checks: NamedCheck[]; verdict: Verdict | undefined; productRepo: string }): boolean {
   const same = String(p.repo).toLowerCase() === String(p.productRepo ?? "").toLowerCase() && Boolean(p.productRepo);
-  // Success itself: a neutral or skipped gate is no pass for a merge that skips the reviewer. The gate's newest run that judged the head decides (judgedCheck): a superseded cancelled run never blocks, an older pass never hides a later red one, an edit's skip is no verdict. A check run and a status sharing the gate's name are two judgements; the worst counts. The `policy` run an edit made is part of the verdict too, so a bad title fails here.
+  // Success itself: a neutral or skipped gate is no pass for a merge that skips the reviewer. The gate's newest run that judged the head decides (judgedCheck): a superseded cancelled run never blocks, an older pass never hides a later red one, A check run and a status sharing the gate's name are two judgements; the worst counts.
   const gate = headChecks(p.checks.filter((c) => c.name === GATE_CHECK));
   const judged = judgedCheck(p.checks, GATE_CHECK);
-  const title = editedTitleCheck(p.checks);
-  const ci = gate.length > 0 && judged?.success === true && !judged.pending && (!title || (title.success === true && !title.pending));
+  const ci = gate.length > 0 && judged?.success === true && !judged.pending;
   // A pass with no mandatory review behind it (a tier that needs none) is no pass for a merge that skips the AI reviewer.
   return same && Boolean(p.head) && ci && Boolean(p.verdict && "pass" in p.verdict && p.verdict.pass === true && !p.verdict.unreviewed);
 }
@@ -110,17 +109,18 @@ export type Action = "wait" | "repair" | "fix_ci" | "fix_review" | "approve" | "
 /** Ship's view of an adopted PR, which only ship knows: `queue`: its branch merges through the merge queue (mergePath); `approve`: ship may post the App's approval now (its `approve` setting and code review's pass for this head, ship's call); `required`: the check names the target branch's rules require (requiredChecks), plus code review's `aidenhq/review` status on a repo it gates (the caller adds it, whatever the ruleset says): only those are judged, none required is green; a red review status is a fix_review, one not reported yet a wait; `checks`: every check on the head, every page. */
 export type ShipContext = { queue: boolean; approve: boolean; /** The review ids ship's approve write made as the App on this PR (approvals.ts): only those App approvals count. */ mine?: string[]; required: string[]; checks: NamedCheck[]; /** The open PR whose head branch this PR's base is (a stack): it waits on that PR. */ stackedOn?: number; /** Members' review comments nobody has answered (member-comments.ts): open like findings. */ comments?: boolean };
 
-/** The title the head's newest `policy` run judged, always: the title isn't part of the commit, so the aggregate's verdict on it goes stale when the title changes. An edit running only `policy` posts the newest title check, which holds even when the full run posts a newer `ci-required` (it judged the title before the edit). A skipped or cancelled `policy` judged nothing (undefined). */
-export function editedTitleCheck(checks: NamedCheck[]): NamedCheck | undefined {
-  const titles = headChecks(checks.filter((c) => c.name === POLICY_CHECK && judgedSomething(c)));
-  return titles.find((c) => !(c.ok ?? c.success) && !c.pending) ?? titles.find((c) => c.pending) ?? titles[0];
+/** The runs that judged a head: the gate's skipped or cancelled runs judged nothing (gateJudgedNothing), and any name's skip (a retarget's run that didn't plan the job) never replaces an earlier real result of that name. */
+function judgedRuns<T extends NamedCheck>(checks: T[]): T[] {
+  const skip = (c: T) => c.skipped === true || String(c.status ?? "").toUpperCase() === "SKIPPED";
+  const real = new Set(checks.filter((c) => !skip(c)).map((c) => c.name));
+  return checks.filter((c) => !gateJudgedNothing(c) && !(skip(c) && real.has(c.name)));
 }
 
 /** A required name's newest run that actually judged the head, never a gate that skipped or was cancelled (gateJudgedNothing). A name whose every run is like that has no judgement (undefined): the caller waits rather than read a superseded pass or a cancellation's red as this head's result. */
 export function judgedCheck<T extends NamedCheck>(checks: T[], name: string): T | undefined {
   const same = checks.filter((c) => c.name === name);
   // A gate that skipped or was cancelled is dropped before the newest of its kind is taken, so the next-newest real run stands in; a check run and a status sharing a name stay separate judgements (headChecks) and the worst counts.
-  const judged = headChecks(same.filter((c) => !gateJudgedNothing(c)));
+  const judged = headChecks(judgedRuns(same));
   if (judged.length) return judged.find((c) => !(c.ok ?? c.success) && !c.pending) ?? judged.find((c) => c.pending) ?? judged[0];
   // Nothing judged it but the gate: still running when any run of the name is pending, else the replacement run has to come.
   return headChecks(same).find((c) => c.pending);
@@ -150,19 +150,14 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
   const reviewed = (checks: NamedCheck[]) => headChecks(checks.filter((c) => c.name === CODE_REVIEW_STATUS && c.kind === "status"));
   const review = ship ? (ship.required.includes(CODE_REVIEW_STATUS) ? reviewed(ship.checks) : undefined) : gated ? reviewed(contextChecks(rollupOf(pr))) : undefined;
   if (ship) {
-    // Only required checks: an optional red check doesn't hold the PR, a required one not reported yet is running. Each name is judged by its newest run (headChecks): a name whose only runs were cancelled stays red rather than looking still running; a check run and a status sharing a name are separate judgements, the worst counts. An edit's run plans no suite, so its `ci-required` and every job check are skips newer than the run that tested the head: judgedOnHead drops those and keeps the reports that judged the head (the edit's `policy` run included), so an invalid title edited after a green head is still a required red and a real failure still fails.
-    const onHead = judgedOnHead(ship.checks);
+    // Only required checks: an optional red check doesn't hold the PR, a required one not reported yet is running. Each name is judged by its newest run (headChecks): a name whose only runs were cancelled stays red rather than looking still running; a check run and a status sharing a name are separate judgements, the worst counts.
     const ci = ship.required.filter((name) => name !== CODE_REVIEW_STATUS);
-    const judged = ci.map((name) => ({ name, check: judgedCheck(onHead, name) }));
-    const title = editedTitleCheck(ship.checks);
-    if (title && !(title.ok ?? title.success) && !title.pending) return { do: "fix_ci", why: "the title edited after the head's last CI run does not pass the Conventional Commit check" };
+    const judged = ci.map((name) => ({ name, check: judgedCheck(ship.checks, name) }));
     const red = judged.filter(({ check: c }) => c && !(c.ok ?? c.success) && !c.pending);
     if (red.length) return { do: "fix_ci", why: `${red.length} required check(s) failed on its head` };
     // A required gate whose only report on this head was skipped or cancelled judged nothing (judgedCheck's undefined): the replacing run decides, never the earlier result nor a cancellation.
     const superseded = judged.filter((c) => !c.check);
     if (superseded.length) return { do: "wait", why: `the aggregate that judged its head was superseded; waiting for the run that replaces it (${superseded.map((c) => `\`${String(c.name).replace(/`/g, "")}\``).join(", ")})` };
-    // An edit's `policy` run is the newest title check: still running is a wait, as any required check in flight is.
-    if (title?.pending) return { do: "wait", why: "the title check the edit re-ran is still running" };
     // A required name nothing reported on this head (renamed, path-filtered) is named: GitHub won't merge until it reports.
     const missing = ci.filter((name) => !ship.checks.some((c) => c.name === name));
     if (missing.length && !ship.checks.some((c) => c.pending)) return { do: "wait", why: `required check(s) never reported on its head: ${missing.map((m) => `\`${m.replace(/`/g, "")}\``).join(", ")} (a person reruns or fixes the workflow)` };
@@ -174,8 +169,8 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (rollup?.contexts?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
     // Each name by its newest run (headChecks), as GitHub's branch protection does: a superseded run's check stays on the head forever. A name whose only runs were cancelled passes nothing and doesn't wait: it is red.
     const all = namedChecks(rollup);
-    // An edit's run plans no suite (aggregate and job checks are skips): judgedOnHead drops them and keeps the reports that judged the head (the edit's `policy` run included) before the newest is taken, so a skip never reads as a pass nor a superseded real failure as green.
-    const named = headChecks(judgedOnHead(all));
+    // The aggregate is judged by its newest run that judged something: a skipped or cancelled one never masks an earlier failure (judgedCheck).
+    const named = headChecks(judgedRuns(all));
     // A repo with no checks never reports one: the caller says nothing is coming (noChecksOk), and the rest of the gate still runs.
     if (!named.length && !noChecksOk) return { do: "wait", why: "no checks on its head yet" };
     // Check names are set by whoever can push to the repo: counted, never quoted.
@@ -183,7 +178,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head (\`gh pr checks ${pr.number}\` names them)` };
     if (named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
     // The newest aggregate judged nothing and no run replaced it: nothing here is a pass.
-    if (newestGateSkipped(all) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
+    if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   }
   if (skippedImageScan(pr)) return { do: ship ? "fix_ci" : "fail", why: "it changes an image but its image-scan check was skipped" };
   // Code review gates the repo: its final status on the head is the review. Red (open findings, or a review that couldn't run) is the

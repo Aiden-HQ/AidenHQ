@@ -88,8 +88,8 @@ the CI template's supply-chain scripts), run `node scripts/sync-shared.ts` (a te
 `modules/` included). The caller check, the fence, the vendor kit, the Paperclip client and the source-store writer are not copied: every service imports `@aidenhq/sdk` from npm at an exact pin (`kernel/sdk/README.md`: an SDK change bumps `kernel/sdk/package.json`'s version, which the merge publishes; the services' pins move in a later PR), so a service folder with its own `package.json` installs with `bun install --frozen-lockfile --ignore-scripts` before its suite runs. The official modules are this repo's `modules/` (MIT by folder:
 `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a module is one PR. CI (`.github/workflows/ci.yml`)
 runs the suites a PR touches (map: `.github/ci/areas.json`, read from the base: each module package is a suite of its own
-whose paths list what it imports; a path under no suite runs everything) and all of them on main. The `scripts/test` files are grouped
-into `scripts/*` suites; a new test file goes in exactly one suite's `run`, which is also its path (`scripts/test/ci-suites.test.ts` fails otherwise).
+whose paths list what it imports; a path under no suite runs everything) and all of them on main. The `scripts/test` and `kernel/test` files are grouped
+into `scripts/*` and `kernel-*` suites, balanced by measured time; a new test file goes in exactly one suite's `run`, which is also its path (`scripts/test/ci-suites.test.ts` fails otherwise).
 
 The app starter (`modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
 render test skips without `dist/`). Copying files from macOS with `tar`, set `COPYFILE_DISABLE=1` (else `._*` files break
@@ -136,7 +136,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 ## Contributing flow
 
 Contributors have read access: fork, branch, open a PR against `main`, get CI green; the maintainer reviews and
-squash-merges. The PR title is a Conventional Commit (`type(scope): summary`; CI's `pr-title` check) and becomes the
+squash-merges. The PR title is a Conventional Commit (`type(scope): summary`; the `title` workflow's check) and becomes the
 commit on `main`; the body says why. Never push to `main`. Changes that must deploy together go in one PR, or merge in
 dependency order with each safe alone ([CONTRIBUTING.md](CONTRIBUTING.md) "Pull requests and commits"). Instances pin product commits that are on `main`, so a change reaches an instance only
 after it is merged and that instance's owner bumps the pin.
