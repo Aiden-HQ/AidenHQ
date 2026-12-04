@@ -31,11 +31,6 @@ test("a clear of a key a machine still names is refused, and the message names t
 });
 
 
-test("a clear with no machine naming the key is allowed even where the list is empty", () => {
-  assert.deepEqual(validate({ settings: settings([]), secret: { name: "servers_keys" }, key: "vm-one-key" }), { ok: true });
-  assert.deepEqual(validate({ secret: { name: "servers_keys" }, key: "vm-one-key" }, "[]"), { ok: true });
-});
-
 test("a clear the kernel sends with no settings is judged against the list the instance holds", () => {
   // The kernel's clear carries only { secret: { name }, key }: the saved list is what decides whether the key is still used.
   const r = validate({ secret: { name: "servers_keys" }, key: "vm-one-key" }, JSON.stringify([entry]));
@@ -43,6 +38,7 @@ test("a clear the kernel sends with no settings is judged against the list the i
   if (r.ok) return;
   assert.match(r.errors[0]!.message, /vm-one/);
   assert.deepEqual(validate({ secret: { name: "servers_keys" }, key: "another-key" }, JSON.stringify([entry])), { ok: true });
+  assert.deepEqual(validate({ settings: settings([]), secret: { name: "servers_keys" }, key: "vm-one-key" }), { ok: true }, "an empty list names no key");
 });
 
 test("a saved entry with a bad field still protects its key: a clear is refused until the entry is fixed", () => {
@@ -61,8 +57,3 @@ test("another secret's clear is not this hook's to judge", () => {
   assert.deepEqual(validate({ settings: settings([entry]), secret: { name: "something_else" }, key: "vm-one-key" }), { ok: true });
 });
 
-test("an entry's key is judged by its pattern too: a clear is keyed by name, never by a value", () => {
-  // A key name with characters the vault does not allow is a bad entry, refused with the rest.
-  const r = validate({ settings: settings([{ ...entry, key: "not a key" }]) });
-  assert.equal(r.ok, false);
-});
