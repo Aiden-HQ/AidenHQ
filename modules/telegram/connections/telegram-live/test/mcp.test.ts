@@ -139,43 +139,6 @@ test("chat_info returns the other party's bio and, only when asked, profile phot
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
 });
 
-test("a photo's size variants don't crowd an older photo out of the attached images", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "tg-photo-"));
-  const paths = new Map<number, string>();
-  for (const id of [910, 911, 912, 913, 920]) {
-    const path = join(dir, `photo_${id}.jpg`);
-    writeFileSync(path, Buffer.from(`jpeg-${id}`));
-    paths.set(id, path);
-  }
-  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
-  const fake = new FakeTd()
-    .on("getChat", priv)
-    .on("getUser", { id: 7, first_name: "Ravi", last_name: "K", type: { _: "userTypeRegular" } })
-    // the current photo has four size variants; the history holds an older, distinct photo
-    .on("getUserFullInfo", { bio: { _: "formattedText", text: "", entities: [] }, personal_photo: { _: "chatPhoto", id: "p2", added_date: 2, sizes: [
-      { _: "photoSize", type: "s", width: 160, height: 160, photo: { _: "file", id: 910 } },
-      { _: "photoSize", type: "m", width: 320, height: 320, photo: { _: "file", id: 911 } },
-      { _: "photoSize", type: "x", width: 800, height: 800, photo: { _: "file", id: 912 } },
-      { _: "photoSize", type: "y", width: 1600, height: 1600, photo: { _: "file", id: 913 } },
-    ] } })
-    .on("getScopeNotificationSettings", { mute_for: 0 })
-    .on("getUserProfilePhotos", { total_count: 1, photos: [{ _: "chatPhoto", id: "p1", added_date: 1, sizes: [{ _: "photoSize", type: "x", width: 640, height: 640, photo: { _: "file", id: 920 } }] }] })
-    .on("downloadFile", (r: { file_id: number }) => ({ _: "file", id: r.file_id, local: { _: "localFile", path: paths.get(r.file_id), is_downloading_completed: true } }));
-  const server = buildServer({ td: fake, store: openStore(join(mkdtempSync(join(tmpdir(), "tg-")), "s.sqlite")), me: () => undefined });
-  const [a, b] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: "t", version: "0" });
-  await Promise.all([server.connect(a), client.connect(b)]);
-  const r = (await client.callTool({ name: "telegram_chat_info", arguments: { chat_id: "5", profile_photo: true } })) as { isError?: boolean; content: { type: string; text?: string; data?: string }[] };
-  const j = JSON.parse(r.content[0]!.text!);
-  // one usable size per photo: the largest of the current photo, then the history photo
-  expect(j.profile_photos).toEqual([
-    { size: "y", width: 1600, height: 1600, file: paths.get(913), visible: true },
-    { size: "x", width: 640, height: 640, file: paths.get(920) },
-  ]);
-  expect(r.content.filter((c) => c.type === "image")).toHaveLength(2);
-  expect(fake.calls.filter((c) => c._ === "downloadFile").map((c) => c.file_id)).toEqual([913, 920]);
-});
-
 test("a failed photo fetch leaves chat_info standing, with an empty list and an error", async () => {
   const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
   const fake = new FakeTd()

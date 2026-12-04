@@ -201,7 +201,7 @@ export function selected(setting: string[]): string[] {
  * `state.tieGap`, the pass does not mark the time done even if it later pages to the tie's end, and the cursor stays there,
  * so the next pass re-reads from the tie's first id instead of skipping the rows the index hid.
  */
-async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number }, deadline: number): AsyncGenerator<CrmRecord> {
+async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; tieShort?: string; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number }, deadline: number): AsyncGenerator<CrmRecord> {
   let since = Date.parse(from.sinceIso);
   let afterId = from.afterId;
   const shortOf = (returned: number, total: number | null) => returned < SEARCH_LIMIT && typeof total === "number" && total > returned;
@@ -379,7 +379,12 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
           state.seen.add(r.id);
           yield r;
         }
-        if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) state.partialOnly = true;
+        if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) {
+          state.partialOnly = true;
+          // A tie the retries could not read whole, unlike a budget stop or a wider window's shortfall: `syncObject` records it
+          // as the feed's gap, at this tie's own time.
+          state.tieShort = new Date(since).toISOString();
+        }
         return void (state.ended = attempt + 1 >= SHORT_PAGE_ATTEMPTS);
       }
       if (tieTotal === null) tieTotal = total;
@@ -420,6 +425,7 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       state.shortfall = true;
       state.partialOnly = true;
       state.partial = { total: tieTotal, fetched: tieRead.size + tieDropped };
+      state.tieShort = new Date(since).toISOString();
       return void (state.ended = Date.now() < deadline);
     }
     if (tieTotal !== null) {
@@ -437,9 +443,8 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
   }
 }
 
-/** One object type's pass. Returns rows written with a difference; `o.pass` receives the counters the pass measured (HubSpot's total against the records read) and whether the search reached its end. */
-
-export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: Pass }): Promise<number> {
+/** One object type's pass. Returns rows written with a difference; `o.pass` receives the counters the pass measured (HubSpot's total against the records read) and whether the search reached its end, and `tieShort` (when given) the text of a proved tie gap its retries could not read whole. */
+export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: Pass }, tieShort?: (why: string) => void): Promise<number> {
   const def = OBJECTS[kind]!;
   const isActivity = (ACTIVITY_TYPES as readonly string[]).includes(kind);
   const scope = isActivity ? `activity:${kind}` : kind;
@@ -459,7 +464,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   // published late below the checkpoint is read, not skipped. A saved id that is not a number resumes as it always did.
   const resume = cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(0, Number(cursorId) - OVERLAP_IDS)) : cursorId;
   let tieId = resume || undefined;
-  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
+  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; tieShort?: string; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
   try {
     for await (const r of records(call, def, { sinceIso: newest, afterId: tieId }, state, o.deadline)) {
       let row: Row;
@@ -506,6 +511,13 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     // querying above rows the index may publish later, so the tie's own time is saved and the next pass reads it again.
     const held = state.tieGap ?? tieAt ?? (short ? start : back);
     await store.saveScope(scope, held, state.ended && !short && state.tieGap === undefined);
+    // A resumed pass that ended its search only by giving up on a measured tie shortfall proves a gap it cannot read by paging
+    // forward: record it, as Drive and Gmail do, under the pass's own scope so a normal pass row clears it. A budget stop
+    // (`ended` false) and a wider window's shortfall are not a proved tie gap and stay silent.
+    if (resumedPass && state.tieShort !== undefined) {
+      const n = state.partial ?? { total: 0, fetched: 0 };
+      tieShort?.(`HubSpot could not re-read the bulk-edit tie at ${state.tieShort}: the search index counted rows the page did not serve (${n.fetched} of ${n.total}), so records may be missing until a later pass reads it whole`);
+    }
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
   // The numbers are what the pass measured, whether or not it finished: a gap a query measured is always reported so the alert doesn't go quiet, and an early stop reports what it read against the total it saw. `finished` is the search reaching its end, so only those passes are comparable with each other.
@@ -565,6 +577,17 @@ export async function syncReference(store: SourceStore, call: CallHubSpot, kinds
   return written;
 }
 
+/** One kind's ingest pass, with a tie gap its retries could not read whole (`gap` on the way out) recorded after the pass row:
+ * the SDK's run writes a normal row in its finally, and a reader clears a gap on the next normal pass row, so the marker must land after that row or the pass that proved it would recover it. A budget stop and a wider window's shortfall leave `gap` null. */
+export function syncKind(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn"> }): Promise<number> {
+  let gap: string | null = null;
+  return (async () => {
+    const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, pass }, (g) => (gap = g)));
+    if (gap) await store.gap("hubspot", kind, gap);
+    return rows;
+  })();
+}
+
 export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[], log: Logger, o: { days: number }, everyMs = 15 * 60_000): void {
   SourceStore.schedule("src_hubspot sync", async () => {
     const passEnd = Date.now() + PASS_BUDGET_MS;
@@ -573,7 +596,7 @@ export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[]
     for (const kind of kinds) {
       if (Date.now() >= passEnd) break;
       try {
-        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass }));
+        const rows = await syncKind(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log });
         log.info({ kind, rows }, "src_hubspot sync done");
       } catch (err) {
         log.warn({ kind, err: String(err).slice(0, 300) }, "src_hubspot sync failed");

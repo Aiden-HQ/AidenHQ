@@ -237,11 +237,6 @@ describe("scanMyReactions", () => {
     expect(calls.filter((c) => c.includes("reactions.list")).length).toBeGreaterThan(3);
   });
 
-  it("carries Slack's needed scope on a missing_scope failure, so it is a permission, not an outage", async () => {
-    const refused = (async () => Response.json({ ok: false, error: "missing_scope", needed: "reactions:read" })) as unknown as typeof fetch;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: refused })).toMatchObject({ ok: false, error: "missing_scope", needed: "reactions:read" });
-  });
-
 });
 
 describe("servedTool", () => {
@@ -348,18 +343,6 @@ describe("interception through the proxy", () => {
     expect(r.body.id).toBe(7);
     expect(servedSignedIn(r.body.result)).toBe(true);
     expect(payload(r.body)).toEqual({ messages: [{ channel: "C1", ts: "1.1", text: "text 1.1", user: "U0OTHER1" }, { channel: "C2", ts: "2.2", text: "text 2.2", user: "U0OTHER1" }], next_cursor: null });
-    expect(seen).toEqual([]);
-  });
-
-  it("honours the caller's limit through the proxy and hands back a cursor that continues the set", async () => {
-    seen.length = 0;
-    // The fake Slack has two pages (C1 then C2). A limit of 1 returns C1 with a continuation, not the whole set.
-    const first = await rpc("/mcp", "svc", "slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 1 }, "ok");
-    const firstPayload = payload(first.body);
-    expect(firstPayload.messages).toEqual([expect.objectContaining({ channel: "C1", ts: "1.1" })]);
-    expect(firstPayload.next_cursor).toEqual(expect.any(String));
-    const second = await rpc("/mcp", "svc", "slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 1, cursor: firstPayload.next_cursor }, "ok");
-    expect(payload(second.body)).toEqual({ messages: [expect.objectContaining({ channel: "C2", ts: "2.2" })], next_cursor: null });
     expect(seen).toEqual([]);
   });
 

@@ -13,7 +13,7 @@ import { TeammateReach } from "./TeammateReach";
 import { SkeletonLines } from "./Skeleton";
 import type { Assignee, ChatRow, RosterAgent, SettingRow } from "./types";
 import { Banner, Button, Card, Disclosure, EmptyState, Face, Facts, LinkButton, Menu, Page, SectionCard, Segmented, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
-import { settingOmitted, settingSummary, settingTitle, yamlValue } from "./settings-format";
+import { modelShort, settingOmitted, settingSummary, settingTitle, yamlValue } from "./settings-format";
 import { ago } from "./util";
 import "./team.css";
 
@@ -24,6 +24,7 @@ const settingsQuery = { key: "settings", fetch: api.settings, persist: false as 
 
 export function TeammateView({ agentKey, chat, text, crew, faces, prefix, go, onSignIn, toast, mobile }: { agentKey: string; chat?: string; text?: string; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
+  useLive(["fleet"], rosterQ.reload, 30_000);
   const roster = rosterQ.data?.roster;
   const a = roster?.find((r) => r.key === agentKey);
   // An agent that isn't a teammate has its own page under All agents.
@@ -92,6 +93,7 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
           <SectionCard title={`What ${a.name} does`}>
             <p className="mate-p">{a.title ?? t.sample}</p>
           </SectionCard>
+          <ModelCard a={a} />
           <TeammateReach agentKey={key} name={a.name} onSignIn={onSignIn} />
           <RecentWork a={a} onSignIn={onSignIn} />
           <SetUp a={a} onSignIn={onSignIn} />
@@ -110,6 +112,15 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
         </aside>
       </div>
     </Page>
+  );
+}
+
+/** Its configured model (the same value the Settings → Model editor reads), with the way to change it. */
+export function ModelCard({ a }: { a: RosterAgent }) {
+  return (
+    <SectionCard title="Model" action={<a href={`#/team/agents/${a.key}/settings`}>Change</a>}>
+      <Facts items={[["Configured model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
+    </SectionCard>
   );
 }
 
