@@ -365,11 +365,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   };
   // Waits armed before `on` was typed carry it as words nothing reads now: each is made due once, so its agent wakes and waits again typed.
   // A due wake has no future `until`, so a second start finds nothing. A wait on a connection keeps its time: Connect wakes it (connection-state.ts).
-  const connectionWait = (task: string) => { try { return Boolean(q("SELECT 1 FROM connection_waits WHERE task = ?").get(task)); } catch { return false; } };
+  // Only the wait connection-state.ts recorded (its `on` was "<module> connection"), not a later one on the same task.
+  const connectionWait = (task: string, on: string) => { try { return Boolean(q("SELECT 1 FROM connection_waits WHERE task = ? AND module || ' connection' = ?").get(task, on)); } catch { return false; } };
   let untyped = 0;
   for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
     const x = waitOf(task);
-    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task)) { due(x.w, "waits now name what they wait for (task_wait `on`: a ref, a sha or a task), so wait again"); untyped++; }
+    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task, x.on)) { due(x.w, "waits now name what they wait for (task_wait `on`: a ref, a sha or a task), so wait again"); untyped++; }
   }
   if (untyped) log("task wait untyped made due", { n: untyped });
   const api = {
