@@ -93,8 +93,11 @@ it("pages by modified time (the next page starts at the last time seen); a spent
   expect(scopes.get("deals")).toEqual({ baselined: true, cursor: t(449) });
 
   const slow = fakeStore();
-  await syncObject(slow.store, searchOver(data, (id, time) => deal(String(id), time)), "deals", opts({ deadline: Date.now() - 1 }));
+  const spent = { pass: {} as any };
+  await syncObject(slow.store, searchOver(data, (id, time) => deal(String(id), time)), "deals", opts({ deadline: Date.now() - 1, ...spent }));
   expect(slow.scopes.get("deals")).toEqual({ baselined: false, cursor: t(199) }); // one page read, then the budget was spent
+  // The pass stopped early, so it is not comparable, but it still records the page it read against the total it saw.
+  expect(spent.pass).toEqual({ total: 450, fetched: 200, finished: false });
 });
 
 it("more than a page of records at one modified time (a bulk edit) are read by id, and a spent budget resumes inside them", async () => {
@@ -127,7 +130,11 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
     if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
     return call(tool, args);
   };
-  await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20 }));
+  const partPass = { pass: {} as any };
+  await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20, ...partPass }));
+  // A bulk-edit pass that runs out of time records the counters it measured, unfinished: the whole-scope total it saw and
+  // the distinct ids it read.
+  expect(partPass.pass).toEqual({ total: 451, fetched: 400, finished: false });
   const first = part.scopes.get("contacts")!.cursor!;
   expect(first).toMatch(/^2026-09-01T04:00:00.000Z#\d+$/);
   const done = Number(first.split("#")[1]);
@@ -247,17 +254,17 @@ it("a users scan that repeats a page, or misses the deadline, fails instead of b
   await expect(syncReference(fakeStore().store, slow, ["contacts"], Date.now() + 60)).rejects.toThrow(/did not answer within the reference budget/);
 });
 
-it("a search that ran from its start to its end reports HubSpot's total against the distinct records read; a resumed one compares nothing", async () => {
+it("a search that ran from its start to its end reports HubSpot's total against the distinct records read; a resumed one records the newer window it ended on with finished false", async () => {
   const mk = (total: number, ids: string[]) => async () => answer(ids.map((id) => deal(id, "2026-11-10T10:00:00.000Z")), ids.length, total);
   const whole = { pass: {} as any };
   await syncObject(fakeStore().store, mk(2, ["1", "2"]), "deals", opts(whole));
-  expect(whole.pass.complete).toEqual({ total: 2, fetched: 2 });
-  // A pass resumed inside a bulk-edit time counts from the middle: no comparison.
+  expect(whole.pass).toMatchObject({ total: 2, fetched: 2, finished: true });
+  // A pass resumed inside a bulk-edit time never read the scope from its start: it records the newer window's numbers, unfinished.
   const f = fakeStore();
   await f.store.saveScope("deals", "2026-11-10T10:00:00.000Z#7", false);
   const resumed = { pass: {} as any };
   await syncObject(f.store, async (tool, args: any) => answer([deal("8", "2026-11-10T10:00:00.000Z")], 1, 1), "deals", opts(resumed));
-  expect(resumed.pass.complete).toBeUndefined();
+  expect(resumed.pass).toEqual({ total: 1, fetched: 1, finished: false });
 });
 
 // These two drive real retries (which sleep between attempts), so the clock and timers are faked around them.
@@ -288,7 +295,7 @@ it("a short page below HubSpot's total keeps the contacts cursor at the pass sta
   const pass = {} as any;
   await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
   expect(calls).toBe(4); // the full page, then the same time re-issued three times in all before giving up
-  expect(pass.complete).toEqual({ total: 4950, fetched: 200 }); // the shortfall stays visible to the detector
+  expect(pass).toEqual({ total: 4950, fetched: 200, finished: true }); // the shortfall stays visible to the detector
   // The pass began 30 days back; the cursor did not move past it, so the next pass re-reads the same window. A short first
   // pass is not a finished baseline either.
   expect(scopes.get("contacts")).toEqual({ baselined: false, cursor: new Date(NOW - 30 * 86_400_000).toISOString() });
@@ -313,7 +320,129 @@ it("a resumed bulk-edit read that ends short keeps its own id checkpoint and rep
   expect(calls).toBe(3);
   expect(boundaries).toEqual(["0", "0", "0"]); // 100 - the overlap, floored at 0
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#100` }); // not past the unread time
-  expect(pass.complete).toEqual({ total: 2, fetched: 1 }); // the shortfall is visible on a resumed pass too
+  expect(pass).toEqual({ total: 2, fetched: 1, finished: false }); // the shortfall is visible on a resumed pass too, unfinished
+});
+
+it("a resumed bulk-edit pass that spends its budget still records the tie range it read, unfinished", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The pass starts inside the tie (#200), reads a full id page (201-400 of 600), and the budget runs out before the next
+  // query answers: it measured 400 of 600 in this range and must record that with finished false.
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    if (Number(idf.value) === 100) return answer(range(201, 400), 200, 600);
+    await new Promise((r) => setTimeout(r, 40)); // answered after the pass budget: the clock decides, not the machine
+    return answer([], 0, 0);
+  };
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    const p = syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 20 }));
+    let settled = false;
+    p.then(() => (settled = true), () => (settled = true));
+    for (let i = 0; i < 20 && !settled; i++) {
+      await new Promise<void>((r) => setImmediate(r));
+      vi.advanceTimersByTime(5);
+    }
+    await p;
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+});
+
+it("a resumed bulk-edit pass whose writes spend the budget records the range it read, unfinished", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const page = Array.from({ length: 200 }, (_, i) => contact(201 + i, TIE));
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
+  let left = page.length;
+  // Writing the last row of the page takes the rest of the budget: no further query is made, so the timeout handler never runs
+  // and the pass must still report the range it read (201-400 of the 600 the id query counted).
+  const slowWrites = {
+    ...store,
+    upsert: async (...args: Parameters<typeof store.upsert>) => {
+      if (--left === 0) vi.advanceTimersByTime(60_000); // the last write outlasts the pass budget
+      return store.upsert(...args);
+    },
+  } as typeof store;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    return Number(idf.value) === 100 ? answer(page, 200, 600) : answer([], 0, 0);
+  };
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(slowWrites, call, "contacts", { ...opts({ pass }), deadline: NOW + 40 });
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+  // The page's id was never confirmed, so #200 stays the checkpoint: the next pass resumes inside the tie instead of its start.
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` });
+});
+
+it("a fresh pass whose later retry the budget refuses records the whole scope it measured, not the later window", async () => {
+  const T = new Date(NOW - 60_000).toISOString();
+  const contact = (id: number) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: T } });
+  const first = Array.from({ length: 200 }, (_, i) => contact(i + 1));
+  const later = Array.from({ length: 50 }, (_, i) => contact(201 + i));
+  let calls = 0;
+  // The first query counts 600 for the scope and serves a full page; the next counts 401 but serves 50, and the retry needs a
+  // 2 s wait the 1 s budget refuses. The pass measured 250 of 600 for the scope, not 50 of 401 for the later window.
+  const call = async () => (calls++ === 0 ? answer(first, first.length, 600) : answer(later, later.length, 401));
+  const { store } = fakeStore();
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 1000 }));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 250, finished: false });
+});
+
+it("a resumed tie that ends on a short page reports the whole range it read, not just that page", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The pass resumes at #100, reads a full page (101-300 of 600), then a short page of 50 whose retry the budget refuses. It
+  // measured 250 distinct ids of the 600 the range's first query counted; the row must not record only the last page's 400/50.
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return answer(range(101, 300), 200, 600);
+    return answer(range(301, 350), 50, 400);
+  };
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#100` });
+  const pass = {} as any;
+  vi.useFakeTimers({ now: NOW });
+  try {
+    await syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 1000 }));
+  } finally {
+    vi.useRealTimers();
+  }
+  expect(pass).toEqual({ total: 600, fetched: 250, finished: false });
+});
+
+it("a short page whose retry the budget refuses leaves the pass unfinished, with its counters recorded", async () => {
+  const T = new Date(NOW - 60_000).toISOString();
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const page = Array.from({ length: 50 }, (_, i) => contact(i + 1, T));
+  const { store } = fakeStore();
+  const pass = {} as any;
+  // The retry needs a 2 s wait; a 1 s budget refuses it, so the pass stopped early rather than reaching the search's end.
+  await syncObject(store, async () => answer(page, page.length, 100), "contacts", opts({ pass, deadline: Date.now() + 1000 }));
+  expect(pass.fetched).toBe(50);
+  expect(pass).toEqual({ total: 100, fetched: 50, finished: false });
 });
 
 it("a short tie whose first id page gives up keeps the pass start: the id switch is not a read boundary", async () => {
@@ -336,7 +465,8 @@ it("a short tie whose first id page gives up keeps the pass start: the id switch
   scopes.set("contacts", { baselined: true, cursor: T });
   const pass = {} as any;
   await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
-  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  expect(pass.finished).toBe(true); // it reached the end of its search, short of HubSpot's total
+  expect(pass.fetched).toBeLessThan(pass.total); // the shortfall stays visible to the detector
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: T }); // not `${T}#0`: no id page completed, so rows at that time may be unindexed
 });
 
@@ -353,7 +483,7 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
   expect(calls).toBe(2);
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(150);
-  expect(pass.complete).toEqual({ total: 150, fetched: 150 });
+  expect(pass).toMatchObject({ total: 150, fetched: 150, finished: true });
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(NOW - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
 });
 
@@ -381,8 +511,8 @@ it("a bulk-edit tie larger than one page keeps the ids it read when a pass gives
   await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
   collect();
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200);
-  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
-  expect(pass.complete.fetched).toBeLessThan(pass.complete.total);
+  expect(pass.finished).toBe(true); // it ended its search, short of HubSpot's total
+  expect(pass.fetched).toBeLessThan(pass.total); // the shortfall stays visible to the detector
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` }); // not the pass start: the ids read are kept
 
   visible = 400; // the next page of the tie becomes visible
@@ -432,7 +562,8 @@ it("a full id page that begins above ids the index has not published is no check
   const pass = {} as any;
   await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(250); // the published ids 201-450 land
-  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  expect(pass.finished).toBe(true); // it ended its search, short of HubSpot's total
+  expect(pass.fetched).toBeLessThan(pass.total); // the shortfall stays visible to the detector
   // The counts (450 above the tie's start, 50 above id 400) prove rows below 400 were counted but not served: the cursor
   // holds the tie's own time, not `${TIE}#400`, so the ids below 400 are reachable on the next pass.
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE });

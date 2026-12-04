@@ -102,7 +102,7 @@ export interface WarehouseDeps {
  *   failing: every pass failed for 24 hours, counted from its first failure after its last good pass; recording within 8 days.
  *            A scope needs at least two failed passes since then: one failure with no pass after it is not "every pass has
  *            failed", and that is the shape a scope left behind by a rename has (nothing syncs it any more).
- *   short:   its last two passes that reported a total both fetched fewer records than the source held; recording within 8 days.
+ *   short:   its last two finished passes both fetched fewer records than the source held; recording within 8 days.
  * Both apply one condition: a scope whose newest pass carries `status = 'retired'` (its source stopped syncing it, e.g. an
  * org dropped from the source's configured list) is in neither list. Its last failure would otherwise stay "latest" for up
  * to 8 days while nothing syncs it; a re-added scope whose latest pass is normal again returns by itself.
@@ -128,7 +128,7 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
      SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched
      FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
            FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
-           WHERE i.error IS NULL AND i.total IS NOT NULL AND l.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')) t
+           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND l.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')) t
      WHERE t.n <= 2
      GROUP BY t.source, t.scope
      HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'

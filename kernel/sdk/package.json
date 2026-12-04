@@ -1,6 +1,6 @@
 {
   "name": "@aidenhq/sdk",
-  "version": "0.5.29",
+  "version": "0.5.30",
   "description": "The shared code of AidenHQ modules: contract types, engine IO, the caller check and fence, write executors, the reviewer side, the judges' models and call, the source writer and the vendor MCP pass-through.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Aiden-HQ/AidenHQ.git", "directory": "kernel/sdk" },

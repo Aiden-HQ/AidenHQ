@@ -19,8 +19,9 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   first sync: not a recent change). Field changes after the baseline go to `src_<source>.change`. Long text is capped at
   4 KB with a `<field>_truncated` flag and the row's url; meeting notes are kept whole (200 KB cap), other long documents
   only as metadata + a cheap summary + the link.
-- `src_meta`: `ingest_run` (one row per ingest pass: source, scope, rows, error, commit for a repo target, and status
-  for a non-error marker such as a retired security target), `cursor` (each consumer agent's position per view, written
+- `src_meta`: `ingest_run` (one row per ingest pass: source, scope, rows, error, commit for a repo target, the
+  `total`/`fetched` counters the pass measured with `finished` saying whether it read the scope from its start to its
+  end, and status for a non-error marker such as a retired security target), `cursor` (each consumer agent's position per view, written
   by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
   person, proposed by apps-mcp on an exact email match only; the librarian approves) and the view `people_identities`.
 - `app_<app>`: data owned by an app.

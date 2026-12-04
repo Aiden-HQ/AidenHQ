@@ -48,7 +48,13 @@ const env = {};
 for (const line of envFile ? readFileSync(envFile, "utf8").split("\n") : []) { const at = line.indexOf("="); if (at > 0) env[line.slice(0, at)] = line.slice(at + 1); }
 for (const k of pass) if (process.env[k] !== undefined) env[k] = process.env[k];
 env.PATH ??= process.env.PATH;
-const [cmd, ...rest] = args.slice(i + 1).map(hostOf);
+// A bind-mounted box resolves its paths inside a `sh -c` script argument too, not only on a bare argv entry: the memory sampler
+// runs its whole loop as one argv string with `out='/aidenhq-out/<job>'`, and an engine's `/workspace` is the box's folder. Left as
+// written, the sampler writes beside the host's real /aidenhq-out and never sees the test's stop marker, so the detached loop
+// runs its full life after the test ends. A script meaning the literal string as data is rewritten too; acceptable here, as these
+// are only the sampler's and an engine's scripts run in a mounted box.
+const inBox = (s: string) => s.replace(/\/(aidenhq-out|workspace)(?![\w.-])/g, (_m, mount: string) => (mount === "workspace" ? box.workspace : box.outDir));
+const [cmd, ...rest] = args.slice(i + 1).map((a) => hostOf(inBox(a)));
 const child = spawn(cmd, rest, { cwd: hostOf(cwd), env, stdio: "inherit" });
 for (const sig of ["SIGTERM", "SIGINT"]) process.on(sig, () => child.kill(sig));
 child.on("exit", (code, signal) => process.exit(code ?? (signal ? 128 + 15 : 1)));
