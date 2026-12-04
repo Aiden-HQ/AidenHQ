@@ -1,5 +1,6 @@
 // The board's server test harness: one app on a loopback port with the defaults a signed-in owner's test needs. A test passes
 // only what it changes; `request` sends a board request (the board's header and host) and returns its status and JSON.
+import { request as httpRequest } from "node:http";
 import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { type AppOptions, createApp } from "../src/app.js";
@@ -35,18 +36,33 @@ export async function startBoard({ store, ...opts }: Partial<AppOptions> = {}) {
     ...opts,
   } as AppOptions);
   await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
-  const base = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+  const port = (app.address() as AddressInfo).port;
   return {
     app,
-    /** A request as the owner's browser makes it: the board header, and the host the listener allows. */
-    async request(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
-      const res = await fetch(base + path, {
-        method,
-        headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1", ...headers },
-        body: body === undefined ? undefined : JSON.stringify(body),
+    /**
+     * A request as the owner's browser makes it: the board header, and the host the listener allows. node:http straight to
+     * the loopback port, so an HTTP proxy in the environment never sees it.
+     */
+    request(method: string, path: string, body?: unknown, headers: Record<string, string> = {}) {
+      const payload = body === undefined ? undefined : JSON.stringify(body);
+      return new Promise<{ status: number; text: string; json: any }>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port,
+            method,
+            path,
+            headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1", ...headers },
+          },
+          (res) => {
+            let text = "";
+            res.on("data", (c) => (text += c));
+            res.on("end", () => resolve({ status: res.statusCode ?? 0, text, json: text ? JSON.parse(text) : undefined }));
+          },
+        );
+        req.on("error", reject);
+        req.end(payload);
       });
-      const text = await res.text();
-      return { status: res.status, text, json: text ? JSON.parse(text) : undefined };
     },
     close: () => void app.close(),
   };
