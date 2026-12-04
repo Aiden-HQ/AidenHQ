@@ -18,6 +18,7 @@ import { IDENTITY_SCRIPT } from "./checks.js";
 import type { Kube, KubeObject } from "./kube.js";
 import { objectPath } from "./kube.js";
 import type { ComposeJson } from "./policy.js";
+import { APPS_TOOLS_NET } from "./principal.js";
 import type { App } from "./registry.js";
 import { runCommand, SERVICE } from "./run.js";
 import type { Container, Runtime } from "./runtime.js";
@@ -95,7 +96,8 @@ function appPolicy(app: App, nets: string[], o: { instance: string; namespace: s
 export function kubeObjects(app: App, compose: ComposeJson, sha: string, o: Omit<KubeRuntimeOptions, "kube" | "sleep"> & { namespace: string; appPodIp?: string; run?: string }) {
   const ns = o.namespace;
   const services = Object.entries<any>(compose.services ?? {}).filter(([, s]) => !(Array.isArray(s.profiles) && s.profiles.length));
-  const nets = Object.values<any>(compose.networks ?? {}).map((n) => netLabel(String(n.name)));
+  // The apps' tools network is no peer group: on it apps never reach each other (Docker's enable_icc=false), so it gives no label.
+  const nets = Object.values<any>(compose.networks ?? {}).filter((n) => n.name !== APPS_TOOLS_NET).map((n) => netLabel(String(n.name)));
   const labels = { [LABEL.managed]: "apps", [LABEL.app]: app.name };
   // noInternet: on every pod of an app without Internet, so a platform that supplies its own policies (chart policies off) can hold it.
   const podLabels = { ...labels, [LABEL.sha]: sha, ...(app.internet ? {} : { [LABEL.noInternet]: "1" }), ...Object.fromEntries(nets.map((l) => [l, "1"])) };

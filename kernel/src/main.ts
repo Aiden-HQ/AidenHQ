@@ -39,6 +39,7 @@ import { routineWake, type Manifest } from "../../modules/apps-platform/src/app-
 import { createSignin } from "./signin.ts";
 import { createAsserter, loadKey } from "./assert.ts";
 import { createAnswers } from "./answers.ts";
+import { createAppPrincipal, createAppsListener, type AppGrant } from "./app-principal.ts";
 import { chiefOfStaff, createBackplane, STOPPED_NOTE, type ConnectionsApi } from "./backplane.ts";
 import { createSecurityPrs } from "./security-prs.ts";
 import { createProjects } from "./projects.ts";
@@ -59,6 +60,7 @@ import { createIdentity, type Connection, type Grant, type Jobcap } from "./iden
 import { createAdvisories } from "./advisories.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
 import { createResolver } from "./net.ts";
+import { createAppRepo } from "./app-repo.ts";
 import { CODEHOST, CODEHOSTS, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
 import { createConnectionHealth, createHealthProbe } from "./health.ts";
 import { createProxy } from "./proxy.ts";
@@ -331,7 +333,10 @@ const writes = createWrites({
 });
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
-const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
+// Apps as callers (app-principal.ts): their `calls:`, owner and app task from the grants table, read on every call.
+const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
+const appPrincipal = createAppPrincipal({ db: records.db, apps: appGrants });
+const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined), connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
   notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
   live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
   shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
@@ -508,6 +513,8 @@ once(() => void reviewLoop.tick(), 5_000);
 const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => modulesFile().owner?.timezone });
 // The owner's typed settings changes from the board and agents' changes to themselves (settings-change.ts): written by the
 // instance repo's code host, filed as a kernel.apply.
+const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b)));
+let appRepo: ReturnType<typeof createAppRepo> | undefined;
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
   // ignore: a task that can't be read is unknown
@@ -516,6 +523,16 @@ const settingsChange = createSettingsChanges({
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
+  // An app's own repo through the code host's read ops, under apps-platform's `codehost:` grant (codehost is built below).
+  appRepo: { head: (r) => appRepoOf().head(r), files: (r) => appRepoOf().files(r), file: (r, p) => appRepoOf().file(r, p) },
+  publishApp: async (args, task) => { const r = await writes.fileKernel("github.publish_app", { args, task, requester: SETTINGS }); return { id: r.id, tier: r.tier, state: r.state }; },
+  // propose_module: the instance's own settings-filed applies, to find a retry's card and close a superseded one.
+  proposals: {
+    list: () => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 200, { kinds: ["kernel.apply"] })
+      .filter((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name)
+      .map((r) => ({ id: r.id, branch: String((r.args as { branch?: unknown }).branch ?? ""), state: r.state, tier: r.tier, sha: String((r.args as { sha?: unknown }).sha ?? "") })),
+    close: (id, text) => records.close(id, "cancelled", text),
+  },
   provider: () => gw.provider().provider,
   providerModule: providerModuleOf,
   validate: (module, settings) => moduleValidate(module, { settings }),
@@ -1074,7 +1091,7 @@ const connectionsApi: ConnectionsApi = {
     return { record: filed.id, revision: listed!.def(String(args.name))?.revision ?? 0 };
   },
 };
-const backplane = createBackplane({ connectionsApi, stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth, connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ db: records.db, sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
+const backplane = createBackplane({ appPrincipal, connectionsApi, stateSecrets: (m, n, t) => secretStore.saveState(m, n, t), boardOrigin: () => boardOrigins[0] ?? "", delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), switching: () => providerSwitch.switching(), activeProvider: () => gw.provider().provider, summon, projects, answers, compileCheck, appBuild, appContext, idle, memory, sharing, boardApi: moduleBoardApi, signinApi, views: createViews({ connections, asserter, resolver, secret }), facts, repos: codehostRepos, healthProbe, settingsChange, validate: moduleValidate, routing, events, connectionHealth, connectionState, healthKey: () => secret("health_probe_key"), codehost: codehost.op, checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log, writes, records, channels, brake, notify, owner: ownerApi, ownerRaw: (p) => cpApi(p), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviews, reviewerKey: () => secret("reviewer_key"), jobs, admission, outcomes, wakes, tasks: moduleTasks, work, flow, taskStates, graderToken, eventsKey: () => secret("paperclip_events_key"), jobTools, moduleTool: createModuleTool({ db: records.db, whoami, asserter, resolver, secret, log, decl: (m) => (modulesFile().modules?.[m] as { jobtools?: ModuleJobToolsDecl } | undefined)?.jobtools }), precheck, repoBundle: (module: string, repo: string, head?: string) => codehost.ask(module, "bundle", { repo, ref: head ?? "HEAD" }), repoSnapshot: (module: string, repo: string, ref: string) => codehost.ask(module, "snapshot", { repo, ref }), appToken: codehost.appToken, securityPrs, advisories: advisories.list, testSessions: () => accounts?.test, accounts: createAuthApi({ accounts: () => accounts, whoami, boardKey: () => secret("gateway_board_key"), modelReady: () => ({ ...model.status(), provider: model.signin(model.current())?.label ?? model.current() }), modelProvider, modelPicks: (want) => model.setPicks(want), operatorKey: () => secret(OPERATOR_KEY), secrets: moduleSecrets, decide: channels.decideCard, update: (to, by) => updates.requestMain(to, by), validate: moduleValidate }), proxy: (req, res, c) => proxy(req, res, c!), cp: createCp({ db: records.db, sawn: (id) => jobs.sawn(id), selfFinished: (id, mark) => jobs.selfFinished(id, mark), projects, appOwners: () => appOwners(), asserter, whoami, plugin, once: outcomes.once, agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, apps: appGrants, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl, checks, observe: wakes.observe, facts, log }) as never, boardCp: createBoardCp({ controlUrl, key: () => secret("paperclip_board_key"), fetch: ownerFetch, observe: wakes.observe, reopened: (id) => idle.reopened(id), facts, log, ownerFiled: (id) => void records.db.prepare("INSERT OR IGNORE INTO task_filers (task, filer) VALUES (?, 'owner')").run(id) }) as never });
 // The admin listener's accounts (data/kernel/auth/auth.db) and pages. Accounts not moved yet, or a malformed URL setting: the
 // listener refuses while every other part of the kernel serves.
 const urlOf = (v: string) => { try { return v ? new URL(v) : undefined; } catch { log("ignoring a malformed URL setting", { value: v.slice(0, 100) }); return undefined; } };
@@ -1316,6 +1333,19 @@ if (ops.startPaused(env("AIDENHQ_PAUSED", "") === "true")) afterPrevious(() => {
 });
 // An apply may add active routines while paused: every five minutes a paused instance holds them again (recorded, so resume restores them).
 every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e) => log("pause not enforced", { err: errText(e) })); }, 5 * 60_000);
+// The apps' listener, on the bridge only apps join (ops/units/aidenhq-apps-tools-net.service lets that bridge reach this port only,
+// and nothing else reach it): an app's own calls and records (app-principal.ts). Bound once some app calls connections (checked
+// every minute, like CI's); a credential whose app has gone is dropped on the same tick.
+// Hosted names its own address (none by default: the pod has no such bridge).
+const appsAddr = env("AIDENHQ_APPS_TOOLS_LISTEN", hosted ? "" : "10.231.7.1:3133");
+let appsBound = false;
+const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.get(id), log });
+const appsCheck = () => {
+  try { appPrincipal.prune(); } catch (e) { log("app credentials not pruned", { err: errText(e) }); }
+  if (!appsBound && appsAddr && Object.values(appGrants()).some((g) => Object.keys(g?.calls ?? {}).length)) { appsBound = true; listen(appsAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : void appsListener(req, res))); }
+};
+appsCheck();
+every(appsCheck, 60_000);
 // The CI listener, on the CI runners' bridge address (modules/ci; ops/units/aidenhq-ci-net.service lets that bridge reach this
 // port only): CI routes and CI tokens only (lib.ts). Bound once config/gateway.json turns CI on (checked every minute, so
 // an apply that enables the ci module needs no restart); a host without the CI network never tries.

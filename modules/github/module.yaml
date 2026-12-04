@@ -64,7 +64,7 @@ settings:
     host: api.githubcopilot.com
   # Repos the Maintainer watches, triages and fixes (issues only; PRs are Ship's), each reachable by the owner's sign-in: a bare "owner/name" (all defaults) or { repo, ... } with these fields (parsed and defaulted by kernel/sdk/src/maintained-repos.ts; edited on the Maintainer page).
   # Duties: `fixes` (default true: validate `fix_label` issues and see fixes through); `security_prs` (default false: the security agent's verified fixes become PRs here; off, they go to the owner privately and the kernel refuses security work's pushes, PRs and git tokens here, kernel/src/security-prs.ts); `triage` (off, new, new+backlog; default new); `features` (default false: new-feature requests also get needs-decision; off, a comment saying where they belong). With `fixes` or `features` on, a behaviour change waits under needs-decision and a trusted collaborator answers with agent-build (build as written) or a comment the Maintainer carries out.
-  # `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict does, always with a comment saying why; label adds the verdict's label and leaves the issue open. `no_reply_days` (null): close that many days after asking the reporter for details with no reply. `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `fix_label` (default agent-fix).
+  # `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict does, always with a comment saying why; label adds the verdict's label and leaves the issue open. `no_reply_days` (null): close that many days after asking the reporter for details with no reply. `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `triage_cap_per_author_day` (default 5): new-issue triage runs a day for one outside author once that many of their issues were rejected; past it their new issues wait. `fix_label` (default agent-fix).
   # `trusted`: roles that may vouch for a label (the owner's login is an admin): admin, maintain or write (default admin and maintain; github-mcp refuses any other); it lists every role that counts: [write] alone trusts no admin. `protected_labels` (default roadmap, wip, blocked): skipped by every automatic close. Ship and code review keep their own lists; while the maintainer module is on its repos are also listed repos (compile's listed_repos). Read by github-mcp (maintainer.ts).
   # Dependabot and quiet contributor PRs are fields of a repo's ship entry; an entry still carrying `dependabot` or `quiet_pr_days` fails the compile, naming that home.
   maintainer_repos:
@@ -279,6 +279,10 @@ writes:
   # publish_module: the owner's share of a local module (docs/design/sharing.md). Only his own board save files it, bound to
   # the preview's digest, source, repo, ref and base; a branch that moved since fails it, and he previews again.
   publish_module: { args: schemas/publish_module.json, floor: 2, filer: owner, stale: fail, card: *card }
+  # publish_app: an app's code change from the owner's own Claude (propose_module, docs/design/build-in-claude.md): one commit on a
+  # build/<hash> branch of the app's own repo in the fleet org (created when absent) and its PR with the ship label. Tier 0: it only opens a PR,
+  # which CI, the mandatory code review and ship then gate (plan.ts keeps the org, product and instance refusals).
+  publish_app: { args: schemas/publish_app.json, floor: 0, card: *card }
 # github_service_key: the kernel's bearer for github-mcp (both connections). github_auth_token: the kernel's, for its sign-in.
 # codehost_github_token: the code host's own token (the kernel knows the module by it; the name it had as codehost-github).
 # Compile creates them when missing.

@@ -12,3 +12,8 @@
   .apps-deploy { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; padding: 9px 14px; }
   .apps-deploy-by { grid-column: 1; }
 }
+.apps-actions { margin: 0; padding-left: 1.1em; display: grid; gap: 4px; }
+.apps-logs { margin: 0; padding: 12px 14px; max-height: 18rem; overflow: auto; font: var(--text-sm) / 1.5 var(--font-mono, ui-monospace, monospace); background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text); }
+.bic-panel:empty { display: none; }
+.bic-panel { flex-basis: 100%; }
+.bic-text { display: block; width: 100%; margin-top: 8px; font: var(--text-sm) / 1.5 var(--font-mono, ui-monospace, monospace); color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); padding: 8px; }

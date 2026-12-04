@@ -5,6 +5,7 @@ import { dirname, isAbsolute, posix, resolve } from "node:path";
 import { parse } from "yaml";
 import type { App } from "./registry.js";
 import { anonymousCallers } from "./tailnet.js";
+import { APP_TOKEN, APPS_TOOLS_NET, callsConnections } from "./principal.js";
 
 export class PolicyError extends Error {}
 export const edgeAlias = (app: string) => `edge-${app}`;
@@ -12,8 +13,9 @@ export type ComposeJson = { services?: Record<string, any>; networks?: Record<st
 
 // Networks an app may join through `connects` (any other name is another app's own network).
 // sources: the network only the warehouse (its owner, by `connects: [sources]`) and the AidenHQ services that read or write
-// sources (compose.yaml) share; apps never join it, so they can't reach those services.
-const SHARED: Record<string, string> = { warehouse: "apps_warehouse", paperclip: "aidenhq_backplane", sources: "aidenhq_sources" };
+// sources (compose.yaml) share; apps never join it, so they can't reach those services. No app joins the backplane: an app reaches
+// Aiden only through its own `calls:` (principal.ts).
+const SHARED: Record<string, string> = { warehouse: "apps_warehouse", sources: "aidenhq_sources" };
 const SOCKETS = /docker\.sock|tailscaled\.sock/;
 // The compose keys an app may use (as `docker compose config` resolves them). Keys with their own checks below
 // (privileged, network_mode, security_opt, cap_add…) are listed so those checks give the specific reason.
@@ -94,8 +96,11 @@ export function sandbox(resolved: ComposeJson, app: App, env: { APPS_DATA: strin
     if (!(readOnly && rp(checkout) === checkout && inside(p, checkout) && inside(r, checkout))) refuse(svc, `host path ${p} (only read-only paths inside the app's checkout; use a named volume for data)`);
   };
   const own = `app-${app.name}`;
+  if (app.connects.includes("paperclip")) refuse("compose", "connects: paperclip (apps never join the backplane; call Aiden's connections with calls:)");
   const networks: Record<string, any> = { [own]: { name: own, ...(app.internet ? {} : { internal: true }) } };
   const attach = [own];
+  // The kernel's apps listener is on this network alone; it has no other way out.
+  if (callsConnections(app)) { networks["c-apps-tools"] = { name: APPS_TOOLS_NET, external: true }; attach.push("c-apps-tools"); }
   for (const target of [app.name, ...app.connects]) {
     const net = target === app.name ? SHARED[target] : (SHARED[target] ?? `app-${target}`); // an app that owns a shared network joins it
     if (!net || attach.includes(`c-${net}`)) continue;
@@ -193,18 +198,20 @@ export function sandbox(resolved: ComposeJson, app: App, env: { APPS_DATA: strin
  * overwritten.
  */
 const IDENTITY_KEYS = "AIDENHQ_IDENTITY_KEYS";
-export function withSecrets(c: ComposeJson, app: App, hostDir: string, identityKeysFile: string, node: boolean): ComposeJson {
+export function withSecrets(c: ComposeJson, app: App, hostDir: string, identityKeysFile: string, node: boolean, toolsUrl = ""): ComposeJson {
   // App-authored secrets and configs never survive (defense in depth: checkSources already refuses the top-level ones);
   // only the registry's declared secrets are granted.
   const { secrets: _s, configs: _c, ...rest } = c;
   const anonymous = anonymousCallers(app, node);
+  // An app that calls connections: its credential (AIDENHQ_APP_TOKEN) and where the kernel's apps listener is (AIDENHQ_TOOLS_URL).
+  const calls = callsConnections(app);
   const services = Object.fromEntries(Object.entries<any>(c.services ?? {}).map(([n, s]) => {
     const { secrets: _ss, configs: _sc, ...svc } = s;
     if (Array.isArray(svc.environment)) throw new PolicyError(`service ${n}: environment must be a map`);
-    const { AIDENHQ_APP: _a, AIDENHQ_ANONYMOUS: _n, ...env } = svc.environment ?? {};
-    return [n, { ...svc, environment: { ...env, AIDENHQ_APP: app.name, ...(anonymous ? { AIDENHQ_ANONYMOUS: "tailnet" } : {}) }, secrets: [...app.secrets, IDENTITY_KEYS] }];
+    const { AIDENHQ_APP: _a, AIDENHQ_ANONYMOUS: _n, AIDENHQ_TOOLS_URL: _t, ...env } = svc.environment ?? {};
+    return [n, { ...svc, environment: { ...env, AIDENHQ_APP: app.name, ...(anonymous ? { AIDENHQ_ANONYMOUS: "tailnet" } : {}), ...(calls ? { AIDENHQ_TOOLS_URL: toolsUrl } : {}) }, secrets: [...app.secrets, IDENTITY_KEYS, ...(calls ? [APP_TOKEN] : [])] }];
   }));
-  return { ...rest, services, secrets: { ...Object.fromEntries(app.secrets.map((k) => [k, { file: `${hostDir}/${app.name}/${k}` }])), [IDENTITY_KEYS]: { file: identityKeysFile } } };
+  return { ...rest, services, secrets: { ...Object.fromEntries(app.secrets.map((k) => [k, { file: `${hostDir}/${app.name}/${k}` }])), [IDENTITY_KEYS]: { file: identityKeysFile }, ...(calls ? { [APP_TOKEN]: { file: `${hostDir}/${app.name}/${APP_TOKEN}` } } : {}) } };
 }
 
 /**

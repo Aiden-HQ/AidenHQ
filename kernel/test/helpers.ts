@@ -23,6 +23,7 @@ import { mintToken } from "../src/gateway/token.ts";
 import { createResolver } from "../src/net.ts";
 import { createHealthProbe } from "../src/health.ts";
 import { createProxy } from "../src/proxy.ts";
+import { createAppPrincipal, createAppsListener } from "../src/app-principal.ts";
 import { openRecords } from "../src/records.ts";
 import { createWrites } from "../src/writes.ts";
 import { signer } from "../src/signature.ts";
@@ -75,7 +76,7 @@ export const readBody = (req) => new Promise((r) => { let b = ""; req.on("data",
  * agents: { alias: {id, name, task?} }: each alias stands for a running kernel job of that agent on its task (TASK-1 by default; its authority frozen from
  * its grants); `call`, `v1` and `token(alias)` turn the alias into the job's real token. grants: the grants table's agents; connections(urls): config/kernel/connections.json from the fake servers' URLs.
  */
-export async function kernel(t, { agents = {}, grants = {}, settings = {}, connections, jobcaps = {}, secrets = {}, onControl, writes: kinds = {}, closed = [], modules = {}, board = async () => ({ status: 404, json: {} }), reviewer, native = {}, parents = {}, issues = {}, repos = {}, boardOrigin = "", jobs: jobsApi, admission, outcomes, checks: checkTable, checkResolver, checkJobs, localChanges, job, routing, graderToken = () => "", connect = false, settingsChange, planners, projects, testSessions, socketTimeoutMs, resolver: proxyResolver, securityPrs, stateSecrets, live, served } = {}) {
+export async function kernel(t, { agents = {}, grants = {}, settings = {}, connections, jobcaps = {}, secrets = {}, onControl, writes: kinds = {}, closed = [], modules = {}, board = async () => ({ status: 404, json: {} }), reviewer, native = {}, parents = {}, issues = {}, repos = {}, boardOrigin = "", jobs: jobsApi, admission, outcomes, checks: checkTable, checkResolver, checkJobs, localChanges, job, routing, graderToken = () => "", connect = false, settingsChange, planners, projects, testSessions, socketTimeoutMs, resolver: proxyResolver, securityPrs, stateSecrets, live, served, apps } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "kernel-"));
   const control = [];
   const cpServer = await serve(async (req, res) => {
@@ -93,7 +94,7 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   const conns = connections ?? {};
   writeFileSync(join(dir, "connections.json"), JSON.stringify(conns));
   writeFileSync(join(dir, "jobcaps.json"), JSON.stringify(jobcaps));
-  writeFileSync(join(dir, "grants.json"), JSON.stringify({ ...settings, agents: grants }));
+  writeFileSync(join(dir, "grants.json"), JSON.stringify({ ...settings, agents: grants, ...(apps ? { apps } : {}) }));
   writeFileSync(join(dir, "writes.json"), JSON.stringify(kinds));
   writeFileSync(join(dir, "modules.json"), JSON.stringify(modules));
   const allSecrets = { gateway_job_secret: "job-secret", gateway_lane_secret: "lane-secret", paperclip_board_key: "board-key", gateway_board_key: "the-boards-key", reviewer_key: "the-reviewer-key", health_probe_key: "the-health-key", ...secrets };
@@ -132,7 +133,9 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   // `connect`: connect on first use wired as main.ts wires it (facts, the wake inbox, waits, the connection state).
   let connectionState;
   // `moduleResolver`: a test's resolver (one that hands back a dead address first), in place of the docker one.
-  const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections: connectionsTable, asserter, resolver: proxyResolver ?? createResolver(), secret, writes, needs: () => connectionState, socketTimeoutMs, log: logf, live, served, notice: (text, key) => logf("notice", { text, key }) });
+  // `apps`: the grants table's apps; the apps' listener (app-principal.ts) serves them as main.ts wires it.
+  const appPrincipal = createAppPrincipal({ db: records.db, apps: () => grantsTable().apps ?? {} });
+  const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appCalls: (a) => grantsTable().apps?.[a]?.calls, connections: connectionsTable, asserter, resolver: proxyResolver ?? createResolver(), secret, writes, needs: () => connectionState, socketTimeoutMs, log: logf, live, served, notice: (text, key) => logf("notice", { text, key }) });
   replay = proxy.replay;
   // The control plane as the owner (board key) and the board's internal listener (a fake: `board(method, path, body)`).
   const owner = async (method, path, body) => { const r = await fetch(new URL(path, cpServer.url), { method, headers: { authorization: "Bearer board-key", "content-type": "application/json" }, ...(body !== undefined ? { body: JSON.stringify(body) } : {}) }); return { status: r.status, json: await r.json().catch(() => ({})) }; };
@@ -174,17 +177,18 @@ export async function kernel(t, { agents = {}, grants = {}, settings = {}, conne
   const healthProbe = createHealthProbe({ grants: () => grantsTable().agents ?? {}, connections: connectionsTable, kindOf: writes.kindOf, callAs: proxy.callAs, log: logf });
   const work = createWork({ db: records.db, records });
   const memory = createMemory({ dir: join(dir, "memory") });
-  const backplane = createBackplane({ stateSecrets, boardOrigin: () => boardOrigin, memory, settingsChange, connectionState, routing, work, graderToken, healthProbe, ...(testSessions ? { testSessions } : {}), healthKey: () => secret("health_probe_key"), checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log: logf, writes, records, channels, brake, notify, owner, ownerRaw: (p) => fetch(new URL(p, cpServer.url), { headers: { authorization: "Bearer board-key" } }), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviewerKey: () => secret("reviewer_key"), reviews, jobs: jobsApi, admission, outcomes, proxy: (req, res, c) => proxy(req, res, c), cp: createCp({ db: records.db, projects, selfFinished: (id, mark) => jobsApi?.selfFinished?.(id, mark), whoami, asserter, once: createOnce(records.db), plugin: createPluginPost({ controlUrl: cpServer.url, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") }), agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl: cpServer.url, checks, log: logf }), boardCp: createBoardCp({ controlUrl: cpServer.url, key: () => secret("paperclip_board_key"), log: logf }) });
+  const backplane = createBackplane({ appPrincipal, stateSecrets, boardOrigin: () => boardOrigin, memory, settingsChange, connectionState, routing, work, graderToken, healthProbe, ...(testSessions ? { testSessions } : {}), healthKey: () => secret("health_probe_key"), checks, checkJobs, lane, whoami, asserter, grantsFile: grantsTable, log: logf, writes, records, channels, brake, notify, owner, ownerRaw: (p) => fetch(new URL(p, cpServer.url), { headers: { authorization: "Bearer board-key" } }), modules: modulesFile, boardKey: () => secret("gateway_board_key"), reviewerKey: () => secret("reviewer_key"), reviews, jobs: jobsApi, admission, outcomes, proxy: (req, res, c) => proxy(req, res, c), cp: createCp({ db: records.db, projects, selfFinished: (id, mark) => jobsApi?.selfFinished?.(id, mark), whoami, asserter, once: createOnce(records.db), plugin: createPluginPost({ controlUrl: cpServer.url, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") }), agentKey: (id) => secret(`paperclip-agents/${id}`), grants: () => grantsTable().agents ?? {}, fleetIssues: () => String(grantsTable().fleet_issues ?? ""), controlUrl: cpServer.url, checks, log: logf }), boardCp: createBoardCp({ controlUrl: cpServer.url, key: () => secret("paperclip_board_key"), log: logf }) });
   const asCaller = createAsCaller({ whoami, connections: connectionsTable, asserter, log: logf });
   const bp = await serve(backplane);
-  t.after(() => { for (const s of [cpServer, bp]) { s.s.closeAllConnections?.(); s.s.close(); } });
+  const appsListener = apps ? await serve(createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.get(id), log: logf })) : undefined;
+  t.after(() => { for (const s of [cpServer, bp, ...(appsListener ? [appsListener] : [])]) { s.s.closeAllConnections?.(); s.s.close(); } });
   /** One JSON-RPC message to /c/<connection>/mcp on the backplane. */
   const call = (connection, token, body, { accept = "application/json, text/event-stream", headers = {} } = {}) => fetch(`${bp.url}/c/${connection}/mcp`, {
     method: "POST", headers: { ...(token ? { authorization: `Bearer ${tokens[token] ?? token}` } : {}), "content-type": "application/json", accept, ...headers }, body: typeof body === "string" ? body : JSON.stringify({ jsonrpc: "2.0", id: 1, ...body }),
   });
   /** The backplane's /v1/writes routes, with a bearer (the board's key by default). */
   const v1 = (method, path, body, token = "the-boards-key") => fetch(`${bp.url}${path}`, { method, headers: { authorization: `Bearer ${tokens[token] ?? token}`, "content-type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) }).then(async (r) => ({ status: r.status, json: await r.json() }));
-  return { memory, connectionState, taskStates, wakes, token, dir, url: bp.url, call, control, agentPosts, log, asserter, asCaller, jwks: asserter.jwks, records, writes, notices, v1, boardCalls, reviewed, channels, grantsFile: join(dir, "grants.json") };
+  return { appPrincipal, appsUrl: appsListener?.url, replay: proxy.replay, memory, connectionState, taskStates, wakes, token, dir, url: bp.url, call, control, agentPosts, log, asserter, asCaller, jwks: asserter.jwks, records, writes, notices, v1, boardCalls, reviewed, channels, grantsFile: join(dir, "grants.json") };
 }
 
 /** A module's MCP server: answers tools/list with `tools` and tools/call with `answer(msg, req)`; records what it saw. A tool is a name, or `{ name, inputSchema }` for a schema the test needs (a tuple, say); a name alone is `{ type: "object" }`. */

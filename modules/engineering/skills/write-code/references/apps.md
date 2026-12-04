@@ -29,3 +29,8 @@ for one on its own.
   every operation (reads with their query parameters, writes with their payload shapes), generated from the types its
   parser uses. Agents read it instead of guessing, and call a write path only with a real payload.
 - **Its own CI files.** `REVIEW.md` and the data-app migration and security-fix rules in the skill's "App repositories" section.
+- **Connections through `src/server/tools.ts`.** An app that reads or writes GitHub, Slack, Jira or Google lists the tools
+  in its registry entry's `calls:` and calls them with the starter's `call()` (never a vendor token or SDK in the app). Each
+  write passes an idempotency key derived from what it does (the same click retried sends the same key), handles
+  `{ pending, record }` by showing it as waiting and reading `status(record)` later, and treats `unknown` as "may have run":
+  it never retries that write blindly. Who clicked is stored in the app's own database.

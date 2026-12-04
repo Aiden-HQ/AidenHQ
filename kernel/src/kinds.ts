@@ -61,7 +61,7 @@ type KernelRole = { holder: "module" | "agent"; product?: true };
 const M = (product?: true): KernelRole => ({ holder: "module", ...(product ? { product } : {}) });
 const A = (product?: true): KernelRole => ({ holder: "agent", ...(product ? { product } : {}) });
 export const KERNEL_ROLES: Record<string, KernelRole> = {
-  "kernel.app-build": M(true), "kernel.apply": M(true), "kernel.attest-owner": M(true), "kernel.checks": M(true), "kernel.cp-read": M(), "kernel.events": M(),
+  "kernel.app-build": M(true), "kernel.app-principal": M(true), "kernel.apply": M(true), "kernel.attest-owner": M(true), "kernel.checks": M(true), "kernel.cp-read": M(), "kernel.events": M(),
   "kernel.facts": M(), "kernel.flow-read": M(), "kernel.grader": M(true), "kernel.jobs": M(true), "kernel.lane": M(true),
   "kernel.memory": M(), "kernel.notify": M(true), "kernel.owner-notice": M(), "kernel.routing": M(true), "kernel.settings": M(),
   "kernel.tasks": M(), "kernel.test-session": M(true), "kernel.wake": M(), "kernel.work-read": M(),

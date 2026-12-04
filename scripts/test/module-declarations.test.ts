@@ -36,7 +36,7 @@ test("enumeration (spec §9): every shipped write or destructive tool maps to a 
   const kindOf = Object.fromEntries(writes.map(([ct, floor]) => [ct, routed[ct] ?? `conn.tool@${floor}`]));
   assert.deepEqual(["apps.app_deploy", "apps.app_run_request", "apps.app_restart", "apps.app_rollback", "apps.app_api", "apps.app_role_set"].map((ct) => kindOf[ct]),
     ["apps-platform.deploy", "apps-platform.run", "apps-platform.restart", "apps-platform.rollback", "apps-platform.api_write", "conn.tool@0"]);
-  assert.deepEqual(Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, k.floor])), { "apps-platform.deploy": 0, "apps-platform.run": 1, "apps-platform.restart": 0, "apps-platform.rollback": 0, "apps-platform.api_write": 0, "code-review.post": 0, "code-review.notice": 0, "code-review.reply": 0, "code-review.status": 0, "hubspot.crm_write": 1, "intake.rule": 1, "primer.publish": 1, "primer.reply": 1, "slack.post": 1, "slack.memory": 1, "slack.bind": 0, "github.push": 0, "github.pr": 0, "github.merge": 0, "github.close": 0, "github.create_repo": 0, "github.setup": 1, "github.publish_module": 2, "github.approve": 0, "github.enqueue": 0, "github.repair": 0, "github.retarget": 0, "github.retitle": 0, "telegram.send": 1, "telegram.reply": 1, "telegram.react": 1, "telegram.forward": 1, "telegram.edit": 1, "telegram.delete": 1, "telegram.delete_incoming": 1, "telegram.block": 1,
+  assert.deepEqual(Object.fromEntries(Object.entries(kinds).map(([id, k]) => [id, k.floor])), { "apps-platform.deploy": 0, "apps-platform.run": 1, "apps-platform.restart": 0, "apps-platform.rollback": 0, "apps-platform.api_write": 0, "code-review.post": 0, "code-review.notice": 0, "code-review.reply": 0, "code-review.status": 0, "hubspot.crm_write": 1, "intake.rule": 1, "primer.publish": 1, "primer.reply": 1, "slack.post": 1, "slack.memory": 1, "slack.bind": 0, "github.push": 0, "github.pr": 0, "github.merge": 0, "github.close": 0, "github.create_repo": 0, "github.setup": 1, "github.publish_module": 2, "github.publish_app": 0, "github.approve": 0, "github.enqueue": 0, "github.repair": 0, "github.retarget": 0, "github.retitle": 0, "telegram.send": 1, "telegram.reply": 1, "telegram.react": 1, "telegram.forward": 1, "telegram.edit": 1, "telegram.delete": 1, "telegram.delete_incoming": 1, "telegram.block": 1,
   "whatsapp.send": 1,
   "whatsapp.reply": 1,
   "whatsapp.react": 1,
@@ -155,9 +155,7 @@ test("maintainer_repos: an old key (a pull-request duty included) fails the comp
   assert.throws(bad({ repo: "acme/app", issues: false }), /issues \(it is now fixes\)/);
   assert.throws(bad({ repo: "acme/app", preset: "full" }), /preset \(removed: set triage and features\)/);
   assert.throws(bad({ repo: "acme//tools" }), /settings.maintainer_repos: .*repo must be owner\/name/);
-  // The SDK source accepts it before the services' 0.5.35 pins: compile holds it until they read it, or one entry stops every Maintainer tool.
-  assert.throws(bad({ repo: "acme/app", triage_cap_per_author_day: 3 }), /triage_cap_per_author_day can't be set yet: .*SDK 0\.5\.35/);
-  assert.doesNotThrow(bad({ repo: "acme/app", features: true, fix_label: "fix", fixes: false }));
+  assert.doesNotThrow(bad({ repo: "acme/app", features: true, fix_label: "fix", fixes: false, triage_cap_per_author_day: 10 }));
 });
 
 test("listed repos: the Maintainer's list and Ship's, the Maintainer's only while its module is on; code review's never", () => {

@@ -168,6 +168,14 @@ whose images are all stages or pinned by digest. It is built by Cloud Build, nam
 422: the context's own failure (an unpinned image, a failed build), the message says which; 502: Cloud Build or the bucket
 failed, so try again.
 
+## `/v1/app-principal` — apps' own credentials (apps-platform)
+
+Grant: `kernel.app-principal`. `POST /v1/app-principal/issue {app}` mints a new credential for an app whose registry entry
+declares `calls:` and answers `{ token, task }` (its app task); the app's previous credential stops working at once.
+`POST /v1/app-principal/revoke {app}` drops it. `GET /v1/app-principal` answers `{ apps: { <name>: { task, owner } } }`: each
+app's task and owning agent. 404 for an app the grants table doesn't list with `calls:`. The token is a caller only on the
+kernel's apps listener, never on the backplane: see `modules/apps-platform/README.md` "Apps call connections".
+
 ## `GET /api/v1/provider` — the model provider (the gateway)
 
 Any model credential (a module's system token, a job's token). Answers `{provider, billing, roles, embeddings, state}`:

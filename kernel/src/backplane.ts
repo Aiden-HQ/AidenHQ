@@ -14,6 +14,9 @@
 //   POST /v1/builds/app        one service image of a local module's app, built from the instance at that app's pin; anything
 //                              but that app's own context is refused. PUT /v1/builds/context is hosted only (else 404): Cloud
 //                              Build from an uploaded gzip tar (≤ 512 MiB unpacked); 422 its own build failure, 502 anything else.
+//   /v1/app-principal          GET: each app's task and owner. POST issue {app}: a new credential for an app that calls connections
+//                              (the old one stops at once), with its app task; POST revoke {app}. The token is a caller only on the
+//                              apps' listener (app-principal.ts), never here.
 //   POST /v1/compile/check     read-only: does the instance at a commit compile against `product`? 503 when it couldn't run.
 //   POST /v1/writes            any token naming the kind (writes.ts). GET /v1/writes/:id: own only (the board: any; the kind's
 //                              executor: its state); a stale one names its re-filing in `next`.
@@ -47,6 +50,7 @@ import type { Projects } from "./projects.ts";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Asserter } from "./assert.ts";
+import type { AppPrincipal } from "./app-principal.ts";
 import type { Facts } from "./facts.ts";
 import type { Idle } from "./idle.ts";
 import type { Brake } from "./brake.ts";
@@ -191,12 +195,17 @@ export const ROUTES = [
   { method: "POST", path: "/v1/settings/change", auth: "board" },
   { method: "POST", path: "/v1/library/plan", auth: "board" },
   { method: "POST", path: "/v1/library/install", auth: "board" },
+  { method: "POST", path: "/v1/modules/propose", auth: "board" },
+  { method: "GET", path: "/v1/modules/base", auth: "board" },
+  { method: "POST", path: "/v1/modules/app-files", auth: "board" },
   { method: "POST", path: "/v1/modules/share/preview", auth: "board" },
   { method: "POST", path: "/v1/modules/share", auth: "board" },
   { method: "POST", path: "/v1/validate", auth: "board" },
   { method: "POST", path: "/v1/stop", auth: "board" },
   { method: "POST", path: "/v1/compile/check", auth: "module", role: "kernel.apply" },
   { method: "POST", path: "/v1/builds/app", auth: "module", role: "kernel.app-build" },
+  { method: "GET", path: "/v1/app-principal", auth: "module", role: "kernel.app-principal" },
+  { method: "POST", path: "/v1/app-principal/:op", auth: "module", role: "kernel.app-principal" },
   { method: "PUT", path: "/v1/builds/context", auth: "module", role: "kernel.app-build" },
   { method: "POST", path: "/v1/routing/:op", auth: "module+assertion", role: "kernel.routing" },
   { method: "POST", path: "/v1/settings/agent", auth: "module+assertion", role: "kernel.settings" },
@@ -301,9 +310,11 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
+  /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
+  appPrincipal?: AppPrincipal;
   connectionsApi?: ConnectionsApi;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
   projects?: Pick<Projects, "queue" | "touch">;
@@ -390,7 +401,9 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
   validate?: (module: string, input: { settings?: Record<string, unknown> }) => Promise<unknown>;
   settingsChange?: ((task: unknown, changes: unknown, session?: unknown) => Promise<unknown>) & { asAgent?: (requester: Requester, task: string, changes: unknown, module: string, o?: { tool?: string; why?: unknown }) => Promise<unknown>;
     /** The Library (settings-change.ts): an entry's install plan, and the owner's install bound to it. */
-    libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown> };
+    libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown>;
+    /** The owner's Claude's module proposal (settings-change.ts proposeModule): files a kernel.apply the AI reviewer decides. */
+    proposeModule?: (task: unknown, b: unknown, credential?: unknown) => Promise<unknown>; head?: () => Promise<string>; appFiles?: (repo: unknown, path?: unknown) => Promise<unknown> };
   /** A local module's app service image, built in a build box (main.ts appBuild over local-images.ts ensureContextImage). */
   appBuild?: (b: Record<string, unknown>) => Promise<{ image: string }>;
   /** Hosted: an app service image built by Cloud Build from the context the caller sent (main.ts over local-images.ts ensureUploadedImage). */
@@ -849,6 +862,18 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           if (typeof b.module !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(b.module) || !b.settings || typeof b.settings !== "object" || Array.isArray(b.settings)) throw fail(400, "bad_request", "send {module, settings}");
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
         }
+        case "GET /v1/app-principal": {
+          if (!appPrincipal) throw fail(503, "unavailable", "app principals are off");
+          return send(res, 200, { apps: appPrincipal.tasks() });
+        }
+        case "POST /v1/app-principal/:op": {
+          if (!appPrincipal) throw fail(503, "unavailable", "app principals are off");
+          const b = await json(req);
+          const app = typeof b.app === "string" ? b.app : "";
+          if (m[0] === "issue") return send(res, 200, appPrincipal.issue(app));
+          if (m[0] === "revoke") { appPrincipal.revoke(app); return send(res, 200, { ok: true }); }
+          throw fail(404, "not_found", "issue or revoke");
+        }
         case "POST /v1/builds/app": {
           if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
           const b = await json(req);
@@ -885,6 +910,24 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           const b = await json(req, 100_000);
           // The owner reads why: the plan's refusal, a moved plan (409), the code host's or the filing's answer.
           try { return send(res, 200, await (hit!.path === "/v1/library/install" ? settingsChange.install(b.task, b, b.credential) : settingsChange.libraryPlan(b.entry, b.settings))); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+        }
+        case "POST /v1/modules/app-files": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!settingsChange?.appFiles) throw fail(503, "unavailable", "settings changes are off");
+          const b = await json(req, 100_000);
+          try { return send(res, 200, await settingsChange.appFiles(b.repo, b.path)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 500)); }
+        }
+        case "GET /v1/modules/base": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!settingsChange?.head) throw fail(503, "unavailable", "settings changes are off");
+          try { return send(res, 200, { base: await settingsChange.head() }); } catch (e) { throw fail(502, "refused", String((e as Error).message).slice(0, 500)); }
+        }
+        case "POST /v1/modules/propose": {
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!settingsChange?.proposeModule) throw fail(503, "unavailable", "settings changes are off");
+          const b = await json(req, 1_200_000);
+          // The owner's Claude reads why: the proposal's refusal, the compile's, the code host's or the filing's answer.
+          try { return send(res, 200, await settingsChange.proposeModule(b.task, b, b.credential)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "POST /v1/modules/share/preview":
         case "POST /v1/modules/share": {

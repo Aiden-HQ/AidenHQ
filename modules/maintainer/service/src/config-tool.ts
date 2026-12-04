@@ -4,7 +4,7 @@ import { ACTIONS, addListed, INACTIVE_GRACE_DAYS, TRIAGE, TRUST_ROLES, parseRepo
 import type { Tool } from "@aidenhq/sdk/module-mcp";
 
 type Dict = Record<string, unknown>;
-export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"] as const;
+export const FIELDS = ["fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"] as const;
 
 export function rawRepos(text: string): Dict[] {
   const t = text.trim();

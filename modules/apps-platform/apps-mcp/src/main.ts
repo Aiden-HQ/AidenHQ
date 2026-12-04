@@ -1,5 +1,6 @@
 // apps-mcp: deploys and runs sandboxed apps from the git registry; MCP over streamable HTTP behind the kernel (service key bearer, caller assertion).
 import { contextBuilder, kernelBuilder } from "./local-build.js";
+import { appCredential } from "./principal.js";
 import { readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -26,7 +27,7 @@ import { inAgentsOrg } from "./git.js";
 import { codeHostOps, isLocal, localChanges, localRepos, localRoot, readFleetOrg, readOrgs, withLocal } from "./codehost.js";
 import { previewApp, previewName } from "./previews.js";
 import { appsReader, appsReaderIdentity, bearerIs } from "./readers.js";
-import { scopeIssues, sourceHealth } from "./sources.js";
+import { scopeIssues, sourceHealth, sourceSample, sourceViews } from "./sources.js";
 import { pageCanary } from "./canary.js";
 import type { Canary } from "./mcp.js";
 
@@ -84,6 +85,8 @@ const p = createPlatform(
     healthImage: helperImage,
     git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}) },
     buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
+    appCredential: appCredential(kernelUrl, serviceKey, process.env.APPS_SECRETS_DIR ?? "/secrets/apps"),
+    toolsUrl: process.env.AIDENHQ_APPS_TOOLS_URL ?? "http://10.231.7.1:3133",
     ...(kube ? { kube, buildContext: contextBuilder(kernelUrl, serviceKey) } : {}),
     gateFile: `${repoDir}/config/gate.json`,
     appsNodeFile: `${repoDir}/config/apps-node`,
@@ -148,7 +151,7 @@ const http = createServer(async (req, res) => {
   try {
     // No app of the owner's yet (an official module's own, like the warehouse, doesn't count; a local module's does): `state: "empty"`, so routines that need apps (module.yaml `needs: [apps]`) wait (kernel/src/routine-needs.ts).
     if (url.pathname === "/healthz") return send(res, 200, { ok: true, ...(p.apps().some((a) => !a.module || a.source === "instance") ? {} : { state: "empty" }) });
-    if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => p.cached(a)));
+    if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => ({ ...p.cached(a), owner: a.owner, sources: a.sources, calls: a.calls, actions: a.actions })));
     // The apps node's login link is a bearer secret: the board's internal token only.
     if (url.pathname === "/internal/apps-node" && req.method === "GET") return internalAuthorized(req) ? send(res, 200, p.nodeState()) : send(res, 401, { error: "unauthorized" });
     if (url.pathname === "/internal/host" && req.method === "GET") {
@@ -179,6 +182,27 @@ const http = createServer(async (req, res) => {
       // is not reported either: one failed pass is not "every pass has failed".
       const { failing, short } = detail ? await scopeIssues(d) : { failing: [], short: [] };
       return send(res, 200, { sources, failing_scopes: failing, short_scopes: short });
+    }
+    // An app's recent logs for its page on the board (the same text app_logs gives agents; app-authored data).
+    const logsPath = /^\/internal\/apps\/([a-z][a-z0-9-]{1,30})\/logs$/.exec(url.pathname);
+    if (logsPath && req.method === "GET") {
+      if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
+      return send(res, 200, { logs: await p.engine.logs(p.find(logsPath[1]!), { tail: Math.min(200, Number(url.searchParams.get("tail")) || 100) }) });
+    }
+    // The owner's Claude's build tools (the board's build_guide and source_sample): the sources' views with columns, and a few capped real rows.
+    if (url.pathname === "/internal/source-views" && req.method === "GET") {
+      if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
+      let d;
+      try { d = p.warehouse(); } catch { return send(res, 200, { sources: [] }); }
+      return send(res, 200, { sources: await sourceViews(d) });
+    }
+    if (url.pathname === "/internal/source-sample" && req.method === "POST") {
+      if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
+      const b = await readBody(req);
+      if (typeof b?.source !== "string" || typeof b?.view !== "string") return send(res, 400, { error: "source and view are required" });
+      let d;
+      try { d = p.warehouse(); } catch { return send(res, 422, { error: "no warehouse is running" }); }
+      try { return send(res, 200, await sourceSample(d, b.source, b.view, Number(b.limit) || 5)); } catch (e) { return send(res, 422, { error: String((e as Error).message).slice(0, 500) }); }
     }
     // Each app's quality checks from its last health probe (quality.ts): name, ok and count only, never samples (app data,
     // read through app_status by a caller who may read the app). The board's detector raises the failing ones for Fleet Ops.

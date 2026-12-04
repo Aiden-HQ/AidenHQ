@@ -36,6 +36,8 @@ connections:
       # self_change, change_settings (the chief of staff's): written and filed by the kernel as a kernel.apply (its only record).
       # coach_record: the kernel.fleet-audit role's (Fleet Steward); coach_due and coach_evidence are the fleet-steward module's.
       read: [ task_current, task_get, task_search, task_list, task_team, task_comments, task_files, task_file_read, task_approvals, fleet_status, fleet_costs, fleet_catalog, handbook_list, handbook_read, advisor_ask, fanout_map, memory_note, memory_forget, memory_read, memory_rewrite, routine_events, self_change, change_settings ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       named: [ memory_read, memory_rewrite, self_change, change_settings ]
       write: [ coach_record, task_create, task_delegate, task_route, task_join, task_schedule, task_stale, task_recurring, task_merge, task_update, task_pass_on, task_handoff, task_comment, task_file_upload, task_finish, task_wait, task_block, task_cancel, task_relay_owner_words, chat_open, app_request_from_owner, fleet_control ]
   # A summoned teammate's conversation (kernel/src/summon.ts): conversation_context reads its chat through the kernel; conversation_reply is the
@@ -47,6 +49,8 @@ connections:
     returns: untrusted
     tools:
       read: [ conversation_context ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       write: [ conversation_reply ]
 prompts:
   # How a summoned teammate works its task: the one rule, for every agent that can reply in a summoned chat.

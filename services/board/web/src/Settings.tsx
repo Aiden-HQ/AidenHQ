@@ -1,4 +1,5 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { claudeCodeConnect, codexConnect } from "./build-in-claude";
 import { AccountsView } from "./Accounts";
 import { ModelProviderPage } from "./ModelProvider";
 import { SignInRequired, admin, api, type Session } from "./api";
@@ -24,9 +25,9 @@ const ModulesPanel = lazy(() => VIEW_CHUNKS.modules().then((m) => ({ default: m.
 
 // Claude Desktop and claude.ai call from Anthropic's cloud, so they need a public https address: not a tailnet name (*.ts.net) or loopback.
 const cloudReachable = (origin: string) => { const u = new URL(origin); return u.protocol === "https:" && !u.hostname.endsWith(".ts.net"); };
-const mcpSteps = (origin: string) => `**Claude Code:** \`claude mcp add -s user --transport http aidenhq ${origin}/mcp\`, then \`/mcp\`, choose aidenhq, Authenticate, sign in and Allow.
+const mcpSteps = (origin: string) => `**Claude Code:** \`${claudeCodeConnect(origin)}\`, then \`/mcp\`, choose aidenhq, Authenticate, sign in and Allow.
 
-**Codex CLI:** \`codex mcp add aidenhq --url ${origin}/mcp\`
+**Codex CLI:** \`${codexConnect(origin)}\`
 
 ${cloudReachable(origin) ? "Claude Desktop and claude.ai connectors work here too." : "claude.ai needs public mode; Claude Code works here over the tunnel/tailnet."}`;
 
