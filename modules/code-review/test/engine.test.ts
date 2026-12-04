@@ -602,6 +602,21 @@ test("a partial mandatory review still lets the head pass, but never makes it a 
   }
 });
 
+test("a settled run says whether its review was whole: a withheld finding or a gap is `partial`, a complete review is not", async () => {
+  const w = world({ repos: [{ repo: REPO, on_open: [CODEX, CLAUDE] }] });
+  await w.tick();
+  w.pr(2, sha("2"));
+  await w.tick();
+  assert.deepEqual(w.started.map(label), ["codex/medium", "claude-code/high"]);
+  // The second withheld an important finding (complete = 0); the first ran whole.
+  w.finish(0, { findings: [] });
+  w.finish(1, { findings: [], withheld: { important: 1, nit: 0, pre_existing: 0 } });
+  await w.tick({ github: false });
+  const runs = Object.fromEntries(w.engine.runs({ repo: REPO }).map((r) => [r.engine, r]));
+  assert.deepEqual([runs.codex.partial, runs["claude-code"].partial], [undefined, true], "only the incomplete one is partial");
+  assert.deepEqual([runs.codex.status, runs["claude-code"].status], ["done", "done"]);
+});
+
 test("a settings edit after the opening review and the push rounds: no new opening wave, no push review, and a dropped reviewer never holds the merge", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [MUST, { ...CLAUDE, mandatory: true }], on_push: [MUST_PUSH], push_rounds: 1 }] });
   await opened(w, 2, sha("2"));
