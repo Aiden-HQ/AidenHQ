@@ -8,6 +8,13 @@ Configuration has two sources: **modules** in the product repo (`modules/<name>/
 A module is a folder with a `module.yaml` and any of `agents/<key>/AGENTS.md`, `connections/<svc>/` and `apps/<app>/`. It
 ships no compose file: compile generates its services from `services:`. There is no core module: `instance.yaml` `modules:` lists every module the instance runs (closed over `requires`); `modules/marketplace.json` `bundle` is the default set `ops/setup.sh` writes. A host that compiled an older bundle gets the members the new one gained: at the first compile after an upgrade the apply passes the previous product's bundle (`AIDENHQ_OLD_BUNDLE`), and compile records the bundle and what it added in `data/bundle-state.json`, so an added module stays on at later applies (an apply never writes the instance). A module whose required settings the instance lacks stays out with a warning. To remove a default module, delete it from `modules:` AND add it to `modules_removed: [name, ...]` in `instance.yaml`; that list is never re-added. The board's Turn off does both (kernel/src/settings-change.ts), and its Turn on takes the module off that list. A service may say `when: { <setting>: true }` to start only once that setting is set (jira-mcp, until the owner gives the site). The kernel's own settings (`owner_name`, `timezone`, `time_format`, `autonomy`, `exposure`, the spend limits and the rest) are declared in `kernel/settings.json`; the department registry and the kernel's generated secrets in `kernel/defaults.json`.
 
+This repo holds the kernel (gates, identity, job admission, metering, the board and setup) and the official modules under
+`modules/` (the agents, connections, apps, engines and channels; MIT by folder, see `modules/LICENSE`), so one commit names a
+kernel and the modules it was tested with. Third-party modules load from their own repositories (`marketplaces:` in
+`instance.yaml`). Releases and the installer live in [aidenhq-distro](https://github.com/Aiden-HQ/aidenhq-distro): its
+`releases/<release>.json` manifests pin one product sha and the prebuilt image digests. To enable a module, add it to
+`modules:` in `instance.yaml` and apply.
+
 `module.yaml` fields:
 
 | Field | Meaning |
@@ -395,6 +402,32 @@ a failing check never opens an incident or rolls a deploy back; the board's dete
 and the Fleet Steward routes it to the app's owner. A check that can't be evaluated (malformed, the app down) is unknown and keeps
 its finding open. Samples stay in apps-mcp: `app_status` shows them to a caller who may read the app. No `checks` field
 is the same as an empty list.
+
+## Models and cost
+
+Agents run on the instance's model provider (OpenRouter by default, `modules/models-openrouter`). An agent without its own
+`model:` runs the provider's default; a model may also be a role (`role:default`, `role:checker`, `role:advisor`,
+`role:chat`). On OpenRouter the defaults are (an instance can override them):
+
+| Role | Default model |
+|---|---|
+| Aiden, the Agent Architect and most agents | `~deepseek/deepseek-flash-latest` (high effort) |
+| UI/UX Designer (mockups) | `~deepseek/deepseek-flash-latest` at high effort |
+| UI Reviewer (screenshot reviews of UI PRs) | `role:advisor` (`~openai/gpt-sol-latest`) at medium effort |
+| Red Teamer (fewer refusals on offensive security work) | `~z-ai/glm-flash-latest` (high effort) |
+| Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` |
+| Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
+| AI reviewer (Tier 1 approvals) and grader | `~openai/gpt-luna-latest` (medium effort), or `~deepseek/deepseek-flash-latest` (high) for an OpenAI-family requester: never the requesting model's family |
+| Chat lane | `~z-ai/glm-flash-latest` |
+
+`ops/setup.sh` creates one OpenRouter key per instance (no limit of its own) when given a management key; with none, the
+setup page asks which provider to use. A new install starts working ([design/featureful-start.md](design/featureful-start.md)):
+routines and heartbeats run as their modules declare, each routine that needs a connection once it is connected, and every
+model call stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task
+at `task_usd`, 20 USD) until the owner raises it (settings below). Typical daily spend: one owner's full fleet ran about
+$30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive part is GPT Sol advisor calls. Raise the
+limits accordingly for a full fleet. The board's Costs page shows the real figures. Paperclip shows OpenRouter runs as
+unpriced, so Paperclip budgets stay at 0 (any budget pauses the agent at $0); spend is limited in the kernel's gateway.
 
 ## Settings reference
 

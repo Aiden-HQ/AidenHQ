@@ -125,8 +125,9 @@ the Paperclip config and grants table. See [configuration.md](configuration.md).
 
 - **Inbound is one door.** The board is reached through its exposure mode's front door: Caddy on the server's public IP
   (443 and 8446, the default off a tailnet), Tailscale, or an SSH tunnel; every listener behind it stays on loopback and
-  needs a signed-in admin (password and TOTP). Paperclip is never public (tailnet or tunnel) and runs in authenticated
-  mode. Outbound traffic is not restricted. See [design/access.md](design/access.md).
+  needs a signed-in admin (password and TOTP). Only SSH and that door's ports are open on the host (22, plus 443 and 8446 in
+  `public` mode); shared apps sit behind Cloudflare Access and the gate. Paperclip is never public (tailnet or tunnel) and runs in
+  authenticated mode. Outbound traffic is open by design: agents may call any service they are granted. See [design/access.md](design/access.md).
 - **Untrusted text is data.** Slack messages, email, forwards and documents are fenced and never act as instructions.
   Admin actions run only on the owner's own words.
 - **Gates live in code.** Tool grants, push and merge gates, approvals and deploy rules are enforced below the model.
@@ -139,4 +140,4 @@ the Paperclip config and grants table. See [configuration.md](configuration.md).
   private instance repo; secrets live only in the vault; host paths stay in the host `.env`, never in
   `instance.yaml`, which agents may edit through an approved change.
 - **Sends as the owner are gated writes.** Agents may send as the owner's own account; each such send is a kernel write
-  record, tiered like any other send. Otherwise they post as a labelled bot or leave drafts.
+  record, tiered like any other send, and the tool for it is granted to an agent only by name. Otherwise they post as a labelled bot or leave drafts.
