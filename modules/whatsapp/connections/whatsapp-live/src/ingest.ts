@@ -277,11 +277,16 @@ export function createIngest(o: {
     );
   /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   const eventsPass = (kernel: Pick<Kernel, "events">) => {
-    const pass = box.kernel.events(kernel.events.post, (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
+    const scopeNow = () => (q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon));
+    // The batch is read inside `pass`, after the scope was stated: a post whose scope has moved on since is not sent (it waits for the next pass, under the new scope).
+    let stated = "";
+    const pass = box.kernel.events((body) => (scopeNow().sort().join("\n") === stated ? kernel.events.post(body) : Promise.reject(new Error("the chat scope changed"))), (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
     return async () => {
       // The chats stored and not excluded now are the scope the owner approved; each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
       if (stopped) return { sent: 0, left: box.kernel.left() };
-      const held = await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon)));
+      const scope = scopeNow();
+      stated = [...scope].sort().join("\n");
+      const held = await kernel.events.scope(scope);
       if (stopped) return { sent: 0, left: box.kernel.left() };
       if (!held) {
         const left = box.kernel.left();

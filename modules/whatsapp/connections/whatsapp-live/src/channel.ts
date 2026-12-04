@@ -139,7 +139,8 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
       if (p.t === "message") return void (await kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}), ...(p.key ? { key: p.key } : {}) }));
       if (p.t === "decide") {
         const r = await kernel.decide({ token: p.token, sender: "owner", reply: true });
-        await post(decidedWords(r, p.identifier));
+        // The decision is keyed by its token, so a retried row only resends the receipt.
+        if (!(await post(decidedWords(r, p.identifier)))) throw new Error("the approval receipt was not sent");
         return;
       }
       // The payload's key is its delivery: a retry of this very row resumes its claim, rather than being told `taken` and dropped.
@@ -154,7 +155,7 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
         }
         return;
       }
-      await post(claimed === "stale" ? "That question was already answered, or it changed." : "Another answer is being sent; try again in a moment.");
+      if (!(await post(claimed === "stale" ? "That question was already answered, or it changed." : "Another answer is being sent; try again in a moment."))) throw new Error("the reply was not sent");
     },
 
     async ensureChat(): Promise<void> {

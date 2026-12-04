@@ -505,11 +505,16 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     );
   /** A kernel pass, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
   const kernelPass = (events: KernelEvents) => {
-    const send = box.kernel.events(events.post, (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
+    const scopeNow = () => (q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id));
+    // The batch is read inside `send`, after the scope was stated: a post whose scope has moved on since is not sent (it waits for the next pass).
+    let stated = "";
+    const send = box.kernel.events((body) => (scopeNow().sort().join("\n") === stated ? events.post(body) : Promise.reject(new Error("the chat scope changed"))), (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
     // The chats stored and not excluded now are the scope the owner approved: each pass goes only under a scope the kernel
     // holds, stated afresh first (a chat that arrived meanwhile is in it); when it isn't held nothing is sent and the pass backs off.
     return async () => {
-      const held = await events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id)));
+      const scope = scopeNow();
+      stated = [...scope].sort().join("\n");
+      const held = await events.scope(scope);
       if (stopped) return { sent: 0, left: box.kernel.left() };
       if (!held) {
         const left = box.kernel.left();
