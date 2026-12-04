@@ -456,6 +456,14 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
     const status = (e as { status?: number }).status ?? other;
     return send(res, status, { error: { code: status, type: status === 400 ? "bad_request" : status === 413 ? "too_large" : status === 422 ? "build_failed" : "unavailable", message: String((e as Error).message).slice(0, 500) } });
   };
+  /** A refusal as its answer, with the retry hint a retryable one carries (`retry_after_s` in the body and Retry-After), so the caller retries instead of reading a 503 as an unknown outcome. */
+  const refuseWith = (res: ServerResponse, e: unknown): boolean => {
+    const status = (e as { status?: number }).status;
+    const retry = (e as { retry_after_s?: number }).retry_after_s;
+    if (status === undefined || retry === undefined) return false;
+    send(res, status, { error: { code: status, type: "refused", message: String((e as Error).message).slice(0, 1000) }, retry_after_s: retry }, { "retry-after": String(retry) });
+    return true;
+  };
   /** An event log refusal as its answer; push-back (429, 503) carries Retry-After, so a source keeps its items and tries again. */
   const eventsFail = (res: ServerResponse, e: unknown): void => {
     if (!(e instanceof EventsError)) throw e;
@@ -924,7 +932,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const b = await json(req, 2_000_000);
           // The owner reads why: a refusal of the change itself, or the code host's or the planner's answer. `credential`: the
           // owner's board session or MCP sign-in it was made in (the kernel checks it; its account decides the record).
-          try { return send(res, 200, await settingsChange(b.task, b.changes, b.credential)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+          try { return send(res, 200, await settingsChange(b.task, b.changes, b.credential)); } catch (e) { if (refuseWith(res, e)) return; throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "POST /v1/library/plan":
         case "POST /v1/library/install": {
@@ -932,7 +940,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           if (!settingsChange?.libraryPlan || !settingsChange.install) throw fail(503, "unavailable", "settings changes are off");
           const b = await json(req, 100_000);
           // The owner reads why: the plan's refusal, a moved plan (409), the code host's or the filing's answer.
-          try { return send(res, 200, await (hit!.path === "/v1/library/install" ? settingsChange.install(b.task, b, b.credential) : settingsChange.libraryPlan(b.entry, b.settings))); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+          try { return send(res, 200, await (hit!.path === "/v1/library/install" ? settingsChange.install(b.task, b, b.credential) : settingsChange.libraryPlan(b.entry, b.settings))); } catch (e) { if (refuseWith(res, e)) return; throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "POST /v1/modules/app-start": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
@@ -951,7 +959,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           // A new app's whole tree as text (module-proposal.ts PROPOSAL_LIMITS: 0.8 MB of module, 4 MB of app), JSON-escaped.
           const b = await json(req, 12_000_000);
           // The owner's Claude reads why: the proposal's refusal, the compile's, the code host's or the filing's answer.
-          try { return send(res, 200, await settingsChange.proposeModule(b.task, b, b.credential)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+          try { return send(res, 200, await settingsChange.proposeModule(b.task, b, b.credential)); } catch (e) { if (refuseWith(res, e)) return; throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "POST /v1/modules/share/preview":
         case "POST /v1/modules/share": {
@@ -984,7 +992,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         // An untrusted agent (it reads outside text by design) changes nothing about itself (compile never grants it either).
         if (OWN_SETTINGS_TOOLS.includes(tool) && row.isolation === "untrusted") throw fail(403, "forbidden", "an untrusted agent changes no settings");
         if (OWN_SETTINGS_TOOLS.includes(tool) && evented) throw fail(403, "forbidden", "a run fired by events changes no settings: file the change as a task of your own (task_create), with the evidence, and make it there");
-        try { return send(res, 200, await settingsChange.asAgent(requester, job.task, b.changes, w.module!, { tool, why: b.why })); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
+        try { return send(res, 200, await settingsChange.asAgent(requester, job.task, b.changes, w.module!, { tool, why: b.why })); } catch (e) { if (refuseWith(res, e)) return; throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
       }
       if (hit && (hit.path === "/v1/test-session" || hit.path === "/v1/test-session/:op")) {
         // Test-user sessions (test-session.ts), for app_page_canary or a module's job tool forwarded for that job. With no

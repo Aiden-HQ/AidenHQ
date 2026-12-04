@@ -88,9 +88,10 @@ export function createLibrary(d: {
       keep(entry, { at, task: change.task, identifier: change.identifier, change, ...(resave ? { resave } : {}) });
       return { change };
     } catch (e) {
-      // Refused (a moved plan, the kernel's no): nothing was filed, so the entry is free again. Any other failure may have
-      // filed it: the reservation stands until it ages out.
-      if ((e as { status?: number }).status !== undefined && (e as { status: number }).status < 500) d.store.delMeta(KEY + entry);
+      // Refused (a moved plan, the kernel's no), or a confirmed retryable no-write (an apply mid-flight, `retry_after_s`): nothing
+      // was filed, so the entry is free again. Any other failure may have filed it: the reservation stands until it ages out.
+      const { status, retry_after_s: retry } = e as { status?: number; retry_after_s?: number };
+      if (retry !== undefined || (status !== undefined && status < 500)) d.store.delMeta(KEY + entry);
       throw e;
     } finally {
       inflight.delete(entry);

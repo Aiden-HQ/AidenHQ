@@ -6,7 +6,7 @@ import { createLibrary } from "../src/library-install.js";
 import { Store } from "../src/store.js";
 
 const DIGEST = "d".repeat(64);
-function setup({ lost = false } = {}) {
+function setup({ lost = false, deferred = false } = {}) {
   const store = new Store(":memory:");
   let filings = 0, outcome: "applied" | null = null;
   let release!: () => void;
@@ -17,7 +17,7 @@ function setup({ lost = false } = {}) {
     store,
     records: { list: async () => (outcome ? [{ action: "apply", state: "approved", outcome, tier: 2, outcomeText: null, id: "k-1" }] : [{ action: "apply", state: "pending", outcome: null, tier: 2, outcomeText: null, id: "k-1" }]) as never },
     // `lost`: the kernel filed it, then its answer was lost (a timeout): the board saw only the task it made first.
-    file: async (_c, onTask) => { filings++; onTask({ id: "t-9", identifier: "WOR-9" }); await gate; if (lost) throw Object.assign(new Error("timed out"), { status: 502 }); return { identifier: "WOR-9", task: "t-9", record: "k-1", tier: 2, state: "pending" }; },
+    file: async (_c, onTask) => { filings++; onTask({ id: "t-9", identifier: "WOR-9" }); await gate; if (lost) throw Object.assign(new Error("timed out"), { status: 502 }); if (deferred) throw Object.assign(new Error("an apply is running, retry shortly"), { status: 503, retry_after_s: 30 }); return { identifier: "WOR-9", task: "t-9", record: "k-1", tier: 2, state: "pending" }; },
     catalog: () => [{ name: "pr-digest", marketplace: "library", enabled: outcome === "applied", routines: ["pr-digest"] }, { name: "other", enabled: true, routines: ["other"] }],
     routineKeys: () => ({ "r-1": "pr-digest", "r-other": "other" }),
     ready: async () => {},
@@ -39,6 +39,14 @@ describe("library install", () => {
     expect((await t.lib.install("pr-digest@library", DIGEST)).change.identifier).toBe("WOR-9");
     expect(t.filings()).toBe(1);
     expect((await t.lib.states())["pr-digest@library"]).toEqual({ state: "review", identifier: "WOR-9" });
+  });
+
+  it("a confirmed retryable refusal (an apply mid-flight) frees the entry: the next click files again rather than reusing a cancelled task", async () => {
+    const t = setup({ deferred: true });
+    t.release();
+    await expect(t.lib.install("pr-digest@library", DIGEST)).rejects.toMatchObject({ status: 503, retry_after_s: 30 });
+    await expect(t.lib.install("pr-digest@library", DIGEST)).rejects.toMatchObject({ status: 503 });
+    expect(t.filings()).toBe(2);
   });
 
   it("a retry after a lost answer files nothing new, and the applied install still resumes", async () => {

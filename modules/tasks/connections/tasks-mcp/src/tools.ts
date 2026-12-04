@@ -2216,6 +2216,9 @@ async function settingsChange(changes: unknown, why: unknown) {
   let j: Json = {};
   // ignore: a body that isn't JSON reads as none
   try { j = JSON.parse(text); } catch {}
+  // An apply between its product checkout and the kernel's restart: retryable, and nothing was written. Say when, so the run waits
+  // rather than filing a second change.
+  if (j?.retry_after_s !== undefined) throw new Error(`${String(j?.error?.message ?? text).slice(0, 1000)} (retry in ${j.retry_after_s}s: nothing was written)`);
   if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 1000));
   return { record: j.record, tier: j.tier, state: j.state };
 }
