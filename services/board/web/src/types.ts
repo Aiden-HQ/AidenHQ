@@ -400,6 +400,36 @@ export interface AppRow {
   panel?: string;
   incident?: { opened_at: string; kind: string; detail: string };
   stats?: { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number };
+  /** Its registry entry's `title` and `description` (one line on what it does). */
+  title?: string;
+  does?: string;
+  /** When its newest screenshot (GET /api/apps/<name>/shot) was taken, epoch ms. */
+  shot_at?: number;
+}
+
+/** An app being built or changed (apps-mcp's build record): where it stands in Plan, Design, Build, Live. */
+export interface BuildRow {
+  /** The app's name (kebab), stable from the first update. */
+  name: string;
+  title: string;
+  does?: string;
+  /** The App builder's request task (its identifier). */
+  task: string;
+  builder: "fleet" | "claude";
+  stage: "plan" | "design" | "build" | "live";
+  /** The plan's Primer document. */
+  plan_url?: string;
+  /** The UI designer's options; `image` is an address the board serves. */
+  designs?: { name: string; does: string; image: string }[];
+  /** The UI designer's task, where the owner's pick is posted. */
+  design_task?: string;
+  /** A `designs[].name`. */
+  picked?: string;
+  /** The build's pull request. */
+  pr?: string;
+  checks?: { code: boolean; review: boolean; setup: boolean; live: boolean };
+  /** Epoch ms. */
+  updated_at: number;
 }
 
 /** The kernel's state of a task as the board shows it (services/board/src/task-state.ts): null when it has no facts for the task. */

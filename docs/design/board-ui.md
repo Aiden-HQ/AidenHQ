@@ -41,6 +41,11 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 - **Phone**: a bottom bar (Home · Tasks · Ask Aiden · Team · More); More holds Apps, Insight, Settings, module pages and
   app panels.
 - **A page's own tools** go in the page (its header, or a `.page-tools` row like Tasks), never in the top bar.
+- **Apps** (`#/apps`) is a launcher: one bar (`LaunchBar`) that opens an app or describes a new one, cards (builds first, each with its
+  stage; then apps, broken ones first, with what they do and who can open them), Lately and idea chips; no commit ids, agent keys or
+  sizes. An app opens into its Studio (`#/apps/<name>`): stages across the top, the build's thread on the left, the stage's work on the
+  right (Plan frames the plan when it is this server's Primer, Live shows the latest screenshot and Details), one primary per stage; a
+  phone shows the stage first, then the thread. Spec: `docs/design/build-in-claude.md`.
 - **Routes:** `#/` Home (`#/approvals/<id>` opens that card in Home's drawer), `#/tasks[?view=<id>]`,
   `#/tasks/sessions[/<ref>]`, `#/apps[/<name>]`, `#/team`, `#/team/<key>[/c/<chat>][?text=…]`, `#/team/agents[/<key>[/<tab>]]`,
   `#/team/modules[/<name>[/<tab>]]`, `#/team/m/<page>[/<sub>]`, `#/insight/{costs,flow,decisions}`, `#/settings[/<cat>]`;

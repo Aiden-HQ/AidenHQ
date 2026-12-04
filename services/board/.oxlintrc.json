@@ -6,7 +6,8 @@
     "no-unused-expressions": "off",
     "board/no-color-literal": "error",
     "board/no-font-size-literal": "error",
-    "board/no-legacy-class": "error"
+    "board/no-legacy-class": "error",
+    "board/no-browser-dialog": "error"
   },
   "ignorePatterns": ["dist", "node_modules"]
 }

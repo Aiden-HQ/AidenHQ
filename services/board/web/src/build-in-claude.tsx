@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { api } from "./api";
 import { Banner, Button } from "./ui";
+import "./build-in-claude.css";
 
 // Build in Claude (docs/design/build-in-claude.md): copies a short prompt the owner pastes into Claude Code or Codex. The template is
 // the product's (modules/apps-platform/prompts/build-in-claude.md, served by /api/build/prompt); this fills it with what the owner typed,
@@ -18,30 +19,43 @@ export function buildPrompt(template: string, o: { kind: "app" | "teammate"; des
   return template.replaceAll("{{existing}}", existing).replaceAll("{{kind}}", o.kind).replaceAll("{{connect}}", connect).replace("{{description}}", () => words);
 }
 
-/** Asks what the owner wants (may stay empty), builds the prompt and copies it; `panel` shows it for pasting by hand when the browser won't copy. */
-export function useBuildInClaude(kind: "app" | "teammate", ask: string) {
+/** Builds the prompt from what the owner typed (may be empty) and copies it; `panel` shows the three steps, with the prompt to copy by hand when the browser won't. */
+export function useBuildInClaude(kind: "app" | "teammate") {
   const [done, setDone] = useState<{ text: string; copied: boolean } | null>(null);
   const [error, setError] = useState("");
-  async function start(defaultText = "", existing?: string) {
-    const description = window.prompt(ask, defaultText);
-    if (description === null) return;
+  async function start(description = "", existing?: string) {
     setError("");
     try {
       const { template } = await api.buildPrompt();
       const text = buildPrompt(template, { kind, description, origin: location.origin, existing });
-      const copied = await navigator.clipboard?.writeText(text).then(() => true, () => false) ?? false;
+      const copied = (await navigator.clipboard?.writeText(text).then(() => true, () => false)) ?? false;
       setDone({ text, copied });
     } catch (e) {
       setError(`Couldn't prepare the prompt: ${(e as Error).message}`);
     }
   }
+  const lands = kind === "app" ? "Claude posts its plan and each step here; the app shows on this page." : "Claude posts its plan and each step; the teammate shows on Team.";
   const panel: ReactNode = error ? (
     <Banner tone="danger">{error}</Banner>
   ) : done ? (
-    <Banner tone="info" action={<Button size="sm" onClick={() => setDone(null)}>Done</Button>}>
-      <b>{done.copied ? "Copied." : "Copy this."}</b> Paste it into Claude Code or Codex; it builds the first version with you, then hands it to Aiden.
-      {!done.copied && <textarea className="bic-text" readOnly rows={8} value={done.text} onFocus={(e) => e.currentTarget.select()} aria-label="The prompt to paste" />}
-    </Banner>
+    <section className="bic-steps" aria-label="Build it in Claude Code">
+      <div className="bic-head">
+        <b>{done.copied ? "Prompt copied" : "Copy the prompt"}</b>
+        <Button variant="quiet" size="sm" onClick={() => setDone(null)}>Done</Button>
+      </div>
+      <ol>
+        <li>
+          <b>Connect AidenHQ once.</b> In Claude Code run <code>{claudeCodeConnect(location.origin)}</code>, then /mcp, choose aidenhq and Authenticate.
+        </li>
+        <li>
+          <b>Paste the prompt</b> into Claude Code{done.copied ? "; it's on your clipboard." : ":"}
+          {!done.copied && <textarea className="bic-text" readOnly rows={6} value={done.text} onFocus={(e) => e.currentTarget.select()} aria-label="The prompt to paste" />}
+        </li>
+        <li>
+          <b>It lands here.</b> {lands}
+        </li>
+      </ol>
+    </section>
   ) : null;
   return { start, panel };
 }

@@ -59,7 +59,8 @@ export type IdentityToken = Brand<string, "IdentityToken">;
 
 /** A shared app's host in the compiled config. */
 /** `host`: the upstream's address when it isn't this host's loopback (hosted: the app's or module service's Service). */
-interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string }
+/** `frame`: the origins that may frame it beside itself (the module door: the board's, for the Studio's Plan pane). */
+interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string; frame?: string[] }
 /** The site a request is for: a shared app's host, a preview of one (`parent`: the live app), or a door (`door`). */
 export type Site = HostSite & { parent?: string; door?: true };
 /** config/gate.json, as scripts/edge.ts compiles it (my_apps, auth_url and hosts are always written). */
@@ -290,6 +291,18 @@ const localPath = (p: unknown) => {
     return "/";
   }
 };
+
+/**
+ * A response's framing opened to `origins` as well as itself: its frame-ancestors gains them (one that says 'none' stays shut),
+ * or the page gets `frame-ancestors 'self' <origins>` when it set none. X-Frame-Options goes: it can't name another origin.
+ */
+export function framedBy(h: IncomingHttpHeaders, origins: string[]) {
+  const csp = [h["content-security-policy"] ?? []].flat().join(", ");
+  if (/(^|[;,])\s*frame-ancestors[^;,]*'none'/i.test(csp)) return;
+  const own = /((?:^|[;,])\s*frame-ancestors\b[^;,]*)/i;
+  h["content-security-policy"] = own.test(csp) ? csp.replace(own, `$1 ${origins.join(" ")}`) : `${csp ? `${csp}; ` : ""}frame-ancestors 'self' ${origins.join(" ")}`;
+  delete h["x-frame-options"];
+}
 
 /**
  * An app's Cache-Control made private: `public`, `private` (any qualified form) and the shared-cache `s-maxage` go, a bare
@@ -1007,6 +1020,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       const kept = [h["set-cookie"] ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c)) || (a.auth && !/;\s*domain\s*=/i.test(c))).map((c) => (a.site && (cur.previews || cur.login === "header-jwt" || a.site.door) ? hostOnly(c) : c));
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
+      if (a.site?.frame?.length) framedBy(h, a.site.frame);
       if (a.auth && (/json/i.test(String(h["content-type"] ?? "")) || a.path.startsWith(`${AUTH_PATH}api/`))) {
         tokenless(r, res, h);
         return true;

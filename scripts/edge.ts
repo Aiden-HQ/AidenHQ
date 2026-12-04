@@ -298,7 +298,8 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
     // The board's host name (cookies ignore ports; the gate keeps its session apart).
     const board = new URL(boardUrl || "http://localhost:3121");
     const at = `${board.protocol}//${board.hostname}:${exposure === "local" ? GATE_PORT : DOOR_PORT}`;
-    hosts[board.hostname] = { app: a.name, port: a.port, door: true, origin: at };
+    // `frame`: the board may frame it (the Studio's Plan pane embeds the plan's Primer document).
+    hosts[board.hostname] = { app: a.name, port: a.port, door: true, origin: at, frame: [board.origin] };
     urls[a.service] = at;
   }
   if (!doors && !moduleDoors.length) return null;

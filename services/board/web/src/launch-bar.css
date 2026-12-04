@@ -1,0 +1,23 @@
+/* The launcher's bar (LaunchBar.tsx): a tall field, and its rows in sections under it. */
+.lb { position: relative; min-width: 0; }
+.lb-field { display: flex; align-items: center; gap: var(--sp-3); height: 52px; padding: 0 var(--sp-4); border: 1px solid var(--border-strong); border-radius: 12px; background: var(--surface); color: var(--muted); transition: border-color var(--fast) var(--ease), box-shadow var(--fast) var(--ease); }
+.lb-field:focus-within { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 22%, transparent); }
+.lb-field svg { flex: none; }
+.lb-field input { flex: 1; min-width: 0; border: 0; outline: none; background: transparent; color: var(--text); font: inherit; font-size: var(--text-lg); }
+.lb-field input::placeholder { color: var(--muted); }
+.lb-menu { position: absolute; left: 0; right: 0; top: calc(100% + 12px); z-index: 20; padding: 6px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 12px; box-shadow: var(--shadow-lg); }
+.lb-label { padding: var(--sp-2) var(--sp-3) var(--sp-1); font-size: var(--text-xs); font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; color: var(--muted); }
+[role="group"] + [role="group"] .lb-label { padding-top: 10px; }
+.lb-row { display: flex; align-items: center; gap: var(--sp-3); padding: 10px var(--sp-3); border-radius: var(--radius-md); color: var(--text); cursor: pointer; }
+.lb-row.on { background: var(--accent-soft); }
+.lb-row[aria-disabled] { cursor: default; opacity: 0.6; }
+.lb-icon { flex: none; display: grid; }
+.lb-plus, .lb-code { width: 32px; height: 32px; border-radius: var(--radius-md); display: grid; place-items: center; font-weight: 600; line-height: 1; }
+.lb-plus { background: var(--brand-grad); color: var(--on-solid); font-size: var(--text-xl); }
+.lb-code { border: 1px solid var(--border-strong); color: var(--text); font-size: var(--text-body); letter-spacing: 0.08em; }
+.lb-text { flex: 1; min-width: 0; display: grid; }
+.lb-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lb-sub { font-size: var(--text-base); color: var(--muted); }
+.lb-enter { flex: none; font-size: var(--text-xs); color: var(--accent); }
+.lb-empty, .lb-note { padding: 6px var(--sp-3) var(--sp-2); font-size: var(--text-base); color: var(--muted); }
+.lb-error { color: var(--bad-text); }
