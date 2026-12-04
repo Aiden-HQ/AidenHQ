@@ -232,12 +232,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(repo) = $1`, [scope.slice("velocity:".length)]);
   }
   const states = new Map(repos.map((r) => [r.full, parseState(known.get(scopeOf(r))?.cursor ?? null)]));
-  // A saved place from before the last column was added: read the baseline window again (releases follow the window on every read; deployments only walk back from their saved place, so theirs start over too).
+  // A saved place from before the last column was added: read the baseline window again (releases and deployments walk back from their saved place, so theirs start over too: the older rows land as baseline, never as news).
   // A rate-limit-bound pass saves its place after every page, so the longer window spreads over passes like any first read.
   for (const r of repos) {
     const s = states.get(r.full)!;
     if (s.rev === READ_REV) continue;
-    if (s.prs || s.commits || s.deployments) { delete s.prs; delete s.commits; delete s.deployments; }
+    if (s.prs || s.commits || s.releases || s.deployments) { delete s.prs; delete s.commits; delete s.releases; delete s.deployments; }
     s.rev = READ_REV;
   }
   let written = 0;
