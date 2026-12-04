@@ -1,6 +1,6 @@
 # Agentic apps: full web apps that use Aiden's data, tools and agents
 
-Status: draft for the owner's review, 2026-12-04. A project: several PRs, platform first, then a dogfood app.
+Status: approved by the owner, 2026-12-04. A project: several PRs, platform first, then a dogfood app.
 
 ## Why
 
