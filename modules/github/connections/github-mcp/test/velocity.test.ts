@@ -1175,7 +1175,7 @@ it("velocity: PRs read before the details existed get them from the details walk
 it("velocity: workflow runs and their jobs, once per attempt; commit stats; and a repo GitHub won't give runs for doesn't fail the pass", async () => {
   resetBackfillAllowance();
   const { store, tables } = fake();
-  const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "feat", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:00Z", run_started_at: "2026-11-21T09:00:05Z", updated_at: "2026-11-21T09:10:00Z" });
+  const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "feat", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T23:30:00Z", run_started_at: "2026-11-21T23:30:05Z", updated_at: "2026-11-21T23:40:00Z" });
   let attempt = 1;
   const asked: string[] = [];
   const rest = (path: string) => {
@@ -1186,7 +1186,7 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   };
   const { gh } = github({ rest });
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
-  expect(tables.get("wf_run")!.get("o/a/501")).toMatchObject({ workflow: "CI", event: "pull_request", pr_numbers: [1], run_attempt: 1, conclusion: "success", run_started_at: "2026-11-21T09:00:05Z", jobs_attempt: 1, baseline: true });
+  expect(tables.get("wf_run")!.get("o/a/501")).toMatchObject({ workflow: "CI", event: "pull_request", pr_numbers: [1], run_attempt: 1, conclusion: "success", run_started_at: "2026-11-21T23:30:05Z", jobs_attempt: 1, baseline: true });
   expect(tables.get("wf_job")!.get("o/a/9001")).toMatchObject({ run_id: "501", run_attempt: 1, name: "build", runner_name: "GitHub Actions 7", started_at: "2026-11-21T09:00:30Z" });
   expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ additions: 5, deletions: 1, changed_files: 2 });
 
