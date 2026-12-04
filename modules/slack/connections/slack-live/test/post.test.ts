@@ -48,6 +48,15 @@ describe("slack_post", () => {
     // An agent's plan never asks for it, whatever its args say.
     expect((await ex.plan({ kind: "slack.post", args: { channel: "C0123ABC", text: "hi", by_record: true }, requester: { agent: "a1", key: "rk", name: "RK", roles: [], kind: "run" }, task: "t" })).args).not.toHaveProperty("by_record");
   });
+  it("a post whose answer was lost (connection dropped, unreadable reply) is an unknown outcome, never a failure", async () => {
+    globalThis.fetch = (async () => { throw new TypeError("socket hang up"); }) as unknown as typeof fetch;
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, caller)).rejects.toThrow(/^outcome unknown: .*socket hang up/);
+    globalThis.fetch = (async () => new Response("<html>502")) as unknown as typeof fetch;
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, caller)).rejects.toThrow(/^outcome unknown:/);
+    // Slack's own refusal is a failure, as before.
+    globalThis.fetch = (async () => new Response(JSON.stringify({ ok: false, error: "msg_too_long" }))) as unknown as typeof fetch;
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, caller)).rejects.toThrow(/^Slack refused the post: msg_too_long/);
+  });
   it("refuses a caller it can't name", async () => {
     fakeSlack();
     await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, undefined)).rejects.toThrow(/agent/);

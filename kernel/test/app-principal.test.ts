@@ -124,6 +124,9 @@ test("an app's write of a kind files that kind's record on its app task, signed 
   const again = await tool("ping", { n: 1 }, "ping-0001");
   assert.deepEqual([again.headers.get("x-aidenhq-record"), again.headers.get("x-aidenhq-repeat"), JSON.parse((await again.json()).result.content[0].text).state], [rec.id, "1", "done"]);
   assert.match((await (await tool("ping", { n: 2 }, "ping-0001")).json()).result.content[0].text, /names another call/);
+  // A record keyed before `asked` was kept: a retry under its key is that record, whatever it carries.
+  k.records.db.prepare("UPDATE records SET asked = NULL WHERE id = ?").run(rec.id);
+  assert.equal((await tool("ping", { n: 1 }, "ping-0001")).headers.get("x-aidenhq-repeat"), "1");
   assert.equal(executes.length, 1);
   // A signed tool's retry is the same call after the owner changes the signature: keyed on what the app sent.
   const note = await tool("note", { text: "hi" }, "note-0001");

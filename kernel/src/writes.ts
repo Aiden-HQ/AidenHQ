@@ -281,7 +281,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
    */
   const repeatOf = (task: string, key: AppKey) => {
     const p = records.byIdem(task, key.idem);
-    if (p && p.asked !== key.asked) throw fail(409, "conflict", `the idempotency key ${key.idem} names another call (${p.id}): use a new key for a new write`);
+    // A record filed under a key before `asked` was kept (#2749) can't be compared: its key alone names it, so a retry is that record, never a second run.
+    if (p && p.asked != null && p.asked !== key.asked) throw fail(409, "conflict", `the idempotency key ${key.idem} names another call (${p.id}): use a new key for a new write`);
     // A stale record refiled stands for it now: its status is the write's.
     return p ? { ...records.current(p.id)!, repeat: true as const } : undefined;
   };

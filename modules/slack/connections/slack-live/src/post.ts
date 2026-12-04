@@ -67,12 +67,15 @@ export async function slackPost(store: Kv, cfg: PostConfig, a: PostArgs, caller:
   // No special mentions (@channel, @here, @everyone, user groups): an agent never pages a whole channel or team.
   const body = toSlackMrkdwn(noSpecial(a.text), { labelled: true, keepTokens: true });
   const name = noSpecial(caller.name).replace(/[<>*&]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+  // A send whose answer never came back (the connection dropped, a timeout, an unreadable reply) may have posted: its outcome is
+  // unknown, never failed (the kernel's "outcome unknown:" outcome; app-principal.ts appStatus reads it), so nobody posts it again blindly.
+  const unknown = (e: unknown) => { throw new Error(`outcome unknown: Slack's answer to the post was lost (${String((e as Error)?.message ?? e).slice(0, 200)}); it may have been posted`); };
   const res = await fetch("https://slack.com/api/chat.postMessage", {
     method: "POST",
     headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" },
     body: JSON.stringify({ channel: a.channel, text: `*${name}* (AI agent)\n${body}`, unfurl_links: false, ...(a.thread_ts ? { thread_ts: a.thread_ts } : {}) }),
-  });
-  const r = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
+  }).catch(unknown);
+  const r = (await res.json().catch(unknown)) as { ok?: boolean; ts?: string; error?: string };
   if (!r.ok || !r.ts) {
     const membership = r.error ? await membershipError(cfg.botToken, a.channel, r.error) : undefined;
     throw new Error(membership ?? `Slack refused the post: ${r.error ?? res.status}`);
