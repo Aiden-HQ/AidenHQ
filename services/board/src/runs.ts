@@ -158,6 +158,29 @@ interface RevLine {
   product_sha: string | null;
   instance_sha: string | null;
 }
+
+/** The kernel's separator before a failed run's record (jobs.ts `end()`): the engine's own words stay before it. */
+const FAILED_RECORD = "\n\nThe job failed: ";
+/** The kernel's record is bounded (two 200-char steps, a 300-char container error, three 300-char sampler rows): this clip fits it whole. */
+const RECORD_CLIP = 2_000;
+/** Every record the kernel appends after an engine's own words is `boxFailure`'s (jobs.ts): each case opens with these words. */
+const BOX_RECORD = "the sandbox";
+
+/**
+ * A job's final words as timeline entries. A failed run's record (a kill's diagnosis and the sampler's evidence) follows the
+ * engine's own words after the kernel's separator; shown as one message it would be clipped away behind a long engine message,
+ * so it gets its own entry, with a budget that keeps the sampler's rows visible. Only the kernel's own record is split: an
+ * engine's reply that merely quotes `The job failed:` keeps its text as one message.
+ */
+function finalEvents(final: string, at: string, failed: boolean): TraceEvent[] {
+  const cut = failed ? final.lastIndexOf(FAILED_RECORD) : -1;
+  if (cut <= 0 || !final.startsWith(BOX_RECORD, cut + FAILED_RECORD.length)) return [{ at, kind: "message", text: clip(final, 600), ok: true }];
+  return [
+    { at, kind: "message", text: clip(final.slice(0, cut), 600), ok: true },
+    { at, kind: "error", text: clip(`The job failed: ${final.slice(cut + FAILED_RECORD.length)}`, RECORD_CLIP), ok: false },
+  ];
+}
+
 export interface RunView {
   id: string;
   agentId: string;
@@ -232,7 +255,7 @@ function buildRun(job: KernelJob, rows: RunCall[], revsJsonl: string): RunView {
   const error = job.stopped ? clip(String(job.stopped), 300) : job.state === "failed" ? `exited ${job.exit ?? "?"}` : null;
   const timeline: TraceEvent[] = (job.progress?.steps ?? []).map((s) => ({ at: s.at, kind: "step" as const, text: clip(s.text, 200), ok: true }));
   if (job.progress?.expired) timeline.unshift({ at: job.started_at ?? "", kind: "step", text: `${job.progress.step_count ?? 0} steps (the step list expires 14 days after a run ends)`, ok: true });
-  if (job.final) timeline.push({ at: job.ended_at ?? "", kind: "message", text: clip(job.final, 600), ok: true });
+  if (job.final) timeline.push(...finalEvents(job.final, job.ended_at ?? "", job.state === "failed"));
   else if (job.progress?.said) timeline.push({ at: job.ended_at ?? "", kind: "message", text: clip(job.progress.said, 600), ok: true });
   if (error) timeline.push({ at: job.ended_at ?? "", kind: "error", text: error, ok: false });
   return {

@@ -12,8 +12,8 @@ export type Autonomy = "off" | "tier0" | "full";
  */
 export type Raise = { tier: 1 | 2; reason?: string; rule?: string; owner?: true };
 /**
- * The cap a write was tiered under, kept on its record: the instance's autonomy below full, or foreign authority (a raise that
- * names the owner), which holds every requester at tier0: the reviewer's yes is a note and the owner decides (its reject stands).
+ * The cap a write was tiered under, kept on its record: the instance's autonomy below full, or authority only the owner grants
+ * (a raise that names the owner: foreign code's new authority, an owner-held setting, a wider grant; stored as `foreign-authority`), which holds every requester at tier0: the reviewer's yes is a note and the owner decides (its reject stands).
  */
 export type Cap = { by: "autonomy" | "foreign-authority"; value: Autonomy };
 /** One part of a request's tier, as the requesters' rules build it. */
@@ -22,7 +22,7 @@ export type Part = { tier: number; rule?: string; reason?: string; reject?: bool
 export type Verdict = { decision: "approve" | "reject" | "escalate"; reason: string; model: string; code?: string; same_family?: true };
 
 /** What a cap says, for a card's reason and the reviewer's label. */
-export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings authority from a marketplace or a fork, so the owner decides after the AI reviewer" : `autonomy is ${c.value}`);
+export const capText = (c: Cap) => (c.by === "foreign-authority" ? "it brings authority only the owner grants, so the owner decides after the AI reviewer" : `autonomy is ${c.value}`);
 
 /**
  * The one tier function every write goes through (writes.ts: module kinds, conn.tool, the kernel's kinds). `refusal`: code's
@@ -130,4 +130,4 @@ export const retryWait = (n: number) => Math.min(60_000 * 2 ** (n - 1), RETRY_CA
  * its verdict goes to the owner as a note.
  */
 export const shadowed = (v: Verdict, mode: Autonomy, cap?: Cap | null): Verdict =>
-  mode === "full" || v.decision === "escalate" ? v : { ...v, decision: "escalate", code: "shadow", reason: `Shadow (${cap?.by === "foreign-authority" ? "foreign authority: the owner decides" : `autonomy: ${mode}`}): the reviewer would ${v.decision} this. ${v.reason}` };
+  mode === "full" || v.decision === "escalate" ? v : { ...v, decision: "escalate", code: "shadow", reason: `Shadow (${cap?.by === "foreign-authority" ? "authority only the owner grants: the owner decides" : `autonomy: ${mode}`}): the reviewer would ${v.decision} this. ${v.reason}` };

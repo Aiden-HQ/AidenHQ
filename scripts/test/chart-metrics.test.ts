@@ -78,3 +78,16 @@ test("the kernel and apps-mcp write Cilium policies only when the chart owns the
   assert.equal(rules.length, 2);
   for (const v of rules) assert.equal(v, "[get, list, delete]");
 });
+
+test("the kernel's apps listener is bound, served and admitted from app pods alone, and apps-mcp names it", { skip: !helm }, () => {
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--namespace", "acme", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=platform"], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  const docs = r.stdout.split(/^---$/m);
+  const kernel = docs.find((d) => /^kind: Deployment/m.test(d) && /^  name: kernel$/m.test(d))!;
+  assert.match(kernel, /name: AIDENHQ_APPS_TOOLS_LISTEN, value: "0\.0\.0\.0:3133"/);
+  assert.match(docs.find((d) => /^kind: Service/m.test(d) && /^  name: kernel$/m.test(d))!, /name: apps-tools, port: 3133/);
+  assert.match(docs.find((d) => /^kind: Deployment/m.test(d) && /^  name: apps-mcp$/m.test(d))!, /name: AIDENHQ_APPS_TOOLS_URL, value: "http:\/\/kernel\.acme\.svc:3133"/);
+  const policy = docs.find((d) => /name: aidenhq-kernel-apps$/m.test(d))!;
+  assert.match(policy, /fromEndpoints: \[\{ matchLabels: \{ "aidenhq\.ai\/managed": apps \} \}\]\n      toPorts: \[\{ ports: \[\{ port: "3133", protocol: TCP \}\] \}\]/);
+  assert.equal(docs.filter((d) => /port: "3133"/.test(d) && /kind: CiliumNetworkPolicy/.test(d)).length, 1, "no other policy names the apps listener");
+});

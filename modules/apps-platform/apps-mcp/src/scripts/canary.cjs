@@ -33,7 +33,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
       }
       NET.push({ id: p.requestId, url: p.request.url, method: p.request.method, status: null, hop: null, synthetic: false, at: Date.now() });
     };
-    // A response a service worker synthesized never reached the gate: it is recorded as such, never as the gate's 204.
+    // A response a service worker synthesized never reached the gate: it is recorded as such, never as the gate's 200.
     dt.on["Network.responseReceived"] = (p) => {
       const x = NET.find((n) => n.id === p.requestId);
       if (!x) return;
@@ -132,7 +132,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     const submittedAt = Date.now();
     await ab("click", "[data-aidenhq-canary-submit]");
     // The page's own notify (and its intake call) happen in its click handler: wait for them, bounded, from the submission.
-    const notifyOf = () => NET.find((n) => n.at >= submittedAt && n.method === "POST" && new URL(n.url).origin === listener && new URL(n.url).pathname === "/.aidenhq/notify");
+    const notifyOf = () => NET.find((n) => n.at >= submittedAt && n.method === "POST" && new URL(n.url).origin === listener && new URL(n.url).pathname === "/.aidenhq/ask");
     let notify = notifyOf();
     const t0 = Date.now();
     while (!notify && Date.now() - t0 < 15000) { await new Promise((ok) => setTimeout(ok, 250)); notify = notifyOf(); }
@@ -144,7 +144,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     const pageTitle = (await within(ab("get", "title"), 3000, {})).title || title;
     // The app's own intake answer: a same-origin POST other than notify, from this submission and made before the page fired
     // its notify (the form's handler saves first, then notifies). Anything the page posts after notify is not the intake.
-    const intakeOf = () => NET.filter((x) => x.at >= submittedAt && (notify ? x.at <= notify.at : true) && x.method === "POST" && new URL(x.url).origin === listener && new URL(x.url).pathname !== "/.aidenhq/notify");
+    const intakeOf = () => NET.filter((x) => x.at >= submittedAt && (notify ? x.at <= notify.at : true) && x.method === "POST" && new URL(x.url).origin === listener && new URL(x.url).pathname !== "/.aidenhq/ask");
     let intake = intakeOf();
     const ti = Date.now();
     while (intake.length && intake.some((x) => x.status == null) && Date.now() - ti < 10000) { await new Promise((ok) => setTimeout(ok, 250)); intake = intakeOf(); }
@@ -189,10 +189,10 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     }
     let png;
     if (await within(ab("screenshot", "/tmp/canary.png"), 8000, null)) png = readFileSync("/tmp/canary.png").toString("base64");
-    // fired is the gate answering the notify POST itself with 204: a redirect's target's 204 is not the gate taking it, and a
+    // fired is the gate answering the notify POST itself with 200: a redirect's target's 200 is not the gate taking it, and a
     // service worker's response never left the page at all.
     const notifyStatus = notify && !notify.synthetic ? (notify.hop ?? notify.status) : null;
-    const notifyState = notifyStatus === 204 ? "fired" : notifyStatus ? "not-fired" : notify ? "unknown" : "not-fired";
+    const notifyState = notifyStatus === 200 ? "fired" : notifyStatus ? "not-fired" : notify ? "unknown" : "not-fired";
     out({
       status: intakeStatus ?? 0, intake: proven, finalUrl: scrub(finalUrl), pageTitle, notify: notifyState,
       notifyStatus, reference, submittedAt: new Date(submittedAt).toISOString(), png,

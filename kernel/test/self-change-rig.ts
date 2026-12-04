@@ -18,7 +18,7 @@ export const REPO = "local/acme-instance";
 export const [COS, RC, DAILY] = ["00000000-0000-4000-8000-0000000000c0", "00000000-0000-4000-8000-0000000000c1", "00000000-0000-4000-8000-0000000000c2"];
 export const TASKS = { aiden: "00000000-0000-4000-8000-000000000a01", chaser: "00000000-0000-4000-8000-000000000a02", daily: "00000000-0000-4000-8000-000000000a03" };
 
-/** The instance repo: the default bundle, one local module (review-chaser and daily) and a library routine of Aiden's. */
+/** The instance repo: the default bundle, one local module (review-chaser and daily), a library skill and a library routine of Aiden's. */
 function instanceRepo() {
   const dir = mkdtempSync(join(tmpdir(), "self-change-"));
   const src = join(dir, "src");
@@ -28,6 +28,7 @@ function instanceRepo() {
   write("modules/acme/module.yaml", YAML.stringify({ name: "acme", description: "Acme's agents.", agents: { "review-chaser": agent("Review Chaser"), daily: agent("Daily") } }));
   write("modules/acme/agents/review-chaser/AGENTS.md", "# Review Chaser\n\nYou chase reviews.\n");
   write("modules/acme/agents/daily/AGENTS.md", "# Daily\n\nYou write the daily note.\n");
+  write("modules/library/skills/brand/SKILL.md", "---\nname: brand\ndescription: Use when writing anything someone outside the company reads.\n---\n\nUse the acme brand voice.\n");
   write("modules/library/module.yaml", YAML.stringify({ name: "library", description: "The agents' own skills and routines.", routines: { "review-chaser-sweep": { title: "Aiden's sweep", agent: "chief-of-staff", description: "Sweep, then close this task.", schedules: [{ schedule: "0 9 * * *", label: "morning" }] } } }));
   git(src, "init", "-q");
   git(src, "add", "-A");
@@ -59,7 +60,7 @@ export async function rig(t) {
     }
     return r;
   };
-  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({}), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }) });
+  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({ modules: {}, marketplaces: [] }), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }), ownerSettings: () => ["autonomy", "spend_day_usd"] });
   let k: any;
   // The live compiled config, which only the setting path reads (a self change reads the tree at its base).
   mkdirSync(join(dir, "config"));
@@ -70,19 +71,19 @@ export async function rig(t) {
     task: async (id) => ({ id, identifier: `WOR-${Object.values(TASKS).indexOf(id) + 1}` }), owner: async () => "owner-user", filed: () => false,
     write: (w) => host.write(w), file: (args, task, requester) => k.writes.fileKernel("kernel.apply", { args, task, requester }), credentialAccount: async () => undefined,
   });
-  const tasks = await moduleServer(t, { key: "tasks-key", tools: ["self_change", "memory_note", "task_get"], answer: async (msg, req) => {
+  const tasks = await moduleServer(t, { key: "tasks-key", tools: ["self_change", "change_settings", "memory_note", "task_get"], answer: async (msg, req) => {
     const headers = { authorization: "Bearer tasks-key", "x-aidenhq-caller": String(req.headers["x-aidenhq-caller"]), "content-type": "application/json" };
     const a = msg.params.arguments;
     const path = msg.params.name === "memory_note" ? "/v1/memory/note" : "/v1/settings/agent";
     const r = await fetch(`${k.url}${path}`, { method: "POST", headers, body: JSON.stringify(a) });
     return { content: [{ type: "text", text: JSON.stringify({ status: r.status, body: await r.json() }) }] };
   } });
-  const tools = { paperclip_tasks: ["self_change", "memory_note", "task_get"] };
+  const tools = { paperclip_tasks: ["self_change", "change_settings", "memory_note", "task_get"] };
   k = await kernel(t, {
     agents: { aiden: { id: COS, task: TASKS.aiden }, chaser: { id: RC, task: TASKS.chaser }, daily: { id: DAILY, task: TASKS.daily } },
     grants: { [COS]: { key: "chief-of-staff", roles: ["kernel.fleet-admin"], tools }, [RC]: { key: "review-chaser", roles: [], tools }, [DAILY]: { key: "daily", roles: [], tools } },
     modules: { modules: { tasks: { roles: ["kernel.settings", "kernel.memory"] } } },
-    connections: { paperclip_tasks: { url: `${tasks.url}/mcp`, auth_secret: "tasks_service_key", module: "tasks", returns: "trusted", tools: { read: ["self_change", "memory_note", "task_get"], write: [], destructive: [] } } },
+    connections: { paperclip_tasks: { url: `${tasks.url}/mcp`, auth_secret: "tasks_service_key", module: "tasks", returns: "trusted", tools: { read: ["self_change", "change_settings", "memory_note", "task_get"], write: [], destructive: [] } } },
     secrets: { tasks_service_key: "tasks-key" },
     settingsChange: Object.assign(async () => { throw new Error("the owner's path isn't this test's"); }, { asAgent: sc.asAgent }),
     planners: { "kernel.apply": planner },

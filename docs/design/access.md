@@ -283,7 +283,7 @@ With `settings.edge.previews: true`, each open PR on a shared app's repo also ru
   gate takes a host only when its parent is a compiled host, and a port only inside the compiled preview band
   (39100-39399), so the file can't point it at the board, Paperclip or a live app.
 - The visitor's role is the parent's (blocked stays blocked); the identity token's `aud` is the preview's own name, so
-  preview code can't replay a visitor's token at the live app. `/.aidenhq/request(s)` stay the live app's (404 on a
+  preview code can't replay a visitor's token at the live app. `/.aidenhq/ask` and `/.aidenhq/requests` stay the live app's (404 on a
   preview); My apps doesn't list previews. In password mode the board hands off to a preview host like an app host.
 - A preview runs unreviewed code under its parent's host, so with previews on the gate makes every cookie an app sets
   host-only (drops its `Domain`): a preview can't toss cookies at the live app or any sibling, and a live app's cookies
@@ -324,7 +324,7 @@ change. Exports are serialized, and a block, demotion, removal or disable return
 ## Test-user sign-in
 
 An agent can see an AidenHQ app signed in, or prove a page-level flow end to end — the page's own JavaScript, its
-same-origin `fetch("/.aidenhq/notify")` and the gate's real notify handler — without a person at a sign-in screen. Two
+same-origin feedback signal (`POST /.aidenhq/ask`, `{kind: "feedback"}`, the only kind it may send) and the real intake — without a person at a sign-in screen. Two
 callers use it, both only on instances that name a test user: the `app_page_canary` tool on the `apps` connection (one
 feedback submission), and a module's job tool serving its own pass (the UI Reviewer's signed-in review, read-only).
 
@@ -353,7 +353,7 @@ feedback submission), and a module's job tool serving its own pass (the UI Revie
    `<app>.canary.localhost`. It never accepts the front-door identity header and never an anonymous request (401, no
    page). It checks the cookie with the kernel's session check, the same way password mode checks a session — no new
    shared secret — and refuses every other host. The session's mode decides each request and upgrade: `read` serves
-   `GET`/`HEAD` only (no other method, no WebSocket, no `POST /.aidenhq/notify`); `test-write` refuses `DELETE` and paths
+   `GET`/`HEAD` only (no other method, no WebSocket, no `POST /.aidenhq/ask`); `test-write` refuses `DELETE` and paths
    matching `delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy`.
    A refusal is 403 `blocked by live-app mode` and never reaches the app. The cookie lives as long as its session. The
    normal gate and the front door are unchanged.
@@ -433,49 +433,35 @@ fetch no custom role is known.
 
 ## In-app requests and roles
 
-People ask the app's maintaining agent for changes without any access to the board.
+An app's intake is one store (`app_requests` in `auth.db`) and one gate route, for every app the gate fronts (a shared app or
+a door; never a preview). The app's own page posts `POST /.aidenhq/ask` on its own host, same origin; the gate attaches the
+verified email and the kernel re-resolves the role (a blocked visitor is refused). Limits: 20 items an hour per person per
+app and 50 open per app. Each item has a kind:
 
-1. The app's UI posts `/.aidenhq/request` (text up to 4000 characters) on its own host. The gate serves this path itself
-   and attaches the verified email; the board re-resolves the role, stores the request and wakes the maintainer through
-   the `app-request` routine. Only the app name and a count reach Paperclip; the text does not. Limits: 20 requests an
-   hour per person per app and 50 open per app. `/.aidenhq/requests` shows a person their own requests and replies.
-2. The maintainer (the app's owning agent, or an agent with the `app-requests` role) uses apps-mcp tools:
-   `app_requests`, `app_request_reply`, `app_roles` and `app_role_set`. Request text is untrusted data.
-3. The control is in code, not the handbook: `app_role_set` succeeds only for a request that belongs to that app, is
-   still open, and whose gate-verified requester is an admin of that app at the moment of the change. A member's
-   request, a prompt-injected issue or the agent's own idea authorizes nothing. Every change is logged with who asked,
-   who changed it and old and new role.
-4. The owner can ask through the chief of staff, which files a request on the owner's behalf with
-   `app_request_from_owner`; the board checks the comment is the owner's own and names the app.
+- **`ask`** (`{text}`, up to 4000 characters) and **`action`** (`{action, inputs}`: a name the app declares in its registry
+  `actions`, with exactly its declared inputs, each a string up to 500 characters; the `does` line comes from the registry,
+  never from the request) go to the app's owning agent's fast lane. The kernel posts each as that viewer's line on the app's
+  task, as the owning agent with a `kind=viewer` tag (never as the owner), so the lane has one thread per viewer: its history
+  is only the lines tagged with that viewer, its replies carry the viewer in their tag, and another viewer's turns, the
+  owner's notes and the app's records never enter it. The viewer's words reach the model fenced and named as theirs, never
+  as the owner's; the lane has the agent's normal lane tools, acting on the app task (`laneCaller` with the app), so its
+  writes are records there, tiered as usual. A final reply answers the viewer's open asks up to the one it read; the app
+  reads it with `GET /.aidenhq/ask/<id>` (the visitor's own items only; anyone else's is a 404). An app whose owning agent
+  has no `chat:` block refuses asks (409). A task the lane files for slow work reports back through the app, not the thread.
+- **`access`** (`{kind: "access", text, context?}`): a request about the visitor's access, answered by the App builder (role
+  `app-requests`) through its `app-request` routine (event `app.request`). The App builder (or the app's owner) uses
+  `app_requests`, `app_request_reply`, `app_roles` and `app_role_set`. The control is in code: `app_role_set` succeeds only
+  for a request that belongs to that app, is still open, and whose gate-verified requester is an admin of that app at the
+  moment of the change. Every change is logged with who asked, who changed it and old and new role. The owner can ask
+  through the chief of staff (`app_request_from_owner`; the board checks the comment is the owner's own and names the app).
+- **`feedback`** (`{kind: "feedback"}`, no text): the app's own intake got something. Signals join one open item per app
+  (a count) until its owning agent lists it with `app_requests`; each signal is an `app.feedback` event (resource: the app)
+  that wakes the routine the app's module subscribes, which reads the new items through the app (its owning agent may also
+  close the item with `app_request_reply`). A signal after the agent listed the item opens a new one. A module's
+  `feedback_to: <agent>` (gone) is converted by the upgrade into that routine for the agent it named. Only the app's owning
+  agent sees and closes feedback; the App builder sees access requests only.
 
-## In-app feedback
-
-Apps that keep their own intake (Roadmap Keeper's feedback) wake an agent within a minute, without the text leaving the
-app and without giving app users' words a privileged agent.
-
-1. After the app's server stores a submission, its page calls `notifyOwner()` (app starter `src/lib/notify-owner.ts`):
-   `POST /.aidenhq/notify` on its own host, same origin. The gate serves the path, never reads the body, and tells the
-   board only the host's app and the verified visitor; a visitor blocked on the app is refused.
-2. The board counts the notice and runs the app's `App feedback: <app>` routine through Paperclip with that count alone:
-   the first at once, then at most one run per app per 10 minutes (the minute sync fires what waited). Paperclip
-   coalesces a run into a live one.
-3. `scripts/modules.ts` compiles that routine for a shared app whose registry entry sets `feedback_to`:
-   `coalesce_if_active`, autonomy `tier0` (any Tier 1 write goes to the owner), fixed product text that fences the items
-   as people's suggestions.
-4. Grants are per agent, not per routine, so the run gets a narrow agent, enforced in code at every layer:
-   - compile allows the `feedback_to` agent exactly `apps: app_api, app_view` and its task tools (`task_current`,
-     `task_get`, `task_comments`, `task_list`, `task_comment`, `task_finish`, `task_block`, `task_cancel`, `task_delegate`, the
-     automatic `memory_note`): any other tool, a read included, fails, and so does that agent in another app's `api.callers`;
-   - apps-mcp refuses it any app but the ones that name it, with any tool (`feedbackOnly`), and an app may give it
-     narrower API paths than its other callers (`api.callers: [{agent, paths}]`), down to exact routes (the method, then
-     `{name}` for one segment; `modules/apps-platform/apps-mcp/src/api.ts`);
-   - what it delegates or comments for others starts with `(From app feedback, untrusted: ...)` (tasks-mcp, from the
-     grants table's `feedback_for`); the dispatcher (`modules/dispatch`) then shows the task to the Engineer as a person's suggestion, as
-     untrusted input, never as the agent's or the owner's request, and the AI reviewer sees the mark in the request chain.
-
-An app can wake only the agent its own registry entry names (the app comes from the host, the agent from the instance
-repo); any signed-in member's page can send a notice without submitting, which costs at most one empty run per app per
-10 minutes.
+`/.aidenhq/requests` shows a person their own items and replies. Item text is untrusted data.
 
 ## What a shared app must do
 
@@ -498,9 +484,9 @@ repo); any signed-in member's page can send a notice without submitting, which c
 
 - **Admin screens:** link to `/.aidenhq/access` (the app's Access page); the app's own settings are its own screen,
   shown to `admin`.
-- **Requests to the app's agent:** `fetch("/.aidenhq/request", { method: "POST", headers: { "content-type":
-  "application/json" }, body: JSON.stringify({ text, context }) })` from the app's own page (`text` up to 4000
-  characters, `context` up to 500); the flow is in [In-app requests and roles](#in-app-requests-and-roles).
+- **Asking the app's agent:** the starter's `src/lib/agent.ts` (`ask(text)`, `act(name, inputs)`, `reply(id)`,
+  `feedback()`) posts `/.aidenhq/ask` from the app's own page; the flow is in
+  [In-app requests and roles](#in-app-requests-and-roles).
 - **Post-deploy checks:** every deploy (and `app_rollback`, and `app_check` on demand) runs light probes after health:
   `render` loads a web app's `/` in a headless browser and fails on a CSP block, a failed stylesheet or script, a console
   error or no stylesheet applied; `agent` GETs `<first api path>/schema` on an app with `api:` and expects 200 with JSON.

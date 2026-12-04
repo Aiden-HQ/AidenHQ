@@ -92,6 +92,12 @@ it("renders in a one-shot render Job its app's policy admits, with the input on 
   const { objects: built } = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
   expect(built.find((o) => o.kind === "CiliumNetworkPolicy")!.spec.ingress[0].fromEndpoints).toContainEqual({ matchLabels: { "aidenhq.ai/renders-of": "acme", "aidenhq.ai/render-app": "demo" } });
 
+  // An app that calls connections reaches the kernel's apps listener, its port alone; one that doesn't, no kernel port at all.
+  const kernel = { toEndpoints: [{ matchLabels: { "app.kubernetes.io/instance": "acme", "app.kubernetes.io/component": "kernel" } }], toPorts: [{ ports: [{ port: "3133", protocol: "TCP" }] }] };
+  expect(built.find((o) => o.kind === "CiliumNetworkPolicy")!.spec.egress).not.toContainEqual(kernel);
+  const caller = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080, calls: { github: ["pull_request_read"] } }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } }, networks: { tools: { name: "aidenhq-apps-tools", external: true } } } as any, "v1", { cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
+  expect(caller.objects.find((o) => o.kind === "CiliumNetworkPolicy")!.spec.egress).toContainEqual(kernel);
+
   // Without the chart's policies (the platform owns isolation) no policy is built, so none is written.
   const plain = kubeObjects(parseApp({ name: "demo", repo: "example-org/demo", owner: "a", description: "d", port: 8080 }), { services: { web: { image: "x", restart: "always", ports: [{ target: 8080 }] } } } as any, "v1", { instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", namespace: "acme" });
   expect(plain.objects.some((o) => o.kind === "CiliumNetworkPolicy")).toBe(false);

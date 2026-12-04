@@ -2,7 +2,7 @@
 // kernel's checkout of it): checked, written by the code host as a commit on main's head, and filed as a kernel.apply.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
@@ -49,10 +49,11 @@ function setup() {
     filed: (task) => filed.some((f) => f.task === task),
     write: (w) => host.write(w),
     file: async (args, task, requester, owner) => (filed.push({ args, task, ...(requester ? { by: requester.key } : {}), ...(owner ? { owner } : {}) }), { id: "k-0000000000000001", tier: owner ? 2 : 1, state: owner ? "approved" : "review" }),
+    validate: async (module, settings) => (module === "kernel" && settings.timezone === "Mars/Base" ? { ok: false, errors: [{ field: "timezone", message: "no such timezone" }] } : { ok: true }),
     credentialAccount: async (c) => ("board" in c ? (c.board === "ahqu_owner" ? "acct-1" : undefined) : c.mcp.token === "mcp_owner" && c.mcp.resource === "https://board.example.com/mcp" ? "acct-1" : undefined),
   });
   const at = (sha) => YAML.parse(git(bare, "show", `${sha}:instance.yaml`));
-  return { bare, host, apply, filed, at };
+  return { bare, host, apply, filed, at, config };
 }
 const TASK = "00000000-0000-4000-8000-000000000005";
 const OTHER = "00000000-0000-4000-8000-000000000006";
@@ -115,7 +116,7 @@ test("on a team, the record's settings edit teams.<t>.defaults, a member's its e
     assert.throws(() => checkTyped(bad, src), /isn't a change|team|can't be/);
 });
 
-test("a teammate is renamed by the owner only, by the one name rule, into overrides.agents.<key>.name", () => {
+test("a teammate is renamed by the one name rule, into overrides.agents.<key>.name", () => {
   const compiled = { agents: { "chief-of-staff": { name: "Aiden", teammate: { job: "Chief of staff" } }, "open-loops": { name: "Tess", teammate: { job: "Follow-up chaser" } }, "reviewer-manager": { name: "Max", teammate: { job: "PR reviewer" } }, engineer: { name: "Engineer" } } };
   const src = { compiled, catalog: [] };
   const rename = (agent, value) => ({ kind: "agent", agent, field: "name", value });
@@ -127,7 +128,6 @@ test("a teammate is renamed by the owner only, by the one name rule, into overri
     [rename("engineer", "Nova"), /only a teammate is renamed/],
     [rename("open-loops", "N".repeat(25)), /1 to 24/],
   ]) assert.throws(() => checkTyped(ch, src), why);
-  assert.throws(() => checkTyped(rename("open-loops", "Nova"), { ...src, self: { key: "open-loops", roles: [] } }), /never renames/);
   const out = YAML.parse(planFiles([rename("open-loops", "Nova")], { read: (p) => (p === "instance.yaml" ? "product: x\n" : undefined), localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml"));
   assert.equal(out.overrides.agents["open-loops"].name, "Nova");
 });
@@ -288,15 +288,55 @@ test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel'
   assert.notEqual(filed[1].args.branch, filed[0].args.branch);
 });
 
+test("a local module's feedback_to converts in the same reviewed apply: the field goes, the named agent's app.feedback routine comes", async () => {
+  const { bare, apply, filed, config } = setup();
+  const w = join(mkdtempSync(join(tmpdir(), "feedback-to-")), "w");
+  git(tmpdir(), "clone", "-q", bare, w);
+  mkdirSync(join(w, "modules", "tracker"), { recursive: true });
+  writeFileSync(join(w, "modules", "tracker", "module.yaml"), "name: tracker\ndescription: Tracker.\n# its agents\nagents:\n  feedback:\n    name: Feedback\n    connections:\n      apps: [ app_view ]\napps:\n  - name: tracker\n    owner: app-maintainer\n    feedback_to: feedback\n    port: 8080\n");
+  git(w, "add", "-A"), git(w, "commit", "-qm", "a module"), git(w, "push", "-q", "origin", "HEAD:main");
+  const catalog = JSON.parse(readFileSync(join(config, "modules.json"), "utf8"));
+  writeFileSync(join(config, "modules.json"), JSON.stringify([...catalog, { name: "tracker", tier: "local", enabled: true, chosen: true }]));
+  assert.ok(await apply.moveApps({ task: async () => ({ id: "task-apps-move" }), filed: () => [] }));
+  const sha = filed[0].args.sha;
+  assert.deepEqual(git(bare, "diff", "--name-only", "main", sha).split("\n"), ["modules/tracker/module.yaml"]);
+  const text = git(bare, "show", `${sha}:modules/tracker/module.yaml`);
+  assert.match(text, /# its agents/);
+  const m = YAML.parse(text);
+  assert.equal(m.apps[0].feedback_to, undefined);
+  assert.deepEqual([m.routines["app-feedback-tracker"].agent, m.routines["app-feedback-tracker"].event], ["feedback", { connection: "apps", resource: "tracker", kind: "app.feedback" }]);
+  assert.deepEqual(m.agents.feedback.connections.apps, ["app_view", "app_status", "app_requests", "app_request_reply"]);
+});
+
 test("the owner's every-agent skill list: checked against the compiled skills, written to overrides.all.skills.add, emptied away", () => {
   const src = { compiled: { agents: {}, skills: { "library.brand": {} } }, catalog: [] };
   checkTyped({ kind: "all_skills", add: ["library.brand"] }, src);
   assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.nope"] }, src), /there is no skill library\.nope/);
-  assert.throws(() => checkTyped({ kind: "all_skills", add: ["library.brand"] }, { ...src, self: { key: "me", roles: [] } }), /owner's change/);
   const plan = (changes, text) => planFiles(changes, { read: (p) => (p === "instance.yaml" ? text : undefined), localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: [] }).get("instance.yaml");
   const on = plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\n");
   assert.deepEqual(YAML.parse(on).overrides, { all: { skills: { add: ["library.brand"] } } });
   assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", remove: ["library.brand"] }], on)), { product: "x" });
   // The first save on an instance whose overrides section is empty.
   assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\noverrides:\n  all:\n    skills:\n")).overrides.all.skills.add, ["library.brand"]);
+});
+
+test("the chief of staff's change_settings asks the module's own validate hook, as the board's save does", async () => {
+  const { apply, filed } = setup();
+  const aiden = { agent: "a0", key: "chief-of-staff", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: OTHER };
+  const tz = (value) => [{ kind: "setting", key: "timezone", value }];
+  await assert.rejects(apply.asAgent(aiden, OTHER, tz("Mars/Base"), "tasks", { tool: "change_settings" }), /timezone: no such timezone/);
+  await assert.rejects(apply.asAgent({ ...aiden, roles: [] }, OTHER, tz("Asia/Dubai"), "tasks", { tool: "change_settings" }), /chief of staff's/);
+  await apply.asAgent(aiden, OTHER, tz("Asia/Dubai"), "tasks", { tool: "change_settings", why: "the owner asked" });
+  assert.deepEqual([filed.at(-1).by, filed.at(-1).owner], ["chief-of-staff", undefined]);
+});
+
+test("an agent's effort is one its engine takes, by the one rule the board uses", () => {
+  const src = { compiled: { agents: { lead: { engine: "codex" }, rhea: { engine: "claude" }, session: { engine: "opencode" }, plain: {} } }, catalog: [] };
+  const effort = (agent, value) => ({ kind: "agent", agent, field: "reasoning_effort", value });
+  checkTyped(effort("lead", "xhigh"), src);
+  checkTyped(effort("rhea", "max"), src);
+  assert.throws(() => checkTyped(effort("lead", "max"), src), /effort is one of low, medium, high, xhigh/);
+  assert.throws(() => checkTyped(effort("plain", "max"), src), /effort is one of low, medium, high, xhigh/);
+  // opencode's efforts are its model's variants: no fixed list to hold them to.
+  checkTyped(effort("session", "max"), src);
 });

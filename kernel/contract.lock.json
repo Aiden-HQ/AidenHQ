@@ -106,6 +106,7 @@
     "route GET /v1/agents": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/app-principal": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/channel/cards": {"state":"experimental","fp":"auth=module"},
+    "route GET /v1/channel/threads": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/checks/:check": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/checks/:check/kept": {"state":"experimental","fp":"auth=module"},
     "route GET /v1/connections/down": {"state":"experimental","fp":"auth=module"},

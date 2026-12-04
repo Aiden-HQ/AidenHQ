@@ -408,8 +408,10 @@ export function createApplyPlanner(h: {
    * own instance.yaml compile against the pin it moves to? Throws when the check couldn't run (a 503 to file again).
    */
   preflight?(o: { product: string; pin: string; instance: string; instanceYaml: string }): Promise<{ ok: boolean; error?: string }>;
-  /** Both sides of the commit (settings-change.ts applySides): the compiled skill lists, its files with each touched skill folder's, and the local modules' authority diffs. */
+  /** Both sides of the commit (settings-change.ts applySides): the compiled skill and tool lists, its files with each touched skill folder's, and the local modules' authority diffs. */
   sides?(c: Read): Promise<Sides>;
+  /** The settings only the owner grants (a setting declaring `writers: [owner]`, from the module catalog). */
+  ownerSettings?(): string[];
 }) {
   /**
    * Whether this is the updater's own release move, to exactly the instance.yaml its verification of that release writes.
@@ -480,7 +482,9 @@ export function createApplyPlanner(h: {
     if (notes && (c.files.length !== 1 || c.files[0] !== "instance.yaml" || changedKeys(parse(baseI), parse(headI)).some((k) => k !== "teams"))) throw new Refused("a routing change moves only instance.yaml's teams");
     const { refusals, authority: modules, ownerOnly, official } = applyParts({ files: c.files, base: c.texts.base, head: c.texts.head, pin: bump ? { forward: bump.forward, back: bump.back } : null, routingTune: Boolean(notes), releaseVerified, ...st, local: sides?.local ?? [] });
     if (refusals.length) throw new Refused(refusals.join("; "));
-    const authority = [...modules, ...skills];
+    // What only the owner grants, whoever files it (his own save is decided at filing): a pin move lands alone and is judged as a release.
+    const held = bump ? [] : ownerHeld(baseI, headI, h.ownerSettings?.() ?? [], sides);
+    const authority = [...modules, ...skills, ...held];
     const release = standingRelease(parse(baseI), parse(headI), releaseVerified, Boolean(bump && bump.back));
     const full = { repo, branch: a.branch, sha: a.sha, files: c.files, ...(authority.length ? { authority } : {}), ...(release ? { release } : {}), ...(reapply ? { reapply: true } : {}) };
     const commits = bump ? productCommits(bump, h.productRepo) : "";
@@ -492,8 +496,12 @@ export function createApplyPlanner(h: {
     if (details.length > DETAILS_MAX) throw new Refused(`the change is too large to review (${details.length} characters with the commits and code it brings): split it into smaller ones`);
     const identity = testUserIdentity(baseI, headI);
     // New authority from foreign code is the owner's after the reviewer (computeTier's owner raise); it joins the identity raise.
-    const foreign: Raise | undefined = ownerOnly ? { tier: 2, owner: true, rule: "foreign-authority", reason: "brings new authority from a marketplace's module or a fork" } : undefined;
-    const raise = foreign && identity.raise ? { ...foreign, reason: `${foreign.reason}; ${identity.raise.reason}` } : foreign ?? identity.raise;
+    const raises: Raise[] = [
+      ...(ownerOnly ? [{ tier: 2 as const, owner: true as const, rule: "foreign-authority", reason: "brings new authority from a marketplace's module or a fork" }] : []),
+      ...(held.length ? [{ tier: 2 as const, owner: true as const, rule: "owner-authority", reason: "changes what only the owner grants (an owner-held setting, an agent's wider grant, or a check or reviewer that gates writes)" }] : []),
+      ...(identity.raise ? [identity.raise] : []),
+    ];
+    const raise = raises.length ? { ...raises[0]!, reason: raises.map((r) => r.reason).join("; ") } : undefined;
     const card = applyCard(full, details, identity.line);
     return {
       args: full, targets: { diff: sha256(details), content: readDigest(c) }, card: card as unknown as Record<string, string>,
@@ -504,8 +512,27 @@ export function createApplyPlanner(h: {
   };
 }
 type ApplyPlanner = ReturnType<typeof createApplyPlanner>;
-/** What applySides reads of a commit's two sides. */
-type Sides = { before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; local?: ModuleDiff[] };
+/** What applySides reads of a commit's two sides: each agent's skills (`before`, `after`) and granted tools. */
+type Sides = { before: Record<string, string[]>; after: Record<string, string[]>; tools?: { before: Record<string, string[]>; after: Record<string, string[]> }; enforcement?: { before: string[]; after: string[] }; files: string[]; enabledTexts?: Record<string, string>; local?: ModuleDiff[] };
+
+/**
+ * The owner-held authority a change moves, as card lines: a setting only the owner grants (`keys`), an agent whose grants
+ * override changes and that, compiled, gets a tool it lacked, and a write check or the reviewer that no longer runs (both
+ * sides compiled: a local module turned off or changed counts as an official one does).
+ */
+function ownerHeld(baseText: string | undefined, headText: string | undefined, keys: string[], sides?: Sides): string[] {
+  const tools = sides?.tools;
+  const [b, h] = [parse(baseText) || {}, parse(headText) || {}];
+  const lines = keys.filter((k) => !eq(b.settings?.[k], h.settings?.[k])).map((k) => `settings: changes ${k} (owner)`);
+  const conns = (i: any, k: string) => i.overrides?.agents?.[k]?.connections;
+  for (const k of new Set([...Object.keys(b.overrides?.agents ?? {}), ...Object.keys(h.overrides?.agents ?? {})])) {
+    if (eq(conns(b, k), conns(h, k))) continue;
+    const more = (tools?.after[k] ?? []).filter((t) => !(tools?.before[k] ?? []).includes(t));
+    if (more.length) lines.push(`agent ${k}: its grants override adds ${more.join(", ")} (owner)`);
+  }
+  for (const e of sides?.enforcement?.before.filter((x) => !sides.enforcement!.after.includes(x)) ?? []) lines.push(`${e} stops running (owner)`);
+  return lines;
+}
 
 const git = (repo: string, args: string[]) =>
   new Promise<string>((resolve, reject) => execFile("git", ["-C", repo, ...args], { maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }, (err, out, errOut) => (err ? reject(new Error(`git ${args[0]}: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(String(out).trim()))));
@@ -520,12 +547,13 @@ const hostProduct = (repo: string): ProductGit => ({
 });
 
 /** The planner on this host: the code host's read and the product checkout. */
-export function hostPlanner({ repo, productRepo, instanceRepo, read, verifyRelease, notes, sides, preflight }: {
+export function hostPlanner({ repo, productRepo, instanceRepo, read, verifyRelease, notes, sides, preflight, ownerSettings }: {
   repo: string; productRepo?: string; instanceRepo: () => string | undefined; read: (s: Source) => Promise<Read>;
   verifyRelease: (baseText: string, name: string, sha: string) => Promise<string | null>;
   notes?: (sha: string, requester: Requester | undefined, task: string | undefined) => string | undefined;
   sides?: (c: Read) => Promise<Sides>;
   preflight?: (o: { product: string; pin: string; instance: string; instanceYaml: string }) => Promise<{ ok: boolean; error?: string }>;
+  ownerSettings?: () => string[];
 }): ApplyPlanner {
-  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, productRepo, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
+  return createApplyPlanner({ instanceRepo, read, notes, sides, preflight, ownerSettings, productRepo, product: hostProduct(repo), modules: (b, h) => moduleTierState(b, h, repo), verifyRelease });
 }

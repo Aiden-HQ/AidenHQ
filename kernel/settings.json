@@ -6,6 +6,7 @@
   },
   "owner_email": {
     "title": "Board sign-in email",
+    "writers": ["owner"],
     "required": true,
     "doc": "The owner's board account (the only one setup creates, ops/setup.sh)."
   },
@@ -36,6 +37,7 @@
   },
   "autonomy": {
     "title": "Autonomy",
+    "writers": ["owner"],
     "default": "off",
     "values": [
       "off",
@@ -46,10 +48,12 @@
   },
   "backup_repository": {
     "title": "Off-host backup",
+    "writers": ["owner"],
     "doc": "Off-host backup (ops/backup-offsite.sh): a restic repository, e.g. sftp://u12345@u12345.your-storagebox.de:23/aidenhq. Set, apply installs a nightly timer (03:00 UTC); its password is the vault's restic_password. Unset = no off-host backup."
   },
   "exposure": {
     "title": "Board access",
+    "writers": ["owner"],
     "values": [
       "public",
       "tailscale",
@@ -61,6 +65,7 @@
   },
   "login": {
     "title": "Board sign-in",
+    "writers": ["owner"],
     "default": "accounts",
     "values": [
       "accounts",
@@ -71,6 +76,7 @@
   },
   "oidc_issuer": {
     "title": "OIDC issuer",
+    "writers": ["owner"],
     "pattern": "^https://[^\\s/]+(/[^\\s?#]*)?$",
     "when": {
       "login": "oidc"
@@ -80,6 +86,7 @@
   },
   "oidc_client_id": {
     "title": "OIDC client id",
+    "writers": ["owner"],
     "pattern": "^[A-Za-z0-9._~-]{1,200}$",
     "when": {
       "login": "oidc"
@@ -89,6 +96,7 @@
   },
   "oidc_owner_subject": {
     "title": "OIDC owner subject",
+    "writers": ["owner"],
     "pattern": "^[\\x21-\\x7e]{1,255}$",
     "when": {
       "login": "oidc"
@@ -98,6 +106,7 @@
   },
   "oidc_redirect_uri": {
     "title": "OIDC redirect address",
+    "writers": ["owner"],
     "pattern": "^https://[^\\s/]+(/[^\\s?#]*)?$",
     "when": {
       "login": "oidc"
@@ -107,6 +116,7 @@
   },
   "oidc_require_mfa": {
     "title": "OIDC sign-in needs a second factor",
+    "writers": ["owner"],
     "type": "boolean",
     "default": true,
     "when": {
@@ -117,16 +127,19 @@
   },
   "domain": {
     "title": "Domain",
+    "writers": ["owner"],
     "doc": "Exposure cloudflare only: the zone on the owner's Cloudflare account everything is served under, one label deep (ops/setup.sh --exposure cloudflare --domain writes it with board_hostname board.<domain>, admin_hostname signin.<domain>, app_login password and the tunnel in edge). scripts/edge.ts adds the module door at door.<domain> and every app's door at <app>.<domain> through one *.<domain> rule to the gate.",
     "install": true
   },
   "board_hostname": {
     "title": "Board hostname",
+    "writers": ["owner"],
     "doc": "Exposure cloudflare only: the board's own hostname on the Cloudflare tunnel (setup writes board.<domain>), behind board sign-in (password and authenticator) with no Cloudflare Access in front, the same exposure as public mode. Needs settings.edge (the tunnel) and admin_hostname; scripts/edge.ts adds the ingress rule to 127.0.0.1:3121 and refuses a hostname an app or My apps already uses.",
     "install": true
   },
   "admin_hostname": {
     "title": "Sign-in hostname",
+    "writers": ["owner"],
     "doc": "Exposure cloudflare only: the hostname of the kernel's admin sign-in listener on the tunnel (setup writes signin.<domain>), because board sign-in hands off to it. Set with board_hostname; scripts/edge.ts routes it to 127.0.0.1:3120.",
     "install": true
   },
@@ -148,11 +161,13 @@
   },
   "agent_signature": {
     "title": "Agent signature",
+    "writers": ["owner"],
     "default": "Sent by {agent} from [AidenHQ](https://aidenhq.ai)",
     "doc": "The line every message an agent sends to people ends with: an email, a Slack or Telegram message from your account, a summoned teammate's reply ({agent} is its name; markdown links render in each chat's own markup). Code appends it; drafts and what you send yourself carry none. Never empty: it tells the other person an AI wrote it, and it keeps a teammate from reading its own reply as a new summons."
   },
   "auto_update": {
     "title": "Install updates automatically",
+    "writers": ["owner"],
     "default": "on",
     "values": [
       "on",
@@ -165,6 +180,7 @@
     "max": 100000,
     "exclusiveMin": true,
     "title": "Daily spend limit",
+    "writers": ["owner"],
     "default": 50,
     "doc": "The install's spend limit on every model call (agents, checks, reviews, CI, everything the gateway meters), USD per day (midnight in the owner's timezone). Past it every call is refused and the owner is told once. Raising it is the owner's."
   },
@@ -173,6 +189,7 @@
     "max": 100000,
     "exclusiveMin": true,
     "title": "Monthly spend limit",
+    "writers": ["owner"],
     "default": 1000,
     "doc": "The install's spend limit on every model call, USD per calendar month (the owner's). Past it every call is refused and the owner is told once. Raising it is the owner's."
   },
@@ -181,6 +198,7 @@
     "max": 100000,
     "exclusiveMin": true,
     "title": "Per-task spend limit",
+    "writers": ["owner"],
     "default": 20,
     "doc": "The most an agent's model calls on one task may spend, USD (a chat or routine task: per owner's day). Past it the task's calls are refused and whoever asked for the task is told. Raising it is the owner's."
   }

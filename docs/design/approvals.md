@@ -15,8 +15,12 @@ autonomy he set below full, and new authority from foreign code (a marketplace's
   autonomy off, foreign authority, and a session job's `kernel.session` role (Tier 0 on its frozen authority, after the
   refusals, the veto, autonomy off and foreign authority); nothing else. The code host's `modules/github/service/src/plan.ts` (git writes) raises
   a floor-0 kind from state read from git and GitHub; the kernel's `apply-tier.ts` (fleet applies, floor 1) adds only its
-  refusals, the authority lines on the card and one raise: an apply whose authority diff has an `ownerOnly` line (new
-  authority from a marketplace's module or a fork, `scripts/compiler/authority.ts`) is raised with `owner: true`. `computeTier` (`kernel/src/tier.ts`) is the one function that sets the final
+  refusals, the authority lines on the card and one raise, `owner: true`, for authority only the owner grants: an authority
+  diff `ownerOnly` line (new authority from a marketplace's module or a fork, `scripts/compiler/authority.ts`; rule
+  `foreign-authority`), or, on an apply that doesn't move the product pin, a changed owner-held setting (one declaring `writers:
+  [owner]`: autonomy, the spend limits, sign-in and exposure, kernel/settings.json), a grants override that gives an agent a
+  tool it lacked, or a write check or the reviewer that stops running, both read from both sides' compiles (rule
+  `owner-authority`). `computeTier` (`kernel/src/tier.ts`) is the one function that sets the final
   tier: 0 runs at once, a floor or raise above 0 is the AI reviewer's (Tier 1), and Tier 2 (the owner's) is only his veto on
   the task, his settings save (`ownerSave`), autonomy off, or that raise: filed at Tier 1 capped at tier0 (`cap.by:
   foreign-authority`), so the AI reviewer still reads it: at full autonomy its reject goes back to the agent as anywhere (below full, as for every write, any verdict is his note), its

@@ -12,7 +12,7 @@ import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-ki
 import { laneConfig } from "./lane/config.js";
 import { makeLane } from "./lane/lane.js";
 import { kernelChat } from "./lane/chat.js";
-import { followOwnerChat, startLaneTelegram, startScan, startWakes, telegramSend } from "./lane/serve.js";
+import { appThreads, followOwnerChat, startLaneTelegram, startScan, startWakes, telegramSend, type OpenThread } from "./lane/serve.js";
 import { openLaneStore } from "./lane/store.js";
 import { makeTools } from "./lane/tools.js";
 
@@ -29,12 +29,14 @@ const memoryRead = kernelClient(kernelUrl, inboundToken, { timeoutMs: 2_000 }).c
 
 const store = openLaneStore(process.env.LANE_DB ?? "/data/lane.sqlite");
 const agents = laneConfig(process.env.LANE_CONFIG_FILE, (msg) => log.warn(msg));
+// People's asks in apps, one thread per viewer on each app's task (kernel GET /v1/channel/threads).
+const threads = appThreads({ agents, list: async () => ((await kernel("GET", "/v1/channel/threads")) as { threads?: OpenThread[] }).threads ?? [] });
 // Only the owner's chat reaches a lane agent's bot: the chat channel-telegram paired.
 const ownerChat = followOwnerChat({ telegramUrl: process.env.TELEGRAM_URL ?? "http://telegram:8089", getKv: (k) => store.getKv(k), setKv: (k, v) => store.setKv(k, v), log });
 const lane = makeLane({
   store,
   chat: kernelChat(kernel),
-  agents,
+  agents: threads.all,
   tools: makeTools(inboundToken),
   memory: async (agent) => {
     try { return String((await memoryRead("GET", `/v1/memory/${encodeURIComponent(agent.key)}`)).view ?? ""); } catch (e) {
@@ -114,7 +116,7 @@ const http = createServer(async (req, res) => {
 http.listen(port, "0.0.0.0", () => log.info({ port }, "chat-lane listening"));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => http.close(() => process.exit(0)));
 
-startScan({ lane, agents, log });
+startScan({ lane, agents, threads: threads.refresh, log });
 startLaneTelegram({ lane, agents, ownerChatId: ownerChat.current, getKv: (k) => store.getKv(k), setKv: (k, v) => store.setKv(k, v), log });
 startWakes({
   store,

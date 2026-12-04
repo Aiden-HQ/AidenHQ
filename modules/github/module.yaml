@@ -64,7 +64,7 @@ settings:
     host: api.githubcopilot.com
   # Repos the Maintainer watches, triages and fixes (issues only; PRs are Ship's), each reachable by the owner's sign-in: a bare "owner/name" (all defaults) or { repo, ... } with these fields (parsed and defaulted by kernel/sdk/src/maintained-repos.ts; edited on the Maintainer page).
   # Duties: `fixes` (default true: validate `fix_label` issues and see fixes through); `security_prs` (default false: the security agent's verified fixes become PRs here; off, they go to the owner privately and the kernel refuses security work's pushes, PRs and git tokens here, kernel/src/security-prs.ts); `triage` (off, new, new+backlog; default new); `features` (default false: new-feature requests also get needs-decision; off, a comment saying where they belong). With `fixes` or `features` on, a behaviour change waits under needs-decision and a trusted collaborator answers with agent-build (build as written) or a comment the Maintainer carries out.
-  # `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict does, always with a comment saying why; label adds the verdict's label and leaves the issue open. `no_reply_days` (null): close that many days after asking the reporter for details with no reply. `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `fix_label` (default agent-fix).
+  # `actions` ({ duplicate, invalid, fixed }, each comment, label or close; default label): what a verdict does, always with a comment saying why; label adds the verdict's label and leaves the issue open. `no_reply_days` (null): close that many days after asking the reporter for details with no reply. `inactive_issue_days` (null): one notice after that many quiet days, the close 14 days later. `triage_cap_per_author_day` (default 5): new-issue triage runs a day for one outside author once that many of their issues were rejected; past it their new issues wait. `fix_label` (default agent-fix).
   # `trusted`: roles that may vouch for a label (the owner's login is an admin): admin, maintain or write (default admin and maintain; github-mcp refuses any other); it lists every role that counts: [write] alone trusts no admin. `protected_labels` (default roadmap, wip, blocked): skipped by every automatic close. Ship and code review keep their own lists; while the maintainer module is on its repos are also listed repos (compile's listed_repos). Read by github-mcp (maintainer.ts).
   # Dependabot and quiet contributor PRs are fields of a repo's ship entry; an entry still carrying `dependabot` or `quiet_pr_days` fails the compile, naming that home.
   maintainer_repos:
@@ -76,7 +76,8 @@ settings:
   github_fleet_org:
     title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
-  # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 90 days of history within the background rate reserve (src_github.velocity_coverage shows progress). An owner named here that isn't in github_orgs or the fleet org gets velocity data only: its issues, PRs and boards are not synced.
+    writers: [ owner ] # which repos agents trust and write to: an agent's change is the owner's card
+  # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 365 days of history within the background rate reserve (src_github.velocity_coverage shows progress). An owner named here that isn't in github_orgs or the fleet org gets velocity data only: its issues, PRs and boards are not synced.
   github_warehouse_coverage:
     title: Warehouse coverage
     default: []
@@ -86,6 +87,7 @@ settings:
     title: Trusted GitHub orgs
     default: []
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
+    writers: [ owner ] # trusted app builds and Tier 0 repo creation: an agent's change is the owner's card
 connections:
   github:
     setup: "Open its setup on the board (#/setup/github) and press Connect GitHub."

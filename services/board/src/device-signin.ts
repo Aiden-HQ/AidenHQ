@@ -28,7 +28,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
   const routes: SetupRoute[] = [
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/device$/,
       handle: async (m, _b, who) => {
         const s = signIn(m[1]!);
         const p = pending.get(s.id);
@@ -74,7 +74,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     },
     {
       method: "GET",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/device$/,
       handle: async (m, _b, who) => {
         const s = signIn(m[1]!);
         mine(s.id, who.account.id);
@@ -87,7 +87,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     },
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device\/cancel$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/device\/cancel$/,
       handle: async (m, _b, who) => {
         const s = signIn(m[1]!);
         mine(s.id, who.account.id);
@@ -98,7 +98,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     },
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device\/secret$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/device\/secret$/,
       handle: async (m, b, who) => {
         const s = signIn(m[1]!);
         mine(s.id, who.account.id);
@@ -116,7 +116,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     {
       // A qr sign-in with `phone`: the same pending sign-in, linked by a code typed in the vendor's app for this number instead.
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/device\/phone$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/device\/phone$/,
       handle: async (m, b, who) => {
         const s = signIn(m[1]!);
         if (!s.phone) throw new AccountError(404, `${s.label} can't be linked by phone number`);
@@ -139,7 +139,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
     },
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/disconnect$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/disconnect$/,
       handle: async (m, b) => {
         const parsed = z.object({ account: z.string().regex(/^[\w.-]{1,100}$/).optional() }).strict().safeParse(b ?? {});
         if (!parsed.success) throw new AccountError(400, "not an account of this sign-in");

@@ -21,7 +21,7 @@ import type { ReviewContext } from "../sdk/src/executor.ts";
 
 export type State = "review" | "owner" | "approved" | "claimed" | "done" | "failed" | "rejected" | "stale" | "cancelled" | "unknown";
 /** `model`: a kernel job's model (its frozen authority), so the AI reviewer is never of the requester's family. */
-export type Requester = { agent: string; key: string; name: string; roles: string[]; kind: string; task?: string; run?: string; module?: string; model?: string };
+export type Requester = { agent: string; key: string; name: string; roles: string[]; kind: string; task?: string; run?: string; module?: string; model?: string; /** An app's write of a kind: the connection tool it called (`conn.tool`), the grant re-checked before it runs. */ via?: string };
 /** The release updater's requester (writes.fileKernel): kind `kernel`, which no token yields (identity.ts: run, job, module). */
 export const UPDATER: Requester = { agent: "", key: "", name: "the release updater", roles: [], kind: "kernel" };
 /** The owner's typed settings change from the board (settings-change.ts), filed by the kernel: saved in his signed-in board session it is decided as his account at filing (computeTier `ownerSave`); otherwise no exemption in any rule (the caps hold). */
@@ -76,6 +76,8 @@ export type Rec = {
   next?: string | null;
   /** An app write's idempotency key: one record per key on its task (byIdem). */
   idem?: string | null;
+  /** The digest of the call an app's key was first used for, before any plan rewrote it: a retry must ask the same. */
+  asked?: string | null;
 };
 /** A record without its heavy columns (`args`, `card`, `context`): what a reader that only needs state, who, when and the outcome selects (`list(..., { light: true })`). */
 export type RecRow = Omit<Rec, "args" | "card" | "context">;
@@ -122,7 +124,7 @@ export function openRecords(file: string, now = () => new Date()) {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS records_task ON records (task, kind);`);
   // Columns added since 2d, each additive (older code ignores them, so a rollback keeps working).
-  ensureColumns(db, "records", { merit: "INTEGER", review_first: "TEXT", rule: "TEXT", review_code: "TEXT", decided_at: "TEXT", owner_reason: "TEXT", identifier: "TEXT", replaced: "INTEGER NOT NULL DEFAULT 0", chain: "TEXT", target: "TEXT", content: "TEXT", cap: "TEXT", context: "TEXT", wait: "TEXT", waits: "INTEGER", paths: "TEXT", expired: "INTEGER", identifier_checked: "INTEGER", next: "TEXT", idem: "TEXT" });
+  ensureColumns(db, "records", { merit: "INTEGER", review_first: "TEXT", rule: "TEXT", review_code: "TEXT", decided_at: "TEXT", owner_reason: "TEXT", identifier: "TEXT", replaced: "INTEGER NOT NULL DEFAULT 0", chain: "TEXT", target: "TEXT", content: "TEXT", cap: "TEXT", context: "TEXT", wait: "TEXT", waits: "INTEGER", paths: "TEXT", expired: "INTEGER", identifier_checked: "INTEGER", next: "TEXT", idem: "TEXT", asked: "TEXT" });
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS records_idem ON records (task, idem) WHERE idem IS NOT NULL");
   // The lists read one state newest first, `since` and `stats` read by filing and decision time (stats' counts are answered from these two indexes alone). A state alone is the prefix of the first.
   db.exec(`DROP INDEX IF EXISTS records_state;
@@ -252,9 +254,9 @@ export function openRecords(file: string, now = () => new Date()) {
           cancelled(o, "replaced");
         }
         const replaced = old.length;
-        db.prepare("INSERT INTO records (id, kind, module, args, targets, executor, policy, digest, tier, merit, panel, card, requester, task, state, created_at, updated_at, review_first, rule, identifier, identifier_checked, replaced, target, content, chain, cap, context, paths, idem) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
+        db.prepare("INSERT INTO records (id, kind, module, args, targets, executor, policy, digest, tier, merit, panel, card, requester, task, state, created_at, updated_at, review_first, rule, identifier, identifier_checked, replaced, target, content, chain, cap, context, paths, idem, asked) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")
           .run(id, r.kind, r.module, JSON.stringify(r.args ?? null), JSON.stringify(r.targets), JSON.stringify(r.executor), r.policy, digest, r.tier, r.merit ?? r.tier, 0, JSON.stringify(r.card), JSON.stringify(r.requester), r.task, r.state, at, at,
-            null, r.rule ?? null, r.identifier ?? null, r.identifier_checked ? 1 : null, replaced ? 1 : 0, r.target ?? null, r.content ?? null, null, r.cap ? JSON.stringify(r.cap) : null, r.context ? JSON.stringify(r.context) : null, r.paths?.length ? JSON.stringify(r.paths) : null, r.idem ?? null);
+            null, r.rule ?? null, r.identifier ?? null, r.identifier_checked ? 1 : null, replaced ? 1 : 0, r.target ?? null, r.content ?? null, null, r.cap ? JSON.stringify(r.cap) : null, r.context ? JSON.stringify(r.context) : null, r.paths?.length ? JSON.stringify(r.paths) : null, r.idem ?? null, r.asked ?? null);
         const requester = r.requester.key || r.requester.module || "";
         fact(id, "record.filed", "filed", r.requester.key ? `agent:${r.requester.key}` : r.requester.module ? `module:${r.requester.module}` : "kernel", () => ({ kind: r.kind, tier: r.tier, requester, state: r.state, ...prOf(r.args) }));
         if (stale) {
@@ -321,6 +323,12 @@ export function openRecords(file: string, now = () => new Date()) {
     ownerRejected: (task: string): boolean => Boolean(db.prepare(`SELECT 1 FROM records WHERE (task = ? OR identifier = ?) AND state = 'rejected' AND ${OWNER_SQL} LIMIT 1`).get(task, task)),
     /** The record an app's write filed under this idempotency key on its task, if any. */
     byIdem: (task: string, idem: string) => row(db.prepare("SELECT * FROM records WHERE task = ? AND idem = ?").get(task, idem)),
+    /** The record that stands for this one now: its re-filing (`next`, a stale record's successor), followed to the last. */
+    current(id: string): Rec | undefined {
+      let r = get(id);
+      for (let i = 0; r?.next && i < 100; i++) r = get(r.next) ?? r;
+      return r;
+    },
     vetoed(task: string, kind: string, { digest, content, tool }: { digest?: string; content?: string | null; tool?: string } = {}): boolean {
       const decided = (db.prepare(`SELECT state, digest, content FROM records WHERE task = ? AND kind = ?${tool ? " AND json_extract(args, '$.connection') || '.' || json_extract(args, '$.tool') = ?" : ""} AND ${OWNER_SQL} AND state IN ('approved','claimed','done','failed','unknown','rejected','cancelled') ORDER BY COALESCE(decided_at, updated_at) DESC, rowid DESC`).all(task, kind, ...(tool ? [tool] : []))) as { state: string; digest: string; content: string | null }[];
       if (decided[0]?.state === "rejected") return true;

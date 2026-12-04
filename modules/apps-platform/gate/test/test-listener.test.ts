@@ -47,7 +47,7 @@ function fakeKernel() {
         // The one live cookie is roadmap's: presented under another app's host it is that app's own refusal (409 → 404).
         return app === "roadmap" ? json(200, { email: EMAIL, app, expires: "2030-01-01T00:00:00.000Z", role: "member", ...(state.mode ? { mode: state.mode } : {}) }) : json(409, { error: "that session is for another app" });
       }
-      if (q.url === "/.auth/api/app-feedback/new") return json(200, { ok: true });
+      if (q.url === "/.auth/api/app-request/new") return json(200, { ok: true });
       if (q.url === "/.auth/api/get-session") return json(200, null);
       json(404, {});
     });
@@ -89,7 +89,8 @@ before(async () => {
 after(() => { for (const s of [kernel.s, app, listener, gate]) { s.close(); s.closeAllConnections?.(); } });
 
 /** One request to the test listener (or the gate), collecting the Set-Cookie values. */
-const hit = (port: number, host: string, path: string, { method = "GET", cookie, headers = {} }: { method?: string; cookie?: string; headers?: Record<string, string> } = {}) =>
+const FEEDBACK = '{"kind":"feedback"}';
+const hit = (port: number, host: string, path: string, { method = "GET", cookie, headers = {}, body = "{}" }: { method?: string; cookie?: string; headers?: Record<string, string>; body?: string } = {}) =>
   new Promise<{ status: number; body: string; headers: any; cookies: string[] }>((ok, no) => {
     const q = request({ host: "127.0.0.1", port, method, path, headers: { host, ...(cookie ? { cookie } : {}), ...headers } }, (r) => {
       let body = "";
@@ -97,7 +98,7 @@ const hit = (port: number, host: string, path: string, { method = "GET", cookie,
       r.on("end", () => ok({ status: r.statusCode!, body, headers: r.headers, cookies: [r.headers["set-cookie"] ?? []].flat() as string[] }));
     });
     q.on("error", no);
-    q.end(method === "POST" ? "{}" : undefined);
+    q.end(method === "POST" ? body : undefined);
   });
 
 test("with no settings.edge.test_user the capability is inert: nothing binds, and a bound listener serves no page", async () => {
@@ -216,14 +217,16 @@ test("a live test session serves the page as a member of its one app; the page's
   assert.match(who.sub, /^u_[A-Za-z0-9_-]{22}$/);
   assert.notEqual(who.sub, subOf(EMAIL));
   assert.throws(() => createIdentity({ app: "other", keysFile: join(secrets, "identity", "keys.json") }).identify({ method: "GET", url: "/intake", headers: { "x-aidenhq-identity": appSeen.at(-1)!.identity } }), /not for this app/);
-  // The page's own POST /.aidenhq/notify reaches the kernel's app-feedback handler and answers 204, never the app.
+  // The page's own feedback signal (POST /.aidenhq/ask) reaches the kernel's intake and answers 200, never the app.
   const before = appSeen.length;
-  const n = await hit(lPort, `roadmap.${CANARY_BASE}`, "/.aidenhq/notify", { method: "POST", cookie: `${CANARY_COOKIE}=${COOKIE}`, headers: { origin: `http://roadmap.${CANARY_BASE}:${lPort}` } });
-  assert.equal(n.status, 204);
+  const n = await hit(lPort, `roadmap.${CANARY_BASE}`, "/.aidenhq/ask", { method: "POST", cookie: `${CANARY_COOKIE}=${COOKIE}`, headers: { origin: `http://roadmap.${CANARY_BASE}:${lPort}` }, body: FEEDBACK });
+  assert.equal(n.status, 200);
   assert.equal(appSeen.length, before);
-  assert.ok(kernel.seen.some((x) => x.path === "/.auth/api/app-feedback/new" && x.body.email === EMAIL && x.body.app === "roadmap"));
+  assert.ok(kernel.seen.some((x) => x.path === "/.auth/api/app-request/new" && x.body.email === EMAIL && x.body.app === "roadmap" && x.body.kind === "feedback"));
+  // Its asks would wake the app's agent: only feedback passes.
+  assert.equal((await hit(lPort, `roadmap.${CANARY_BASE}`, "/.aidenhq/ask", { method: "POST", cookie: `${CANARY_COOKIE}=${COOKIE}`, headers: { origin: `http://roadmap.${CANARY_BASE}:${lPort}` }, body: '{"text":"hi"}' })).status, 403);
   // Cross-origin is refused.
-  assert.equal((await hit(lPort, `roadmap.${CANARY_BASE}`, "/.aidenhq/notify", { method: "POST", cookie: `${CANARY_COOKIE}=${COOKIE}`, headers: { origin: "http://evil.example" } })).status, 403);
+  assert.equal((await hit(lPort, `roadmap.${CANARY_BASE}`, "/.aidenhq/ask", { method: "POST", cookie: `${CANARY_COOKIE}=${COOKIE}`, headers: { origin: "http://evil.example" }, body: FEEDBACK })).status, 403);
 });
 
 test("a session for one app is refused on another app's host, and the public app URL never accepts the canary cookie", async () => {
@@ -444,7 +447,7 @@ test("a browser that leaves mid-handshake cancels the upstream upgrade, so no ap
 test("the session's live-app mode decides every request, the gate's notify and every upgrade", async () => {
   const cookie = `${CANARY_COOKIE}=${COOKIE}`;
   const origin = `http://roadmap.${CANARY_BASE}:${lPort}`;
-  const via = (method: string, path: string) => hit(lPort, `roadmap.${CANARY_BASE}`, path, { method, cookie, headers: { origin } });
+  const via = (method: string, path: string) => hit(lPort, `roadmap.${CANARY_BASE}`, path, { method, cookie, headers: { origin }, body: FEEDBACK });
   const upgrade = () => new Promise<string>((ok) => {
     const q = request({ host: "127.0.0.1", port: lPort, path: "/live", headers: { host: `roadmap.${CANARY_BASE}`, connection: "Upgrade", upgrade: "websocket", origin, cookie } });
     q.on("upgrade", (r, sock) => { sock.destroy(); ok(`upgraded ${r.statusCode}`); });
@@ -452,13 +455,13 @@ test("the session's live-app mode decides every request, the gate's notify and e
     q.on("error", (e) => ok(`error ${(e as Error).message}`));
     q.end();
   });
-  const before = appSeen.length, notifies = kernel.seen.filter((x) => x.path === "/.auth/api/app-feedback/new").length;
+  const before = appSeen.length, notifies = kernel.seen.filter((x) => x.path === "/.auth/api/app-request/new").length;
   try {
     // read (and a kernel that names no mode at all): GET and HEAD only; no write, no notify, no socket reaches anything.
     for (const mode of ["read", undefined] as const) {
       kernel.state.mode = mode;
       assert.equal((await via("GET", "/api/items")).status, 200);
-      for (const [m, p] of [["POST", "/api/items"], ["PUT", "/api/items/1"], ["PATCH", "/api/items/1"], ["DELETE", "/api/items/1"], ["POST", "/.aidenhq/notify"]]) {
+      for (const [m, p] of [["POST", "/api/items"], ["PUT", "/api/items/1"], ["PATCH", "/api/items/1"], ["DELETE", "/api/items/1"], ["POST", "/.aidenhq/ask"]]) {
         const r = await via(m!, p!);
         assert.equal(r.status, 403, `${mode} ${m} ${p}`);
         assert.match(r.body, /blocked by live-app mode/);
@@ -466,14 +469,14 @@ test("the session's live-app mode decides every request, the gate's notify and e
       assert.equal(await upgrade(), "403");
     }
     assert.equal(appSeen.filter((x) => x.method !== "GET").length, appSeen.slice(0, before).filter((x) => x.method !== "GET").length, "no write reached the app");
-    assert.equal(kernel.seen.filter((x) => x.path === "/.auth/api/app-feedback/new").length, notifies, "no notify reached the kernel");
+    assert.equal(kernel.seen.filter((x) => x.path === "/.auth/api/app-request/new").length, notifies, "no notify reached the kernel");
     // test-write: the test account changes its own data, never DELETE or a destructive path (encoded or not).
     kernel.state.mode = "test-write";
     assert.equal((await via("POST", "/api/items")).status, 200);
     assert.equal((await via("GET", "/assets/payload.js")).status, 200, "a read of a page or asset is never a destructive path");
     for (const [m, p] of [["DELETE", "/api/items/1"], ["POST", "/api/items/1/publish"], ["POST", "/api/invite"], ["POST", "/api/%64elete"], ["POST", "/api/invite/send"], ["POST", "/api/feedback/1/delete"], ["DELETE", "/api/feedback/1"]]) assert.equal((await via(m!, p!)).status, 403, `${m} ${p}`);
     // The canary's own submission: an app's feedback route that names its verb, and the page's notify, both pass.
-    for (const p of ["/api/feedback/send", "/api/intake", "/.aidenhq/notify"]) assert.ok([200, 204].includes((await via("POST", p)).status), p);
+    for (const p of ["/api/feedback/send", "/api/intake", "/.aidenhq/ask"]) assert.ok([200, 204].includes((await via("POST", p)).status), p);
   } finally {
     kernel.state.mode = "test-write";
   }

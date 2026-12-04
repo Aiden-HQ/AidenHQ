@@ -1,9 +1,10 @@
 // src_github's velocity data (docs/design/sources.md): per covered repo, pull request reviews, timeline, size and checks, releases,
 // deployments and default-branch commits, for delivery metrics (lead time, review wait, CI time, deploy frequency). It is part of the
 // one sync pass (sources.ts syncPass), as the owner or the App, background calls with the 20% rate reserve: no second poller, no LLM.
-// A repo's first read is 90 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
+// A repo's first read is 365 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
 import type { Logger } from "pino";
 import { capText, USERS, type Row, type SourceStore, type Table, tableDdl } from "@aidenhq/sdk/source-store";
+import { aiTools } from "./ai-markers.js";
 import type { Projects } from "./projects.js";
 
 type Gh = Pick<Projects, "request" | "account">;
@@ -13,7 +14,7 @@ const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",
   created_at_src: "timestamptz", merged_at: "timestamptz", closed_at: "timestamptz", merged_by: "text", additions: "integer", deletions: "integer",
   changed_files: "integer", commit_count: "integer", first_commit_authored_at: "timestamptz", first_commit_committed_at: "timestamptz",
-  head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz",
+  head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz", author_type: "text", ai_tools: "text[]",
 });
 const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
 const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
@@ -23,16 +24,23 @@ const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
 export const RELEASE = t("gh_release", ["repo", "release_id"], { repo: "text", release_id: "text", tag: "text", name: "text", draft: "boolean", prerelease: "boolean", target_sha: "text", created_at_src: "timestamptz", published_at: "timestamptz", url: "text" });
 const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
 export const COMMIT = t("repo_commit", ["repo", "sha"], {
-  repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text",
+  repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text", ai_tools: "text[]",
 });
 const COVERAGE = t("coverage_repo", ["repo"], {
   repo: "text", default_branch: "text", pushed_at: "timestamptz", prs_from: "timestamptz", prs_done: "boolean", commits_through: "timestamptz", releases_through: "timestamptz", deployments_through: "timestamptz", baselined: "boolean",
 });
 export const TABLES = [PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, COVERAGE];
-export const velocityTablesDdl = (schema: string) => TABLES.map((x) => tableDdl(schema, x)).join("\n");
+/** Columns added after a table first shipped: tableDdl only creates, so a warehouse that has the table gets them here (idempotent). */
+const ADDED: [Table, string[]][] = [[PR_STAT, ["author_type", "ai_tools"]], [COMMIT, ["ai_tools"]]];
+export const velocityTablesDdl = (schema: string) => [
+  ...TABLES.map((x) => tableDdl(schema, x)),
+  ...ADDED.flatMap(([x, cols]) => cols.map((c) => `ALTER TABLE ${schema}.${x.name} ADD COLUMN IF NOT EXISTS ${c} ${x.cols[c]};`)),
+].join("\n");
+/** Bumped when rows must be read again to fill a new column: a repo whose saved place is older starts its 365-day baseline over (upserts; no change log). Rev 3: the baseline grew from 90 to 365 days. */
+const READ_REV = 3;
 
 const DAY = 86_400_000;
-export const BASELINE_DAYS = 90;
+export const BASELINE_DAYS = 365;
 /** A pass's time: its repos not reached stay due (their place is saved), so a slow pass never holds the sync open. */
 const BUDGET_MS = 10 * 60_000;
 /** Re-read behind a saved position: commits and checks lag a little; a deployment's status settles within a day. Releases are read back the whole baseline window each time (a draft can be published long after it was created; there are few). */
@@ -64,7 +72,7 @@ const TIMELINE = `__typename
     ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}`;
 const CONTEXT = `__typename ... on CheckRun{id name status conclusion startedAt completedAt checkSuite{app{name}}} ... on StatusContext{context state createdAt}`;
 const PAGE = `pageInfo{hasNextPage endCursor}`;
-const PR_FIELDS = `number url title state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
+const PR_FIELDS = `number url title body state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
   author{login __typename ... on User{databaseId}} mergedBy{login} labels(first:20){nodes{name}}
   fc: commits(first:1){totalCount nodes{commit{authoredDate committedDate}}}
   hc: commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){${PAGE} nodes{${CONTEXT}}}}}}}
@@ -93,6 +101,7 @@ function prRows(repo: string, n: any): Out[] {
       additions: n.additions ?? null, deletions: n.deletions ?? null, changed_files: n.changedFiles ?? null, commit_count: n.fc?.totalCount ?? null,
       first_commit_authored_at: first?.authoredDate ?? null, first_commit_committed_at: first?.committedDate ?? null, head_sha: n.headRefOid ?? head?.oid ?? null,
       base_ref: n.baseRefName ?? null, merge_commit_sha: n.mergeCommit?.oid ?? null, source_updated_at: n.updatedAt,
+      author_type: n.author ? (n.author.__typename === "Bot" || /\[bot\]$/.test(n.author.login ?? "") ? "Bot" : "User") : null, ai_tools: aiTools(n.body),
     },
   });
   for (const r of n.reviews?.nodes ?? []) {
@@ -124,7 +133,7 @@ function commitRow(repo: string, c: any): Row {
   return {
     repo, sha: c.oid, author_login: c.author?.user?.login ?? null, author_email: realEmail(c.author?.email), authored_at: c.authoredDate ?? null, committed_at: c.committedDate,
     pr_number: c.associatedPullRequests?.nodes?.[0]?.number ?? null, is_revert: /^Revert "/.test(message) || /This reverts commit/.test(message),
-    message_line: capText(c.messageHeadline ?? message.split("\n")[0] ?? null, 400).text,
+    message_line: capText(c.messageHeadline ?? message.split("\n")[0] ?? null, 400).text, ai_tools: aiTools(message),
   };
 }
 
@@ -139,11 +148,14 @@ const deploymentRow = (repo: string, d: any): Row => {
 
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
 type State = {
+  rev?: number;
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
   releases?: { through?: string; after?: string | null; top?: string };
   deployments?: { through?: string; after?: string | null; top?: string };
   checked?: string;
+  /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
+  prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
 const parseState = (c: string | null): State => { try { return c ? JSON.parse(c) : {}; } catch { return {}; } };
 const baselined = (s: State) => !!(s.prs?.done && s.commits?.through && s.releases?.through && s.deployments?.through);
@@ -198,7 +210,7 @@ type Opts = { coverage?: string[]; issuesSynced?: boolean; now?: number; log?: P
 /**
  * One org's velocity pass. In order, each resumable from the repo's saved place: pull requests the issue sync saw change (a batched GraphQL
  * read of reviews, timeline, size and the head's checks), default-branch commits of repos that were pushed to, releases and deployments (hourly,
- * several repos per query), then the 90-day baseline walk of pull requests for repos still without one. Every write is an upsert keyed by GitHub's ids.
+ * several repos per query), then the 365-day baseline walk of pull requests for repos still without one. Every write is an upsert keyed by GitHub's ids.
  */
 export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: Opts = {}): Promise<number> {
   const now = o.now ?? Date.now();
@@ -222,8 +234,33 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(repo) = $1`, [scope.slice("velocity:".length)]);
   }
   const states = new Map(repos.map((r) => [r.full, parseState(known.get(scopeOf(r))?.cursor ?? null)]));
+  // A saved place from before the last column was added: read the baseline window again (releases and deployments walk back from their saved place, so theirs start over too: the older rows land as baseline, never as news).
+  // A rate-limit-bound pass saves its place after every page, so the longer window spreads over passes like any first read. The places before it are kept
+  // (`prior`): a release, deployment or commit created after them while the re-read waits or runs is news, never permanently baseline.
+  for (const r of repos) {
+    const s = states.get(r.full)!;
+    if (s.rev === READ_REV) continue;
+    if (s.prs || s.commits || s.releases || s.deployments) {
+      s.prior = {
+        ...(s.prs?.live ?? s.prs?.began ? { prs: s.prs.live ?? s.prs.began } : {}),
+        ...(s.commits?.through ? { commits: s.commits.through } : {}),
+        ...(s.releases?.through ? { releases: s.releases.through } : {}),
+        ...(s.deployments?.through ? { deployments: s.deployments.through } : {}),
+      };
+      delete s.prs; delete s.commits; delete s.releases; delete s.deployments;
+    }
+    s.rev = READ_REV;
+  }
   let written = 0;
   const put = async (table: Table, row: Row, baseline: boolean) => void ((await store.upsert(table, row, { baseline })) !== "same" && written++);
+  /**
+   * Whether a re-read row is history: a first read's, unless a re-baseline is running and the row was created after that kind's saved place
+   * (a release, deployment or commit that happened while the re-read waited is news, and stays visible to `source_new`).
+   */
+  const history = (r: Repo, kind: "prs" | "commits" | "releases" | "deployments", createdAt: string | null | undefined, first: boolean) => {
+    const prior = states.get(r.full)!.prior?.[kind];
+    return first && !(prior && createdAt && Date.parse(createdAt) > Date.parse(prior));
+  };
   const over = () => Date.now() >= deadline;
   let cut = false;
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
@@ -257,6 +294,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
 
   const save = async (r: Repo) => {
     const s = states.get(r.full)!;
+    if (s.prior && baselined(s) && !cut) delete s.prior; // the re-baseline finished: what comes next is a plain read of its place
     await store.saveScope(scopeOf(r), JSON.stringify(s), baselined(s));
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
@@ -344,7 +382,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit was skipped");
               continue;
             }
-            await put(COMMIT, row, first); // a failed write ends this repo's read before its place is saved
+            await put(COMMIT, row, history(r, "commits", node.committedDate, first)); // a failed write ends this repo's read before its place is saved
             if (!top || node.committedDate > top) top = node.committedDate;
           }
           if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
@@ -407,7 +445,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
                 log?.warn({ repo: r.full, kind, err: String(err).slice(0, 200) }, "src_github velocity: an item was skipped");
                 continue;
               }
-              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, !through); // a failed write ends the pass before the place is saved
+              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, history(r, kind, node.createdAt, !through)); // a failed write ends the pass before the place is saved
               if (!newest.get(r.full) || node.createdAt > newest.get(r.full)!) newest.set(r.full, node.createdAt);
             }
             if (reachedOld || !conn.pageInfo?.hasNextPage) {
@@ -430,7 +468,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
 
-    // 4. The baseline walk: a repo's pull requests, most recently updated first, back 90 days.
+    // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
     for (const r of repos) {
       const s = states.get(r.full)!;
       if (s.prs?.done) continue;
@@ -450,7 +488,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let retry = false;
         for (const n of conn?.nodes ?? []) {
           if (n?.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          if ((await writePr(r, n, true)) === "retry") retry = true;
+          if ((await writePr(r, n, history(r, "prs", n?.updatedAt, true))) === "retry") retry = true;
         }
         if (retry) { await save(r); break; } // the page is read again next pass (what landed is a no-op then)
         if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did

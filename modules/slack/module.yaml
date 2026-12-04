@@ -110,8 +110,8 @@ connections:
     tools:
       # slack_channel_context: a bound channel's history and threads, for the agent it is bound to only (bind.ts).
       read: [ slack_owner, slack_channel_context ]
-      # app: what an app's code may call (kernel/src/app-principal.ts); channel_context reads for the agent a channel is bound to.
-      app: [ slack_owner ]
+      # app: what an app's code may call (kernel/src/app-principal.ts); channel_context and channel_memory are the calling agent's channel's.
+      app: [ slack_owner, slack_post ]
       write: [ slack_post, channel_memory ]
 # Every agent post is a kernel record the AI reviewer reads first; a destination outside slack_post_channels (a DM always) is raised on the card.
 writes:

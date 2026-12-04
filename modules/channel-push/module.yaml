@@ -9,6 +9,7 @@ settings:
   # What the phone's buttons may decide: all, standard (everything but applies: installs, settings, agents), or none (the notification only opens the card).
   push_decide:
     title: Phone approvals
+    writers: [ owner ]
     default: all
     values: [ all, standard, none ]
 # The board calls /devices and /decide through the kernel's /v1/board-api/channel-push with channel_push_pair_token as bearer (the board holds no key).

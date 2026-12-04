@@ -15,7 +15,7 @@ const connection = (name: string, extra: Record<string, unknown> = {}) => ({ nam
 
 describe("Add connection: the board's routes and live sign-ins", () => {
   const seen: { path: string; auth?: string; body: any }[] = [];
-  let connections = [connection("notion"), connection("glean", { origin: "module", module: "glean" })];
+  let connections = [connection("notion"), connection("my_service"), connection("glean", { origin: "module", module: "glean" })];
   const stub: Server = createServer(async (req, res) => {
     let text = "";
     for await (const c of req) text += c;
@@ -33,9 +33,11 @@ describe("Add connection: the board's routes and live sign-ins", () => {
     }
   });
   const created: Record<string, any>[] = [];
+  // A stalled agent list (the role lookup): the connections route must not wait for it.
+  const stall = { agents: false };
   const pc = {
     me: async () => "owner-user",
-    agents: async () => [],
+    agents: async () => (stall.agents ? await new Promise<never>(() => {}) : []),
     labels: async () => [{ id: "l1", name: "settings-change", color: "#000" }],
     company: async () => ({ issuePrefix: "WOR" }),
     createIssue: async (b: Record<string, any>) => (created.push(b), { id: "i1", identifier: "WOR-9", ...b }),
@@ -102,6 +104,30 @@ describe("Add connection: the board's routes and live sign-ins", () => {
   it("refuses a name that could shadow a route, and a save with no signed-in admin", async () => {
     expect((await call("POST", "/api/connections/save", { name: "../api", kind: "mcp", url: "https://x.example", auth: { mode: "none" }, tools: [], grants: {} })).status).toBe(400);
     expect((await call("POST", "/api/connections/save", { name: "ok", kind: "mcp", url: "https://x.example", auth: { mode: "none" }, tools: [], grants: {} }, "")).status).toBe(401);
+  });
+
+  it("lists the connections even when Paperclip's agent list stalls: the role lookup has its own 1.5 s deadline", async () => {
+    stall.agents = true;
+    try {
+      const t0 = Date.now();
+      const r = await call("GET", "/api/connections");
+      expect(r.status).toBe(200);
+      expect(r.json.connections.map((c: { name: string }) => c.name)).toContain("notion");
+      // 1.5 s plus the read's own margin, far under a hung read (the test would otherwise time out at 30 s).
+      expect(Date.now() - t0).toBeLessThan(5000);
+    } finally {
+      stall.agents = false;
+    }
+  });
+
+  it("signs in and connects a listed OAuth connection whose name has an underscore", async () => {
+    const start = await call("GET", "/connections/my_service/connect");
+    expect(start.status).toBe(302);
+    expect(seen.filter((x) => x.path === "/v1/signin/my_service/auth/start").length).toBe(1);
+    // Its dialog (GET /api/sign-ins/<id>) resolves it too: the route takes _.
+    const dialog = await call("GET", "/api/sign-ins/my_service");
+    expect(dialog.status).toBe(200);
+    expect(dialog.json).toMatchObject({ id: "my_service" });
   });
 
   it("starts a listed OAuth connection's sign-in through /v1/signin/<name>, on its own namespaced path", async () => {

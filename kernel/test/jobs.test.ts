@@ -91,6 +91,52 @@ test("a memory kill quotes the run's last two steps and the sampler's top proces
   assert.ok(seen.some((argv) => argv.join(" ").includes(".memory-samples.txt")), "the sampler ran in the box");
 });
 
+// An engine that prints its own final error line still gets the box inspected: a kill appends its diagnosis and the sampler's
+// evidence after the engine's words, so the reply stays the run's own text and the kill record follows it.
+test("an engine's own final line keeps the box's OOM diagnosis and sampler evidence after it", async () => {
+  const sb = sandbox();
+  const inspected: string[] = [];
+  const db = new DatabaseSync(":memory:");
+  const jobs = createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
+    boxExec: async () => ({ code: 0, out: "" }),
+    inspect: async (box) => { inspected.push(box.container); return { OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }; },
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-closed-oom', 'acme-dispatch', 'agent-1', 'task-1', 'closed', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "closed", model: "", effort: "", web: true }));
+  const j = jobs.runAdmitted("j-closed-oom", { box: sb.box("closed"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
+  writeFileSync(join(j.dir, ".memory-samples.txt"), [
+    "  PID  PGID   RSS COMMAND",
+    " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts",
+    " 4243   4242 1048576 node worker.mjs",
+  ].join("\n") + "\n");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "failed");
+  assert.equal(inspected.length, 1, "the engine's own last line no longer hides the box");
+  assert.match(v.final, /^write_stdin failed: stdin is closed for this session/, "the engine's own words stay the reply");
+  assert.match(v.final, /The job failed: the sandbox \(OOM-killed\) ran out of memory and killed the run's process \(the container's configured memory limit is 12 GB\)/, "the kill diagnosis follows the engine's line");
+  assert.match(v.final, /4242\s+4242\s+8388608 bun test \/tmp\/hs\/probe\.test\.ts/, "the sampler's top row is quoted");
+});
+
+// The same engine line against a box that did not die keeps exactly the engine's text: no diagnosis, no sampler quote.
+test("an engine's own final line with a healthy box keeps the text unchanged", async () => {
+  const sb = sandbox();
+  const db = new DatabaseSync(":memory:");
+  const jobs = createJobs({
+    db, cfg: sb.cfg, boxWrap: 'exec "$@"', log: () => {}, mayDispatch: () => true,
+    boxExec: async () => ({ code: 0, out: "" }),
+    inspect: async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 12884901888 }),
+    cp: { task: async (id) => ({ id, identifier: "PEN-1", assigneeAgentId: "agent-1", status: "todo" }) },
+  });
+  db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, identifier) VALUES ('j-closed-healthy', 'acme-dispatch', 'agent-1', 'task-1', 'closed', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, 'PEN-1')").run(Date.now(), JSON.stringify({ engine: "closed", model: "", effort: "", web: true }));
+  const j = jobs.runAdmitted("j-closed-healthy", { box: sb.box("closed"), worktree: join(sb.cfg.workDir, "tasks", "PEN-1"), prompt: "hello there", label: "PEN-1" });
+  writeFileSync(join(j.dir, ".memory-samples.txt"), "  PID  PGID   RSS COMMAND\n 4242   4242 8388608 bun test probe.test.ts\n");
+  const v = await finished(jobs, j.id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.final, "write_stdin failed: stdin is closed for this session", "a box that did not die adds no line");
+  assert.doesNotMatch(v.final, /OOM-killed|top processes/);
+});
+
 test("boxFailure: an OOM kill, the container's error, a signal kill, or nothing", () => {
   const box = (o) => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944, ...o });
   assert.equal(boxFailure(box({ OOMKilled: true }), 137, true),

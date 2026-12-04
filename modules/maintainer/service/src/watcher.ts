@@ -16,7 +16,7 @@
  *   fleet's own comments cost nothing): one trust read of that comment through github-mcp (its author's role, the label older than it, no
  *   edit since), and a trusted one files one decision task keyed `maintainer-decision:<repo>#<n>:<comment id>`.
  * - `issues.opened` with none of the three labels (the fleet's own issues included), on a repo whose `triage` isn't off: one triage task
- *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on rejected issues a day (TRIAGE_CAP_PER_AUTHOR_DAY, 5); members have no limit. Past it the issue is `held` and
+ *   (its repo and number only: the title is a stranger's text). An author who is not a member (the feed's `member`: the owner's login, an OWNER/MEMBER/COLLABORATOR association or write access; the fleet files as the owner) goes through the per-author cap on rejected issues a day (the repo's `triage_cap_per_author_day`, default 5); members have no limit. Past it the issue is `held` and
  *   filed once a slot frees (oldest first); a day on, the daily run has it (with `triage: new+backlog`; with `new` it waits for a slot). An issue is rejected once it is closed as not planned or a
  *   duplicate, or carries the `invalid` or `duplicate` label (a verdict left as a comment alone is not seen); only rejected issues count, so a productive author is never held. A
  *   separate ceiling (TRIAGE_ADMISSION_PER_AUTHOR_DAY, 20) bounds the runs still unanswered, since a spam report takes no verdict and would otherwise spend forever.
@@ -41,7 +41,7 @@
  */
 import { readFileSync } from "node:fs";
 import { kernelClient, type FactIn } from "@aidenhq/sdk/kernel-client";
-import { BUILD_LABEL, DECISION_LABEL, TRIAGE_ADMISSION_PER_AUTHOR_DAY, TRIAGE_CAP_PER_AUTHOR_DAY, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
+import { BUILD_LABEL, DECISION_LABEL, TRIAGE_ADMISSION_PER_AUTHOR_DAY, type MaintainedRepo } from "@aidenhq/sdk/maintained-repos";
 
 const MIN = 60_000;
 const STATE_KEY = "maintainer_issues";
@@ -486,7 +486,7 @@ async function opened(d: PumpDeps, r: MaintainedRepo, ev: FeedEvent, st: RepoSta
   const byAuthor = rejectedBy(recent, author);
   const unanswered = unansweredBy(recent, author);
   // An author with an issue already held queues behind it: a freed slot goes to the older one first.
-  if (outside && (byAuthor >= TRIAGE_CAP_PER_AUTHOR_DAY || (st.held ?? []).some((h) => h.author === author))) {
+  if (outside && (byAuthor >= r.triage_cap_per_author_day || (st.held ?? []).some((h) => h.author === author))) {
     d.log.info({ repo: r.repo, issue: number, author, rejected_today: byAuthor }, "triage limit reached (rejected issues per author): held until a slot frees");
     hold(st, { number, author, created_at: String(ev.data?.created_at ?? new Date().toISOString()) }, d.log);
     return 0;
@@ -513,7 +513,7 @@ async function releaseHeld(d: PumpDeps, r: MaintainedRepo, st: RepoState): Promi
   let count = 0;
   // With the backlog on, a held issue is the daily run's after a day; with `new` alone nothing else takes it, so it waits for a slot (or its close).
   for (const h of st.held.filter((x) => !valid.has(x.number) && (r.triage === "new" || Date.now() - Date.parse(x.created_at) < DAY))) {
-    if (h.member !== true && (rejectedBy(recent, h.author) >= TRIAGE_CAP_PER_AUTHOR_DAY || unansweredBy(recent, h.author) >= TRIAGE_ADMISSION_PER_AUTHOR_DAY)) held.push(h);
+    if (h.member !== true && (rejectedBy(recent, h.author) >= r.triage_cap_per_author_day || unansweredBy(recent, h.author) >= TRIAGE_ADMISSION_PER_AUTHOR_DAY)) held.push(h);
     else if (!(await d.triage(r.repo, h.number).catch(() => false))) {
       d.log.warn({ repo: r.repo, issue: h.number }, "maintainer triage task not filed; the next look retries it");
       held.push(h);

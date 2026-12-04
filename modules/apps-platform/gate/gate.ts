@@ -15,7 +15,8 @@
 // admin for an AidenHQ admin account, else their assignment, else the app's default, else blocked. The gate enforces only
 // `blocked` (403, and the app is off their my-apps list); the app gets the identity token (sub, email, name, role) and
 // decides the rest. `/.aidenhq/*` on an app host is the gate's own: access (→ the Access page),
-// request (an in-app request, identity attached here) and requests (the visitor's own, with the agent's reply). The my-apps
+// ask (the app's intake: an ask or action for its owning agent, an access request, a feedback signal; identity attached
+// here), ask/<id> (one of the visitor's own, as JSON) and requests (the visitor's own, with the replies). The my-apps
 // host lists the visitor's apps and serves each app's Access page to its admins; the board decides every change. Sign-in
 // (password mode) is served only on the my-apps host; an app host gets its own host-only __Host- cookie through a one-time
 // handoff. Whatever the gate can't read or check (keys, accounts, sessions) refuses with a 503.
@@ -117,7 +118,7 @@ interface AccessPageData {
   log: { at: string; subject: string; before: string | null; after: string | null; by: string; asked_by: string | null; request_id: string | null }[];
 }
 /** One of the visitor's in-app requests, as the board lists them. */
-interface RequestRow { at: string; text: string; status: string; reply?: string | null }
+interface RequestRow { at: string; kind?: string; text: string; status: string; reply?: string | null }
 /** The board's JSON answers the gate reads fields of. */
 interface BoardReply { error?: string; code?: unknown; token?: unknown; requests?: RequestRow[] }
 /** A refusal (or a redirect to sign-in): the status and a short text. */
@@ -134,8 +135,8 @@ type Decision =
   | { auth: true; path: string }
   | (Visitor & { mine: true; roleOf: (app: string) => string; access: boolean })
   | (Visitor & { requests: true; site: Site; role: string })
-  | (Visitor & { request: true; site: Site; role: string })
-  | (Visitor & { notify: true; site: Site; role: string })
+  | (Visitor & { ask: true; site: Site; role: string })
+  | (Visitor & { askOne: true; id: string; site: Site; role: string })
   | (Visitor & { site: Site; role: string; app: string; token: IdentityToken });
 type KeysOf<T> = T extends unknown ? keyof T : never;
 type Exclusive<U, All extends PropertyKey = KeysOf<U>> = U extends unknown ? U & { [K in Exclude<All, keyof U>]?: undefined } : never;
@@ -695,10 +696,11 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       if (ENCODED.test(rawPath) || upgrade) return { status: 400, msg: "bad request" };
       const path = norm.pathname;
       if (read && path === `${RESERVED}/access`) return cfg.my_apps?.host ? { status: 302, msg: "access", location: `https://${cfg.my_apps.host}${ACCESS_PATH}?app=${encodeURIComponent(site!.parent ?? site!.app)}` } : { status: 404, msg: "not found" };
-      if (site!.parent || site!.door) return { status: 404, msg: "not found" }; // requests are a shared live app's, never a preview's or a door's
+      if (site!.parent) return { status: 404, msg: "not found" }; // the intake is a live app's, never a preview's (unreviewed code)
       if (read && path === `${RESERVED}/requests`) return { requests: true, site: site!, ...who, role };
-      if (req.method === "POST" && path === `${RESERVED}/request`) return exactOrigin(req, origin) ? { request: true, site: site!, ...who, role } : { status: 403, msg: "forbidden: cross-origin" };
-      if (req.method === "POST" && path === `${RESERVED}/notify`) return exactOrigin(req, origin) ? { notify: true, site: site!, ...who, role } : { status: 403, msg: "forbidden: cross-origin" };
+      const one = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/.exec(path);
+      if (read && one) return { askOne: true, id: one[1]!, site: site!, ...who, role };
+      if (req.method === "POST" && path === `${RESERVED}/ask`) return exactOrigin(req, origin) ? { ask: true, site: site!, ...who, role } : { status: 403, msg: "forbidden: cross-origin" };
       return { status: 404, msg: "not found" };
     }
     if ((upgrade || !read) && !sameOrigin(req, origin)) return { status: 403, msg: "forbidden: cross-origin" };
@@ -816,36 +818,49 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     }
   }
 
-  /** App host, POST /.aidenhq/request {text, context?}: an in-app request; the identity is the gate's, never the app's. */
-  async function inAppRequest(req: IncomingMessage, res: ServerResponse, a: { email: VerifiedEmail; site: Site }) {
-    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
-    const b = (await jsonBody(req)) as { text?: unknown; context?: unknown } | null;
-    const text = typeof b?.text === "string" ? b.text.trim() : "";
-    const context = b?.context === undefined ? undefined : typeof b.context === "string" ? b.context : JSON.stringify(b.context);
-    if (!text || text.length > 4000 || (context !== undefined && context.length > 500)) return json(400, { error: "text (1 to 4000 characters) and an optional context (up to 500)" });
+  const replyJson = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
+
+  /**
+   * App host, POST /.aidenhq/ask: the app's intake. {text} an ask and {action, inputs} an action, both for the app's owning
+   * agent; {kind: "access", text, context?} a request about the visitor's access; {kind: "feedback"} the app's own intake got
+   * something (no text). The identity is the gate's, never the app's: the body names nobody.
+   */
+  async function ask(req: IncomingMessage, res: ServerResponse, a: { email: VerifiedEmail; site: Site }) {
+    const b = (await jsonBody(req)) as Record<string, unknown> | null;
+    const bad = () => replyJson(res, 400, { error: "send {text}, {action, inputs}, {kind: \"access\", text, context?} or {kind: \"feedback\"}" });
+    if (!b || typeof b !== "object" || Array.isArray(b)) return bad();
+    const kind = b.kind === undefined ? (b.action !== undefined ? "action" : "ask") : b.kind;
+    const text = typeof b.text === "string" ? b.text.trim() : "";
+    const inputs = b.inputs ?? {};
+    let body: Record<string, unknown>;
+    if (kind === "ask" || kind === "access") {
+      const context = b.context === undefined ? undefined : typeof b.context === "string" ? b.context : JSON.stringify(b.context);
+      if (!text || text.length > 4000 || (context !== undefined && (kind === "ask" || context.length > 500))) return bad();
+      body = { kind, text, ...(context !== undefined ? { context } : {}) };
+    } else if (kind === "action") {
+      if (typeof b.action !== "string" || !/^[a-z][a-z0-9_]{1,40}$/.test(b.action) || typeof inputs !== "object" || Array.isArray(inputs) || Object.values(inputs as object).some((v) => typeof v !== "string")) return bad();
+      body = { kind, action: b.action, inputs };
+    } else if (kind === "feedback") body = { kind };
+    else return bad();
     try {
-      const r = await board(config(), "/.auth/api/app-request/new", { email: a.email, app: a.site.app, text, ...(context !== undefined ? { context } : {}) });
-      if (r.status >= 500) throw new Error(`app-request ${r.status}`);
-      json(r.status, r.body ?? {});
+      const r = await board(config(), "/.auth/api/app-request/new", { email: a.email, app: a.site.app, ...body });
+      if (r.status >= 500 && r.status !== 503) throw new Error(`app-request ${r.status}`);
+      replyJson(res, r.status, r.body ?? {});
     } catch (e) {
-      log({ msg: "app request failed", err: String(e) });
-      json(503, { error: "unavailable: try again" });
+      log({ msg: "app ask failed", err: String(e) });
+      replyJson(res, 503, { error: "unavailable: try again" });
     }
   }
 
-  /**
-   * App host, POST /.aidenhq/notify: the page says people sent something into the app's own intake, so the board wakes the
-   * agent the registry names for it. The app is this host's and the body is never read: no text reaches the board.
-   */
-  async function notifyOwner(req: IncomingMessage, res: ServerResponse, a: { email: VerifiedEmail; site: Site }) {
-    req.resume(); // drained unread
+  /** App host, GET /.aidenhq/ask/<id>: one of the visitor's own items, with its status and reply (the app polls it). */
+  async function askOne(res: ServerResponse, a: { email: VerifiedEmail; site: Site; id: string }) {
     try {
-      const r = await board(config(), "/.auth/api/app-feedback/new", { email: a.email, app: a.site.app });
-      if (r.status >= 500) throw new Error(`app-feedback ${r.status}`);
-      res.writeHead(r.status === 200 ? 204 : r.status, { "cache-control": "no-store" }).end();
+      const r = await board(config(), "/.auth/api/app-request/one", { email: a.email, app: a.site.app, id: a.id });
+      if (r.status >= 500) throw new Error(`app-request one ${r.status}`);
+      replyJson(res, r.status, r.body ?? {});
     } catch (e) {
-      log({ msg: "app notify failed", err: String(e) });
-      res.writeHead(503, { "cache-control": "no-store" }).end();
+      log({ msg: "app ask read failed", err: String(e) });
+      replyJson(res, 503, { error: "unavailable: try again" });
     }
   }
 
@@ -962,9 +977,9 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     if (pg) return void res.writeHead(pg.status, pg.headers).end(req.method === "HEAD" ? undefined : pg.body);
     if (a.mine && a.access) return access(req, res, a.email);
     if (a.mine) return void res.writeHead(200, PAGE).end(req.method === "HEAD" ? undefined : myAppsPage(a.email, appsFor(cfg, a.roleOf)));
-    if (a.request) return inAppRequest(req, res, a);
+    if (a.ask) return ask(req, res, a);
+    if (a.askOne) return askOne(res, a);
     if (a.requests) return myRequests(req, res, a);
-    if (a.notify) return notifyOwner(req, res, a);
     let target: { host: string; port: number; headers: OutgoingHttpHeaders };
     if (a.auth) {
       const u = new URL(cfg.auth_url);
