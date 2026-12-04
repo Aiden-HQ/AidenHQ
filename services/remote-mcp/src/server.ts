@@ -88,6 +88,10 @@ export function createConnector(o: Options): HttpServer {
     const h = req.headers["x-aidenhq-revision"];
     return typeof h === "string" && h !== "" && Number.isFinite(Number(h)) ? Number(h) : undefined;
   };
+  /** The destination guard. A connection with no address yet is not a broken address: its proxy answers "isn't set up", so nothing
+   *  goes out and there is no destination to allow. Every non-empty address is still checked (malformed included). */
+  const guard = (url: string, cacheMs?: number) => (url ? guardAddress(o.policy, url, cacheMs) : Promise.resolve());
+
   /**
    * A tool call is checked against the revision it was approved under, and its caller. The revision asked for is served from
    * the connection's installed session, never a refetch: a refetch would move the session to the latest key, so the call would
@@ -98,7 +102,7 @@ export function createConnector(o: Options): HttpServer {
     if (rev !== undefined && rev !== s.revision) throw new Error(CHANGED);
     // Every call's vendor address is checked first (a DNS answer cached a minute): a connection whose address now resolves to a
     // platform or private host never sends the owner's credential there, and its tools are not reachable through this route.
-    await guardAddress(o.policy, s.url ?? readFile(s.url_file), 60_000);
+    await guard(s.url ?? readFile(s.url_file), 60_000);
     await o.caller(req, s.module);
   }
 
@@ -249,9 +253,10 @@ export function createConnector(o: Options): HttpServer {
     if (rest === "/mcp/read" || !(rest === "/mcp" || rest === "/healthz" || rest.startsWith("/auth/"))) return void res.writeHead(404).end();
     // Everything this route does with the vendor (a connect, a list, a call, a health probe) waits on its address being allowed: a
     // connection whose address now resolves to a platform or private host never connects with the owner's credential. A sign-in
-    // (/auth/*) still runs, since it needs no vendor session.
+    // (/auth/*) still runs, since it needs no vendor session. No address yet: the guard is skipped and the proxy answers
+    // "isn't set up" for /healthz and a call alike.
     if (!rest.startsWith("/auth/")) {
-      const refused = await guardAddress(o.policy, s.url ?? readFile(s.url_file), 60_000).then(() => undefined, (e: Error) => e.message);
+      const refused = await guard(s.url ?? readFile(s.url_file), 60_000).then(() => undefined, (e: Error) => e.message);
       // A health check says so plainly; a call or a list reads it as the refusal it is.
       if (refused) return rest === "/healthz" ? json(res, 503, { ok: false, detail: refused }) : refusedAnswer(req, res, refused);
     }
