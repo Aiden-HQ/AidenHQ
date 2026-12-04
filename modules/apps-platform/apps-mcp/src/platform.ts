@@ -491,6 +491,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const at = (host: string) => `${t.protocol}//${host}${t.port ? `:${t.port}` : ""}`;
     const base = at("127.0.0.1");
     const out: ProbeResult[] = [];
+    let shot: string | undefined;
     // Without the browser image (built by the apply), the render probes are skipped with a warning, never failed.
     const browser = p.render.length ? await haveImage() : false;
     if (p.render.length && !browser) out.push(...p.render.map((x) => probeResult("render", x.path, [{ hard: false, what: `not checked: ${NO_IMAGE}` }])));
@@ -501,20 +502,15 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       let facts: { pages: PageFacts[]; error?: string } = { pages: [] };
       try {
         const v = await viewTarget(app, t.service);
-        const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: [...p.render].sort((a, b) => +(a.path === "/") - +(b.path === "/")).map((x) => ({ path: x.path, url: at(v.host) + x.path })) }, CHECK_TIMEOUT_MS + 10_000, headers);
+        const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: at(v.host) + x.path })) }, CHECK_TIMEOUT_MS + 10_000, headers);
         facts = JSON.parse(secret ? raw.replaceAll(secret, "***") : raw);
       } catch (e) {
         facts = { pages: [], error: String((e as Error).message ?? e) };
       }
+      shot = facts.pages.find((g) => g.path === "/")?.png;
       for (const x of p.render) {
         const f = facts.pages.find((g) => g.path === x.path);
         out.push(probeResult("render", x.path, f ? judgePage(f, x.declared) : [{ hard: false, what: `not checked: the renderer didn't finish${facts.error ? ` (${facts.error.slice(0, 120)})` : ""}` }]));
-      }
-      // The newest desktop screenshot of the front page, as app_view keeps it (mcp.ts), for the board's Live stage; never from a
-      // check with a hard finding (a deploy that is about to be rolled back), and a failed write changes no verdict.
-      const png = facts.pages.find((g) => g.path === "/")?.png;
-      if (png && !out.some((r) => r.probe === "render" && r.findings.some((f) => f.hard))) {
-        try { store.putShot(app.name, Buffer.from(png, "base64")); } catch (e) { log.warn({ err: String((e as Error).message ?? e) }, "front-page screenshot not stored"); }
       }
     }
     for (const x of p.agent) {
@@ -532,6 +528,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       const req: ApiRequest = { url: base + x.path, method: "GET", headers: { [IDENTITY_HEADER]: token, accept: "application/json" }, timeout: AGENT_TIMEOUT_MS };
       const r = await sendRaw(req, container).catch(() => ({ status: -1, headers: {}, body: "" }));
       out.push(probeResult("agent", x.path, r.status < 0 ? [{ hard: false, what: "not checked: the probe container didn't run" }] : judgeAgent(r, x.declared)));
+    }
+    // The newest desktop screenshot of the front page, as app_view keeps it (mcp.ts), for the board's Live stage; never from a
+    // check with a hard finding (a deploy that is about to be rolled back), and a failed write changes no verdict.
+    const png = shot;
+    if (png && !out.some((r) => r.findings.some((f) => f.hard))) {
+      try { store.putShot(app.name, Buffer.from(png, "base64")); } catch (e) { log.warn({ err: String((e as Error).message ?? e) }, "front-page screenshot not stored"); }
     }
     return out;
   }
