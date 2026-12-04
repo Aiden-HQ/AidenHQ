@@ -40,22 +40,30 @@ export function configTools(d: Deps): Tool[] {
     },
     {
       name: "aria_configure", roles: ["aria-admin"],
-      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. Refused whole when the result wouldn't be valid.`,
+      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. A field the service can't hold is left out of the proposal and named, so it never refuses the page's other edits; an agent's change must be wholly valid.`,
       inputSchema: { type: "object", properties: { changes: { type: "object" } }, required: ["changes"], additionalProperties: false },
       run: async (a, caller) => {
         if (!isMap(a.changes) || !Object.keys(a.changes).length) throw new Error("say what to change: { changes: { <setting>: <value> } }");
-        const now = current(), out: Dict[] = [], summary: string[] = [];
+        // The page proposes every setting at once, so one the service can't hold must not make the others unsavable: for the
+        // owner it is left out and reported (the bar then holds exactly what Save would write), and the owner fixes that field.
+        // An agent asked for its change whole, so it gets the refusal rather than a silent partial.
+        const now = current(), out: Dict[] = [], summary: string[] = [], invalid: Partial<Record<Key, string>> = {};
         for (const [k, v] of Object.entries(a.changes)) {
           if (!(KEYS as readonly string[]).includes(k)) throw new Error(`there is no setting ${k.slice(0, 40)} (${KEYS.join(", ")})`);
-          const key = k as Key, next = applyChange(now[key], v, key);
+          const key = k as Key, next = applyChange(now[key], v, key), same = JSON.stringify(next) === JSON.stringify(now[key]);
           const bad = problem(key, next);
-          if (bad) throw new Error(`that wouldn't work: ${bad}`);
-          if (JSON.stringify(next) === JSON.stringify(now[key])) continue;
+          if (bad) {
+            if (caller.kind !== "owner") throw new Error(`that wouldn't work: ${bad}`);
+            invalid[key] = bad;
+            continue;
+          }
+          if (same) continue;
           out.push({ kind: "setting", key, value: next });
           summary.push(`${key} changed`);
         }
-        if (!out.length) return { changes: ["no changes"], _aidenhq: { settings_change: [] } };
-        if (caller.kind === "owner") return { changes: summary, _aidenhq: { settings_change: out } };
+        const trouble = Object.keys(invalid).length ? { problems: invalid } : {};
+        if (!out.length) return { changes: ["no changes"], ...trouble, _aidenhq: { settings_change: [] } };
+        if (caller.kind === "owner") return { changes: summary, ...trouble, _aidenhq: { settings_change: out } };
         const answer = await d.file(out, caller.assertion ?? "");
         for (const o of out) filed[o.key as Key] = o.value;
         return { filed: answer, changes: summary };
