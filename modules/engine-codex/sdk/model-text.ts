@@ -193,9 +193,9 @@ const BLOCK = 4_000;
  * when the tag is a closing one, the whole balanced call element (`<invoke><parameter>London</parameter></invoke>`) with its
  * payload. Prose never counts: only a tag, or a block whose opening tag is a bounded distance back with no blank line inside.
  */
-/** Whether the block's opening tag at `p` sits in an inline code span that closes inside the block: an odd number of backticks before it on its line, and one more after it. */
-const inCode = (text: string, starts: number[], p: number, at: number) =>
-  (text.slice(Math.max(starts[lineOf(starts, p)]!, p - 300), p).split("`").length - 1) % 2 === 1 && text.slice(p, at).includes("`");
+/** Whether the block's opening tag at `p` sits in an inline code span or an unclosed one: an odd number of backticks before it on its line. */
+const inCode = (text: string, starts: number[], p: number) =>
+  (text.slice(Math.max(starts[lineOf(starts, p)]!, p - 300), p).split("`").length - 1) % 2 === 1;
 const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
   const at = text.lastIndexOf("<", end - 1);
   if (at < from) return undefined;
@@ -230,7 +230,7 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
         if (fenced[l] || !/\S/.test(line) || /^\s*>/.test(quote) || /\\</.test(line)) return at;
       }
       // A block whose opening tag is inside an inline code span is prose about the tag, not a call.
-      return inCode(text, starts, p, at) ? at : p;
+      return inCode(text, starts, p) ? at : p;
     }
   }
   return at;

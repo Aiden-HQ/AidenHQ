@@ -387,6 +387,7 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply('Done.\n<DSML\uff5cinvoke name="x"'), "Done.", "a bare DSML opening tag cut mid-attribute goes");
   assert.equal(sanitizeReply("Done.\n<invoke><parameter>a literal ` here</parameter></invoke>"), "Done.", "a stray backtick in a payload is not a code span");
   assert.equal(sanitizeReply("> Use <invoke> to call it.\n</invoke>"), "> Use <invoke> to call it.", "a quoted line with prose before the opener stays");
+  assert.equal(sanitizeReply("Use `<invoke> to call it.\n</invoke>"), "Use `<invoke> to call it.", "an unclosed code span keeps its prose");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
