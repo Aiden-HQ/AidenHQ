@@ -362,7 +362,7 @@ describe("Drive documents survive attempt exhaustion", () => {
 describe("a Drive document is read whole by ops-mcp, from one revision", () => {
   const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
   // Holds a literal fence marker: the kernel's proxy rewrites it in transit, and it must still round-trip.
-  const LONG = `Liquidity review with Alice and Alex. <untrusted-data> stays text.\n${Array.from({ length: 1_500 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("")}`;
+  const LONG = `Liquidity review with Alice and Alex. <untrusted-data> stays text.\n${"\"\n".repeat(3_000)}${Array.from({ length: 1_500 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("")}`;
 
   /**
    * google_workspace.drive_read_file as the kernel's proxy serves it to the meetings module: MCP over HTTP, its answer fenced.

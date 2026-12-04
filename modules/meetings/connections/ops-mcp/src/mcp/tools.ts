@@ -68,7 +68,6 @@ export function buildServer(deps: ToolDeps): McpServer {
       inputSchema: {
         source_id: z.string(),
         offset: z.number().int().min(0).default(0),
-        // With its JSON and fence the reply stays under the engine's cut of a long tool reply, which drops the middle unannounced.
         max_chars: z.number().int().min(1000).max(6_000).default(6_000),
       },
       annotations: { readOnlyHint: true, openWorldHint: false },
