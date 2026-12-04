@@ -16,6 +16,7 @@ FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e5092
 USER root
 # iproute2: the product's kernel runs `ip` (kernel/src/sandbox.ts), which its unit tests reach (the base image has none). Noble's versions with the three
 # libraries it adds; apt keeps only the current version, so a bump of any of them is a deliberate edit here. libc6 and libc-bin are upgraded from the base's 2.39-0ubuntu8.9 (medium CVEs).
+# apt-source: ubuntu noble
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iproute2=6.1.0-1ubuntu6.4 libbpf1=1:1.3.0-2build2 libmnl0=1.0.5-2build1 libxtables12=1.8.10-3ubuntu2 libc6=2.39-0ubuntu8.12 libc-bin=2.39-0ubuntu8.12 \
  && rm -rf /var/lib/apt/lists/*

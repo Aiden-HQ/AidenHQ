@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-
         || { echo "$p is ${v:-not installed}, below 1.21.3-5+deb13u2" >&2; exit 1; }; \
     done
 # pgvector for task search (docs/design/task-search.md), from the base's PGDG trixie repo; apps-mcp's sql/sources.sql creates the extension.
+# apt-source: https://apt.postgresql.org/pub/repos/apt trixie-pgdg main
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector=0.8.7-1.pgdg13+2
 RUN rm -rf /var/lib/apt/lists/*
 # gosu 1.20's prebuilt binary carries go1.24.6 stdlib advisories: rebuilt from source with Go 1.26.11, sha256-verified per architecture (amd64, arm64), in the final stage because a golang stage would join image-scan's registry scan. Toolchain and sources are deleted before the layer ends; .github/image-scan-exceptions.yaml ignores this path while the final `RUN gosu --version` is present.

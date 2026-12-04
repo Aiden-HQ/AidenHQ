@@ -37,6 +37,7 @@ FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a
 # 2.43-8 is a floor, not an exact pin: once sid drops 2.43-8 from its pool the exact install fails, so a failed exact
 # install falls back to upgrading both packages, and the check then still fails the build below 2.43-8 (a stale or
 # partial mirror) rather than ship 2.43-7.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

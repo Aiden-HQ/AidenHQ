@@ -6,6 +6,7 @@ RUN npm install -g npm@11.21.2
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Image prunes skip the keep label: pruning these base images leaves every job "Queued" until an apply rebuilds them.
 # glibc >= 2.43-8 (CVE-2026-84243) is a floor, not an exact pin: if sid drops the exact version, upgrade instead; the check still fails below it.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

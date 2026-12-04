@@ -16,6 +16,7 @@ FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a
 # openssh-client and ssh-keygen are the transport (§4): ssh to the machines, ssh-keygen to read a pinned host key's fingerprint.
 # glibc >= 2.43-8 fixes CVE-2026-84243; naming the packages upgrades them. If sid drops 2.43-8 the exact install fails and falls back to
 # upgrading both; the check below still fails the build under 2.43-8.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \
