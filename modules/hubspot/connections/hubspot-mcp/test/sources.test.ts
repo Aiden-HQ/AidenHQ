@@ -1,6 +1,6 @@
 import { expect, it, vi } from "bun:test";
 import { ownersPage } from "../src/adapter.js";
-import { DDL, selected, syncObject, syncReference } from "../src/sources.js";
+import { DDL, selected, syncKind, syncObject, syncReference } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, with which baseline flag, and how the cursor moves (the SQL itself is the
@@ -8,13 +8,22 @@ import type { SourceStore } from "@aidenhq/sdk/source-store";
 function fakeStore() {
   const scopes = new Map<string, { baselined: boolean; cursor: string | null }>();
   const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
+  const gaps: { source: string; scope: string; why: string }[] = [];
+  const order: string[] = []; // "run"/"gap", in write order: the gap must land after the pass row the SDK's run writes in its finally
+  const passes: Record<string, any>[] = []; // the pass each run hands its fn: what the SDK writes as the run's counters
   const store = {
     migrate: async () => undefined,
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    run: async (source: string, scope: string, fn: (pass: Record<string, any>) => Promise<number>) => {
+      const pass = {};
+      passes.push(pass);
+      try { return await fn(pass); } finally { order.push("run"); }
+    },
+    gap: async (source: string, scope: string, why: string) => void (gaps.push({ source, scope, why }), order.push("gap")),
   };
-  return { store: store as unknown as SourceStore, writes, scopes };
+  return { store: store as unknown as SourceStore, writes, scopes, gaps, order, passes };
 }
 const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
 // HubSpot's search answer as seen live: numeric ids, `total`, and `offset` = where the next page starts.
@@ -301,10 +310,10 @@ it("a short page below HubSpot's total keeps the contacts cursor at the pass sta
   expect(scopes.get("contacts")).toEqual({ baselined: false, cursor: new Date(NOW - 30 * 86_400_000).toISOString() });
 });
 
-it("a resumed bulk-edit read that ends short keeps its own id checkpoint and reports that page's shortfall", async () => {
+it("a resumed bulk-edit read that ends short keeps its own id checkpoint, reports that page's shortfall and records one gap", async () => {
   const TIE = "2026-09-01T04:00:00.000Z";
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
-  const { store, scopes } = fakeStore();
+  const { store, scopes, gaps, order, passes } = fakeStore();
   scopes.set("contacts", { baselined: true, cursor: `${TIE}#100` });
   const boundaries: string[] = [];
   let calls = 0;
@@ -316,11 +325,18 @@ it("a resumed bulk-edit read that ends short keeps its own id checkpoint and rep
     return answer([contact(101, TIE)], 1, 2); // 2 matches reported, only id 101 served
   };
   const pass = {} as any;
-  await withRetries(() => syncObject(store, shortTie, "contacts", opts({ pass })));
+  await withRetries(() => syncKind(store, shortTie, "contacts", opts({ pass })));
   expect(calls).toBe(3);
   expect(boundaries).toEqual(["0", "0", "0"]); // 100 - the overlap, floored at 0
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#100` }); // not past the unread time
-  expect(pass).toEqual({ total: 2, fetched: 1, finished: false }); // the shortfall is visible on a resumed pass too, unfinished
+  expect(passes).toEqual([{ total: 2, fetched: 1, finished: false }]); // the shortfall is visible on a resumed pass too, unfinished
+  // The retries are exhausted on a tie the counts proved: one gap marker under the pass's scope, with the tie's time and the
+  // counts in detail, not an error and not a finished pass.
+  expect(gaps).toHaveLength(1);
+  expect(gaps[0]).toMatchObject({ source: "hubspot", scope: "contacts" });
+  expect(gaps[0]!.why).toContain(`the bulk-edit tie at ${TIE}`);
+  expect(gaps[0]!.why).toContain("1 of 2");
+  expect(order).toEqual(["run", "gap"]); // after the pass row, so the pass that proved the gap cannot clear it
 });
 
 it("a resumed bulk-edit pass that spends its budget still records the tie range it read, unfinished", async () => {
@@ -336,12 +352,11 @@ it("a resumed bulk-edit pass that spends its budget still records the tie range 
     await new Promise((r) => setTimeout(r, 40)); // answered after the pass budget: the clock decides, not the machine
     return answer([], 0, 0);
   };
-  const { store, scopes } = fakeStore();
+  const { store, scopes, gaps, passes } = fakeStore();
   scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
-  const pass = {} as any;
   vi.useFakeTimers({ now: NOW });
   try {
-    const p = syncObject(store, call, "contacts", opts({ pass, deadline: NOW + 20 }));
+    const p = syncKind(store, call, "contacts", opts({ deadline: NOW + 20 }));
     let settled = false;
     p.then(() => (settled = true), () => (settled = true));
     for (let i = 0; i < 20 && !settled; i++) {
@@ -352,7 +367,33 @@ it("a resumed bulk-edit pass that spends its budget still records the tie range 
   } finally {
     vi.useRealTimers();
   }
-  expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+  expect(passes).toEqual([{ total: 600, fetched: 200, finished: false }]);
+  expect(gaps).toEqual([]); // a budget stop in the middle of a tie is not a proved gap
+});
+
+it("an activity tie gap records under the pass's own scope, so the feed's next normal pass clears it", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const email = (id: number, time: string) => ({ id, properties: { hs_email_subject: `s${id}`, hs_email_text: "body", hs_timestamp: String(NOW), hs_lastmodifieddate: time } });
+  const { store, scopes, gaps, order, passes } = fakeStore();
+  scopes.set("activity:emails", { baselined: true, cursor: `${TIE}#100` });
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod] = args.filterGroups[0].filters;
+    expect(mod).toMatchObject({ propertyName: "hs_lastmodifieddate", operator: "EQ", value: String(Date.parse(TIE)) });
+    return answer([email(101, TIE)], 1, 2); // 2 matches reported, only id 101 served: retries out
+  };
+  const pass = {} as any;
+  await withRetries(() => syncKind(store, call, "emails", opts({ pass })));
+  expect(passes).toEqual([{ total: 2, fetched: 1, finished: false }]);
+  expect(scopes.get("activity:emails")).toEqual({ baselined: true, cursor: `${TIE}#100` }); // the gap holds the cursor
+  // scopeIssues keys scopes by the ingest_run's own scope, which `emails` is; "activity:emails" would be a name no pass has.
+  expect(gaps).toEqual([{ source: "hubspot", scope: "emails", why: expect.stringContaining(`the bulk-edit tie at ${TIE}`) }]);
+  expect(order).toEqual(["run", "gap"]); // under the pass row's scope, after that row
+
+  gaps.length = 0;
+  order.length = 0;
+  await syncKind(store, async () => answer([], 0, 0), "emails", opts()); // a normal pass reads the tie whole
+  expect(gaps).toEqual([]); // and records no second gap row: its pass row is the recovery
+  expect(order).toEqual(["run"]); // the normal pass writes its row and no gap marker, which clears the gap on read
 });
 
 it("a resumed bulk-edit pass whose writes spend the budget records the range it read, unfinished", async () => {
