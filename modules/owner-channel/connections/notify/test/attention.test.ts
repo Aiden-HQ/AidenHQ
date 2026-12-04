@@ -369,6 +369,25 @@ it("the phone-app split drops a fragment that renders empty, so a divider cannot
   expect(seen.length).toBeGreaterThan(1);
 });
 
+// A caller-less notice is kept whole, so one can run past a chat channel's per-message ceiling: it must be split for the chat too
+// rather than refused for size every tick, which would stall every later digest item behind it (AidenHQ#2684 review).
+it("a chat digest splits a whole notice longer than the channel's ceiling, so it cannot block the rest", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  const long = `AidenHQ is updated. What changed: ${"detail ".repeat(600)}Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def`;
+  await notify({ store, transports: [], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text: long }, undefined, at);
+  queueDigest(store, { agent: "Worker", text: "after the long one" }, at - 1000);
+  const sent: { to: string; m: { text: string } }[] = [];
+  // A chat channel that refuses any message over 3000, as a real one would.
+  const d: Deps = { store, transports: ["slack"], send: async (to, m) => (sent.push({ to, m }), { sent: Array.from(m.text).length <= 3000 }) };
+  expect(await flushDigest(store, cfg, (t) => sendDigest(d, t), at)).toBe(true);
+  expect(sent.every((s) => Array.from(s.m.text).length <= 3000)).toBe(true);
+  expect(sent.map((s) => s.m.text).join("\n")).toContain("compare/abc...def");
+  expect(sent.map((s) => s.m.text).join("\n")).toContain("after the long one");
+  expect(JSON.parse(store.getKv("digest:queue")!)).toEqual([]);
+});
+
 // A single line longer than the phone app's body cap is split too, so a long release notice's "Every change" link survives.
 it("a single over-long digest line is split for the phone app, keeping its end", async () => {
   const cfg = { timezone: "UTC" };

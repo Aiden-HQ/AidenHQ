@@ -348,35 +348,39 @@ async function retryPass(d: Pick<Deps, "send" | "store" | "transports" | "silent
 /** The phone app's notification body (`channel-push` payload.ts) is cut to this: deliver() stops at the first channel that takes
  * a message, so a digest batch that only the phone app can take is split under this, not left with its later notices cut off. */
 const PUSH_BODY_MAX = 300;
+/** A chat channel's per-message ceiling is well above a digest batch (attention's DIGEST_MAX, 3000): a single caller-less notice kept
+ * whole can still run past it, so a chat digest over this is split too, rather than refused for size and retried forever. */
+const CHAT_BODY_MAX = 3000;
 /** What the phone app's `plain()` leaves of a fragment: Markdown control characters stripped, whitespace collapsed. Mirrors
  * `plain` in channel-push/payload.ts, which returns no payload at all for an empty body (a `***` divider on its own). */
 const pushVisible = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
-/** One digest text as messages small enough for `to`: under the phone app's body cap, split between lines and, for a single line
- * longer than the cap (a release notice, a connection line), inside it, so its tail — the link the owner needs — is in a later push
- * rather than cut off. Only the phone app needs this; the chat channels take a digest whole. */
+/** One digest text as messages small enough for `to`: under that channel's body cap, split between lines and, for a single line
+ * longer than the cap (a release notice, a connection line), inside it, so its tail — the link the owner needs — is in a later
+ * message rather than cut off. The phone app's cap is its notification body; a chat channel's is far larger, but a whole notice
+ * with no line cap can still reach it, and a chat that refuses the size must not stall the queue behind it. */
 const digestParts = (text: string, to: string): string[] => {
-  if (to !== PUSH) return [text];
+  const cap = to === PUSH ? PUSH_BODY_MAX : CHAT_BODY_MAX;
   // Work in code points throughout: Array.from splits an emoji's surrogate pair in two, and the phone app clips its body by code
   // point too (payload.ts), so a UTF-16 offset here would let a part run past PUSH_BODY_MAX and lose its tail to that clip.
   const chars = Array.from(text);
-  if (chars.length <= PUSH_BODY_MAX) return [text];
+  if (chars.length <= cap) return [text];
   const parts: string[] = [];
   let start = 0;
   while (start < chars.length) {
-    let end = start + PUSH_BODY_MAX;
+    let end = start + cap;
     if (end >= chars.length) { parts.push(chars.slice(start).join("")); break; }
     // End at a newline or space when one is near, so a word or a line isn't cut in two (a URL without one is cut plainly).
     // The break is found in code points (`chars`), never with a UTF-16 `lastIndexOf`, so a two-unit character never shifts it.
     let at = -1;
     for (let n = end - 1; n > start; n--) if (chars[n] === "\n" || chars[n] === " ") { at = n; break; }
     const offset = at - start;
-    if (offset > PUSH_BODY_MAX / 2) end = at + 1;
+    if (offset > cap / 2) end = at + 1;
     parts.push(chars.slice(start, end).join(""));
     start = end;
   }
-  // A part the phone app would render empty (nothing but Markdown control characters, e.g. a `***` divider alone in a fragment)
+  // A phone-app part that would render empty (nothing but Markdown control characters, e.g. a `***` divider alone in a fragment)
   // has nothing to show and would report not sent, holding the whole batch forever: drop it, its visible text is empty anyway.
-  return parts.map((p) => p.trim()).filter((p) => pushVisible(p).length > 0);
+  return parts.map((p) => p.trim()).filter((p) => to !== PUSH || pushVisible(p).length > 0);
 };
 
 /** The digest of routine messages: done once a channel took it, or when none is set up to. Tries each of the owner's channels in
