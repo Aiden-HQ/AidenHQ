@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { boxFailure, createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
-import { hasToolMarkup, sanitizeReply } from "../sdk/src/model-text.ts";
+import { hasToolMarkup, sanitizeReply, sanitizeToolText } from "../sdk/src/model-text.ts";
 import { quietRun } from "../src/quiet.ts";
 import { until, sandbox, inProcess, finished } from "./jobs-rig.ts";
 
@@ -270,6 +270,33 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.ok(hasToolMarkup("<tool_calls/>"), "a self-closing tool_calls tag is markup");
   assert.ok(!hasToolMarkup("Press the <tool> button in the toolbar."), "a bare <tool> is prose");
   assert.ok(!hasToolMarkup("Use <toolbar> and <tool_call_notes> in prose."), "only the call element names are markup");
+  // A lane body: markup anywhere, not only at the edge, goes with its payload; the prose either side stays.
+  const raw = '<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>';
+  assert.equal(sanitizeToolText(`${raw}\nI couldn't find the directory.`), "I couldn't find the directory.", "a call above the prose goes, the prose stays");
+  assert.equal(sanitizeToolText(`The directory is /people. ${raw}\nDone.`), "The directory is /people.\nDone.", "a call mid-line goes with its payload, and the whitespace it leaves");
+  assert.equal(sanitizeToolText(`Here's what I found\n\nInterrupted: too long.\n<tool_call>glean`), "Here's what I found\n\nInterrupted: too long.", "a cut-off call at the end goes, the lane's notice stays");
+  assert.equal(sanitizeToolText("The directory is /people. <tool_call>glean"), "The directory is /people.", "prose before a cut-off call stays, at the start of the call");
+  assert.equal(sanitizeToolText(`Use \\<tool_call> in your template.`), "Use \\<tool_call> in your template.", "an escaped tag is prose");
+  assert.equal(sanitizeToolText("The call is:\n```\n<tool_call>glean</tool_call>\n```"), "The call is:\n```\n<tool_call>glean</tool_call>\n```", "a fenced call stays");
+  assert.equal(sanitizeToolText("Compare a < b, and 3 < 4."), "Compare a < b, and 3 < 4.", "a bare < is prose");
+  assert.equal(sanitizeToolText("The call is:\n> <tool_call>glean</tool_call>\nDone."), "The call is:\n> <tool_call>glean</tool_call>\nDone.", "a whole-line blockquote keeps it, and the prose after stays");
+  assert.equal(sanitizeToolText("Done.\n<invoke><parameter>London</parameter></invoke>"), "Done.", "a complete call block goes with its payload");
+  const big = `prose <tool_call>glean<arg_value>${"x".repeat(50_000)}</arg_value></tool_call>`;
+  assert.equal(sanitizeToolText(big), "prose", "a long payload costs its own length");
+  // The review's cases: a span protects both tags, an escape after a stripped role tag still counts, a call cut off at a word's end goes.
+  assert.equal(sanitizeToolText("The call is `<tool_call>search</tool_call>` in the template."), "The call is `<tool_call>search</tool_call>` in the template.", "an inline code span keeps both tags");
+  assert.equal(sanitizeToolText("<assistant>\nUse \\<tool_call> in your template."), "Use \\<tool_call> in your template.", "an escape is read on the text as it was written");
+  assert.equal(sanitizeToolText("Working. <tool_cal"), "Working.", "a call name cut short mid-reply goes");
+  const drafted = `<tool_call>draft<arg_value>One.\n\nTwo.</arg_value></tool_call>\nHere is the answer.`;
+  assert.equal(sanitizeToolText(drafted), "Here is the answer.", "a closed call's two-paragraph payload goes whole");
+  // A reply with no markup comes back byte-identical, Markdown and all.
+  const markdown = "Line one  \nline two\n\n```js\nconst a = 1;\n\nconsole.log(a);\n```";
+  assert.equal(sanitizeToolText(markdown), markdown, "Markdown whitespace stays when nothing is removed");
+  // The second round's cases: word separation either side of an inline call, a backtick inside a dropped payload, a fenced partial.
+  assert.equal(sanitizeToolText("Before <tool_call>work</tool_call> after."), "Before after.", "an inline call keeps the words either side apart");
+  assert.equal(sanitizeToolText("Draft `<tool_call>a</tool_call>` then <tool_call>search</tool_call>\nAnswer."), "Draft `<tool_call>a</tool_call>` then\nAnswer.", "a backtick inside a dropped call does not open a span for the next one");
+  assert.equal(sanitizeToolText("Example:\n```\n<tool_call\n```"), "Example:\n```\n<tool_call\n```", "a partial tag inside a fence stays an example");
+  assert.equal(sanitizeToolText(`Done.\n${tag("tool_call")}${tag("arg_value")}One.\n\nTwo.${tag("arg_value", true)}${tag("tool_call", true)}`), "Done.", "a trailing call is gone with a two-paragraph payload");
   const sample = `Here is the call:\n\`\`\`\n<invoke name="x">\n\`\`\`\nThat is all.`;
   assert.equal(sanitizeReply(sample), sample, "a fenced sample followed by prose is unchanged");
   assert.equal(sanitizeReply("Quoted:\n> <invoke name=\"x\">\nDone."), "Quoted:\n> <invoke name=\"x\">\nDone.", "a blockquoted tag is unchanged");

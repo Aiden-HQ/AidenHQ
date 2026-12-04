@@ -187,6 +187,8 @@ const tagAt = (text: string, at: number) => {
 const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M)?)?|[\uff5c|]*DSML(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?|(?:tool_calls|tool_call|arg_key|arg_value|invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
+/** The call element names a completion can cut short, so a dangling `<tool_cal` is markup and `<tool>` is prose. */
+const CUT_NAMES = ["invoke", "parameter", "function_calls", "dsml", "tool_call", "tool_calls", "arg_key", "arg_value"];
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
 const BLOCK = 4_000;
 /**
@@ -240,6 +242,95 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
   }
   return at;
 };
+/**
+ * A reply body for a lane: the tool-call markup a model can write inside it removed (a call followed by the reply's own prose, a
+ * call cut off by the output limit, a call above a notice the sender appended), then `sanitizeReply`'s edge policy (role tags,
+ * sentinels). The text `sanitizeReply` keeps as the reply's own (an escaped tag, a tag in a fence or inline code, a whole-line
+ * blockquote) is kept here too, and a reply without markup comes back as `sanitizeReply` leaves it. Only whitespace a removed
+ * call leaves at the join is tidied, so the reply's own Markdown stays.
+ */
+export function sanitizeToolText(raw: string): string {
+  const starts = lineStarts(raw);
+  const fenced = fenceState(raw, starts);
+  let out = "", from = 0, removed = false;
+  // The inline-code state of the text emitted so far, so a backtick inside a dropped call's payload never opens a span.
+  let code: number | undefined;
+  const append = (to: number) => {
+    const piece = raw.slice(from, to);
+    for (let i = 0; i < piece.length;) {
+      if (piece[i] === "\n") { code = undefined; i++; continue; }
+      if (piece[i] !== "`") { i++; continue; }
+      let j = i;
+      while (piece[j] === "`") j++;
+      code = code === undefined ? j - i : code === j - i ? undefined : code;
+      i = j;
+    }
+    out += piece;
+    from = to;
+  };
+  const drop = (start: number, end: number) => {
+    const before = out.replace(/[ \t]+$/, "");
+    out = before;
+    from = end;
+    while (/[ \t]/.test(raw[from] ?? "")) from++;
+    // Two surviving words either side of an inline call keep their separation.
+    if (/\w/.test(before.at(-1) ?? "") && /\w/.test(raw[from] ?? "")) out += " ";
+    // A dropped payload never carries a line's open code span past its own end.
+    if (raw.slice(start, end).includes("\n")) code = undefined;
+    removed = true;
+  };
+  for (;;) {
+    const at = raw.indexOf("<", from);
+    if (at < 0) break;
+    const line = lineOf(starts, at);
+    // The text before the tag is emitted first, so the code-span state is read at the tag's own `<`.
+    append(at);
+    const tag = tagAt(raw, at);
+    // A fence, an escape, an open code span, or a whole-line blockquote is the reply's own text about the tag.
+    if (fenced[line] || raw[at - 1] === "\\" || code !== undefined || quotedLine(raw, starts, line, at)) { append(at + 1); continue; }
+    if (!tag) {
+      // A call name cut short at a line's end is markup too; a bare `<` in prose is not.
+      const stop = raw.indexOf("\n", at);
+      const cut = raw.slice(at, stop < 0 ? raw.length : stop);
+      const name = CUT_NAME.exec(cut)?.[1]?.toLowerCase();
+      if (name && name !== "tool" && (CUT_TAG.test(cut) || CUT_NAMES.some((n) => n.startsWith(name)))) drop(at, at + cut.length);
+      else append(at + 1);
+      continue;
+    }
+    // An opening element goes whole with its payload; a lone closing tag goes alone, leaving the prose before it.
+    drop(at, tag.closing || tag.selfClosing ? tag.end : elementEnd(raw, at, tag.name, starts, fenced));
+  }
+  out += raw.slice(from);
+  const clean = sanitizeReply(out);
+  // A call that was the whole reply leaves blank space, never an empty line at its edge.
+  return removed ? clean.replace(/^[ \t\n]+|[ \t\n]+$/g, "") : clean;
+}
+
+/** A line that opens as the reply's own quote ("> <tool_call>", "- > <|im_start|>"): prose about the tag, not a call. */
+const quotedLine = (text: string, starts: number[], line: number, at: number) => {
+  const start = starts[line]!;
+  if (at - start > QUOTE_PREFIX) return false;
+  return /^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*>(?:[ \t>]|$)/.test(text.slice(start, at));
+};
+/**
+ * Where a call element opened at `at` ends, payload included: its balanced closer when the call has one (its payload may hold
+ * blank lines, as a drafted argument does), else the blank line that ends a cut-off call's block, else the text's end.
+ */
+const elementEnd = (text: string, at: number, name: string, starts: number[], fenced: boolean[]) => {
+  let blank: number | undefined;
+  for (let p = tagAt(text, at)!.end; p < text.length;) {
+    const next = text.indexOf("<", p);
+    const gap = /\n[ \t]*\n/.exec(text.slice(p));
+    if (blank === undefined && gap && (next < 0 || p + gap.index < next)) blank = p + gap.index;
+    if (next < 0) break;
+    const tag = tagAt(text, next);
+    if (!tag || fenced[lineOf(starts, next)]) { p = next + 1; continue; }
+    if (tag.closing && tag.name === name) return tag.end;
+    p = tag.end;
+  }
+  return blank ?? text.length;
+};
+
 /**
  * A model-format role tag written bare as text: `<system>`, `<|user|>`, `</assistant>`. Some templates emit it without the
  * sentinel spelling `stripSentinels` knows.

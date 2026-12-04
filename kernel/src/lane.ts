@@ -10,7 +10,7 @@
 // there as the owning agent with a `kind=viewer` tag (never as the owner), and the lane's reply carries the thread's viewer in
 // its turn (`a<viewer>-…`), so every line of a thread is tagged with it and no viewer's turns reach another's.
 import { neutral, type Api } from "./channels.ts";
-import { sanitizeReply } from "../sdk/src/model-text.ts";
+import { sanitizeToolText } from "../sdk/src/model-text.ts";
 import type { Once } from "./once.ts";
 import type { Latency } from "./latency.ts";
 import type { Facts } from "./facts.ts";
@@ -37,9 +37,9 @@ const TURN = /^[A-Za-z0-9_-]{1,59}$/;
 const THREAD_TURN = /^a([0-9a-f]{10})-[A-Za-z0-9_-]{1,40}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;
 /** A lane reply's text as it is posted: neutralised, then stripped of the tool-call markup a model can write instead of calling a tool. */
-const replyText = (text: string) => neutral(sanitizeReply(text)).trim();
+const replyText = (text: string) => neutral(sanitizeToolText(text)).trim();
 /** The line a lane posts when its model text was only tool markup: it never claims work the lane did not file. */
-const MARKUP_FALLBACK = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
+const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
 
 export function createLane({ latency, once, owner, postAsAgent, grantsFile, intake = () => undefined, facts, log = () => {} }: {
   /** The fact log: the owner's words are a task.commented fact (actor `account:<via>`). */
@@ -103,7 +103,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
       const reply = typeof b.reply === "string" ? replyText(b.reply.slice(0, 30_000)) : "";
       // A reply whose whole body was tool markup is posted as a plain line: an empty lane body is refused, and silence would
       // leave the owner waiting on work the lane never filed.
-      const posted = reply || (typeof b.reply === "string" && b.reply.trim() ? MARKUP_FALLBACK : "");
+      const posted = reply || (typeof b.reply === "string" && b.reply.trim() ? NO_ANSWER : "");
       // The owner's comment this reply answers, carried in the reply's tag (job `lane-<turn>_<comment>`, which only the kernel writes):
       // the board's `ask` counts only a reply that answers its own message. The tag's job part is at most 64 characters.
       const answers = typeof b.answers === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.answers) ? b.answers : "";
