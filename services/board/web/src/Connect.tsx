@@ -564,6 +564,15 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
 }
 
 /**
+ * Whether this browser is at the sign-in loopback (`localhost:3121`, the board's `loopbackPort` check): the board answers the
+ * callback itself, so the tab comes back and connects by itself. The board's configured url can be its https name while the
+ * person opened it through the tunnel, so this reads the address they actually opened.
+ */
+export function loopbackBrowser(): boolean {
+  return /^(?:localhost|127\.0\.0\.1):3121$/i.test(location.host);
+}
+
+/**
  * Google with a Desktop client: its sign-in ends on a loopback address that doesn't load (Google sends a Desktop client back
  * only there). The tab opens Google's consent; the person pastes the address it ended on.
  */
@@ -601,6 +610,9 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
       setBusy(false);
     }
   };
+  // Through the tunnel the board itself answers the callback, so the tab returns and connects by itself; the field below
+  // stays as the way back if it doesn't.
+  const back = loopbackBrowser();
   return (
     <Dialog
       open
@@ -620,10 +632,14 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
       {problem && <Banner tone="danger">{problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}</Banner>}
       <ol className="connect-steps">
         <li>Sign in to Google in {link ? <a href={link} target="_blank" rel="noopener noreferrer">its sign-in page</a> : "the tab that opens"} and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
-        <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
+        {back ? (
+          <li>Google then comes back to this board and connects by itself, so there is nothing to copy. If the tab instead ends on a page that can't load, copy its full address and paste it below.</li>
+        ) : (
+          <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
+        )}
       </ol>
       <label className="ui-field">
-        <span className="ui-field-label">Address of that page</span>
+        <span className="ui-field-label">{back ? "Address of that page (only if it didn't come back)" : "Address of that page"}</span>
         <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
         <span className="ui-field-help">It starts with http://localhost:3121/google/callback and holds a one-time code for this sign-in.</span>
       </label>
