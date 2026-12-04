@@ -66,7 +66,7 @@ test("the hosted slash command is the same for the placeholder and for the slug 
 
 test("board.pages: a module's Fleet page compiles onto its own connection, and a destructive view tool is refused", () => {
   const out = compile(mods, inst(["pageok"]));
-  assert.deepEqual(out.points.board.pages, [{ id: "notes", title: "Notes", icon: "list", order: 10, connection: "pageok_mcp", view: "ui://pageok/page", tools: ["pageok_notes", "pageok_configure"], module: "pageok" }]);
+  assert.deepEqual(out.points.board.pages, [{ id: "notes", title: "Notes", icon: "list", order: 10, connection: "pageok_mcp", view: "ui://pageok/page", tools: ["pageok_notes", "pageok_configure"], module: "pageok", write_tools: ["pageok_configure"] }]);
   assert.deepEqual(out.connections.pageok_mcp.views, { "ui://pageok/page": ["pageok_notes", "pageok_configure"], "read:notes_today": ["pageok_notes"] });
   const conns = () => ({ pageok_mcp: { module: "pageok", tools: { read: ["pageok_notes"], write: [], destructive: ["pageok_wipe"] } } });
   const page = { id: "notes", module: "pageok", connection: "pageok_mcp", view: "ui://pageok/page", tools: ["pageok_notes"], settings: ["mine", "other"] };

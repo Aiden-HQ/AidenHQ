@@ -7,6 +7,8 @@ import { configTools } from "../service/src/config-tool.ts";
 import { suggest, teamDomainOf } from "../service/src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems, readSettings } from "../service/src/settings.ts";
 import { pageHtml } from "../../../kernel/sdk/src/module-mcp.ts";
+import { compile } from "../../../scripts/modules.ts";
+import { base, pinst, product } from "../../../scripts/test/module-instances.ts";
 
 const root = join(import.meta.dirname, "..");
 const YAML = createRequire(join(root, "../../scripts/package.json"))("yaml") as { parse: (s: string) => any };
@@ -50,6 +52,35 @@ test("aria_config answers every key with its default, and aria_configure propose
   await f.aria_configure!.run({ changes: { aria_optimizer_prompt: "Tidy my week, at most 2 moves a night." } }, agent);
   await assert.rejects(f.aria_configure!.run({ changes: { aria_working_hours: { mon: "9am" } } }, agent), /wouldn't work/);
   assert.deepEqual((((await tools().aria_configure!.run({ changes: { aria_stretch_hours: null } }, owner)) as any)._aidenhq.settings_change), []);
+});
+
+test("saving one weekday's hours still proposes it when another setting in the page's whole draft is invalid", async () => {
+  // The page posts every setting at once (aria_configure's `changes` is the whole draft). A saved value the service can't use (an
+  // over-long preferences line, say) must not turn the whole proposal into a refusal: the owner's working-hours edit is still the
+  // change Save carries, and the bad field is named so they can fix it.
+  const saved = { ...DEFAULTS, aria_preferences: { lines: ["x".repeat(320)] } };
+  const t = tools({ settings: saved });
+  const draft = { ...saved, aria_working_hours: { ...(saved.aria_working_hours as object), mon: "07:00-15:00", tue: "08:00-16:00" } };
+  const r = (await t.aria_configure!.run({ changes: draft }, owner)) as any;
+  assert.deepEqual(r._aidenhq.settings_change.map((x: any) => [x.key, x.value.mon, x.value.tue]), [["aria_working_hours", "07:00-15:00", "08:00-16:00"]]);
+  assert.deepEqual(r.problems, { aria_preferences: problem("aria_preferences", saved.aria_preferences) });
+  // A field the owner changes to a value the service can't use refuses the draft whole, as an empty proposal: a partial save
+  // would drop the rest of it on reload, and an empty proposal clears the board's bar so an older draft can't be saved instead.
+  const altered = (await t.aria_configure!.run({ changes: { ...draft, aria_working_hours: { ...(saved.aria_working_hours as object), mon: "9am" } } }, owner)) as any;
+  assert.deepEqual(altered._aidenhq.settings_change, []);
+  assert.equal(altered.problems.aria_working_hours, problem("aria_working_hours", { ...(saved.aria_working_hours as object), mon: "9am" }));
+  // An agent's change is asked for whole: the same invalid change is refused, never partly filed.
+  await assert.rejects(tools().aria_configure!.run({ changes: { ...saved, aria_preferences: { lines: ["x".repeat(320)] } } }, agent), /wouldn't work/);
+});
+
+test("a saved working-hours map reaches the service's ARIA_WORKING_HOURS and readSettings after compile", async () => {
+  // The apply writes instance.yaml's settings.aria_working_hours and compile puts the map in the service's env as JSON; the
+  // service reads its startup settings from there. This is the read-back the page relies on after a restart.
+  const dir = pinst(["aria", "google"], { ...base, aria_working_hours: { mon: "07:00-15:00", tue: "13:00-20:00", wed: "10:30-19:00", thu: "14:00-18:00", fri: "11:00-16:30", sat: "off", sun: "off" } });
+  const out = compile(product, dir) as any;
+  const env = out.compose.services["aria-aria"].environment as Record<string, string>;
+  assert.equal(typeof env.ARIA_WORKING_HOURS, "string");
+  assert.deepEqual(readSettings({ ARIA_WORKING_HOURS: env.ARIA_WORKING_HOURS }).aria_working_hours, { mon: "07:00-15:00", tue: "13:00-20:00", wed: "10:30-19:00", thu: "14:00-18:00", fri: "11:00-16:30", sat: "off", sun: "off" });
 });
 
 test("a second agent change builds on the first one still waiting to apply, not on the startup settings", async () => {

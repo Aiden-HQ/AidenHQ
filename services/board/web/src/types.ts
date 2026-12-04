@@ -279,6 +279,8 @@ export interface PageRow {
   icon: IconName;
   order: number;
   module: string;
+  /** This page's tools that write (scripts/modules.ts modulePages): only their refusal can mean a settings draft was refused. */
+  write_tools: string[];
 }
 
 /** GET /api/pages/<id>/secrets: a page's secret maps (board.pages secret_maps): which keys are set, never a value. */

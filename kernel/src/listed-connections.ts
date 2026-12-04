@@ -14,8 +14,8 @@ import type { Kind, Schema } from "./writes.ts";
 export const LISTED_KIND = "kernel.connection";
 /** Who files it: the owner's own save on the board (decided as his account at filing). */
 export const CONNECTION_CHANGE: Requester = { agent: "", key: "", name: "the owner's connection change", roles: [], kind: "kernel" };
-/** A listed connection's name: its route (/c/<name>/mcp) and board paths, so letters and digits only. */
-export const NAME = /^[a-z][a-z0-9]{1,30}$/;
+/** A listed connection's name: its route (/c/<name>/mcp) and board paths, so letters, digits and underscores only. */
+export const NAME = /^[a-z][a-z0-9_]{1,30}$/;
 /** The module whose connector serves them (its token reads /v1/connections/served; Connection.module of a listed one). */
 export const CONNECTOR_MODULE = "connections";
 /** The role whose agent gets reads and reviewed writes on a new connection by default (owner decision 3); the chief of staff gets reads. */
@@ -205,7 +205,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
 
   /** A save or removal as the owner's record will carry it, checked against the current revision before filing. */
   function prepare(b: Record<string, any>, remove: boolean): Record<string, unknown> {
-    const name = NAME.test(String(b.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters and digits, starting with a letter");
+    const name = NAME.test(String(b.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
     if (!connector()) refuse(409, "the connections module is off: turn it on to add connections");
     const cur = rows().get(name);
     const base = Number.isInteger(b.revision) ? Number(b.revision) : 0;
@@ -325,7 +325,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
 
   /** The owner's Test on a draft: an MCP server's tools (each with a proposed class), or an HTTP API's answer on a test path. */
   async function test(b: Record<string, any>) {
-    const name = NAME.test(String(b.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters and digits, starting with a letter");
+    const name = NAME.test(String(b.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
     if (!connector()) refuse(409, "the connections module is off: turn it on to add connections");
     const def = parseDef({ ...b, tools: [], grants: {} });
     if (def.auth.mode === "oauth") return { ok: true, signin: true };

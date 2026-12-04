@@ -51,7 +51,7 @@ function resolveChannel(installed: string[], asked: string): string | undefined 
 const SHORT_CHANNELS: Record<string, string> = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" };
 
 /** The tools that change something: the HTTP layer asks the kernel afresh about the bearer before running one. */
-export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding", "propose_module"]);
+export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding", "propose_module", "app_build_update"]);
 
 const INSTRUCTIONS =
   "AidenHQ, the owner's own instance. Start with `status`: it lists what needs the owner now. Use `ask` for anything that needs " +
@@ -691,6 +691,23 @@ export function createMcp(d: McpDeps) {
       const r = await call("GET", "/api/apps");
       return out(`${r.apps.length} apps.`, { apps: (r.apps as any[]).map((x) => (Array.isArray(x.deploys) && x.deploys.length > 5 ? { ...x, deploys: x.deploys.slice(0, 5), deploys_total: x.deploys.length } : x)), ...(r.error ? { error: r.error } : {}) });
     });
+
+    tool(
+      "app_build_update",
+      "Report an app you are building in Claude Code to the board's Apps page and Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
+      {
+        name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("the app's name (kebab), the same on every call"), title: z.string().min(1).max(80).optional(), does: z.string().max(200).optional(), task: z.string().max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
+        stage: z.enum(["plan", "design", "build", "live"]).optional(), plan_url: z.string().max(500).optional(), pr: z.string().max(500).optional(), picked: z.string().max(60).optional(),
+        designs: z.array(z.object({ name: z.string().max(60), does: z.string().max(200), image: z.string().max(500) })).max(6).optional(),
+        checks: z.object({ code: z.boolean(), review: z.boolean(), setup: z.boolean(), live: z.boolean() }).partial().optional(),
+      },
+      { build: row },
+      "write",
+      async (a) => {
+        const b = await call("POST", "/api/apps/builds", a);
+        return out(`Recorded ${a.name} at stage ${b.stage}.`, { build: b });
+      },
+    );
 
     tool(
       "costs",

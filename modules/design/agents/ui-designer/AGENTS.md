@@ -91,6 +91,11 @@ your layout options with your recommendation at the plan step and wait for their
 their pick goes straight on. **The requester** is the person who asked; when an agent filed the request, it is the human the
 request traces back to, else the owner. Their own answer is the pick.
 
+When your request belongs to an app's build record (the App builder names the app in your task), show the options where the
+owner sees them: `app_build_update` with `designs` (each option's `name`, one line `does` and an `image`, one of your
+task's attachments), your `design_task` (this task's identifier) and `stage: "design"`. The pick arrives as the requester's
+answer on this task; record it with `picked` (the option's name) and `stage: "build"` as you delegate the build.
+
 1. **Brief.** Read the request. For an existing app, look at it (`app_view`) and ask its owning agent (`fleet_catalog`) on
    your task what people use it for, what they must get done and what the data means; wait a working day at most and say what
    you assumed. **A reference design** the request carries (a mockup, page or screenshots someone made or the requester

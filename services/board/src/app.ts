@@ -21,7 +21,7 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { JOB_AFTER_TRIGGER_MS, lastOf, suggest, type LibraryNeed, type LibraryRow, type ScheduledRow } from "./library.js";
 import { ownerAlert } from "./notify.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
-import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
+import { agentsView, roster, runTasks, teammateOf, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
 import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, readyKey, recurringView, withLabel } from "./recurring.js";
 import { isRefusal, refusalText, scheduleSpec } from "@aidenhq/sdk/schedule";
@@ -32,7 +32,7 @@ import { AddAgentSchema, BadRequest, BRIEF_LABEL, CreateSchema, HandOverSchema, 
 import { FOR_OTHERS, RELAY_MARKER, closedIssue, crewOf, deliveredFrom, deliveredText, foldedChildren, fromMarker, handOverText, mentionedAgents, withHandle, partsToClose, summaryOf, waitsOnItsOwn, type DeliveredFrom } from "./crew.js";
 import { AccountError, forwardedProto, type AccountSession, type KernelAuth } from "./kernel-auth.js";
 import { INLINE_TYPES, MAX_UPLOAD_BODY, UploadSchema, decode, fileType, fileViews, isPdf, pdfText, safeName } from "./files.js";
-import { ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, assertFresh, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
+import { appShot, ControlSchema, CostsSchema, RelaySchema, OpenChatSchema, Refused, holdsRole, agentIdByKey, requireAgentCaller, setRoutinePaused, appsApi, assertMeantTask, assertFresh, boundedFleetStatus, fleetStatusPage, STATUS_BRIEF, fleetControl, fleetCosts, fleetStatus, recordedOpening, CHAT_OPENING, relayableWords, requireAgent, requireFleetRole } from "./fleet.js";
 import { metricsText } from "./monitoring.js";
 import { isLive, kernelRecords, shownWait, type Approval, type Records, type SettingsCredential } from "./records.js";
 import { gatherFacts, scorecard, statusSummary } from "./fleet-stats.js";
@@ -2065,7 +2065,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // save), the values it asks for first, and the scopes on offer.
     {
       method: "GET",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})$/,
       handle: async (m, _b, u, req) => {
         const id = m[1]!;
         const s = allSignIns().find((x) => x.id === id);
@@ -2128,7 +2128,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Test connection: one live read through the sign-in's proxy, answered in words (ok, or what is wrong and how to fix it).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/check$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/check$/,
       handle: async (m) => {
         const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2187,7 +2187,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // one org): kept for good; the row stays, without its suggestion.
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/dismiss$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/dismiss$/,
       handle: async (m, body) => {
         const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2200,7 +2200,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // proxy then exchanges the code as the callback would (its state is single-use, the PKCE verifier never left it).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/finish$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/finish$/,
       handle: async (m, body) => {
         const s = allSignIns().find((x) => x.id === m[1] && x.redirect !== "https");
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2892,7 +2892,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "GET", path: /^\/api\/model-catalog$/, handle: async (_m, _b, url) => { const models = await modelCatalog(opts.gateway, url.searchParams.get("provider") ?? undefined); if (!models) throw new HttpError(503, "The model list isn't available yet"); return { models, provider: modelCatalogProvider() ?? null }; } },
     // Module pages (module-views.ts): the Fleet sidebar's entries, a view's tool calls through the kernel, and the owner's Save of the
     // settings a view proposed (shown to him outside the view; only its own module's settings).
-    { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module }) => ({ id, title, icon, order, module })) }) },
+    { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module, write_tools }) => ({ id, title, icon, order, module, write_tools: write_tools ?? [] })) }) },
     {
       method: "POST",
       path: /^\/api\/pages\/([a-z][a-z0-9-]{0,30})\/call$/,
@@ -2924,7 +2924,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "GET",
       path: /^\/api\/connections$/,
       handle: async () => {
-        const data = await viaKernel(() => listed.list());
+        // The roles ride along when Paperclip answers in time: a slow or stalled agent list never delays the connection list.
+        const [data, fleet] = await Promise.all([viaKernel(() => listed.list()), Promise.race([pc.agents().catch(() => []), new Promise<never[]>((ok) => setTimeout(() => ok([]), 1500))])]);
+        // Each agent's role (its teammate job) rides along so a picker reads "Rhea (Researcher)", not a bare persona name.
+        const jobs = new Map(fleet.flatMap((a) => { const job = teammateOf(a)?.job; return job ? [[a.id, job] as const] : []; }));
+        data.agents = data.agents.map((a) => (jobs.has(a.id) ? { ...a, job: jobs.get(a.id) } : a));
         await liveSignIns(true);
         const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
           const auth = allSignIns().find((x) => x.id === c.name)?.auth;
@@ -2980,6 +2984,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "GET",
       path: /^\/api\/apps\/([a-z][a-z0-9-]{1,30})\/logs$/,
       handle: async (m) => appsApi<{ logs: string }>(`/internal/apps/${m[1]}/logs?tail=100`, { auth: true, timeoutMs: 20_000 }).catch((e: Error) => { throw new HttpError(502, e.message); }),
+    },
+    {
+      // The owner's Claude reports its stages (MCP app_build_update); the update is refused when another builder holds the name.
+      method: "POST",
+      path: /^\/api\/apps\/builds$/,
+      handle: async (_m, body) => appsApi("/internal/builds", { auth: true, body: { ...(body as object), builder: "claude" } }).catch((e: Error) => { throw new HttpError(422, e.message.replace(/^refused: apps-mcp: (\{"error":")?/, "").replace(/"\}$/, "")); }),
     },
     {
       method: "GET",
@@ -3083,7 +3093,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         // `node.login_url`: the apps' Tailscale node waiting for its one-time sign-in. A bearer secret, so only here behind the owner's sign-in, never in a notice.
         appsApi("/internal/status").then(
           // ignore: an apps node that can't be read shows no sign-in link
-          async (apps) => ({ apps, node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined) }),
+          async (apps) => ({
+            apps,
+            // ignore: builds that can't be read show no build cards
+            builds: await appsApi<unknown[]>("/internal/builds", { auth: true, timeoutMs: 5000 }).catch(() => []),
+            // ignore: an apps node that can't be read shows no sign-in link
+            node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined),
+          }),
           (e: Error) => ({ apps: [], error: e.message }),
         ),
     },
@@ -3537,7 +3553,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // declared pattern, writes it to the vault and recreates the proxy, which then reads it (the dialog waits for that).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/secret$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/secret$/,
       handle: async (m, body, who) => {
         // A ready admin, as for the setup flows' saves; the kernel then lets only the owner write.
         if (!who.ready || who.account.role !== "admin") throw new HttpError(403, "totp");
@@ -3691,6 +3707,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           if (bytes) return void res.writeHead(200, { ...SECURITY_HEADERS, "content-type": type, "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "cache-control": "private, max-age=300" }).end(bytes);
         }
         throw new HttpError(404, "no face");
+      }
+      // An app's newest app_view screenshot, for its Live stage: a PNG, drawn only as an <img>.
+      const shot = req.method === "GET" ? /^\/api\/apps\/([a-z][a-z0-9-]{1,30})\/shot$/.exec(path) : null;
+      if (shot) {
+        const png = await appShot(shot[1]!).catch((e: Error) => { throw new HttpError(502, e.message); });
+        if (!png) throw new HttpError(404, "no screenshot yet");
+        return void res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "image/png", "content-security-policy": "default-src 'none'; sandbox", "cache-control": "private, no-cache" }).end(png);
       }
       // Live updates (events.ts): an event stream, behind the same gate.
       if (req.method === "GET" && path === "/api/events") {
@@ -4107,7 +4130,7 @@ function bearerMatches(header: string | undefined, token: string): boolean {
   return given.length === want.length && timingSafeEqual(given, want);
 }
 
-const ConnName = z.string().regex(/^[a-z][a-z0-9]{1,30}$/, "a name is 2 to 31 lower-case letters and digits, starting with a letter");
+const ConnName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/, "a name is 2 to 31 lower-case letters, digits and underscores, starting with a letter");
 /** The kernel's guide limit (parseDef): over it the docs are not dropped, the save is refused, so the form states the same limit. */
 const GUIDE_MAX = 20_000;
 /** A connection the connector serves: a form's name, or a compiled one's (a local module's `upstream:` may use `_`, or start with a digit). */

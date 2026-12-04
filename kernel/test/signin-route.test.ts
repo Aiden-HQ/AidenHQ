@@ -43,3 +43,19 @@ test("the sign-in route forwards only sign-in and pairing paths, with the module
   assert.equal((await call("/acme/auth/status", {}, "agent-key")).status, 401);
   assert.equal((await call("/acme/auth/status", { method: "DELETE" })).status, 405);
 });
+
+test("a listed connection's underscored name reaches its sign-in: the module route takes _", async (t) => {
+  const seen: { path?: string }[] = [];
+  const svc = createServer((req, res) => { req.resume(); req.on("end", () => { seen.push({ path: req.url }); res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ state: "missing" })); }); });
+  await new Promise<void>((r) => svc.listen(0, "127.0.0.1", r));
+  t.after(() => svc.close());
+  const port = (svc.address() as AddressInfo).port;
+  const resolver = { resolve: async () => ({ host: "127.0.0.1", port, path: "/c/my_service/auth/status" }), forget: () => {} };
+  const api = createSigninApi({ decl: (m) => (m === "my_service" ? { auth: { url: "http://connector:8080/c/my_service", auth_secret: "connector_auth_token" } } : undefined), secret: () => "svc-key", resolver: resolver as never });
+  const bp = createBackplane({ whoami: async () => { throw new Error("no"); }, asserter: { jwks: {} }, proxy: async () => {}, cp: async () => {}, grantsFile: () => ({}), boardKey: () => "board-key", signinApi: api } as never);
+  const { s, url } = await serve(bp);
+  t.after(() => s.close());
+  const r = await fetch(`${url}/v1/signin/my_service/auth/status`, { headers: { authorization: "Bearer board-key" } });
+  assert.equal(r.status, 200);
+  assert.deepEqual(seen.at(-1), { path: "/c/my_service/auth/status" });
+});

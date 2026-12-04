@@ -769,14 +769,18 @@ export function modulePages(pages: Obj[], connections: Obj, kinds: Obj = {}, dec
       if ((p.secret_maps as Obj[]).filter((x) => x.secret === m.secret).length > 1) fail(`${where}: secret_maps lists ${m.secret} twice`);
       if (new Set(m.fields.map((f: Obj) => f.name)).size !== m.fields.length) fail(`${where}: secret_maps ${m.secret} lists a field twice`);
     }
+    const write: string[] = [];
     for (const t of p.tools) {
       if (![...c.tools.read, ...c.tools.write].includes(t) || c.tools.destructive.includes(t)) fail(`${where}: ${t} isn't a read or write tool of ${p.connection}`);
+      // The board reads this: only a write tool can propose a settings draft, so only its refusal stops a Save (ModuleView.tsx).
+      if (c.tools.write.includes(t)) write.push(t);
       // The view route calls a tool directly; a tool routed into a write kind goes through its record, tier and executor instead.
       const kind = Object.keys(kinds).find((k) => kinds[k].tools?.includes(`${p.connection}.${t}`));
       if (kind) fail(`${where}: ${t} is write kind ${kind}'s, which a view can't call`);
       if (!t.startsWith(`${p.module.replace(/-/g, "_")}_`)) fail(`${where}: tool ${t} must be named ${p.module.replace(/-/g, "_")}_…`);
       name(t, p);
     }
+    p.write_tools = write;
     c.views = { ...c.views, [p.view]: [...p.tools] };
   }
   pages.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
@@ -2304,6 +2308,7 @@ function checkDeclared(app: Obj, mod: string) {
   if (app.calls !== undefined && (!app.calls || typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
   const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs === undefined || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
   if (app.actions !== undefined && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
+  if (app.title !== undefined && !(typeof app.title === "string" && app.title.length >= 1 && app.title.length <= 80)) fail(`${at}: title is 1-80 characters (what the Apps page shows)`);
   if (app.api?.reads !== undefined && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
   // The loader's own rules for these (apps-mcp registry.ts AppSchema): a bad one would fail the whole registry, every app's.
   if (app.api != null && !(Array.isArray(app.api.callers) && app.api.callers.length && Array.isArray(app.api.paths) && app.api.paths.length && app.health?.url)) fail(`${at}: api needs callers, paths and the app's health.url (where app_api sends requests)`);

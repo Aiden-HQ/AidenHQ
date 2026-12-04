@@ -156,7 +156,7 @@ let views = [
 // mcp.ts pageHtml serves its page.html, and its two tools, as the kernel would relay them.
 const kitFile = (f: string) => readFileSync(new URL(`../../../../kernel/sdk/assets/${f}`, import.meta.url), "utf8");
 const exampleView = () => readFileSync(new URL("./example-view.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js"));
-const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example" }, { id: "code-review", title: "Reviews", icon: "reviews", order: 5, module: "code-review" }];
+const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example", write_tools: ["example_configure"] }, { id: "code-review", title: "Reviews", icon: "reviews", order: 5, module: "code-review", write_tools: ["code_review_configure"] }];
 // The Notes page's last Save stays "applying" for 8 seconds, then lands (the Save-while-applying state).
 let savedAt = 0, savedId = "WOR-901";
 const notesChange = () => (savedAt ? [{ identifier: savedId, title: "Keep notes", createdAt: new Date(savedAt).toISOString(), items: [{ kind: "setting", key: "example_limit", value: 30 }, { kind: "setting", key: "code_review", value: {} }], stage: Date.now() - savedAt < 8_000 ? "applying" : "applied" }] : []);

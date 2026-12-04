@@ -26,7 +26,7 @@ export interface ListedConnection {
   grants: Grants;
   listed_at?: string;
 }
-export interface AgentChoice { id: string; name: string; default: Access | null }
+export interface AgentChoice { id: string; name: string; /** The teammate's job, added by the board. */ job?: string; default: Access | null }
 export interface ListedData { ready: boolean; agents: AgentChoice[]; connections: ListedConnection[] }
 export interface DraftAuth { mode: "oauth" | "header" | "none"; header?: string; value?: string; client_id?: string; client_secret?: string }
 export interface TestBody { name: string; kind: "mcp" | "http"; url: string; auth: DraftAuth; test_path?: string }

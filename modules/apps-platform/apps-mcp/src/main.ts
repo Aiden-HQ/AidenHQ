@@ -29,6 +29,7 @@ import { previewApp, previewName } from "./previews.js";
 import { appsReader, appsReaderIdentity, bearerIs } from "./readers.js";
 import { scopeIssues, sourceHealth, sourceSample, sourceViews } from "./sources.js";
 import { pageCanary } from "./canary.js";
+import { mergeBuild } from "./builds.js";
 import type { Canary } from "./mcp.js";
 
 const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "apps-mcp" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
@@ -151,7 +152,27 @@ const http = createServer(async (req, res) => {
   try {
     // No app of the owner's yet (an official module's own, like the warehouse, doesn't count; a local module's does): `state: "empty"`, so routines that need apps (module.yaml `needs: [apps]`) wait (kernel/src/routine-needs.ts).
     if (url.pathname === "/healthz") return send(res, 200, { ok: true, ...(p.apps().some((a) => !a.module || a.source === "instance") ? {} : { state: "empty" }) });
-    if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => ({ ...p.cached(a), owner: a.owner, sources: a.sources, calls: a.calls, actions: a.actions })));
+    if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => ({ ...p.cached(a), title: a.title, does: a.description, shot_at: p.store.shotAt(a.name), owner: a.owner, sources: a.sources, calls: a.calls, actions: a.actions })));
+    // The Studio's build records, and the owner's Claude writing one (the owner MCP's app_build_update): the board's internal token only.
+    if (url.pathname === "/internal/builds") {
+      if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
+      if (req.method === "GET") return send(res, 200, p.store.builds());
+      if (req.method === "POST") {
+        try {
+          const body = await readBody(req);
+          const b = mergeBuild(p.store.build(String(body?.name)), body);
+          p.store.putBuild(b);
+          return send(res, 200, b);
+        } catch (e) { return send(res, 422, { error: String((e as Error).message).slice(0, 500) }); }
+      }
+    }
+    // An app's newest app_view screenshot (PNG) for the board's Live stage.
+    const shotPath = /^\/internal\/apps\/([a-z][a-z0-9-]{1,30})\/shot$/.exec(url.pathname);
+    if (shotPath && req.method === "GET") {
+      if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
+      const s = p.store.shot(shotPath[1]!);
+      return s ? void res.writeHead(200, { "content-type": "image/png", "cache-control": "no-store" }).end(Buffer.from(s.png)) : send(res, 404, { error: "no screenshot yet" });
+    }
     // The apps node's login link is a bearer secret: the board's internal token only.
     if (url.pathname === "/internal/apps-node" && req.method === "GET") return internalAuthorized(req) ? send(res, 200, p.nodeState()) : send(res, 401, { error: "unauthorized" });
     if (url.pathname === "/internal/host" && req.method === "GET") {

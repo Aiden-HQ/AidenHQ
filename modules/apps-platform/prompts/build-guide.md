@@ -26,6 +26,8 @@ An app is a module (manifest, owning agent, routines) plus its code in its own r
 
 To improve an existing app or module, read its current files with `build_kit` and `module: <name>` (the module's as `module/…`, its repository's as `app/…`, with the head to send as `app_base`), change them, and propose again: `files` replaces the module's files; for the app, `app_files` holds the added or changed files, `app_delete` the paths to remove, and `app_base` the head you read (a moved head is refused: read it again).
 
+When you build it yourself, report to the Apps page: once the plan's outline exists, create the build record with `app_build_update` (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: design while the owner picks a wireframe, build while you build (`pr` once opened), live once the module lands and the app runs.
+
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
 
 ## Teammate

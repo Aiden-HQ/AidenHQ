@@ -9,6 +9,7 @@ name: app-template
 description: One app and the agent that owns it.
 apps:
   - name: app-template
+    title: App title # what people see on the Apps page, e.g. Velocity tracker
     description: What the app is for, in one line.
     own_repo: acme-agents/app-template # <agents org>/<app repo>
     branch: main

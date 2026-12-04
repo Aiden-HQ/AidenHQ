@@ -40,22 +40,33 @@ export function configTools(d: Deps): Tool[] {
     },
     {
       name: "aria_configure", roles: ["aria-admin"],
-      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. Refused whole when the result wouldn't be valid.`,
+      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. A saved value the service can't hold is left out of the proposal and named, so it never blocks the page's other edits; a value this change alters must be valid.`,
       inputSchema: { type: "object", properties: { changes: { type: "object" } }, required: ["changes"], additionalProperties: false },
       run: async (a, caller) => {
         if (!isMap(a.changes) || !Object.keys(a.changes).length) throw new Error("say what to change: { changes: { <setting>: <value> } }");
-        const now = current(), out: Dict[] = [], summary: string[] = [];
+        // The page proposes every setting at once. A saved value the service can't hold (an instance.yaml edit compile let through)
+        // must not make the others unsavable: the owner did not touch it, so it is left out of the change and named back for them
+        // to fix. A value this change alters has to be valid: refusing the draft whole keeps the page from partly saving and then
+        // dropping the rest of it on reload, and the empty proposal clears the board's bar so no older draft can be saved instead.
+        // An agent's change must be valid too, or it gets the refusal.
+        const now = current(), out: Dict[] = [], summary: string[] = [], invalid: Partial<Record<Key, string>> = {};
+        let altered = false;
         for (const [k, v] of Object.entries(a.changes)) {
           if (!(KEYS as readonly string[]).includes(k)) throw new Error(`there is no setting ${k.slice(0, 40)} (${KEYS.join(", ")})`);
-          const key = k as Key, next = applyChange(now[key], v, key);
+          const key = k as Key, next = applyChange(now[key], v, key), same = JSON.stringify(next) === JSON.stringify(now[key]);
           const bad = problem(key, next);
+          if (bad && caller.kind === "owner") { invalid[key] = bad; if (!same) altered = true; continue; }
           if (bad) throw new Error(`that wouldn't work: ${bad}`);
-          if (JSON.stringify(next) === JSON.stringify(now[key])) continue;
+          if (same) continue;
           out.push({ kind: "setting", key, value: next });
           summary.push(`${key} changed`);
         }
-        if (!out.length) return { changes: ["no changes"], _aidenhq: { settings_change: [] } };
-        if (caller.kind === "owner") return { changes: summary, _aidenhq: { settings_change: out } };
+        const trouble = Object.keys(invalid).length ? { problems: invalid } : {};
+        // An altered value the service can't hold refuses the draft whole, as an empty proposal: the page says which field to
+        // fix, and the board's bar cannot still hold the draft before the edit.
+        if (altered) return { changes: Object.values(invalid), ...trouble, _aidenhq: { settings_change: [] } };
+        if (!out.length) return { changes: ["no changes"], ...trouble, _aidenhq: { settings_change: [] } };
+        if (caller.kind === "owner") return { changes: summary, ...trouble, _aidenhq: { settings_change: out } };
         const answer = await d.file(out, caller.assertion ?? "");
         for (const o of out) filed[o.key as Key] = o.value;
         return { filed: answer, changes: summary };
