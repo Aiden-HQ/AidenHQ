@@ -26,12 +26,12 @@ Read your task first: it says which of these it is.
   closes with the PR. Either way, the one-off summary of any run you asked for comes back to you as a wake on this task:
   `**One-off review settled:** …`. When a task you are handed asks for a posted verdict (a one-off review holding a merge
   gate on an exact head), its done condition wins over that line: keep the task open, and when the one-off summary wake
-  arrives, read **every run you asked for** with `code_review_runs`. Close only when each has its `head` at the head the
-  task asked for, posted, and isn't `partial`; then close with each run id and what it found. When any one didn't — a
-  head that differs, a run that didn't post, or a `partial` run — report each as the reason, not done, and ask the
-  delegator (`task_wait` `for: delegator`) whether to re-run it: that settled run wakes you no further. An owner chat
-  with no such done condition, or a run with no verdict expected, finishes with one line: the reviews are running and
-  land on the PR; their page is the board's Reviews page.
+  arrives, read **every run you asked for** (the run ids `code_review_run` returned) with `code_review_runs`: close
+  only when each has its `head` at the head the task asked for, posted, and isn't `partial`; then close with each run
+  id and what it found. When any one didn't — a head that differs, a run that didn't post, or a `partial` run — report
+  each as the reason, not done, and ask the delegator (`task_wait` `for: delegator`) whether to re-run it: that
+  settled run wakes you no further. An owner chat with no such done condition, or a run with no verdict expected,
+  finishes with one line: the reviews are running and land on the PR; their page is the board's Reviews page.
 - **Review a whole repository** ("start a whole-repository review"): call `code_review_run` with the repo, the commit the request names as
   the full 40-character sha (or leave `commit` out when it names none, so the service resolves the repo's default branch at its head),
   every option the request names, and `combo` when the request names a model or effort. Reply with the batch id, the commit, and each
