@@ -73,7 +73,7 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; pushed?: string } = {}) {
+function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string } = {}) {
   const queries: string[] = [];
   const repos = [
     { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
@@ -101,11 +101,11 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
         return { data: { repository: pick(q) }, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
       }
       if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
+      if (q.includes("deployments(")) return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { deployments: o.deploys ? o.deploys(/after:"([^"]+)"/.exec(q)?.[1] ?? null) : { pageInfo: { hasNextPage: false }, nodes: [{ id: "DEP3", environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt: "2026-11-21T09:12:00Z" } }] } }])), ...(o.deployErrors?.().length ? { errors: o.deployErrors() } : {}) };
       if (q.includes("releases(first")) {
         const release = { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] };
         return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { releases: o.releases ? o.releases(/after:"([^"]+)"/.exec(q)?.[1] ?? null) : release }])) };
       }
-      if (o.deploys) return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { deployments: o.deploys!(/after:"([^"]+)"/.exec(q)?.[1] ?? null) }])) };
       return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
         deployments: { pageInfo: { hasNextPage: false }, nodes: [{ id: "DEP3", environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt: "2026-11-21T09:12:00Z" } }] },
       }])) };
@@ -308,12 +308,36 @@ it("velocity: a field GitHub refuses on a PR keeps the stored row instead of wri
   const bad = github({
     walk: () => { throw new Error("the walk is done"); },
     queue: { 61: { ...good, author: null, body: null } },
-    queueErrors: [{ type: "FORBIDDEN", path: ["p0", "pullRequest", "author"], message: "Resource not accessible by integration" }],
+    queueErrors: [{ type: "FORBIDDEN", path: ["repository", "p0", "author"], message: "Resource not accessible by integration" }],
   });
   await syncVelocity(store, bad.gh, "o", { now: NOW + 900_000 });
   expect(tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ author: "ann", additions: 10 });
   // Still recorded, so a later pass tries it again rather than treating nulls as the truth.
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["61"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
+});
+
+it("velocity: a refused release/deployment node is recorded and the page replays instead of dropping it", async () => {
+  const { store, scopes } = fake();
+  let refused = true;
+  const dep = (id: string, at = "2026-11-21T09:10:00Z") => ({ id, environment: "production", createdAt: at, commit: { oid: "c1" }, latestStatus: null });
+  // A page that names the first deployment's commit refused: its row isn't written, the rest land, and the page is replayed.
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }),
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("D1"), dep("D2")] }),
+    deployErrors: () => refused ? [{ type: "FORBIDDEN", path: ["r0", "deployments", "nodes", 0, "commit"], message: "Resource not accessible by integration" }] : [],
+  });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { now: NOW, pass });
+  expect(pass).toMatchObject({ finished: false }); // the page is replayed next pass, so this one isn't done
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.unread["page:start#0"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
+  refused = false;
+  // Once the page can be read, the walk finishes and the record goes.
+  const again = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("D1"), dep("D2")] }) });
+  again.queries.length = 0;
+  await syncVelocity(store, again.gh, "o", { now: NOW + 900_000 });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.deployments.through).toBeDefined();
+  expect(state.deployments.unread).toBeUndefined();
 });
 
 it("velocity: a repo whose releases and deployments connections are empty or null is marked through", async () => {
@@ -335,8 +359,8 @@ it("velocity: a repo whose releases and deployments connections are empty or nul
   const rs = JSON.parse(refused.scopes.get("velocity:o/a")!.cursor!);
   expect(rs.releases.through).toBeDefined();
   expect(rs.deployments.through).toBeDefined();
-  expect(rs.releases.unread).toMatchObject({ error: expect.stringContaining("NOT_FOUND") }); // recorded, not silently dropped
-  expect(rs.deployments.unread).toMatchObject({ error: expect.stringContaining("NOT_FOUND") });
+  expect(rs.releases.unread.connection).toMatchObject({ error: expect.stringContaining("NOT_FOUND") }); // recorded, not silently dropped
+  expect(rs.deployments.unread.connection).toMatchObject({ error: expect.stringContaining("NOT_FOUND") });
   expect(pass).toMatchObject({ total: 1, fetched: 1, finished: true });
 });
 
