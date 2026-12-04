@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
@@ -8,11 +8,11 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN bun run build && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production
 
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 # npm 11.21.2: Node 24.22.3's bundled npm 11.19.1 carries undici and brace-expansion advisories at the paths the scanner reads.
 RUN npm install -g npm@11.21.2 && npm cache clean --force
 
-FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
+FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Debian sid, not bookworm/trixie: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image still carries the zlib one. Node and npm come from the node stage above (as services/computer/images/browser does); this base has no `node` account, so it is re-created.
 # glibc 2.43-8 fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high); naming a package upgrades it; libc-gconv-modules-extra follows libc6's exact Depends. 2.43-8 is a floor: if sid drops it the exact install fails and falls back to upgrading both, and the check below still fails the build under 2.43-8.
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
