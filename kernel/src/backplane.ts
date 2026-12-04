@@ -41,8 +41,9 @@
 //   POST /v1/connections/need  a need only the owner can fix: 400 for the request's own fault, 5xx for a failure recording it.
 //   POST /v1/events            429 and 503 carry Retry-After (keep and retry); 403 and 422 are final. GET /v1/events/log is the
 //                              module's compiled subscription's, no role.
-//   POST /v1/settings/agent    self_change is the agent's change to itself (never for an untrusted agent, nor a run fired by
-//                              events); any other tool changes a setting naming one of the agent's roles as a writer.
+//   POST /v1/settings/agent    self_change is the agent's change to itself, change_settings the chief of staff's change of
+//                              anything the owner's Save takes (neither for an untrusted agent, nor a run fired by events);
+//                              any other tool changes a setting naming one of the agent's roles as a writer.
 //   POST /v1/health/probe      the host's health_probe_key (x-health-key): a probe's {ok, ms, error?}, never the tool's answer.
 import { SECURITY_PRS_OFF } from "./security-prs.ts";
 import type { Projects } from "./projects.ts";
@@ -926,15 +927,16 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         if (!row?.key) throw fail(403, "forbidden", "the job's agent has no grants row");
         const requester = { agent: job.agent ?? "", key: String(row.key), name: job.name ?? "", roles: [...(row.roles ?? [])], kind: job.kind, task: job.task, ...(job.run ? { run: job.run } : {}), ...(job.model ? { model: job.model } : {}) };
         const b = await json(req, 400_000);
-        // The task tools' own self_change (paperclip_tasks), never a same-named tool on another connection.
-        const signed = String(live.caller.tool ?? ""), tool = signed === "paperclip_tasks.self_change" ? "self_change" : signed.endsWith(".self_change") ? "" : signed.split(".").pop();
+        // The task tools' own self_change and change_settings (paperclip_tasks), never a same-named tool on another connection.
+        const signed = String(live.caller.tool ?? ""), name = signed.split(".").pop() ?? "";
+        const tool = signed === "paperclip_tasks.self_change" || signed === "paperclip_tasks.change_settings" ? name : OWN_SETTINGS_TOOLS.includes(name) ? "" : name;
         // A run of an event routine (its job's routine reads the event log, or a range was bound to its task) read outside
         // text (Slack, GitHub): it changes nothing about itself; a task of its own may.
         const routine = (() => { try { return (records?.db.prepare("SELECT routine FROM jobs WHERE id = ?").get(job.job) as { routine: string | null } | undefined)?.routine; } catch { return undefined; } })();
         const evented = Boolean(routine && Object.values((grantsFile().routine_events ?? {}) as Record<string, { key?: string }>).some((s) => s.key === routine)) || Boolean(await events?.bound(job.task));
         // An untrusted agent (it reads outside text by design) changes nothing about itself (compile never grants it either).
-        if (tool === "self_change" && row.isolation === "untrusted") throw fail(403, "forbidden", "an untrusted agent changes nothing about itself");
-        if (tool === "self_change" && evented) throw fail(403, "forbidden", "a run fired by events changes nothing about its agent: file the change as a task of your own (task_create), with the evidence, and make it there");
+        if (OWN_SETTINGS_TOOLS.includes(tool) && row.isolation === "untrusted") throw fail(403, "forbidden", "an untrusted agent changes no settings");
+        if (OWN_SETTINGS_TOOLS.includes(tool) && evented) throw fail(403, "forbidden", "a run fired by events changes no settings: file the change as a task of your own (task_create), with the evidence, and make it there");
         try { return send(res, 200, await settingsChange.asAgent(requester, job.task, b.changes, w.module!, { tool, why: b.why })); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
       }
       if (hit && (hit.path === "/v1/test-session" || hit.path === "/v1/test-session/:op")) {
@@ -1484,5 +1486,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
   };
 }
 
+/** The task tools' settings tools (paperclip_tasks): an agent's change to itself, and the chief of staff's of anything the owner's Save takes. */
+const OWN_SETTINGS_TOOLS = ["self_change", "change_settings"];
 /** The chief of staff: the agent holding the kernel.fleet-admin role in the grants table (found by role, never by key). */
 export const chiefOfStaff = (agents: Record<string, Grant> | undefined) => Object.entries(agents ?? {}).find(([, g]) => (g.roles ?? []).includes("kernel.fleet-admin"))?.[0];

@@ -939,9 +939,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   ].filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => [r.toLowerCase(), r])).values()];
   settings.listed_repos = listedRepos.join(",");
   // Derived, for the kernel: each Maintainer repo and whether security work may push and open PRs there (security_prs; kernel/src/security-prs.ts).
-  // The Maintainer service and github-mcp read maintainer_repos with an SDK whose parser refuses the key, which would stop every
-  // Maintainer tool: an entry carrying it is refused here until their pins move to SDK 0.5.35 (the follow-up deletes this line).
-  if ([settings.maintainer_repos ?? []].flat().some((e: unknown) => typeof e === "object" && e !== null && "triage_cap_per_author_day" in e)) fail("settings.maintainer_repos: triage_cap_per_author_day can't be set yet: the Maintainer and github-mcp read it from SDK 0.5.35, which their pins don't take yet (every repo uses 5 until they do)");
   const securityPrs = enabled.includes("maintainer") ? Object.fromEntries(parseRepos(JSON.stringify([settings.maintainer_repos ?? []].flat())).map((r) => [r.repo, r.security_prs])) : {};
   // An old per-repo shape fails compile before anything is written (docs/design/code-review.md, Risk tiers); a Ship value its own editor would refuse fails here too (entries grant listed-repo authority).
   if (enabled.includes("ship") && !oldShape(settings.ship).length && validateShip(settings.ship).length) fail(`settings.ship: ${validateShip(settings.ship).join("; ")}`);
@@ -1321,7 +1318,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (a.isolation === "untrusted" || all.get(a.module)?.def.isolation === "untrusted") {
       if (a.roles.length) fail(`${key}: an untrusted module's agent may not have roles`);
       // It changes nothing about itself (its handbook, a shared skill): self_change is a write, however it was granted.
-      if ((tools.paperclip_tasks ?? []).includes("self_change")) fail(`${key}: an untrusted module's agent may not have paperclip_tasks.self_change`);
+      for (const t of ["self_change", "change_settings"]) if ((tools.paperclip_tasks ?? []).includes(t)) fail(`${key}: an untrusted module's agent may not have paperclip_tasks.${t}`);
       for (const [name, list] of Object.entries<Obj>(tools)) {
         const writes = list.filter((t: string) => writeTools(paperclip.mcp_servers[name]).includes(t));
         if (writes.length) fail(`${key}: an untrusted module's agent may not have ${name} write tools (${writes.join(", ")})`);
@@ -1523,7 +1520,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (profile) paperclip.owner_profile = profile;
   // The kernel first, always on, then every module; every marketplace the instance reads is listed even when empty (the board's Marketplaces rows).
   const markets = (() => { try { return marketplacesOf(instance).map(({ name, at }) => ({ name, url: at.url, path: at.path, sha: at.sha, ...(name === "library" && defaultLibrary ? { builtin: true } : {}) })); } catch { return []; } })();
-  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], marketplaces: markets, ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
+  const kernelEntry: Obj = { name: "kernel", description: "The kernel: the settings every instance has.", enabled: true, chosen: false, requires: [], agents: [], teammates: [], routines: [], connections: [], apps: [], marketplaces: markets, ...(revision ? { revision } : {}), settings: Object.fromEntries(Object.entries(KERNEL_SETTINGS).map(([k, d]) => [k, { ...("default" in d ? { default: d.default } : {}), ...(d.values ? { values: d.values } : {}), ...(d.required ? { required: true } : {}), ...(d.title ? { title: d.title } : {}), ...(d.install ? { install: true } : {}), ...(d.writers ? { writers: d.writers } : {}), ...numberBounds(d), ...(d.doc ? { doc: d.doc } : {}) }])) };
   const catalog = [kernelEntry, ...[...all.values()].map(({ name, root, def, marketplace, tier, sha, source, at, author, pinned }) => ({
     name, description: def.description ?? "", enabled: enabled.includes(name), chosen: chosen.includes(name), requires: def.requires ?? [],
     ...(def.replaces ? { replaces: [def.replaces].flat().map(String) } : {}),

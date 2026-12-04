@@ -2,7 +2,7 @@
 // (`slack_live`) must not read as broken because this separate sign-in is absent, so its name and reason say both.
 import { describe, expect, it } from "bun:test";
 import { connectionsView } from "../src/settings.js";
-import { connectionStatus, displayName, connectRows, type ConnectionRow, type SignIn } from "../web/src/connections.js";
+import { bannerName, connectionStatus, dedupeNames, displayName, connectRows, type ConnectionRow, type SignIn } from "../web/src/connections.js";
 
 const row = (name: string, signIn: SignIn | null): ConnectionRow => ({
   name,
@@ -23,6 +23,14 @@ describe("the Slack sign-in tile", () => {
   it("is named as the owner's own sign-in, distinct from Aiden's bot", () => {
     expect(displayName("slack")).toBe("Slack: read as you");
     expect(displayName("slack_live")).toBe("Slack: Aiden's bot");
+  });
+
+  it("is named Slack alone on the board's banner; another connection keeps its name", () => {
+    expect(bannerName("slack")).toBe("Slack");
+    expect(bannerName("slack_live")).toBe("Slack");
+    expect(bannerName("jira")).toBe("Jira");
+    expect(dedupeNames([bannerName("slack"), bannerName("slack_live"), bannerName("jira")])).toEqual(["Slack", "Jira"]);
+    expect(dedupeNames([bannerName("slack"), bannerName("slack")])).toEqual(["Slack"]);
   });
 
   it("says what its absent sign-in gates, and that the bot doesn't depend on it, when it has no fields", () => {

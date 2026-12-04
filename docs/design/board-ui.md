@@ -28,8 +28,8 @@ and type, grids that add columns, never a narrow column in the middle of a big s
   and stopped) is the **connect banner** (`ReconnectBanner.tsx`, above every page): "Lightdash isn't connected yet. Agents can't use
   it until you connect it." with Connect, "Glean needs reconnecting" with Reconnect, and "Glean and Lightdash need connecting" with
   one button to Settings > Connections (a single one has its own Connect). Device and QR sign-ins and optional extra access are not
-  banners. It reads the Connections page's rule
-  (`connections.ts` `connect`).
+  banners, and names a connection by its short name ("Slack", never its `slack_live` tile title): the same short name twice is
+  printed once. It reads the Connections page's rule (`connections.ts` `connect`).
 - **A section of several pages lists them on its left** (`SubNav`): Tasks is Tasks, Scheduled and Sessions (only with the
   sessions module, [sessions.md](sessions.md)); Team is Teammates, All agents, Modules, Library, then the modules' pages; Insight is Costs,
   Flow, Decisions; Apps lists its pinned app panels when there are some. A teammate's own page has no list.
