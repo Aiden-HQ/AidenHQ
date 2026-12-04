@@ -22,7 +22,7 @@ export interface Chat {
   said(agent: LaneAgent, key: string, text: string, via: string): Promise<void>;
   /** A reply, posted as the agent under `key` (once per key); `answers`: the id of the newest owner comment the turn read;
    * `firstFor`: the same id on an acknowledgement, which only times the first reply and is not the answer. On an app thread,
-   * `answers` (a viewer's line) also answers the asks the viewer sent since the agent's last reply, up to that line. */
+   * `answers` (a viewer's line) also answers that viewer's open asks up to that line. */
   reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string): Promise<void>;
 }
 
@@ -60,7 +60,7 @@ export function lineOf(agent: LaneAgent, c: Comment): ChatLine {
 }
 
 export function kernelChat(kernel: Kernel): Chat {
-  // A thread's reply names the asks it answers: by each viewer line, the requests sent since the agent's last reply up to it,
+  // A thread's reply names the asks it answers: by each viewer line, that viewer's asks up to it the kernel still holds open,
   // kept from the history read the turn starts with.
   const requests = new Map<string, string[]>();
   return {
@@ -70,11 +70,9 @@ export function kernelChat(kernel: Kernel): Chat {
       if (agent.thread) {
         lines = lines.filter((l) => l.viewer === agent.thread!.viewer).slice(0, limit).sort((a, b) => a.at - b.at);
         if (requests.size > 5000) requests.clear();
-        let since: string[] = [];
-        for (const l of lines) {
-          if (l.role === "agent") since = [];
-          else if (l.request) requests.set(l.id, (since = [...since, l.request]));
-        }
+        const open = new Set(agent.thread.open);
+        let upTo: string[] = [];
+        for (const l of lines) if (l.request) requests.set(l.id, (upTo = [...upTo, l.request]).filter((r) => open.has(r)));
         return lines;
       }
       return lines.sort((a, b) => a.at - b.at);
