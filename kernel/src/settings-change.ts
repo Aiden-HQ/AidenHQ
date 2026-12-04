@@ -56,6 +56,13 @@ type Sources = {
   catalog: Dict[];
   self?: { key: string; roles: string[] };
   skillModule?: (name: string) => string | undefined;
+  /** Whether instance.yaml at main lists a module (its bare name): the config's own on/off, which the compiled catalog can be
+   * an apply behind. Absent: the catalog's `chosen` alone. */
+  listed?: (bare: string, marketplace?: string) => boolean;
+  /** This change set writes a file even when the module's own listing is already exactly right: the install's settings (a Library
+   * retry carries the values its dialog asked for), or another change beside it. Then a listed-but-off module is repaired by the
+   * write that follows, not refused as already on. */
+  writes?: boolean;
 };
 const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
 const LIBRARY = "modules/library/module.yaml";
@@ -141,7 +148,7 @@ function boundedValue(key: string, v: unknown): void {
 const RULES_MAX = 20_000;
 
 /** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
-export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }: Sources): void {
+export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
@@ -207,7 +214,17 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       if (c.name === "kernel" || typeof c.on !== "boolean") refuse("a module is turned on or off");
       if (c.sha !== undefined && !(c.on && String(c.name).includes("@") && SHA.test(String(c.sha)))) refuse("sha pins a third-party module (name@marketplace) as it is turned on");
       const m = qualified(c.name, c.on);
-      if (Boolean(m.chosen) === c.on) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
+      const bare = String(c.name).split("@")[0]!;
+      const mktOf = String(c.name).includes("@") ? String(c.name).split("@")[1] : undefined;
+      const inYaml = listed?.(bare, mktOf) === true;
+      // instance.yaml at main already lists it, but the last apply never brought it up (the catalog has it off). If nothing in this
+      // change set writes a file, the config text is identical, so the write would be empty and the module would stay off: name the
+      // state. A Library retry that carries the settings its last attempt lacked (or a batch with another real change) is the
+      // repair: it writes, and the apply that follows starts the module.
+      const repair = c.on && inYaml && !m.enabled && writes === true;
+      if (c.on && inYaml && !m.enabled && !repair)
+        refuse(`${bare} is already listed in instance.yaml modules:, but the last apply did not bring it up (the module list shows it off). Re-apply once main moves (a fix or a revert); if the apply that failed is held, run ops/apply-config.sh --force from the host shell. A plain turn-on can't start it, because the config already says on.`);
+      if (!repair && (c.on ? Boolean(m.chosen) || inYaml : !m.chosen && !inYaml)) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
       if (c.source !== undefined) {
         const at = isMap(m.at) ? m.at : {};
         if (c.sha === undefined || !isMap(c.source) || Object.keys(c.source).sort().join() !== "path,url" || c.source.url !== at.url || c.source.path !== (at.path ?? "")) refuse(`source is where the catalog lists ${c.name}, with its sha`);
@@ -364,8 +381,21 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
 };
 const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
 
-const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : item);
+const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : isMap(item) ? item.id : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
+/** Whether instance.yaml's `modules:` lists a module (the config's own on/off, which the compiled catalog can lag): a bare name, or
+ * for a third-party one `name@marketplace`. The entry and the query must name the same marketplace: `notes` (official) and
+ * `notes@acme` are different modules, so neither listing answers for the other. */
+export const listsModule = (text: string | undefined, bare: string, mkt?: string): boolean => {
+  if (!text) return false;
+  const inst = YAML.parse(text) ?? {};
+  return (Array.isArray(inst.modules) ? inst.modules : []).some((m: unknown) => {
+    const [name, from = "aidenhq"] = entryId(m).split("@");
+    if (name !== bare) return false;
+    const query = mkt ?? "aidenhq";
+    return from === query;
+  });
+};
 
 /** The files these changes write, from the files as they are (`read(path)`): path → new text, or null to delete. instance.yaml is edited through the yaml Document API, so its comments stay; emptied maps and lists are dropped, so a change and its undo leave it as it was.
  * `bundle`: the default module set, whose members a turn-off also lists in `modules_removed` so an upgrade never adds them back. */
@@ -760,7 +790,19 @@ export function createSettingsChanges(d: SettingsDeps) {
   }
   async function write(taskId: string, issue: Dict, changes: unknown[], src: Sources, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
-    for (const ch of changes) checkTyped(ch, src);
+    const typed = changes as Change[];
+    const localOf = localOfIn(src.compiled);
+    const allowed = allowedPaths(typed, localOf);
+    const { base, texts } = await d.main(allowed);
+    // A module change is judged against instance.yaml at main, not only the compiled catalog (which the last apply can lag): the
+    // same source the Library's install reads, so the two routes can't answer differently for one state. The texts main was read
+    // for are the ones the plan writes on, so this is one main, never two that could move between them.
+    const moduleChange = typed.some((c) => c.kind === "module");
+    // What the batch writes beyond a listing already in instance.yaml: any non-module change, a module turned off that the file lists,
+    // or a module turned on that the file doesn't list. A stranded module beside any of these is repaired by the same commit.
+    const inYaml = (c: Change) => listsModule(texts.get("instance.yaml"), String(c.name).split("@")[0]!, String(c.name).includes("@") ? String(c.name).split("@")[1] : undefined);
+    const writes = typed.some((x) => x.kind !== "module" || (x.on === false ? inYaml(x) : !inYaml(x)));
+    for (const ch of changes) checkTyped(ch, { ...src, ...(moduleChange ? { listed: (bare: string, mkt?: string) => listsModule(texts.get("instance.yaml"), bare, mkt), writes } : {}) });
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
     const turnedOn = (changes as Dict[]).filter((c) => c.kind === "module" && c.on === true).map((c) => String(c.name).split("@")[0]!);
     if (new Set(turnedOn).size < turnedOn.length) refuse("a change turns on two modules with the same name: one module per name");
@@ -769,10 +811,6 @@ export function createSettingsChanges(d: SettingsDeps) {
     const activeModule = d.providerModule?.(active ?? "");
     if (activeModule && (changes as Dict[]).some((c) => c.kind === "module" && c.on === false && String(c.name).split("@")[0] === activeModule))
       refuse(`${activeModule} provides the active model provider (${active}): switch providers first (Settings, Model), then turn it off`);
-    const typed = changes as Change[];
-    const localOf = localOfIn(src.compiled);
-    const allowed = allowedPaths(typed, localOf);
-    const { base, texts } = await d.main(allowed);
     const moduleHandbook = (key: string) => {
       const a = has(src.compiled.agents, key) ? src.compiled.agents[key] : undefined;
       try { return readFileSync(a?.handbook_fork ? join(d.product, "modules", a.module, "agents", key, "AGENTS.md") : String(a?.instructions), "utf8"); } catch { return undefined; }
@@ -919,7 +957,6 @@ export function createSettingsChanges(d: SettingsDeps) {
     const needed = resave ? [] : Object.entries<Dict>(row.settings ?? {}).filter(([k, x]) => !has(x, "default") && !/token|secret|password/i.test(k) && !src.catalog.some((m) => m !== row && has(m.settings, k))).map(([key, x]) => ({ key, title: String(x.title ?? key), help: String(x.doc ?? ""), required: x.required === true, type: x.type === "array" ? ("list" as const) : hasBounds(numberBounds(x)) ? ("number" as const) : ("text" as const) }));
     // A third-party install saves the tuple it installs (source and sha), so a later index change never moves or breaks it.
     const changes: Change[] = resave ? [] : [{ kind: "module", name: String(entry), on: true, ...(listed && isMap(row.at) ? { sha: listed, source: { url: String(row.at.url), path: String(row.at.path ?? "") } } : {}) }];
-    if (!resave) checkTyped(changes[0], src);
     const { base } = await d.main([]);
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-library-"));
     try {
@@ -929,7 +966,12 @@ export function createSettingsChanges(d: SettingsDeps) {
       const set = instance.settings ?? {};
       const blank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
       const settingsNeeded = needed.filter((x) => blank(set[x.key]));
+      // What to ask comes first: a stranded module whose last apply failed on a missing required setting must still hand the dialog
+      // its fields, or the repair values can never be supplied.
       if (settingsNeeded.some((x) => x.required && blank(values[x.key]))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+      // The install is judged against instance.yaml at main, the same source change_settings reads, not only the compiled catalog:
+      // a half-landed install leaves the module listed there while the catalog (the last apply) still shows it off.
+      if (!resave) checkTyped(changes[0], { ...src, listed: (bare, mkt) => listsModule(read("instance.yaml"), bare, mkt), writes: Object.keys(values).length > 0 });
       const libraryFile = join(d.product, "modules", "library.json");
       const remote = (inst: Dict) => remoteModules(withLibrary(inst, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined), { ...hostFetch(d.product), parse: (t: string) => YAML.parse(t) });
       const remoteOf = (inst: Dict) => remote(inst).find((r) => r.name === name && r.marketplace === mkt);
@@ -943,6 +985,9 @@ export function createSettingsChanges(d: SettingsDeps) {
       const own: Change[] = resave ? [{ kind: "inputs", name: String(entry), sha: target!.at.sha, source: { url: target!.at.url, path: target!.at.path }, inputs }] : [Object.keys(inputs).length ? { ...changes[0]!, inputs } : changes[0]!];
       const typed: Change[] = [...own, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
       const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
+      // Nothing to write: instance.yaml at main already holds exactly this install, so the code host would refuse an empty commit
+      // (its `files:` error). Name the state instead of planning a change that can't land.
+      if (!files.size && !resave) refuse(`${name} is already listed in instance.yaml modules:, but the last apply did not bring it up (the module list shows it off). Re-apply once main moves (a fix or a revert); if the apply that failed is held, run ops/apply-config.sh --force from the host shell. A plain install can't start it, because the config already says on.`);
       for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
       const head = (() => { try { return compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
       const headRow = head.catalog.find((m: Dict) => m.name === name && m.enabled) ?? refuse(`${entry} isn't on after the install`);

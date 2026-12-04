@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
-import { checkTyped, checkoutMain, createSettingsChanges, planFiles } from "../src/settings-change.ts";
+import { checkTyped, checkoutMain, createSettingsChanges, listsModule, planFiles } from "../src/settings-change.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { testGit as git } from "./git.ts";
 
@@ -339,4 +339,64 @@ test("an agent's effort is one its engine takes, by the one rule the board uses"
   assert.throws(() => checkTyped(effort("plain", "max"), src), /effort is one of low, medium, high, xhigh/);
   // opencode's efforts are its model's variants: no fixed list to hold them to.
   checkTyped(effort("session", "max"), src);
+});
+
+test("a module change is judged against instance.yaml at main: a listed module the last apply left off is named, not \"already on\"", async () => {
+  const { apply, config } = setup();
+  // INSTANCE lists chief-of-staff, slack and glean in modules:; the compiled catalog (config/modules.json) has them on. A module
+  // instance.yaml lists while the catalog has it off is the half-landed state: the config text is identical, so a turn-on would
+  // write nothing. Both routes answer the same way, naming the state, rather than "already on" (which reads as running).
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }, { name: "kernel", enabled: true }]));
+  await assert.rejects(apply(TASK, [{ kind: "module", name: "slack", on: true }]), (e: any) => e.status === 422 && /slack is already listed in instance\.yaml modules:/.test(e.message) && !/already on/.test(e.message));
+});
+
+test("instance.yaml's mapped module entry ({id, sha}) is matched by its bare name, whichever YAML node it was read as", () => {
+  // A third-party listing is a map. Judged from the plain object `YAML.parse` gives (not the document node planFiles sees), it must
+  // still name `notes`, so the half-landed state is named and a turn-off is not refused as "already off".
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: false }] };
+  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true, writes: true });
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true }), /notes is already listed in instance\.yaml modules:/);
+  // Off: the listing is what makes it "on" to the config, so a turn-off is not "already off": it passes to be written.
+  checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed: () => true });
+});
+
+test("an official listing does not answer for a third-party module of the same name", () => {
+  // instance.yaml lists the official `notes` (no @ suffix). `notes@acme` is a different module: it is not listed, so a turn-on is
+  // not refused as the stranded state, and a turn-off is not a real edit of this instance.yaml (it is already off).
+  const text = "modules:\n  - notes\n";
+  assert.equal(listsModule(text, "notes"), true);
+  assert.equal(listsModule(text, "notes", "acme"), false);
+  assert.equal(listsModule("modules:\n  - notes@acme\n", "notes"), false);
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: false }] };
+  const listed = (bare: string, mkt?: string) => listsModule(text, bare, mkt);
+  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed });
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, catalog: [{ name: "notes", marketplace: "acme", enabled: true }], listed }), /already off/);
+});
+
+test("a third-party module is matched with its marketplace: another marketplace's listing of the same name is not this module's", () => {
+  // notes@acme is listed; notes@other is a different module, so turning its off is not an edit of this instance.yaml.
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: true }, { name: "notes", marketplace: "other", enabled: true }] };
+  const listed = (bare: string, mkt?: string) => bare === "notes" && mkt === "acme";
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@other", on: false }, { ...src, listed }), /already off/);
+  checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed });
+});
+
+test("a stranded module beside another module turned off is written too: the listing change is the real write", async () => {
+  const { apply, config, at } = setup();
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "kernel", enabled: true, chosen: false, settings: { timezone: {} } }, { name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }, { name: "glean", enabled: true, chosen: true }]));
+  // Slack stays listed (the stranded one); glean is turned off, which is a real edit to instance.yaml. Both go in one commit.
+  const r = await apply(TASK, [{ kind: "module", name: "slack", on: true }, { kind: "module", name: "glean", on: false }]);
+  const after = at(r.sha);
+  assert.deepEqual(after.modules, ["chief-of-staff", "slack"]);
+  assert.deepEqual(after.modules_removed, ["glean"]);
+});
+
+test("a stranded module in a batch with another real change is written, not refused: the batch commits and the apply starts it", async () => {
+  const { apply, config, at } = setup();
+  // instance.yaml lists slack; the catalog has it off (a half-landed apply). Beside it, a real setting change makes the commit.
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "kernel", enabled: true, chosen: false, settings: { timezone: {} } }, { name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }]));
+  const r = await apply(TASK, [{ kind: "module", name: "slack", on: true }, { kind: "setting", key: "timezone", value: "Asia/Dubai" }]);
+  const after = at(r.sha);
+  assert.deepEqual(after.modules, ["chief-of-staff", "slack", "glean"]);
+  assert.equal(after.settings.timezone, "Asia/Dubai");
 });

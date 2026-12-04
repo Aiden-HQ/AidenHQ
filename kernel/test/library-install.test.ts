@@ -151,3 +151,36 @@ test("a marketplace module's services: the plan names the source each builds fro
   assert.notEqual(after.inputs.web, entry.inputs.web);
   assert.equal(after.inputs.worker, entry.inputs.worker);
 });
+
+test("a retry of an install whose config commit landed but whose module never came up names the state, and commits nothing", async () => {
+  // The half-landed state a failed install leaves: instance.yaml at main already lists the module, but the compiled catalog (the
+  // last apply) still has it off. A module with nothing left to write (`b` declares no settings) would re-plan the same text, so
+  // the code host refuses an empty commit (`files: instance config paths, each a text or null`). The plan refuses first, naming
+  // the module and the state.
+  const { sc, inst, written } = setup();
+  const y = YAML.parse(readFileSync(join(inst, "instance.yaml"), "utf8"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, modules: [...y.modules, "b"] }));
+  await assert.rejects(
+    sc.libraryPlan("b"),
+    (e: any) => e.status === 422 && /b is already listed in instance\.yaml modules:/.test(e.message) && /last apply did not bring it up/.test(e.message) && /--force/.test(e.message) && !/files: instance config paths/.test(e.message),
+  );
+  assert.equal(written.length, 0, "nothing was committed: no empty map reached the code host");
+});
+
+test("a retry that carries the required setting the stranded install lacked writes it, instead of refusing as already listed", async () => {
+  // The half-landed state can also be a listed module with a required setting missing: the apply refuses, so the catalog keeps it
+  // off. The retry's settings are the repair, so it must plan them (a real commit), not stop at "already listed" or fall through to
+  // an empty map.
+  const { sc, inst, written } = setup();
+  const y = YAML.parse(readFileSync(join(inst, "instance.yaml"), "utf8"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, modules: [...y.modules, "digest"] }));
+  // The dialog's first, bare read still names the fields to fill: the stranded state doesn't hide the repair's inputs.
+  const bare = (await sc.libraryPlan("digest")) as any;
+  assert.deepEqual([bare.needsSettings, bare.settingsNeeded.map((x: any) => x.key)], [true, ["digest_project", "digest_days"]]);
+  const plan = (await sc.libraryPlan("digest", { digest_project: "WOR", digest_days: 2 })) as any;
+  assert.deepEqual(plan.settingsNeeded.map((x: any) => x.key), ["digest_project", "digest_days"]);
+  await sc.install(TASK, { entry: "digest", digest: plan.digest, settings: { digest_project: "WOR", digest_days: 2 } }, { board: "session" });
+  assert.equal(written.length, 1, "a real change was committed");
+  assert.deepEqual(YAML.parse(written[0]!.files["instance.yaml"]!).settings.digest_project, "WOR");
+  assert.deepEqual(YAML.parse(written[0]!.files["instance.yaml"]!).modules, ["core", "digest"]);
+});
