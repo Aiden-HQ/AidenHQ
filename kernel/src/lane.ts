@@ -11,7 +11,7 @@ import type { Once } from "./once.ts";
 import type { Latency } from "./latency.ts";
 import type { Facts } from "./facts.ts";
 import { factWriter, iso } from "./factlog.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 
 /** Posts a comment as an agent once per `job` (outcomes.ts `post`, kind `lane`): the agent's own words, which wake nobody. */
 export type PostAsAgent = (agent: string, task: string, job: string, body: string) => Promise<{ id: string }>;

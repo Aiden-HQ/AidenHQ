@@ -12,7 +12,8 @@
 // - judge: the open experiment against its revert criterion (a finite schema); a revert rolls back only its own leaves still at
 //   their applied values, through the same reviewed apply.
 // One experiment is open at a time and one proposal is filed per owner's day: both held by unique indexes in kernel.db.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import YAML from "yaml";
 import type { Write } from "./apply.ts";
@@ -265,7 +266,7 @@ export function createRouting(d: RoutingDeps) {
         for (const m of Object.keys(ch.repos ?? {})) if (!isMap(current.members) || !Object.hasOwn(current.members, m)) refuse(`team ${team} has no member ${m}`);
         const head = edited(was, leafSets(team, ch));
         const leaves = checked(was, head);
-        const content = createHash("sha256").update(canonical({ team, after: leaves.map((l) => [l.path, l.after ?? null]) })).digest("hex");
+        const content = sha256(canonical({ team, after: leaves.map((l) => [l.path, l.after ?? null]) }));
         const prior = q("SELECT id FROM routing_experiments WHERE content = ? AND state = 'rejected' AND rejected_at IS NOT NULL").get(content) as { id: string } | undefined;
         if (prior) refuse(`the same change was not approved as experiment ${prior.id}: change it rather than filing it again`);
 

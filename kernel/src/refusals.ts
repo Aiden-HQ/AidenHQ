@@ -3,6 +3,7 @@
 // sides of the kernel use it — writes.ts records and clears a refusal, jobs.ts reads it into JobView — so it lives here, in its
 // own module, and neither has to import the other's schema to open it.
 import type { DatabaseSync } from "node:sqlite";
+import { ensureColumns } from "./schema.ts";
 
 /** The refusal table, with the rule's `code`, the `kind` asked for and the `source` module whose kind refused it. */
 export const REFUSALS_DDL = "CREATE TABLE IF NOT EXISTS job_refusals (job TEXT PRIMARY KEY, why TEXT NOT NULL, code TEXT, kind TEXT, source TEXT)";
@@ -18,10 +19,7 @@ const pause = (ms: number) => { Atomics.wait(new Int32Array(new SharedArrayBuffe
 export const busyError = (e: unknown) => (e as { errcode?: number }).errcode === 5 || (e as { errstr?: string }).errstr === "SQLITE_BUSY" || /database is locked/i.test(String((e as Error).message));
 /** The columns a database built before the code and its source lacks: read inside the caller's own transaction. */
 export const refusalColumns = (db: DatabaseSync) => {
-  const have = new Set((db.prepare("PRAGMA table_info(job_refusals)").all() as { name: string }[]).map((c) => c.name));
-  if (!have.has("code")) db.exec("ALTER TABLE job_refusals ADD COLUMN code TEXT");
-  if (!have.has("kind")) db.exec("ALTER TABLE job_refusals ADD COLUMN kind TEXT");
-  if (!have.has("source")) db.exec("ALTER TABLE job_refusals ADD COLUMN source TEXT");
+  ensureColumns(db, "job_refusals", { code: "TEXT", kind: "TEXT", source: "TEXT" });
 };
 
 /**

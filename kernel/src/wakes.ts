@@ -14,7 +14,8 @@
 // Polled agents: those the modules that claim wakes dispatch (compile's `dispatches`); a module joins on its first claim.
 // So nothing is polled until a dispatcher claims, and an agent's first scan only wakes for comments after its dispatcher
 // joined or its own last word on the task, whichever is later.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
 import { inTx, iso, strictFact } from "./factlog.ts";
@@ -23,6 +24,7 @@ import type { Outcomes } from "./outcomes.ts";
 import { mentionedRepos } from "./boxes.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
 import { CONTINUITY_MS, decisionText, pickMember, weightsOf, type Candidate, type Weights } from "./team-routing.ts";
+import { ensureColumns } from "./schema.ts";
 
 /** A comment the kernel posted for a job (outcomes.ts): it never wakes anyone. */
 export const SELF_TAG = /<!-- aidenhq:job=/;
@@ -36,7 +38,7 @@ const LIVE = "('admitted','running')";
 const READ_EVERY_MS = 10 * 60_000;
 /** The state a comment read covers: a new comment moves the task's updatedAt (and its lastActivityAt). */
 /** Up to half of READ_EVERY_MS more per task (fixed by its id), so the refreshes of tasks first seen together spread out. */
-const jitter = (id: string) => parseInt(createHash("sha256").update(id).digest("hex").slice(0, 8), 16) % (READ_EVERY_MS / 2);
+const jitter = (id: string) => parseInt(sha256(id).slice(0, 8), 16) % (READ_EVERY_MS / 2);
 const stampOf = (i: { updatedAt?: string; lastActivityAt?: string }) => `${i.updatedAt ?? ""}|${i.lastActivityAt ?? ""}`;
 /** A claimed row with no job comes back to its claimer after this (a dispatcher crash, a busy admission). */
 export const LEASE_MS = 60_000;
@@ -156,28 +158,28 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
   // The issue mirror (task_facts_seen beside its facts cursor): what Paperclip last reported of each task, written with the task's
   // facts (the poll's change list, the full listing, events and the kernel's own writes). `issue` is the row the poll scans from
   // (no description); identifier, title, parent and updated_at serve the board's batch reads (GET /v1/tasks/issues).
-  const mirrorCols = new Set((db.prepare("PRAGMA table_info(task_facts_seen)").all() as { name: string }[]).map((c) => c.name));
-  for (const c of ["identifier", "title", "parent", "updated_at", "issue"]) if (!mirrorCols.has(c)) db.exec(`ALTER TABLE task_facts_seen ADD COLUMN ${c} TEXT`);
+  ensureColumns(db, "task_facts_seen", { identifier: "TEXT", title: "TEXT", parent: "TEXT", updated_at: "TEXT", issue: "TEXT" });
   db.exec("CREATE INDEX IF NOT EXISTS task_facts_seen_identifier ON task_facts_seen (identifier)");
-  if (!(db.prepare("PRAGMA table_info(team_routes)").all() as { name: string }[]).some((c) => c.name === "snapshot")) db.exec("ALTER TABLE team_routes ADD COLUMN snapshot TEXT");
+  ensureColumns(db, "team_routes", { snapshot: "TEXT" });
   // What the scan last saw of a task (wake_tasks): `blocked` its blocker ids, and `polled` whether the wake logic has run on it
   // (a row made only to diff the task's facts, for a task nobody polls, is not a first sight's cursor).
-  const have = new Set((db.prepare("PRAGMA table_info(wake_tasks)").all() as { name: string }[]).map((c) => c.name));
-  if (!have.has("blocked")) db.exec("ALTER TABLE wake_tasks ADD COLUMN blocked TEXT");
-  // The names its blockers had when last seen, and the verdict one issue read reached for each id, held for the live-list state
-  // it was read in: `blocked_deleted` (a 404, id → `listed`/`absent`) and `blocked_exists` (a 200, the same shape). An id costs
-  // one read per state change, so a blocker that sits unresolved costs one GET in total and the steady-state poll issues none.
-  if (!have.has("blocked_names")) db.exec("ALTER TABLE wake_tasks ADD COLUMN blocked_names TEXT");
-  if (!have.has("blocked_deleted")) db.exec("ALTER TABLE wake_tasks ADD COLUMN blocked_deleted TEXT");
-  if (!have.has("blocked_exists")) db.exec("ALTER TABLE wake_tasks ADD COLUMN blocked_exists TEXT");
-  if (!have.has("polled")) db.exec("ALTER TABLE wake_tasks ADD COLUMN polled INTEGER NOT NULL DEFAULT 1");
-  // The state whose comments the scan last read whole (`seen_stamp`: its updatedAt|lastActivityAt) and when (`read_at`): a scan of
-  // a task unchanged since then reads no comments. The comment cursor stays the authority over what was consumed.
-  if (!have.has("seen_stamp")) db.exec("ALTER TABLE wake_tasks ADD COLUMN seen_stamp TEXT");
-  if (!have.has("read_at")) db.exec("ALTER TABLE wake_tasks ADD COLUMN read_at INTEGER");
+  ensureColumns(db, "wake_tasks", {
+    blocked: "TEXT",
+    // The names its blockers had when last seen, and the verdict one issue read reached for each id, held for the live-list state
+    // it was read in: `blocked_deleted` (a 404, id → `listed`/`absent`) and `blocked_exists` (a 200, the same shape). An id costs
+    // one read per state change, so a blocker that sits unresolved costs one GET in total and the steady-state poll issues none.
+    blocked_names: "TEXT",
+    blocked_deleted: "TEXT",
+    blocked_exists: "TEXT",
+    polled: "INTEGER NOT NULL DEFAULT 1",
+    // The state whose comments the scan last read whole (`seen_stamp`: its updatedAt|lastActivityAt) and when (`read_at`): a scan of
+    // a task unchanged since then reads no comments. The comment cursor stays the authority over what was consumed.
+    seen_stamp: "TEXT",
+    read_at: "INTEGER",
+  });
   // When a row was last claimed (`claimed_at`): the dispatcher reads the task's thread after it claims, so the job a wake starts
   // covers what happened before its claim, not before its spawn (a box start or a clone can take minutes).
-  if (!(db.prepare("PRAGMA table_info(wakes)").all() as { name: string }[]).some((c) => c.name === "claimed_at")) db.exec("ALTER TABLE wakes ADD COLUMN claimed_at INTEGER");
+  ensureColumns(db, "wakes", { claimed_at: "INTEGER" });
   // An unblock half done (unblock): its blocker relations cleared, its move to todo not yet written.
   db.exec("CREATE TABLE IF NOT EXISTS unblocking (task TEXT PRIMARY KEY, closure TEXT NOT NULL, line TEXT NOT NULL)");
   const q = (sql: string) => db.prepare(sql);
@@ -772,7 +774,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
   async function gather(team: TeamGrant, task: string, repos: string[], from?: string) {
     const snap = await snapshot(team, task, repos);
     const weights = weightsOf(team.team);
-    const revision = createHash("sha256").update(JSON.stringify([team.team, snap.map((m) => [m.key, m.g.repos ?? [], m.g.max_parallel ?? 1])])).digest("hex").slice(0, 12);
+    const revision = sha256(JSON.stringify([team.team, snap.map((m) => [m.key, m.g.repos ?? [], m.g.max_parallel ?? 1])])).slice(0, 12);
     return () => {
       const candidates: Candidate[] = snap.map((m) => {
         const live = new Set((q(`SELECT task FROM jobs WHERE agent = ? AND state IN ${LIVE}`).all(m.id) as { task: string }[]).map((r) => r.task));
@@ -1266,7 +1268,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
       const w = q("SELECT task, agent FROM wakes WHERE key = ? AND state = 'claimed' AND claimed_by = ? AND job IS NULL").get(key, module) as { task: string; agent: string } | undefined;
       if (!w) return { status: 409, error: `wake ${key} isn't one this module claimed, or a job already answers it` };
       if (typeof body !== "string" || !body.trim()) return { status: 400, error: "send {body}" };
-      const id = `w-${createHash("sha256").update(key).digest("hex").slice(0, 24)}`;
+      const id = `w-${sha256(key).slice(0, 24)}`;
       return post({ id, agent: w.agent, task: w.task }, { kind: "note", body: body.slice(0, 20_000) });
     },
     /**

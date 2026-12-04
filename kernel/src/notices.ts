@@ -8,10 +8,12 @@
 // queued: one not yet posted holds the later ones back. A task that is done or cancelled by then gets nothing (a comment would
 // reopen it); a notice for the task's parent (`parent`) goes to the parent the task has when it is sent. A notice with `close`
 // closes its task in the same write (status and comment in one PATCH), so the outcome and the close are one delivery.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256 } from "./http.ts";
 import type { DatabaseSync } from "node:sqlite";
 import type { Api } from "./channels.ts";
 import { requestedParentOf } from "../sdk/src/requested-parent.ts";
+import { ensureColumns } from "./schema.ts";
 
 export type NoticeOpts = { parent?: boolean; close?: "done" | "cancelled"; /** Distinguishes two notices with the same text (a wait's reason), so neither shadows the other; never shown. */ tag?: string };
 const LEASE_MS = 2 * 60_000;
@@ -31,9 +33,7 @@ export function createNotices({ db, api, alert, log = () => {}, now = Date.now }
   now?: () => number;
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS task_notices (key TEXT PRIMARY KEY, task TEXT NOT NULL, body TEXT NOT NULL, parent INTEGER NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL)");
-  const cols = (db.prepare("PRAGMA table_info(task_notices)").all() as { name: string }[]).map((c) => c.name);
-  if (!cols.includes("nonce")) db.exec("ALTER TABLE task_notices ADD COLUMN nonce TEXT");
-  if (!cols.includes("close")) db.exec("ALTER TABLE task_notices ADD COLUMN close TEXT");
+  ensureColumns(db, "task_notices", { nonce: "TEXT", close: "TEXT" });
   // A notice's tag: a random nonce, set before its first post, so nobody else can write a comment that passes for it.
   const tagOf = (nonce: string) => `<!-- aidenhq-kernel-notice:${nonce} -->`;
   const permanent = (status: number, what: string) => Object.assign(new Error(`${what}: the control plane answered ${status}`), { permanent: true });
@@ -117,7 +117,7 @@ export function createNotices({ db, api, alert, log = () => {}, now = Date.now }
       // An untagged notice's key is exactly what it was before tags existed, so one queued by an older kernel and re-queued by
       // this one is still the same notice (not posted twice).
       const id = o.tag === undefined ? [task, body, Boolean(o.parent)] : [task, body, Boolean(o.parent), o.tag];
-      const key = createHash("sha256").update(JSON.stringify(id)).digest("hex").slice(0, 32);
+      const key = sha256(JSON.stringify(id)).slice(0, 32);
       db.prepare("INSERT OR IGNORE INTO task_notices (key, task, body, parent, at, next, close) VALUES (?, ?, ?, ?, ?, 0, ?)").run(key, task, body, o.parent ? 1 : 0, now(), o.close ?? null);
     },
     /** Sends every notice that is due (main.ts, every few seconds, and once a notice is queued): one loop at a time. */

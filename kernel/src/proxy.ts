@@ -3,7 +3,6 @@
 // and a signed caller assertion. The caller's credential never leaves here. tools/list is filtered and schema-normalised;
 // untrusted connections' results come back fenced; a module's needs_owner answer goes to connection state and the agent gets
 // the kernel's own words.
-import { createHash } from "node:crypto";
 import http from "node:http";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { fence } from "../sdk/src/fence.ts";
@@ -12,6 +11,7 @@ import type { ConnectionState } from "./connection-state.ts";
 import type { Asserter } from "./assert.ts";
 import { laneCaller, NoGrants, type Connection, type Grant, type Identity, type Whoami } from "./identity.ts";
 import type { Resolver, Target } from "./net.ts";
+import { bearer, httpError as fail, readBody, sha256 } from "./http.ts";
 import type { Rec, Requester } from "./records.ts";
 import { normaliseToolSchema, unresolvedRef } from "./tool-schema.ts";
 import { CONN_TOOL, MAX_RESULT, oversized, upstreamOf, type Writes } from "./writes.ts";
@@ -36,18 +36,8 @@ export const REVISION_HEADER = "x-aidenhq-revision";
 /** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
 export const UNKNOWN_OUTCOME = "outcome unknown:";
 type Listed = { name: string; description?: string; inputSchema?: unknown };
-export const fail = (status: number, type: string, message: string) => Object.assign(new Error(message), { status, type });
-
-async function readAll(stream: IncomingMessage, max: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of stream) {
-    n += c.length;
-    if (n > max) throw fail(413, "too_large", "too large");
-    chunks.push(c);
-  }
-  return Buffer.concat(chunks);
-}
+// backplane.ts still imports `fail` from here; it moves to http.ts with that file's own conversion.
+export { fail };
 
 /**
  * Each JSON-RPC message of an answer (JSON or SSE) through `fn` (false drops it), re-emitted from the kept ones. Strict: a
@@ -147,7 +137,7 @@ export async function postOnce({ conn, name, resolver, secret, caller, method, p
   const body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }));
   return sendWithResend({ conn, resolver, name, send: (to) => new Promise((resolve, reject) => {
     const out = http.request({ host: to.host, port: to.port, path: to.path, method: "POST", timeout: timeoutMs ?? ((conn.tool_timeout_s ?? 300) + 30) * 1000, headers: { host: new URL(conn.url).host, authorization: `Bearer ${secret(conn.auth_secret)}`, "x-aidenhq-caller": caller, accept: "application/json, text/event-stream", "content-type": "application/json", "content-length": body.length, ...rev } }, async (ur) => {
-      try { resolve({ status: ur.statusCode ?? 502, sse: String(ur.headers["content-type"] ?? "").includes("text/event-stream"), text: (await readAll(ur, MAX_ANSWER)).toString("utf8") }); } catch (e) { reject(e); }
+      try { resolve({ status: ur.statusCode ?? 502, sse: String(ur.headers["content-type"] ?? "").includes("text/event-stream"), text: (await readBody(ur, MAX_ANSWER)).toString("utf8") }); } catch (e) { reject(e); }
     });
     let timedOut = false;
     out.on("timeout", () => { timedOut = true; out.destroy(new Error(`${name} didn't answer in time`)); });
@@ -206,7 +196,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     deployed.delete(connection);
   };
   const deployment = (connection: string, conn: Connection, to: { host: string; port: number }, key: string) => {
-    const d = `${connection}\0${createHash("sha256").update(`${JSON.stringify(conn)}\0${to.host}:${to.port}\0${key}`).digest("hex")}`;
+    const d = `${connection}\0${sha256(`${JSON.stringify(conn)}\0${to.host}:${to.port}\0${key}`)}`;
     if (deployed.get(connection) !== d) { forgetSetup(connection); deployed.set(connection, d); }
     return d;
   };
@@ -260,7 +250,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const conn = Object.hasOwn(connections(), connection) ? connections()[connection] : undefined;
     if (!conn) throw fail(404, "not_found", `no connection ${connection}`);
     let who: Identity;
-    const callerToken = String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
+    const callerToken = bearer(req);
     try {
       who = await whoami(callerToken);
       const lane = req.headers["x-aidenhq-lane-agent"];
@@ -273,7 +263,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
     const untrusted = conn.returns !== "trusted";
     const source = (t?: string) => `${connection}.${t ?? ""}`;
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
-    const raw = await readAll(req, MAX_BODY);
+    const raw = await readBody(req, MAX_BODY);
     const now = who.agent ? live(who.agent, connection) : undefined;
     // A name a compiled definition holds is not the listed row beneath it: a job frozen before the module was enabled holds that row's
     // tools, which are no authority here. Only today's grants for the name count.
@@ -408,7 +398,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             if (rec && status >= 300) done(false, `${connection} answered ${status}`);
             if (fenced && status >= 300) {
               // An untrusted connection's failure: its body reaches the agent only fenced, as a JSON-RPC error.
-              const text = (await readAll(ur, MAX_ANSWER).catch(() => Buffer.alloc(0))).toString("utf8").slice(0, 4000);
+              const text = (await readBody(ur, MAX_ANSWER).catch(() => Buffer.alloc(0))).toString("utf8").slice(0, 4000);
               const err = JSON.stringify({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: fence(`${connection} answered ${status}: ${text}`, source(tool)) } });
               bytes = Buffer.byteLength(err);
               res.writeHead(200, { "content-type": "application/json", "content-length": bytes }).end(err);
@@ -418,7 +408,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
             // Counted only once the module took it: a refused or lost one is sent again.
             if (setupCall && method === "notifications/initialized" && status < 300) notified.add(deploy);
             if (call && !fenced && status >= 300) {
-              const body = await readAll(ur, MAX_ANSWER);
+              const body = await readBody(ur, MAX_ANSWER);
               if (body.length > MAX_RESULT) {
                 const out = JSON.stringify({ jsonrpc: "2.0", id: reqId, result: { content: [{ type: "text", text: oversized(connection, tool, body.length) }], isError: true } });
                 bytes = Buffer.byteLength(out);
@@ -436,7 +426,7 @@ export function createProxy({ whoami, grants = () => ({}), connections, asserter
               return;
             }
             const sse = String(ur.headers["content-type"] ?? "").includes("text/event-stream");
-            const raw = await readAll(ur, MAX_ANSWER);
+            const raw = await readBody(ur, MAX_ANSWER);
             // A trusted answer (no record) is only read here: it goes back as it came unless it is a need.
             const asIs = (call && !fenced && !rec) || method === "initialize";
             // Parsed only if it carries what the kernel reads (a need, a sign-in marker, or text hiding them in an escape) or is big enough to cap.

@@ -2,8 +2,8 @@
 // events on stdout and a Prometheus scrape (no auth: the chart admits only the platform's scraper). An event is a type from OPS_FIELDS with only the keys that type lists;
 // a value must be a number, a boolean or a short token (letters, digits and . : @ / _ -), so free text (a task title, an error
 // message, a prompt) cannot pass, and a field that fails is dropped rather than cleaned. Ids and counts, never words.
-import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { bearer, safeEqual } from "./http.ts";
 import type { Fact } from "./facts.ts";
 
 export const OPS_FIELDS = {
@@ -103,10 +103,7 @@ export function metricsHandler(src: MetricsSource, token?: () => string) {
   return (req: IncomingMessage, res: ServerResponse): void => {
     if (req.method !== "GET" || req.url?.split("?")[0] !== "/metrics") return void res.writeHead(404).end();
     // A handler with a token is the default scrape (a listener an operator set up): bearer only, and an empty token refuses everything.
-    if (token) {
-      const want = Buffer.from(token()), got = Buffer.from(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim());
-      if (want.length === 0 || got.length !== want.length || !timingSafeEqual(got, want)) return void res.writeHead(401, { "www-authenticate": "Bearer" }).end();
-    }
+    if (token && !safeEqual(bearer(req), token())) return void res.writeHead(401, { "www-authenticate": "Bearer" }).end();
     res.writeHead(200, { "content-type": "text/plain; version=0.0.4" }).end(renderMetrics(src));
   };
 }

@@ -3,7 +3,7 @@
 // lines) and, for each routine, the tools of the agent it runs as after the install compiled: a recipe's declared tools, any
 // other routine its agent's whole grant. Built from a real compile of the instance with the install written in
 // (settings-change.ts libraryPlan); the board renders it and computes nothing. Pure.
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import { authorityDiff } from "../../scripts/compiler/authority.ts";
 
 type Dict = Record<string, any>;
@@ -62,4 +62,4 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
 }
 
 /** What an install binds to: the entry, its tuple and everything the dialog showed. */
-export const planDigest = (entry: string, tuple: Tuple, authority: LibraryAuthority) => createHash("sha256").update(JSON.stringify({ entry, tuple, authority })).digest("hex");
+export const planDigest = (entry: string, tuple: Tuple, authority: LibraryAuthority) => sha256(JSON.stringify({ entry, tuple, authority }));
