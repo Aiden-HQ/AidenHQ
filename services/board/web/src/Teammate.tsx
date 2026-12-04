@@ -93,7 +93,7 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
             <p className="mate-p">{a.title ?? t.sample}</p>
           </SectionCard>
           <SectionCard title="Model" action={<a href={`#/team/agents/${key}/settings`}>Change</a>}>
-            <Facts items={[["Model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
+            <Facts items={[["Configured model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
           </SectionCard>
           <TeammateReach agentKey={key} name={a.name} onSignIn={onSignIn} />
           <RecentWork a={a} onSignIn={onSignIn} />
