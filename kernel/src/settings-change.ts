@@ -251,6 +251,16 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       if (![...(c.add ?? []), ...(c.remove ?? [])].length) refuse("skills: add or remove at least one skill");
       return;
     }
+    case "all_skills": {
+      // The owner's every-agent list (overrides.all.skills.add); compile fails a skill some agent lacks the grants for, and the planner's card lists each agent that newly gets it.
+      if (self) refuse("all_skills is the owner's change");
+      only(c, ["kind", "add", "remove"]);
+      const ids = (v: unknown) => v == null || (Array.isArray(v) && v.length <= 50 && v.every((id) => typeof id === "string" && SKILL_ID.test(id))) || refuse("add and remove are lists of skill ids (<module>.<name>)");
+      ids(c.add), ids(c.remove);
+      if (![...(c.add ?? []), ...(c.remove ?? [])].length) refuse("all_skills: add or remove at least one skill");
+      for (const id of c.add ?? []) has(compiled?.skills, id) || refuse(`there is no skill ${id}`);
+      return;
+    }
     case "routine_def": {
       agentsOwn();
       only(c, ["kind", "key", "routine", "delete"]);
@@ -340,6 +350,7 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   rules: (ch, localOf) => [localOf(ch.agent) ? `modules/${localOf(ch.agent)}/agents/${ch.agent}/AGENTS.md` : `agents/${ch.agent}.md`],
   skill: (ch) => [`modules/library/skills/${ch.name}/SKILL.md`, LIBRARY],
   skills: () => ["instance.yaml"],
+  all_skills: () => ["instance.yaml"],
   routine_def: () => [LIBRARY],
   profile: () => ["owner/profile.md"],
   handbook: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
@@ -474,6 +485,16 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         const next = { add: [...new Set([...(was.add ?? []), ...add])].filter((id) => !remove.has(id)), remove: [...new Set([...(was.remove ?? []), ...remove])].filter((id) => !add.has(id)) };
         const v = Object.fromEntries(Object.entries(next).filter(([, l]) => l.length));
         if (Object.keys(v).length) set(at, v);
+        else drop(at);
+        break;
+      }
+      case "all_skills": {
+        const at = ["overrides", "all", "skills", "add"];
+        const was = ((doc.getIn(at) as YAML.YAMLSeq | undefined)?.toJSON?.() ?? []) as string[];
+        const next = [...new Set([...was, ...(ch.add ?? [])])].filter((id) => !(ch.remove ?? []).includes(id));
+        // An empty section (`overrides:` with nothing under it) is a null node a path can't pass through: replace it.
+        for (let n = 1; n < at.length; n++) if (doc.hasIn(at.slice(0, n)) && !YAML.isCollection(doc.getIn(at.slice(0, n), true))) doc.deleteIn(at.slice(0, n));
+        if (next.length) set(at, next);
         else drop(at);
         break;
       }

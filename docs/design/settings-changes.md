@@ -101,6 +101,10 @@ routine`, `only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden`
 written on that same `base`, so a main that moved since is the code host's "main moved on … try again". The record is Tier 1:
 the AI reviewer reads it, with the agents each changed skill steers (apply-tier.ts).
 
+The owner's own skills change is `{ kind: all_skills, add?, remove? }` (the board's Settings → Skills; an agent never files it):
+it edits `instance.yaml` `overrides.all.skills.add`, the skills every agent gets. It is an owner save like any instance change,
+and its card lists each agent that newly enables a skill (`agent <k> enables skill <id>`, from the planner's two compiles).
+
 ## Routing tuning
 
 The learning loop (`kernel/src/routing-tune.ts`): the same writer has one agent-filed variant, `routing.tune`, for the Fleet
