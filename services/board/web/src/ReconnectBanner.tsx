@@ -27,16 +27,18 @@ export function ReconnectBanner({ can }: { can: Can }) {
   if (!names.length) return null;
   const one = names.length === 1;
   const owed = [...rows.map((x) => x.verdict.connect!), ...forms.map((c) => connectWord(connectable(c, listed!.signIns[c.name]).signIn) as "Connect" | "Reconnect")];
+  // One connection connects right here; several go to Settings > Connections, which lists what needs you first. Two connections
+  // that share a name are still two, so the direct action waits for one owed connection.
+  const single = owed.length === 1;
   const lapsed = owed.every((w) => w === "Reconnect");
   const word = owed[0]!;
-  // One connection connects right here; several go to Settings > Connections, which lists what needs you first.
   const only = rows[0];
   const action =
-    one && only?.row.signIn && can.signIn ? (
+    single && only?.row.signIn && can.signIn ? (
       <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: bannerName(only.row.name), signIn: only.row.signIn }} variant="primary" word={word} />
-    ) : one && only?.row.google ? (
+    ) : single && only?.row.google ? (
       <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word={word} variant="primary" />
-    ) : one && forms[0] && can.signIn ? (
+    ) : single && forms[0] && can.signIn ? (
       <ConnectButton c={connectable(forms[0], listed!.signIns[forms[0].name])} variant="primary" word={word} />
     ) : (
       <a className="btn primary" href="#/settings/connections">{one ? word : "Connections"}</a>
