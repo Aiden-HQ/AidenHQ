@@ -8,6 +8,12 @@ export const STAGES = ["plan", "design", "build", "live"] as const;
 export type Stage = (typeof STAGES)[number];
 export const STAGE_WORD: Record<Stage, string> = { plan: "Plan", design: "Design", build: "Build", live: "Live" };
 
+/** An app goes through all four stages; a hire shows Design and Build only when the Agent Architect used them. */
+export function shownStages(kind: "app" | "teammate", b?: BuildRow): readonly Stage[] {
+  if (kind === "app" || !b) return STAGES;
+  return STAGES.filter((st) => (st === "design" ? b.stage === "design" || !!(b.designs?.length || b.design_task || b.picked) : st === "build" ? b.stage === "build" || !!(b.pr || b.checks) : true));
+}
+
 /** "velocity-tracker" → "Velocity tracker", for an app whose registry names no title. */
 export const titleOf = (x: { name: string; title?: string }) => x.title || x.name.replace(/[-_]+/g, " ").replace(/^./, (c) => c.toUpperCase());
 

@@ -86,7 +86,8 @@ export function TeamView({ go, onSignIn }: { go: (h: string) => void; onSignIn: 
  * gets "New teammate: <text>" through a chat and the hire opens in its Studio (#/team/hire/<name>) once its record exists.
  */
 function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: RosterAgent[]; builds: BuildRow[]; loaded: boolean; go: (h: string) => void; reload: () => Promise<unknown>; onSignIn: () => void }) {
-  const { data: builders } = useQuery(QUERIES.builders, onSignIn);
+  const buildersQ = useQuery(QUERIES.builders, onSignIn);
+  const builders = buildersQ.data;
   const claude = useBuildInClaude("teammate");
   const [q, setQ] = useState("");
   const [filing, setFiling] = useState<"" | "busy" | string>("");
@@ -107,11 +108,11 @@ function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: Roste
     } catch (e) {
       return setFiling(`Couldn't ask the Agent Architect: ${(e as Error).message}`);
     }
-    // Filed: whatever the lookup says, the request is open, so the owner lands on it (its Studio once the record exists).
+    // Filed: the owner lands in its Studio, by the hire's name when the record exists, else by the request (HireStudio holds it until then).
     const fresh = await api.teammateBuilds().then((r) => r.builds.find((b) => b.task === identifier), () => undefined);
     void reload();
     setFiling("");
-    go(fresh ? `#/team/hire/${fresh.name}` : `#/t/${identifier}`);
+    go(`#/team/hire/${fresh?.name ?? identifier.toLowerCase()}`);
   }
 
   const mate = (name: string) => mates.find((a) => a.key === name);
@@ -131,7 +132,7 @@ function HireBar({ mates, builds, loaded, go, reload, onSignIn }: { mates: Roste
     ],
   };
   // Text that names a teammate opens it (Enter never files a hire then); otherwise the new-teammate rows lead.
-  const sections = !loaded ? [] : found.length ? [openSection, fresh] : [fresh, openSection];
+  const sections = !loaded || !(builders || buildersQ.error) ? [] : found.length ? [openSection, fresh] : [fresh, openSection];
   return (
     <div className="apps-ask team-ask">
       <LaunchBar label="Open a teammate or hire one" placeholder="Describe a teammate to hire…" value={q} onChange={(v) => (setQ(v), filing && !busy && setFiling(""))} sections={sections} inputRef={input} />

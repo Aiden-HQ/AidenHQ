@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, type AppAdmins } from "./api";
 import { Composer, Conversation } from "./ChatPane";
 import { QUERIES, useQuery } from "./queries";
-import { STAGES, STAGE_WORD, appStatus, buildWords, titleOf, whoOpens, type Stage } from "./apps-model";
+import { STAGES, STAGE_WORD, appStatus, buildWords, shownStages, titleOf, whoOpens, type Stage } from "./apps-model";
 import type { AppRow, Assignee, BuildRow } from "./types";
 import { Banner, Button, Card, EmptyState, Facts, LinkButton, Meter, Monogram, Section, StatusDot, Tag, Tags, safeHref, type StatusTone } from "./ui";
 import { agoLabel, isLocalDoor, keepsSecureCookies, stampOpts } from "./util";
@@ -55,7 +55,7 @@ const signsIn = (url: string) => !url.startsWith("http:") || keepsSecureCookies(
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
 
-export function Studio({ kind = "app", name, data, error, admins, onSignIn, reload, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; admins?: AppAdmins; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
+export function Studio({ kind = "app", name, data, error, admins, here, onSignIn, reload, ...thread }: { kind?: StudioKind; name: string; data?: AppsData; error: string; admins?: AppAdmins; /** A hire: whether the teammate is on the team (its page opens); unknown while the roster loads. */ here?: boolean; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
   const build = data?.builds?.find((b) => b.name === name);
   const app = data?.apps.find((a) => a.name === name);
   const K = KIND[kind];
@@ -83,7 +83,7 @@ export function Studio({ kind = "app", name, data, error, admins, onSignIn, relo
   const title = build?.title ?? titleOf(app!);
   const s = app && appStatus(app);
   const who = whoOpens(admins);
-  const sub = at === "live" ? (kind === "teammate" ? "On your team" : s ? (s.tone === "ok" && who ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
+  const sub = at === "live" ? (kind === "teammate" ? (here === false ? "Not on your team now" : "On your team") : s ? (s.tone === "ok" && who ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
   const chosen = build?.picked ?? sent ?? pick ?? build?.designs?.[0]?.name;
   return (
     <main className="studio" aria-label={title}>
@@ -94,11 +94,11 @@ export function Studio({ kind = "app", name, data, error, admins, onSignIn, relo
           <h1>{title}</h1>
           <p>{sub}</p>
         </div>
-        <Stages at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={kind === "app" && !!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
+        <Stages shown={shownStages(kind, build)} at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={kind === "app" && !!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
         <div className="studio-actions">
           {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
           {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} sendIds={sendIds.current} toast={thread.toast} />}
-          {view === "live" && kind === "teammate" && <LinkButton variant="primary" href={`#/team/${name}`}>Open {title}</LinkButton>}
+          {view === "live" && kind === "teammate" && here !== false && <LinkButton variant="primary" href={`#/team/${name}`}>Open {title}</LinkButton>}
           {view === "live" && app?.url && (
             <>
               <Button onClick={() => copy(app.url!, thread.toast, "App link copied")}>Share</Button>
@@ -115,7 +115,7 @@ export function Studio({ kind = "app", name, data, error, admins, onSignIn, relo
           {view === "plan" && build && <PlanPane build={build} kind={kind} />}
           {view === "design" && build && <DesignPane kind={kind} build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent || sending} />}
           {view === "build" && build && <BuildPane build={build} kind={kind} />}
-          {view === "live" && kind === "teammate" && <TeammateLive title={title} />}
+          {view === "live" && kind === "teammate" && <TeammateLive title={title} here={here} />}
           {view === "live" && kind === "app" && <LivePane name={name} app={app} who={who} admins={admins} details={details} setDetails={setDetails} />}
         </section>
       </div>
@@ -124,12 +124,12 @@ export function Studio({ kind = "app", name, data, error, admins, onSignIn, relo
 }
 
 /** Plan, Design, Build, Live: the ones reached open their pane (Live too while a running app changes); the current one is ringed. */
-function Stages({ at, view, live, onView }: { at: number; view: number; live: boolean; onView: (i: number) => void }) {
+function Stages({ shown, at, view, live, onView }: { shown: readonly Stage[]; at: number; view: number; live: boolean; onView: (i: number) => void }) {
   return (
     <ol className="studio-stages" aria-label="Stages">
-      {STAGES.map((st, i) => (
+      {STAGES.map((st, i) => shown.includes(st) && (
         <li key={st} className={i < at ? "done" : i === at ? "now" : "next"}>
-          {i > 0 && <span className="studio-link" aria-hidden />}
+          {i > 0 && st !== shown[0] && <span className="studio-link" aria-hidden />}
           <button type="button" disabled={i > at && !(st === "live" && live)} aria-current={i === view ? "step" : undefined} onClick={() => onView(i)}>
             <span className="studio-dot" aria-hidden>
               {i < at && (
@@ -294,14 +294,14 @@ function BuildPane({ build, kind }: { build: BuildRow; kind: StudioKind }) {
 }
 
 /** A hire that is live is on the team: its page is the Live stage (no screenshot). */
-function TeammateLive({ title }: { title: string }) {
+function TeammateLive({ title, here }: { title: string; here?: boolean }) {
   return (
     <>
-      <PaneBar label="Live" dot>On your team</PaneBar>
+      <PaneBar label="Live" dot={here !== false}>{here === false ? "Not on your team now" : "On your team"}</PaneBar>
       <div className="studio-body">
         <div className="studio-card">
-          <h2>{title} is on your team</h2>
-          <p>Talk to it, see what it is working on and change how it works on its own page: Open {title}, above.</p>
+          <h2>{here === false ? `${title} isn't on your team now` : `${title} is on your team`}</h2>
+          <p>{here === false ? "It was added, and has since been removed." : `Talk to it, see what it is working on and change how it works on its own page: Open ${title}, above.`}</p>
         </div>
       </div>
     </>
