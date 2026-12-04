@@ -235,7 +235,8 @@ if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "
   gl_tmp="$(mktemp -d "$gl_dir/.build.XXXXXX")"
   trap 'rm -rf "$keytmp" "${gl_tmp:-}"' EXIT
   echo "gitleaks $gl_version: building from source with Go $go_version"
-  if ! { [ -x "$gl_dir/go/bin/go" ] && [ "$("$gl_dir/go/bin/go" version 2>/dev/null)" = "go version go$go_version linux/$arch" ]; }; then
+  # GOTOOLCHAIN=local: the cached toolchain's own version, never one the workspace would switch to.
+  if ! { [ -x "$gl_dir/go/bin/go" ] && [ "$(GOTOOLCHAIN=local "$gl_dir/go/bin/go" version 2>/dev/null)" = "go version go$go_version linux/$arch" ]; }; then
     curl -fsSLo "$gl_tmp/go.tgz" "$go_url"
     echo "$go_sum  $gl_tmp/go.tgz" | sha256sum -c - || die "the Go $go_version archive for $arch does not match its pinned sha256"
     tar -xzf "$gl_tmp/go.tgz" -C "$gl_tmp" || die "the Go $go_version archive could not be extracted"

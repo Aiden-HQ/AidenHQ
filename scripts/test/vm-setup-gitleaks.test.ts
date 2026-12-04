@@ -235,8 +235,28 @@ test("setup.sh no longer downloads the gitleaks release tarball", () => {
   assert.doesNotMatch(setup, /gitleaks_8\.30\.1_linux/);
 });
 
-test("host-setup-hash.sh covers the shared gitleaks recipe", () => {
-  const hash = readFileSync(join(repo, "ops/vm/host-setup-hash.sh"), "utf8");
-  assert.match(hash, /services\/computer\/images\/engineer\/gitleaks\/go\.mod/);
-  assert.match(hash, /services\/computer\/images\/engineer\/gitleaks\/go\.sum/);
+test("host-setup-hash.sh changes when the shared gitleaks recipe changes", () => {
+  // A checkout of the hash script's inputs; the hash runs there, and changing go.mod or go.sum alone must move it.
+  const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-hash-"));
+  const files = [
+    "ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/vm/pins.json", "ops/vm/computer-net.sh",
+    "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh", "services/computer/images/engineer/gitleaks/go.mod",
+    "services/computer/images/engineer/gitleaks/go.sum", "ops/units/aidenhq-thp.service", "ops/units/aidenhq-computer-net.service",
+    "ops/units/aidenhq-ci-net.service", "ops/units/aidenhq-canary-net.service", "ops/units/aidenhq-public-fw.service",
+    "ops/units/aidenhq-public-fw-reload.service", "ops/units/aidenhq-public-fw.path", "ops/units/aidenhq-host-setup.service",
+    "ops/units/aidenhq-host-setup.path",
+  ];
+  for (const f of files) {
+    mkdirSync(dirname(join(dir, f)), { recursive: true });
+    writeFileSync(join(dir, f), readFileSync(join(repo, f)));
+  }
+  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "mudit", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" }).stdout.trim();
+  const before = h();
+  assert.match(before, /^[0-9a-f]{64}$/);
+  for (const f of ["services/computer/images/engineer/gitleaks/go.mod", "services/computer/images/engineer/gitleaks/go.sum"]) {
+    writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8") + "\n# changed\n");
+    assert.notEqual(h(), before, `changing ${f} changes the hash`);
+    writeFileSync(join(dir, f), readFileSync(join(repo, f)));
+  }
+  assert.equal(h(), before, "restored inputs hash alike");
 });
