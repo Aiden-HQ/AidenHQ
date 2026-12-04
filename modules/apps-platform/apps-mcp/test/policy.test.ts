@@ -143,6 +143,20 @@ describe("sandbox output", () => {
     expect(isSensitive(app({ connects: ["sources"] }), [])).toBe(true);
     expect(() => app({ name: "sources" })).toThrow();
   });
+  it("an app that calls connections joins the apps' tools network with its credential; a preview, or an app with no calls, never; none joins the backplane", async () => {
+    const { withSecrets } = await import("../src/policy.js");
+    const { previewApp } = await import("../src/previews.js");
+    const calls = { calls: { gh: ["pull_request_read"] } };
+    expect(Object.keys(out(calls).services!.web.networks)).toEqual(["app-demo", "c-apps-tools"]);
+    expect(out(calls).networks!["c-apps-tools"]).toEqual({ name: "aidenhq-apps-tools", external: true });
+    const w = withSecrets(svc({}), app(calls), "/h", "/k.json", false, "http://10.231.7.1:3133");
+    expect([w.services!.web.environment.AIDENHQ_TOOLS_URL, w.services!.web.secrets, w.secrets!.AIDENHQ_APP_TOKEN]).toEqual(["http://10.231.7.1:3133", ["AIDENHQ_IDENTITY_KEYS", "AIDENHQ_APP_TOKEN"], { file: "/h/demo/AIDENHQ_APP_TOKEN" }]);
+    const preview = previewApp(app(calls), 3, 39101);
+    expect(Object.keys(sandbox(svc({}), preview, { APPS_DATA: DATA }).compose.services!.web.networks)).toEqual(["app-demo-pr-3"]);
+    expect(withSecrets(svc({}), preview, "/h", "/k.json", false, "http://x").secrets!.AIDENHQ_APP_TOKEN).toBeUndefined();
+    expect(Object.keys(out({}).services!.web.networks)).toEqual(["app-demo"]);
+    expect(() => out({ connects: ["paperclip"] })).toThrow(/apps never join the backplane/);
+  });
 });
 
 it("refuses the board's tailnet port", () => {

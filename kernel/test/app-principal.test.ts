@@ -1,0 +1,82 @@
+// Apps as callers, end to end through the apps' listener (app-principal.ts): an app calls exactly its `calls:` as itself, its
+// credential is nothing on the backplane and goes with the app, and its writes are records on its app task through the same gates.
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { writeFileSync } from "node:fs";
+import { verifyCaller } from "../sdk/src/caller.ts";
+import { kernel, moduleServer } from "./helpers.ts";
+
+const APP = { owner: "ag-owner", task: "TASK-APP", calls: { gh: ["pull_request_read", "issue_write", "issue_delete"] } };
+const until = async (fn: () => boolean) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(fn()); };
+
+async function rig(t: Parameters<typeof kernel>[0], answer?: (msg: { params: { name: string } }) => unknown) {
+  const mod = await moduleServer(t, { key: "gh-key", tools: ["pull_request_read", "get_me", "issue_write", "issue_delete"], answer: answer ?? ((msg) => ({ content: [{ type: "text", text: `${msg.params.name} ran` }] })) });
+  const verdicts: unknown[] = [];
+  const k = await kernel(t, {
+    secrets: { gh_key: "gh-key" }, reviewer: () => verdicts.shift(), socketTimeoutMs: () => 300,
+    connections: { gh: { url: `${mod.url}/mcp`, auth_secret: "gh_key", module: "github", returns: "untrusted", tools: { read: ["pull_request_read", "get_me"], write: ["issue_write"], destructive: ["issue_delete"], app: ["pull_request_read", "get_me", "issue_write", "issue_delete"] } } },
+    apps: { acme: APP },
+  });
+  const { token } = k.appPrincipal.issue("acme");
+  const call = (body: unknown, as = token, url = k.appsUrl) => fetch(`${url}/c/gh/mcp`, { method: "POST", headers: { authorization: `Bearer ${as}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, ...(body as object) }) });
+  const tool = (name: string, args = {}, key?: string) => call({ method: "tools/call", params: { name, arguments: args, ...(key ? { _meta: { idempotency_key: key } } : {}) } });
+  const calls = () => mod.seen.filter((s) => s.method === "tools/call").map((s) => s.name);
+  return { k, mod, token, call, tool, calls, verdicts };
+}
+
+test("an app lists and calls exactly its calls, as itself; its token is nothing on the backplane, and goes with the app", async (t) => {
+  const { k, mod, token, call, tool } = await rig(t);
+  const listed = await (await call({ method: "tools/list" })).json();
+  assert.deepEqual(listed.result.tools.map((x: { name: string }) => x.name).sort(), ["issue_delete", "issue_write", "pull_request_read"]);
+  assert.match((await (await tool("get_me")).json()).error.message, /no-grant/);
+  const read = await (await tool("pull_request_read", { number: 1 })).json();
+  assert.equal(read.result.content[0].text, "pull_request_read ran"); // an app's own code reads the answer unfenced
+  const caller = await verifyCaller({ headers: { "x-aidenhq-caller": mod.seen.at(-1)!.caller } }, k.jwks, "github");
+  assert.deepEqual([caller.kind, caller.name, caller.agent, caller.key, caller.task], ["app", "acme", "", "", "TASK-APP"]);
+  // Only the apps' listener knows it: the backplane's proxy and routes refuse it.
+  assert.equal((await call({ method: "tools/list" }, token, k.url)).status, 401);
+  // A new credential (a redeploy) ends the old one at once.
+  const next = k.appPrincipal.issue("acme").token;
+  assert.equal((await call({ method: "tools/list" }, token)).status, 401);
+  assert.equal((await call({ method: "tools/list" }, next)).status, 200);
+  // The app removed (its module off): refused at once, and its credential dropped on the next tick.
+  writeFileSync(k.grantsFile, JSON.stringify({ agents: {}, apps: {} }));
+  assert.equal((await call({ method: "tools/list" }, next)).status, 401);
+  assert.equal(k.appPrincipal.prune(), 1);
+});
+
+test("an app's write is a record on its app task, tiered as an agent's; one idempotency key runs it once; a lost answer reads unknown", async (t) => {
+  let hang = false;
+  const { k, tool, calls } = await rig(t, (msg) => (hang ? new Promise(() => {}) : { content: [{ type: "text", text: `${msg.params.name} ran` }] }));
+  assert.match((await (await tool("issue_write", { title: "x" })).json()).error.message, /idempotency_key/);
+  const first = await tool("issue_write", { title: "x" }, "click-0001");
+  const id = first.headers.get("x-aidenhq-record")!;
+  assert.equal((await first.json()).result.content[0].text, "issue_write ran");
+  const rec = k.records.get(id)!;
+  assert.deepEqual([rec.task, rec.tier, rec.state, rec.requester.kind, rec.requester.name], ["TASK-APP", 0, "done", "app", "acme"]);
+  // The retry is that record: nothing runs twice. The same key for another call is refused.
+  const again = await tool("issue_write", { title: "x" }, "click-0001");
+  assert.equal(again.headers.get("x-aidenhq-record"), id);
+  assert.deepEqual(calls(), ["issue_write"]);
+  assert.match((await (await tool("issue_write", { title: "y" }, "click-0001")).json()).result.content[0].text, /names another call/);
+  // Sent, and its answer lost: the app reads unknown, never done.
+  hang = true;
+  const lost = await tool("issue_write", { title: "z" }, "click-0002");
+  const status = await (await fetch(`${k.appsUrl}/records/${lost.headers.get("x-aidenhq-record")}`, { headers: { authorization: `Bearer ${k.appPrincipal.issue("acme").token}` } })).json();
+  assert.equal(status.state, "unknown");
+});
+
+test("an app's destructive write waits for the AI reviewer, and its approved replay re-checks the app's calls", async (t) => {
+  const { k, tool, calls, verdicts } = await rig(t);
+  const r = await tool("issue_delete", { number: 3 }, "drop-0003");
+  assert.ok(r.headers.get("x-aidenhq-pending"));
+  const rec = k.records.get(r.headers.get("x-aidenhq-record")!)!;
+  assert.deepEqual([rec.tier, rec.state], [1, "review"]);
+  // The app loses that call before the reviewer approves: the replay refuses it, nothing reaches the module.
+  writeFileSync(k.grantsFile, JSON.stringify({ agents: {}, apps: { acme: { ...APP, calls: { gh: ["pull_request_read"] } } } }));
+  verdicts.push({ decision: "approve", reason: "ok", model: "~acme/model-a" });
+  await k.writes.review(rec.id, { input: { model: "~acme/model-a", tier: 1 }, request: { card: {} } } as never);
+  await until(() => ["done", "failed"].includes(k.records.get(rec.id)!.state));
+  assert.match(k.records.get(rec.id)!.outcome!.text, /no longer granted to the app acme/);
+  assert.deepEqual(calls(), []);
+});

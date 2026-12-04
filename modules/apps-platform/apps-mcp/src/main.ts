@@ -1,5 +1,6 @@
 // apps-mcp: deploys and runs sandboxed apps from the git registry; MCP over streamable HTTP behind the kernel (service key bearer, caller assertion).
 import { contextBuilder, kernelBuilder } from "./local-build.js";
+import { appCredential } from "./principal.js";
 import { readdirSync, readFileSync, statfsSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -87,6 +88,8 @@ const p = createPlatform(
     healthImage: helperImage,
     git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
     buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
+    appCredential: appCredential(kernelUrl, serviceKey, process.env.APPS_SECRETS_DIR ?? "/secrets/apps"),
+    toolsUrl: process.env.AIDENHQ_APPS_TOOLS_URL ?? "http://10.231.7.1:3133",
     ...(kube ? { kube, buildContext: contextBuilder(kernelUrl, serviceKey) } : {}),
     gateFile: `${repoDir}/config/gate.json`,
     appsNodeFile: `${repoDir}/config/apps-node`,

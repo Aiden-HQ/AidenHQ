@@ -46,6 +46,8 @@ RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --sh
 WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json /app/server.mjs /app/aidenhq-identity.mjs ./
+# src/server/tools.ts (calls as the app) runs as it is (node strips the types), for a server.mjs that imports it.
+COPY --from=build /app/src/server/tools.ts ./src/server/tools.ts
 COPY --from=build /app/dist ./dist
 USER node
 EXPOSE 8080

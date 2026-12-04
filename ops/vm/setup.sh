@@ -312,9 +312,11 @@ install -m 0644 "$src/../units/aidenhq-ci-net.service" /etc/systemd/system/aiden
 # The test-user canary's browser network (modules/apps-platform, app_page_canary): only the gate's test listener (10.231.6.1:3132).
 install -m 0755 "$src/canary-net.sh" /usr/local/sbin/aidenhq-canary-net
 install -m 0644 "$src/../units/aidenhq-canary-net.service" /etc/systemd/system/aidenhq-canary-net.service
+# The apps' tools network (apps with `calls:`): the same rule, its one way in the kernel's apps listener (10.231.7.1:3133).
+install -m 0644 "$src/../units/aidenhq-apps-tools-net.service" /etc/systemd/system/aidenhq-apps-tools-net.service
 systemctl daemon-reload
-systemctl enable aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net
-systemctl restart aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net
+systemctl enable aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net aidenhq-apps-tools-net
+systemctl restart aidenhq-computer-net aidenhq-ci-net aidenhq-canary-net aidenhq-apps-tools-net
 
 # The public interface's firewall (ops/vm/public-fw.sh): on a host with a public address, only SSH and what the exposure
 # mode needs get in on that interface; loopback, the tailnet and Docker's bridges are untouched. Fail closed: the public

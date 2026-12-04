@@ -44,6 +44,9 @@ export interface Deps {
   deployed?: (app: App, e: { id: number; sha: string }) => Promise<void>;
   /** database: warehouse — the app's login and its DATABASE_URL secret (database.ts). */
   provisionDb?: (app: App) => Promise<void>;
+  /** An app with `calls:`: a new credential in its vault dir (principal.ts), and the kernel's apps listener its code calls. */
+  appCredential?: (app: App) => Promise<void>;
+  toolsUrl?: string;
   log?: { info: (o: object, m: string) => void };
   /** A local module's app service image, built in a build box from the exact commit (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
@@ -123,6 +126,7 @@ export function createEngine(d: Deps) {
   /** Checks out sha, resolves and sandboxes its compose file, writes it for deploying. Nothing is running yet. */
   async function prepare(app: App, sha?: string): Promise<{ sha: string; images: string[]; declared: Declared }> {
     if (app.database) await d.provisionDb?.(app);
+    await d.appCredential?.(app);
     // A module app's declared secrets ship in the product (its compose and the names are the platform's), so a fresh install
     // gets a random value for each one the vault lacks. An instance app's secrets are the owner's real credentials: missing
     // ones are refused below, never invented. A module app deployed before is not fresh: its data (a warehouse's pgdata)
@@ -146,7 +150,7 @@ export function createEngine(d: Deps) {
     // --env-file /dev/null, so no stray .env in the repo is read and no secret value is interpolated; the process env is
     // clean (see platform.ts exec). Secrets are added as file mounts after the sandbox (withSecrets).
     const out = await docker(app, ["compose", "--project-directory", base, "-f", `${base}/${app.compose}`, "--env-file", "/dev/null", "-p", project(app), "config", "--format", "json"]);
-    const sb = withSecrets(sandbox(JSON.parse(out) as ComposeJson, app, { APPS_DATA: d.appsData }).compose, app, d.hostSecretsDir, d.identityKeysHostFile, d.tailnetNode());
+    const sb = withSecrets(sandbox(JSON.parse(out) as ComposeJson, app, { APPS_DATA: d.appsData }).compose, app, d.hostSecretsDir, d.identityKeysHostFile, d.tailnetNode(), d.toolsUrl);
     // A local module's app (instance code) never builds on the host: each built service runs the image the build box made from
     // the exact commit, and compose never builds it (`up --build` then has nothing to build).
     // Hosted, every app's built service is: the cluster runs only registry images.

@@ -58,6 +58,8 @@ const AppSchema = z
     auto_deploy: z.boolean().optional(),
     secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "secret names are env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).default([]), // files in the vault: <app>/<KEY>
     sources: z.array(z.string()).default([]),
+    // Connection tools the app's own code calls as the app: connection → tool names.
+    calls: z.record(z.string().regex(/^[a-z][a-z0-9_]*$/, "a connection name is lowercase letters, digits and _"), z.array(z.string().min(1)).min(1)).default({}),
     // An agent's narrow write path into the app's own API (app_api, api.ts): only these agent keys, only under these path
     // prefixes; apps-mcp signs each call's X-AidenHQ-Identity (identity.ts; docs/design/app-identity.md).
     api: z.object({

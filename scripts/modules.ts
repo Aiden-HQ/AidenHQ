@@ -1011,6 +1011,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (c.tools.owner != null && (typeof c.tools.owner !== "object" || Array.isArray(c.tools.owner) || Object.entries<unknown>(c.tools.owner).some(([t, v]) => !(c.tools.destructive ?? []).includes(t) || !["on", "off"].includes(String(v))))) fail(`connection ${k}: tools.owner maps its destructive tools to on or off`);
       // `signed`: a sending tool -> its message-text argument, where an agent's call carries its signature (kernel/src/signature.ts).
       if (c.tools.signed != null && (typeof c.tools.signed !== "object" || Array.isArray(c.tools.signed) || Object.entries<unknown>(c.tools.signed).some(([t, a]) => ![...c.tools.write, ...(c.tools.destructive ?? [])].includes(t) || typeof a !== "string" || !a))) fail(`connection ${k}: tools.signed maps its write or destructive tools to their message-text argument`);
+      // `app`: the tools an app's own code may call (kernel/src/app-principal.ts); absent, its reads. A tool that reads its caller's agent (its key, its tasks, its memory) is left off.
+      if (c.tools.app != null && (!Array.isArray(c.tools.app) || c.tools.app.some((t: string) => ![...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])].includes(t)))) fail(`connection ${k}: tools.app lists only its own tagged tools`);
+      // A write kind's tool is filed by an agent's job (writes.ts request), never by an app.
+      const kinded = (c.tools.app ?? []).filter((t: string) => Object.values<Obj>(def.writes ?? {}).some((w) => (w?.tools ?? []).includes(t)));
+      if (kinded.length) fail(`connection ${k}: tools.app can't list ${kinded.join(", ")}: a write kind's tool is an agent's`);
       if (c.tools.named != null && (!Array.isArray(c.tools.named) || c.tools.named.some((t: string) => typeof t !== "string" || !t))) fail(`connection ${k}: tools.named must be a list of its read tools`);
       // `named` only narrows a read tool out of the read shorthand: tagging a write/destructive tool named, or a tool named without read, would make the tag stand for a tool the read path forwards.
       for (const t of c.tools.named ?? []) {
@@ -1427,7 +1432,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // The kernel's connection table (config/kernel/connections.json): where each connection is and with which key.
   const connections = Object.fromEntries(Object.entries<Obj>(paperclip.mcp_servers).map(([k, c]) => [k, {
     url: c.url, auth_secret: c.auth, module: c.module, returns: c.returns ?? "untrusted",
-    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(c.tools.signed ? { signed: { ...c.tools.signed } } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => v === "on") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => v === "on").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
+    tools: { read: [...c.tools.read], write: [...c.tools.write], destructive: [...(c.tools.destructive ?? [])], ...(c.tools.named?.length ? { named: [...c.tools.named] } : {}), ...(c.tools.unreviewed?.length ? { unreviewed: [...c.tools.unreviewed] } : {}), ...(c.tools.signed ? { signed: { ...c.tools.signed } } : {}), ...(c.tools.app ? { app: [...c.tools.app] } : {}), ...(Object.values(c.tools.owner ?? {}).some((v) => v === "on") ? { owner: Object.entries<unknown>(c.tools.owner).filter(([, v]) => v === "on").map(([t]) => t) } : {}) }, ...(c.tool_timeout_sec ? { tool_timeout_s: c.tool_timeout_sec } : {}),
     ...(c.model_as_caller === true ? { model_as_caller: true } : {}),
     ...(c.health_probes ? { health_probes: c.health_probes } : {}),
     ...(c.events ? { events: c.events } : {}),
@@ -1586,6 +1591,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const graders = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.grader")).map(([n]) => n);
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
+  paperclip.apps = appPrincipals([...apps, ...instanceAppDefs], paperclip);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
@@ -1741,15 +1747,38 @@ export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): 
   const at = `module ${name}: calls`;
   if (typeof def.calls !== "object" || Array.isArray(def.calls)) fail(`${at} maps a connection to a list of its tools`);
   if (!(def.generated_secrets ?? []).includes(token)) fail(`${at}: its code calls with its own token (generated_secrets: [${token}])`);
+  return checkedCalls(at, def.calls, paperclip);
+}
+
+/** `calls:` (connection -> [tools]) checked against the enabled connections: each a tagged tool (`conn?` dropped while nothing serves it); for an app, each one its connection lets apps call (`tools.app`, else its reads). */
+function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false): Record<string, string[]> | undefined {
   const out: Record<string, string[]> = {};
-  for (const [raw, tools] of Object.entries<unknown>(def.calls)) {
+  for (const [raw, tools] of Object.entries<unknown>(calls)) {
     const conn = raw.replace(/\?$/, ""), c = paperclip.mcp_servers?.[conn];
     if (!c) { if (raw.endsWith("?")) continue; fail(`${at}.${conn}: no enabled module serves that connection`); }
     const tagged = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
     if (!Array.isArray(tools) || !tools.length || tools.some((t) => !tagged.includes(t))) fail(`${at}.${conn} is a list of its tools (${tagged.slice(0, 6).join(", ")}…)`);
+    const open = c.tools.app ?? c.tools.read;
+    const shut = app ? (tools as string[]).filter((t) => !open.includes(t)) : [];
+    if (shut.length) fail(`${at}.${conn}: ${shut.join(", ")} ${shut.length === 1 ? "isn't a tool" : "aren't tools"} ${conn} lets apps call (its tools.app: ${open.slice(0, 6).join(", ") || "none"})`);
     out[conn] = [...(tools as string[])];
   }
   return Object.keys(out).length ? out : undefined;
+}
+
+/** Apps as callers (kernel/src/app-principal.ts): each app's owning agent (its app task is that agent's, setup.ts) and the connection tools its own code calls as the app. */
+function appPrincipals(list: Obj[], paperclip: Obj): Obj {
+  const out: Obj = {};
+  for (const a of list) {
+    if ((a.connects ?? []).includes("paperclip")) fail(`app ${a.name}: connects: paperclip is gone (apps never join the backplane); its code calls Aiden's connections with calls: instead`);
+    const calls = a.calls == null ? undefined : checkedCalls(`app ${a.name}: calls`, a.calls, paperclip, true);
+    if (!paperclip.agents?.[a.owner]) {
+      if (calls) fail(`app ${a.name}: calls needs its owner ${a.owner} to be an enabled agent (the app's writes are filed on that agent's app task)`);
+      continue;
+    }
+    out[a.name] = { owner: a.owner, ...(calls ? { calls } : {}) };
+  }
+  return out;
 }
 
 export function kernelModuleTable(defs: Obj, settings: Obj = {}, paperclip: Obj = {}) {
@@ -2398,6 +2427,12 @@ export async function retireIdeaTasks({ api, companyId, step }: Obj) {
 export const ensureChatTasks = ({ api, companyId, agents, holders, ownerName, step }: Obj) => ensureLogTasks({
   api, companyId, keys: Object.keys(agents), holders, step, kind: "chat-task", title: (key: string) => `Chat with ${agents[key]}`, what: (key: string) => `chat with ${key}`,
   description: (key: string) => `${ownerName || "The owner"}'s fast chat with ${agents[key]}: every message and reply, on every channel. Write here to talk to ${agents[key]}.`,
+});
+
+/** One "App: <name>" task per app with an owning agent (marker app-task:<name>), held by that agent: the writes the app's own code makes through the connections are filed there, as the app (kernel/src/app-principal.ts). */
+export const ensureAppTasks = ({ api, companyId, holders, step }: Obj) => ensureLogTasks({
+  api, companyId, keys: Object.keys(holders), holders, step, kind: "app-task", title: (key: string) => `App: ${key}`, what: (key: string) => `app task of ${key}`,
+  description: (key: string) => `The app ${key}'s own task: what its code asks of the connections (as the app) is filed and decided here. Its owning agent holds it.`,
 });
 
 /** One "Agent reviews: <key>" task per fleet-audit agent (marker review-log:<key>): the Agent Coach's review log (tasks bridge coach_record), read back by coach_due. */
