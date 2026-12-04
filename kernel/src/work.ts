@@ -2,7 +2,7 @@
 // records. Read-only; the loops that use them are started at the big switch, where the runner's copies are deleted.
 //   GET /v1/work?task=<id>   a task's (by id or identifier) jobs (newest first) and the write records filed on it (with their args and outcome text): { status, busy, jobs, records }
 //   GET /v1/work             what runs now, what waits (queued) and what ended lately, and the agents failing (their last 3 jobs all failed or were lost): the board's Agents view;
-//                            `capacity` (the computers the kernel admits jobs into), `waiting` (wakes that could start now, not an agent's with a live job: count, oldest_at, oldest_cause) and `last_started_at` say whether dispatch has stalled
+//                            `capacity` (the computers the kernel admits jobs into), `waiting` (wakes that could start now, not an agent's with a live job: count, oldest_at, oldest_cause, and `reasons` grouping them by the newest `job.held` reason admission recorded, `reason: null` with `claimed: true` for one a pass took without a hold, else `null` for one no pass claimed) and `last_started_at` say whether dispatch has stalled
 //   GET /v1/work?job=<id>    one job for its run page (the board): state, times, why it ended, its engine's token count, its
 //                            progress (said, plan, steps) and final words (both the agent's: untrusted)
 //   GET /v1/work?record=<id> one write record (an approval card) by its id: state, kind, task, identifier, ok and outcome text
@@ -270,7 +270,28 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       const startable = "((state = 'open' AND (until IS NULL OR until <= ?)) OR (state = 'claimed' AND job IS NULL AND until <= ?)) AND agent NOT IN (SELECT agent FROM jobs WHERE state IN ('admitted', 'running'))";
       const w = rows(`SELECT COUNT(*) AS n, MIN(at) AS oldest FROM wakes WHERE ${startable}`, t, t)[0]!;
       const oldest = w.n ? rows(`SELECT cause FROM wakes WHERE ${startable} AND at = ? LIMIT 1`, t, t, w.oldest)[0] : undefined;
-      const waiting = { count: w.n as number, oldest_at: w.n ? iso(w.oldest) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null };
+      // Why each of those wakes waits: admission's newest `job.held` on its subject (admission.ts), counted together by reason.
+      // Only a fact at or after the wake's own `at` attaches, so one from an earlier episode (the key reopened later) never does.
+      // A wake with no fact was not admitted. A `claimed` row is one a dispatcher took and never admitted (`lease` expired, no
+      // job.held): it was claimed, so its absence of a reason is its own label, apart from one no pass ever took.
+      const reasons = (() => {
+        if (!w.n) return [];
+        const got = rows(`SELECT wk.at AS wake_at, wk.state = 'claimed' AS claimed, (SELECT json_extract(f.data, '$.reason') FROM facts f
+            WHERE f.subject = 'wake:' || wk.key AND f.type = 'job.held'
+              AND f.at >= strftime('%Y-%m-%dT%H:%M:%f', wk.at / 1000.0, 'unixepoch') || 'Z'
+            ORDER BY f.at DESC, f.seq DESC LIMIT 1) AS reason
+          FROM wakes wk WHERE ${startable}`, t, t) as { wake_at: number; claimed: number; reason: string | null }[];
+        const groups = new Map<string, { reason: string | null; claimed: boolean; count: number; oldest: number }>();
+        for (const x of got) {
+          const claimed = x.reason === null && x.claimed === 1;
+          const g = groups.get(`${x.reason ?? ""}|${claimed}`) ?? { reason: x.reason, claimed, count: 0, oldest: x.wake_at };
+          if (x.wake_at < g.oldest) g.oldest = x.wake_at;
+          g.count += 1;
+          groups.set(`${x.reason ?? ""}|${claimed}`, g);
+        }
+        return [...groups.values()].sort((a, b) => a.oldest - b.oldest).map((g) => ({ reason: g.reason, count: g.count, oldest_at: iso(g.oldest), ...(g.claimed ? { claimed: true } : {}) }));
+      })();
+      const waiting = { count: w.n as number, oldest_at: w.n ? iso(w.oldest) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, reasons };
       const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted' AND pid > 0")[0]?.at);
       return { running, capacity: capacity(), recent, latest: [...latest].slice(0, 200).map(([task, state]) => ({ task, state })), queued, parked, failing, waiting, last_started_at };
     },
