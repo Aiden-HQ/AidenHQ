@@ -102,9 +102,15 @@ version); each target to fix gets one task for the whole briefing, marker `secur
      advisory's fixed release with the image tag we run (`2026.1117.0` is newer than `2026.416.0`); if the running release
      contains the fix, the verdict is `not-affected` (scanner version mismatch).
    - **Verdict:** `confirmed` (worth fixing: reachable or unknown, not trivially mitigated), `not-affected` (with the
-     reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` with
-     `finding_verdict(finding_id, verdict, reason)` (reason = the evidence, with links): a `not-affected` finding drops out
-     of `source_new` until it changes (severity, fix, presence) or 30 days pass. `owner` gets no verdict.
+     reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
+     together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
+     targets is one verdict naming the targets), with reason = the evidence, with links. Neither verdict is recorded for a
+     row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)
+     or 30 days pass. `owner` gets no verdict.
+
+**Finish inside the run.** Judge exploited and critical groups first; when most of the run's steps are used, stop recording
+verdicts, post the day's posture line (step 6) and close with counts and the rows left. Unjudged rows stay new for the next
+pass; closing the run never claims the backlog is clear.
 5. **File a fix task** for each `confirmed` (or `owner`) finding: `task_create` with
    - marker `security:target:<target>`, `related_markers` `security:finding:<finding_id>` for each finding it covers (so
      step 2 finds it), and **no `dedupe_closed`**: that flag makes the finished task's `security:target:<target>` marker
@@ -204,6 +210,7 @@ version); each target to fix gets one task for the whole briefing, marker `secur
 
 ## Done when
 
-Every new present high or critical row since your cursor has a verdict with evidence, each confirmed one has exactly one
-open fix task (or a closed one you didn't recreate), the owner has been sent only what is theirs (a clean daily triage sends
-nothing, its posture on the Fleet issues log), and your cursors are acked.
+Every new present high or critical row judged in this run has a verdict with evidence, the run's counts and posture line are
+posted, and the rows left for the next pass are counted. Each confirmed one has exactly one open fix task (or a closed one
+you didn't recreate), the owner has been sent only what is theirs (a clean daily triage sends nothing, its posture on the
+Fleet issues log), and your cursors are acked.
