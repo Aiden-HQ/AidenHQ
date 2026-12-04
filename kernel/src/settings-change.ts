@@ -750,8 +750,8 @@ export function createSettingsChanges(d: SettingsDeps) {
     if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
     const taken = new Set(sources().catalog.filter((m) => m.tier !== "local").map((m) => String(m.name)));
     const moved = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), taken });
-    // Lines the move didn't touch keep their own spacing, so the card's diff is only the move.
-    const files = new Map([...moved].map(([p, t]) => [p, t !== null && texts.has(p) ? yamlText(YAML.parseDocument(t), texts.get(p)!) : t]));
+    // instance.yaml's untouched lines keep their own spacing (its writer for every settings change), so the card's diff is the move.
+    const files = new Map([...moved].map(([p, t]) => [p, p === "instance.yaml" && t !== null && texts.has(p) ? yamlText(YAML.parseDocument(t), texts.get(p)!) : t]));
     const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
     const r = await d.file({ repo, branch, sha }, t.id, APPS_MOVE);
     d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });
