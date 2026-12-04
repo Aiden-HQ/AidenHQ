@@ -502,8 +502,8 @@ new authority). Each target has one bump in flight at a time; merges after it co
 is over. A bump that is rejected, expires or fails is closed with the reason, and only a newer merge files the next one (a
 reverted pin is never re-bumped on its own). Every poll also sweeps the open tasks of the train's own `release:instance:`
 source family, so a bump filed by a process that is gone is settled from its
-card instead of staying open forever. An agent waiting for a merge to go live blocks on the task that lists its merge commit, or names the PR or its merge
-commit in its `task_wait` `on`: the wait is made due once a good generation carries it (`kernel/src/idle.ts`).
+card instead of staying open forever. An agent waiting for a merge to go live blocks on the task that lists its merge commit, or waits with `task_wait` `on` the PR
+(`{ref, until: "deployed"}`) or its merge commit (`{sha, until: "deployed"}`): the wait is made due once a good generation carries it (`kernel/src/idle.ts`).
 
 Every Engineer runs `codex-openrouter` (Codex on OpenRouter models through the model gateway) in its agent computer; the
 model is the agent's `model:` (or the task's override), the effort its `reasoning_effort:` (low, medium, high, xhigh, max;
