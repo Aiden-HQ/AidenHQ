@@ -124,4 +124,4 @@
 .home-chk[aria-checked="true"]::after { content: ""; width: 8px; height: 4px; border-left: 2px solid var(--accent-text); border-bottom: 2px solid var(--accent-text); transform: rotate(-45deg) translate(1px, -1px); }
 .home-needs .need-out { overflow: hidden; animation: need-out 250ms var(--ease-out) forwards; }
 @keyframes need-out { from { max-height: 64px; opacity: 1; } to { max-height: 0; opacity: 0; } }
-@media (prefers-reduced-motion: reduce) { .home-needs .need-out { display: none; } }
+@media (prefers-reduced-motion: reduce) { .home-needs .need-out { animation-duration: 1ms; } }

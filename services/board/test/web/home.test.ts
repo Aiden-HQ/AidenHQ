@@ -56,7 +56,10 @@ describe("Home", () => {
     await key("e");
     await settle();
     expect(el.querySelector(`#need-${card.id}`)?.textContent).toContain("Approved");
-    await act(async () => void (await new Promise((r) => setTimeout(r, 2000))));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 1900))));
+    const out = el.querySelector(`#need-${card.id}`)!;
+    expect(out.className).toContain("need-out");
+    await act(async () => void out.dispatchEvent(new Event("animationend", { bubbles: true })));
     expect(el.querySelector(`#need-${card.id}`)).toBeNull();
   });
 
