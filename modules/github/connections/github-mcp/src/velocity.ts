@@ -151,11 +151,12 @@ type Repo = { full: string; owner: string; name: string; pushed: string | null; 
 type Unread = { at: string; error: string; tries?: number; /** the page it was on, so the walk replays it (a null node hides which item it was) */ after?: string | null; /** a retried PR's rows are history only if its first read was a baseline one */ history?: boolean };
 type State = {
   rev?: number;
-  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread> };
+  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread>; replay?: { after: string | null; at: string } };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
-  releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean };
-  deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean };
+  // `redo`: the page a skipped item was on, read again after UNREAD_LATER so a refusal that cleared isn't lost for good.
+  releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: { after: string | null; at: string } };
+  deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: { after: string | null; at: string } };
   checked?: string;
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
@@ -311,10 +312,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
    */
   const history = (r: Repo, kind: "prs" | "commits" | "releases" | "deployments", createdAt: string | null | undefined, first: boolean) => {
     const s = states.get(r.full)!;
-    // A kind whose first read was refused is still being baselined: what a later walk of that window writes is history, not news.
-    if (kind !== "prs" && (s[kind] as { fresh?: boolean } | undefined)?.fresh) return true;
     const prior = s.prior?.[kind];
-    return first && !(prior && createdAt && Date.parse(createdAt) > Date.parse(prior));
+    const after = !!prior && !!createdAt && Date.parse(createdAt) > Date.parse(prior);
+    // A kind whose first read was refused is still being baselined, so what a later walk of that window writes is history — unless a
+    // re-baseline's prior place says the row happened during the gap: that one is news.
+    if (kind !== "prs" && (s[kind] as { fresh?: boolean } | undefined)?.fresh) return !after;
+    return first && !after;
   };
   const over = () => Date.now() >= deadline;
   let cut = false;
@@ -394,7 +397,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's later pages couldn't be read; what the first page gave is written and the rest recorded");
       record?.(key, String(err), baseline);
       // A queue read leaves the row due (its stored `source_updated_at` stays older than the issue's), so the next pass reads it again; a baseline row is written now.
-      if (!keepDue) for (const x of rows) await put(x.table, x.row, baseline);
+      // What the first page gave is written, but never a refused sub-page's rows (they would overwrite the stored ones with nulls).
+      if (!keepDue) for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
       return "partial";
     }
     rows = prRows(r.full, n); // again, now with every page
@@ -530,9 +534,17 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const pending = new Map<string, Repo>(batch.map((r) => [r.full, r]));
         const afters = new Map<string, string | null>();
         const newest = new Map<string, string>();
-        for (const r of batch) { // resume a walk an earlier pass left part-way
+        // A page an earlier pass walked past (an item it couldn't read) is read again once UNREAD_LATER has passed: a refusal that
+        // cleared isn't lost for good, and replaying its rows is a no-op.
+        const redo = new Set<string>();
+        for (const r of batch) {
           const at = states.get(r.full)![kind];
-          if (at?.after) afters.set(r.full, at.after);
+          if (at?.redo && now - Date.parse(at.redo.at) >= UNREAD_LATER) {
+            redo.add(r.full);
+            afters.set(r.full, at.redo.after);
+            continue;
+          }
+          if (at?.after) afters.set(r.full, at.after); // resume a walk an earlier pass left part-way
           if (at?.top) newest.set(r.full, at.top);
         }
         while (pending.size && !over()) {
@@ -603,14 +615,23 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (failed && tries < UNREAD_TRIES) { cut = true; pending.delete(r.full); await save(r); continue; }
             if (reachedOld || !conn.pageInfo?.hasNextPage) {
               pending.delete(r.full);
-              // A page read whole clears its records; one walked past after its tries keeps them, so the skipped item stays visible.
-              if (!failed) for (const x of Object.keys(unread)) if (x.startsWith(`${key}#`)) delete unread[x];
-              if (s[kind]?.fresh) delete s[kind]!.fresh; // the window was walked to its end: what comes later is live again
+              // A page read whole clears its records; one walked past after its tries keeps them, with the place to read again later,
+              // so the skipped item stays visible and recoverable.
+              const walked = failed && !redo.has(r.full);
+              if (!walked) for (const x of Object.keys(unread)) if (x.startsWith(`${key}#`)) delete unread[x];
               const seen = newest.get(r.full);
-              s[kind] = { through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)), ...(Object.keys(unread).length ? { unread } : {}) };
+              // The window's first read is still in progress while something in it is unread: what its pages write stays history.
+              const fresh = !!(s[kind]?.fresh || Object.keys(unread).some((x) => x.startsWith("page:")));
+              const next: NonNullable<State[typeof kind]> = {
+                through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)),
+                ...(fresh ? { fresh: true } : {}), ...(Object.keys(unread).length ? { unread } : {}),
+              };
+              if (walked) next.redo = { after: afters.get(r.full) ?? null, at: iso(now) };
+              s[kind] = next;
             } else {
               afters.set(r.full, conn.pageInfo.endCursor ?? null);
-              s[kind] = { ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full), ...(Object.keys(unread).length ? { unread } : {}) };
+              // The rest of the place (a `fresh` first read, its `through`) is kept: only the cursor moves.
+              s[kind] = { ...s[kind], ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full), ...(Object.keys(unread).length ? { unread } : {}) };
               await save(r);
             }
           }
@@ -655,7 +676,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           cut = true;
         }
       }
-      if (walk.done) continue;
+      // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for
+      // the items that already landed), before the walk moves on.
+      if (walk.done && (!walk.replay || now - Date.parse(walk.replay.at) < UNREAD_LATER)) continue;
+      const resume = walk.done ? walk.replay?.after ?? walk.after : walk.after;
+      if (walk.done) { walk.done = false; walk.after = resume; }
       while (!walk.done) {
         if (over()) { cut = true; break; }
         let res;
@@ -671,11 +696,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const bad = pageErrors(res.errors).items;
         let old = !conn;
         let replay = false;
+        let skipped = false;
         for (const [i, n] of (conn?.nodes ?? []).entries()) {
           const unread = bad.get(i);
           // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
           if (!n) {
             if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+            skipped = true;
             continue;
           }
           // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
@@ -687,8 +714,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (unread && outcome === "ok") record(String(n.number), unread.text);
         }
         if (replay) { await save(r); break; } // the same page is read again next pass
-        if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did
-        else walk.after = conn.pageInfo.endCursor;
+        if (old || !conn?.pageInfo?.hasNextPage) {
+          walk.done = true;
+          walk.live ??= walk.began;
+          // PRs changed while the walk ran are read by the live window, which starts where the walk did. A page walked past with an
+          // item it couldn't read is read again once UNREAD_LATER has passed, so a refusal that cleared isn't lost for good.
+          if (skipped) walk.replay = { after: walk.after ?? null, at: iso(now) };
+          else { delete walk.replay; for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("page:")) delete walk.unread![k]; }
+        } else walk.after = conn.pageInfo.endCursor;
         await save(r);
       }
     }

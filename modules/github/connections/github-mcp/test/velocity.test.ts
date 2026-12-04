@@ -469,6 +469,44 @@ it("velocity: a release/deployment item that stays unread is recorded when the w
   expect(pass).toMatchObject({ finished: true });
 });
 
+it("velocity: a baseline page walked past with a null PR is read again once its wait has passed", async () => {
+  const { store, tables, scopes } = fake();
+  let nulled = true;
+  // A fresh fake each pass, since its errors are fixed when it is built: the page is refused on its first node for three passes.
+  const page = () => github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [nulled ? null : pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }),
+    walkErrors: nulled ? [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0], message: "Resource not accessible by integration" }] : [],
+  }).gh;
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, page(), "o", { now: NOW + at });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true); // walked past after its tries
+  expect(tables.get("pr_stat")!.get("o/a/2")).toMatchObject({ state: "merged" });
+  nulled = false;
+  await syncVelocity(store, page(), "o", { now: NOW + 7 * 3_600_000 }); // the page is due to be read again
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged" }); // its PR finally landed
+  expect(state.prs.replay).toBeUndefined();
+  expect(state.prs.unread["page:start#0"]).toBeUndefined();
+});
+
+it("velocity: a release/deployment page walked past is read again after its wait, and its rows keep their baseline flag", async () => {
+  const { store, tables, scopes } = fake();
+  let refused = true;
+  const dep = (id: string, at: string) => ({ id, environment: "production", createdAt: at, commit: { oid: "c1" }, latestStatus: null });
+  const { gh } = github({
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("D1", "2026-11-21T09:10:00Z"), dep("D2", "2026-11-21T09:00:00Z")] }),
+    deployErrors: () => refused ? [{ type: "FORBIDDEN", path: ["r0", "deployments", "nodes", 0, "commit"], message: "Resource not accessible by integration" }] : [],
+  });
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, gh, "o", { now: NOW + at });
+  const past = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(past.deployments.through).toBeDefined();
+  expect(past.deployments.redo).toMatchObject({ after: null }); // its page is kept to be read again
+  expect(tables.get("deployment")!.get("o/a/D2")).toMatchObject({ baseline: true }); // the page's other item landed as history
+  refused = false;
+  await syncVelocity(store, gh, "o", { now: NOW + 7 * 3_600_000 });
+  expect(tables.get("deployment")!.get("o/a/D1")).toMatchObject({ baseline: true }); // recovered, still history not news
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.redo).toBeUndefined();
+});
+
 it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {
   const { store, scopes } = fake();
   let broken = true;
