@@ -28,7 +28,11 @@ export function authOf(mode: Mode, f: { header: string; value: string; clientId:
   return { mode };
 }
 
-export const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
+const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
+
+/** Whether "Reads and reviewed writes" is offered: an HTTP API always; an MCP server only once its confirmed tools include a
+ * write. An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
+export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind === "http" || tools === null || tools.length === 0 || hasWrites(tools);
 
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
 export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
@@ -218,7 +222,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
 
         <section className="lc-step">
           <h2>Who uses it</h2>
-          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={kind === "http" || tools === null || hasWrites(tools)} />}
+          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />}
         </section>
 
         <div className="lc-actions">

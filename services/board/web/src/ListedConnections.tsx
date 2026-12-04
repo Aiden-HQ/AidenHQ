@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { ConnectButton, connectWord } from "./Connect";
-import { cleanGrants, authOf, guideOf, hasWrites } from "./AddConnection";
+import { canWriteGrants, cleanGrants, authOf, guideOf } from "./AddConnection";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { useEvents } from "./events";
 import { displayName } from "./connections";
@@ -183,7 +183,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
 
         <section className="lc-step">
           <h3>Who uses it</h3>
-          <WhoUses agents={agents} grants={grants} onChange={edit(setGrants)} destructive={destructive} disabled={!mine} canWrite={c.kind === "http" || hasWrites(tools)} />
+          <WhoUses agents={agents} grants={grants} onChange={edit(setGrants)} destructive={destructive} disabled={!mine} canWrite={canWriteGrants(c.kind, tools)} />
         </section>
         <Disclosure summary="About this connection">
           <dl className="st-facts compact">

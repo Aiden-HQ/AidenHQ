@@ -1929,7 +1929,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** The Scheduled page: each installed recipe's routine and each repeating task, with the next run and the last result. */
   async function scheduledData(): Promise<ScheduledRow[]> {
     const { compiled, catalog } = readSources(settingsFiles());
-    const [rows, live, agents] = await Promise.all([libraryRows(), pc.routines().catch(() => []), Promise.race([pc.agents().catch(() => []), new Promise<never[]>((ok) => setTimeout(() => ok([]), 1500))])]);
+    const [rows, live, agents] = await Promise.all([libraryRows(), pc.routines().catch(() => []), pc.agents().catch(() => [])]);
     const byId = new Map(live.filter((x) => x.status !== "archived").map((x) => [x.id, x]));
     const idOf = new Map(Object.entries(routineKeys()).map(([id, key]) => [key, id]));
     const routinesOf = new Map((catalog as unknown as { name: string; marketplace?: string; routines?: string[] }[]).map((m) => [moduleId(m), m.routines ?? []]));
@@ -2065,7 +2065,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // save), the values it asks for first, and the scopes on offer.
     {
       method: "GET",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})$/,
       handle: async (m, _b, u, req) => {
         const id = m[1]!;
         const s = allSignIns().find((x) => x.id === id);
@@ -2128,7 +2128,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Test connection: one live read through the sign-in's proxy, answered in words (ok, or what is wrong and how to fix it).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/check$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/check$/,
       handle: async (m) => {
         const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2187,7 +2187,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // one org): kept for good; the row stays, without its suggestion.
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/dismiss$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/dismiss$/,
       handle: async (m, body) => {
         const s = allSignIns().find((x) => x.id === m[1]);
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2200,7 +2200,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // proxy then exchanges the code as the callback would (its state is single-use, the PKCE verifier never left it).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/finish$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/finish$/,
       handle: async (m, body) => {
         const s = allSignIns().find((x) => x.id === m[1] && x.redirect !== "https");
         if (!s) throw new HttpError(404, "no such sign-in");
@@ -2924,7 +2924,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "GET",
       path: /^\/api\/connections$/,
       handle: async () => {
-        const [data, fleet] = await Promise.all([viaKernel(() => listed.list()), pc.agents().catch(() => [])]);
+        // The roles ride along when Paperclip answers in time: a slow or stalled agent list never delays the connection list.
+        const [data, fleet] = await Promise.all([viaKernel(() => listed.list()), Promise.race([pc.agents().catch(() => []), new Promise<never[]>((ok) => setTimeout(() => ok([]), 1500))])]);
         // Each agent's role (its teammate job) rides along so a picker reads "Rhea (Researcher)", not a bare persona name.
         const jobs = new Map(fleet.flatMap((a) => { const job = teammateOf(a)?.job; return job ? [[a.id, job] as const] : []; }));
         data.agents = data.agents.map((a) => (jobs.has(a.id) ? { ...a, job: jobs.get(a.id) } : a));
@@ -3540,7 +3541,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // declared pattern, writes it to the vault and recreates the proxy, which then reads it (the dialog waits for that).
     {
       method: "POST",
-      path: /^\/api\/sign-ins\/([a-z0-9-]{1,63})\/secret$/,
+      path: /^\/api\/sign-ins\/([a-z0-9_-]{1,63})\/secret$/,
       handle: async (m, body, who) => {
         // A ready admin, as for the setup flows' saves; the kernel then lets only the owner write.
         if (!who.ready || who.account.role !== "admin") throw new HttpError(403, "totp");
