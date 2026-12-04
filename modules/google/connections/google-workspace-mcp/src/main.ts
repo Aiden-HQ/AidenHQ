@@ -121,10 +121,8 @@ if (!fixturesDir && moduleToken()) {
   const outbox = fileStore<FeedEvent>(join(dirname(credsPath), "event-outbox.json"));
   const drain = drainLoop(() => flushEvents(outbox, kernelLog.post, (r) => log.warn({ id: r.id, why: r.why.slice(0, 200) }, "the kernel's log refused a Gmail event; dropped")), { log: (m, f) => log.warn(f ?? {}, m) });
   const post = async (events: FeedEvent[]) => {
-    // A live event and a look-back's replay of it are two rows (the kernel keeps both: the replay under its run).
-    const key = (e: FeedEvent) => `${e.id}\0${e.replay ?? ""}`;
-    const held = outbox.load(), ids = new Set(held.map(key));
-    const add = events.filter((e) => !ids.has(key(e)));
+    const held = outbox.load(), ids = new Set(held.map((e) => e.id));
+    const add = events.filter((e) => !ids.has(e.id));
     if (add.length) outbox.save([...held, ...add]);
     drain.kick();
   };
@@ -392,7 +390,6 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
   return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
 }
 
-const ReconcileSchema = z.object({ since: z.string().min(10).max(40).refine((v) => !Number.isNaN(Date.parse(v))), run: z.string().min(1).max(100) });
 const StartSchema = z.object({ account: z.string().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
 // `error`: Google's own error from the redirect (the person refused, the project doesn't allow them), instead of a code.
 const PrimarySchema = z.object({ account: z.string().email().max(320) }).strict();
@@ -450,24 +447,6 @@ const http = createServer(async (req, res) => {
     } catch (err) {
       log.error({ err: (err as Error).message }, "auth request failed");
       if (!res.headersSent) res.writeHead(500, { "content-type": "application/json" }).end(JSON.stringify({ error: "sign-in failed; see the google-workspace-mcp log" }));
-    }
-    return;
-  }
-  if (url.pathname === "/reconcile") {
-    // The kernel's gap replay (POST /v1/events/reconcile forwards here), with the connection's key: the mail and Drive files since `since`, replayed as run `run`.
-    if (!authorized(req)) return void res.writeHead(401).end();
-    if (req.method !== "POST") return void res.writeHead(405).end();
-    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-    if (!feed || !driveFeed) return json(503, { error: "the mail feed is off" });
-    // ignore: a failed read reads as none
-    const b = ReconcileSchema.safeParse(await readJson(req).catch(() => undefined));
-    if (!b.success) return json(400, { error: "since (an ISO time) and run are required" });
-    try {
-      const [mail, drive] = [await feed.reconcile(b.data.since, b.data.run), await driveFeed.reconcile(Date.parse(b.data.since), b.data.run)];
-      json(200, { posted: mail.posted + drive.posted, complete: mail.complete && drive.complete });
-    } catch (err) {
-      log.error({ err: String((err as Error).message).slice(0, 200) }, "reconcile failed");
-      json(500, { error: "reconcile failed" });
     }
     return;
   }

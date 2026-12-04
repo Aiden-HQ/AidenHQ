@@ -11,7 +11,7 @@ export function permalink(channel: string, ts: string, domain?: string): string 
 }
 
 /** An event for the kernel's log (POST /v1/events). `to_agent`/`entry`: the reach path's: an agent key or "*" (the instance bot: route by name, else the chief of staff) and the connector-owned entry-point id (`slack:bot`, `slack:app:<app id>`). `author_name` names the sender; `data.resource_name` the channel, so a reader shows names, never ids; `data.catch_up` marks a DM or a mention of the owner that no bot of ours is addressed in (what Slack Catch-up selects); `data.team`/`data.workspace` name an extra workspace's events (sources.ts `messageEvent`), whose own message from the owner carries `data.from_owner` (triage's authorship signal; the top-level flag stays for the bot workspace's summon path). */
-export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; replay?: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
+export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
 
 export type Target = { to: string; entry: string };
 /** What classification needs to know, read at the call so a pairing, a binding or a new app applies at once. */
@@ -32,7 +32,7 @@ const OWN_SUBTYPES = new Set(["thread_broadcast", "file_share"]);
 const CHANNEL_TYPES = new Set(["channel", "group", "public", "private"]);
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 const HUMAN = /^[UW][A-Z0-9]{2,}$/;
-/** Who a message is addressed to, decided once per message from its text and place, so the `message` and `app_mention` envelopes (and a gap replay) classify the same. Precedence: the owner's command DM (nobody), a bound channel (a mention of the instance bot goes to the bound agent), an addressed bot (a mention of one of ours, or a DM to one), else nobody. Only a person's plain message addresses a bot. */
+/** Who a message is addressed to, decided once per message from its text and place, so the `message` and `app_mention` envelopes (and a gap pass) classify the same. Precedence: the owner's command DM (nobody), a bound channel (a mention of the instance bot goes to the bound agent), an addressed bot (a mention of one of ours, or a DM to one), else nobody. Only a person's plain message addresses a bot. */
 function addressedTo(ev: Record<string, unknown>, channel: string, text: string, dm: boolean, auths: { is_bot?: boolean; user_id?: string }[], route: Route | undefined): Target | undefined {
   const botAuth = auths.some((a) => a?.is_bot === true);
   if (!route || str(ev.subtype) || str(ev.bot_id) || str(ev.app_id) || !HUMAN.test(str(ev.user) ?? "")) return undefined;

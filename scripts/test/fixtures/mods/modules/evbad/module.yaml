@@ -1,7 +1,0 @@
-name: evbad
-description: A connection that sends events and says where a gap is replayed
-connections:
-  econn: { url: "http://e-mcp:1/mcp", auth: econn_service_key, tools: { read: [e_read], write: [] }, events: { resource: "thing", kinds: [ ping ], filter: [ kind, data.room ], reads: [ e_read ], reconcile: "http://elsewhere:1/reconcile" } }
-services:
-  run:
-    e-mcp: { image: "example.com/acme/x:1@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }

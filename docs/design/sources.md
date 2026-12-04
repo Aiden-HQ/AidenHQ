@@ -51,6 +51,7 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   (`source_updated_at`) are kept separate and never invented.
 - **Baseline.** The first sync of a source, channel, org or board writes rows with `baseline = true` and no change-log entries.
   Consumers skip baseline rows unless they ask for them, so backfill never looks like news.
+  History is never posted to the event log: it lives only as baseline rows.
 - **Late items.** Vendor lists and search indexes show items late, so a writer's durable checkpoint (what the next pass
   resumes from, including after a scan is interrupted) never sits at the newest item seen: it re-reads a 2-hour overlap
   behind it (unchanged rows are a no-op upsert), or follows the vendor's change feed (Drive's Changes API, Gmail history).

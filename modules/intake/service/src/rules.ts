@@ -5,7 +5,7 @@
 //      routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may answer
 //      the task (the owner writing in it, or the task's asker writing again).
 //   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
-//   4. Builtin rules: backfilled items are left (a summoned conversation's held items are left before any rule), automated mail (`data.automated`, a reason) and bots dropped.
+//   4. Builtin rules: automated mail (`data.automated`, a reason) and bots dropped (a summoned conversation's held items are left before any rule).
 //   5. Everything else is judged (the durable queue in judgment.ts).
 // `settle` only decides; `apply` writes the outcome into the store in the reader's transaction. Every kernel write is an outbox
 // row under a stable effect key, done later by effects.ts, so a retry never posts twice. Message text is data: it is fenced in
@@ -16,7 +16,7 @@ import { fence } from "@aidenhq/sdk/fence";
 import type { Marker, Match, Rule, Store } from "./store.ts";
 
 export type Ev = {
-  seq?: number; at?: string; connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; replay?: string;
+  seq?: number; at?: string; connection: string; resource: string; id: string; kind: string; object?: string; revision?: string;
   author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean;
   data?: Record<string, unknown>; from_owner?: boolean; held?: true;
 };
@@ -77,7 +77,6 @@ export function hit(m: Match, ev: Ev): boolean {
 }
 
 export const BUILTIN: { source: string; match: Match; action: string }[] = [
-  { source: "builtin:backfill", match: { data: { backfill: true } }, action: "leave" },
   { source: "builtin:automated", match: { present: ["automated"] }, action: "drop" },
   { source: "builtin:bot", match: { bot: true }, action: "drop" },
 ];
@@ -189,11 +188,8 @@ export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   if (s.action === "judge" || s.judge) queueJudgment(store, ev, now);
 }
 
-/** How far back a replayed item is dated in the queue: past the judgment queue's 120 s coalescing, so it is cut at once. */
-const REPLAY_AGE_MS = 121_000;
 export function queueJudgment(store: Store, ev: Ev, now: number) {
   const refs = JSON.stringify(ev);
   store.db.prepare("INSERT OR IGNORE INTO pending (id, conv, refs, bytes, low, state, batch, at) VALUES (?, ?, ?, ?, ?, 'queued', NULL, ?)")
-    // A replayed item (a look-back) waits for no more of its conversation: it is batched at the next cut.
-    .run(`${ev.connection}:${ev.id}`, conv(ev), refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, ev.replay ? now - REPLAY_AGE_MS : now);
+    .run(`${ev.connection}:${ev.id}`, conv(ev), refs, Buffer.byteLength(refs), lowValue(ev) ? 1 : 0, now);
 }

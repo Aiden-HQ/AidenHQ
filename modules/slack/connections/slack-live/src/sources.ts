@@ -277,16 +277,17 @@ const tsAt = (ms: number) => (ms / 1000).toFixed(6);
 
 const THREAD_WATCH = 2000;
 const THREAD_SWEEP = 200;
+// The channels each store's live workspace has checked since this process started.
+const sweptLive = new WeakMap<SourceStore, Set<string>>();
+const RESTART_GAP_MS = 30 * 60_000;
 export const PASS_BUDGET_MS = 10 * 60_000;
 const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|access_denied/;
 // A thread Slack can't resolve doesn't make its channel unreadable: it is skipped, counted, and left out of the reconcile tombstones so its replies aren't taken for deleted.
 const GONE_THREAD = /thread_not_found/;
 
-/** A message older than this (by its own Slack timestamp) is not replayed by a gap pass: a message from yesterday must not become a task today. */
-export const REPLAY_KEEP_MS = 6 * 3_600_000;
 /**
  * The outbox to the kernel's log, in slack-live's sqlite: every kept event, attested, oldest first, until the kernel has answered
- * for it (a refusal is set aside, never retried). `replay:<event id>` kv rows hold events not attested yet (a gap replay whose
+ * for it (a refusal is set aside, never retried). `replay:<event id>` kv rows hold events not attested yet (a gap-pass message whose
  * attest failed): each `pass` attests them into the outbox first, never through `forward` again, so the seen mark and a bound
  * channel's admission they already passed don't drop them. `pass` is a drainLoop flush.
  */
@@ -319,14 +320,14 @@ export type KernelQueue = ReturnType<typeof kernelQueue>;
 
 
 /** The workspace with the live feed: the one slack-live's own bot token verified (`bot`), else what slack-mcp holds for it, else the primary. */
-const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
+export const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
 /** `w` as an extra workspace, or undefined for the bot's (the primary when there is no bot). Throws while slack-mcp doesn't know its domain (no link is guessed). */
 export const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | undefined => (homeOf(ws, bot) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
 
 /** A workspace without the live feed (the bot lives elsewhere): the gap pass is its only reader. Its events are namespaced by team (`<team>:<channel>`, `<team>:<channel>:<ts>`), so no id collides with another workspace's or the primary's, and only what needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`), not every channel's chatter. `owner`: the owner's user id there, to see mentions. */
 export type Extra = { team: string; domain: string; name?: string; owner?: string };
 
-/** A message as an event: the primary's as the live feed makes it (same id, so a gap replay and a live copy are one); an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never top-level `from_owner` (summoning is the bot workspace's), the owner's own message marked `data.from_owner` so triage can see it answers an open task, the channel named by `name`. */
+/** A message as an event: the primary's as the live feed makes it (same id, so a gap pass and a live copy are one); an extra workspace's namespaced, DM-or-mention only, never addressed to a bot, never top-level `from_owner` (summoning is the bot workspace's), the owner's own message marked `data.from_owner` so triage can see it answers an open task, the channel named by `name`. */
 export function messageEvent(m: Record<string, any>, channel: string, type: string | undefined, name: string | undefined, o: { ownerId?: string; route?: Route; extra?: Extra }): SourceEvent | null {
   const x = o.extra;
   const e = toSourceEvent({ event: { ...m, type: "message", channel, channel_type: type }, authorizations: [{ is_bot: false }] }, x ? x.owner : o.ownerId, x ? undefined : o.route);
@@ -392,30 +393,34 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
 
-  // A newly inserted message (not baseline, not a reconcile re-read) goes to the event log like a live one, late; the event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
-  const replay = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean, fresh: boolean) => {
-    if (!forward || baseline || !fresh || r !== "new" || m.subtype === "tombstone") return;
-    if (now - Number(m.ts) * 1000 > REPLAY_KEEP_MS) return; // too old to become a task now
+  // News goes to the event log like a live message, late: a row new to the store, past the channel's history line (never baseline). The event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
+  const forwardNews = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean) => {
+    if (!forward || baseline || r !== "new" || m.subtype === "tombstone") return;
     // A pairing code is a live credential: the warehouse row is blanked and the router mustn't see its raw text either; an unknown type may be a DM, so it is skipped too.
     if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
     const e = messageEvent(m, id, type, names.get(id), { ownerId, route, extra });
-    if (e) await forward(e).catch((err: unknown) => { unverified?.(e); log?.warn({ err: String(err) }, "gap replay couldn't be attested; kept for the next try"); });
+    if (e) await forward(e).catch((err: unknown) => { unverified?.(e); log?.warn({ err: String(err) }, "gap-pass message couldn't be attested; kept for the next try"); });
   };
 
   const names = new Map(convs.flatMap((c) => (c.name ? [[c.id, c.name] as const] : [])));
-  const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, baseline: boolean, seen: Set<string>) => {
+  // `line`: the channel's history line (Slack seconds). A row at or before it is baseline; a row after it that is new to the store is news, wherever it was found (a late listing, a thread sweep, a retried thread).
+  const readThread = async (id: string, type: string | undefined, ts: string, oldest: string | undefined, line: number, seen: Set<string>) => {
     for await (const m of pages(api, "conversations.replies", { channel: id, ts, ...(oldest ? { oldest } : {}) }, "messages")) {
       seen.add(m.ts);
       if (oldest && m.ts === ts && Number(ts) <= Number(oldest)) continue; // the parent comes back with every page
       const w = messageWrite(team, id, m, type);
+      const baseline = Number(m.ts) <= line;
       const r = await writeMessage(store, w.table, w.row, baseline, true);
       if (r !== "same") written++;
-      // A reconcile re-read of a stored reply is "same"; a newly inserted one is new wherever it was found, so it is forwarded like a late message (and replay keeps it to the last few hours). An extra workspace has no live feed to post it later.
-      await replay(id, type, m, r, baseline, true);
+      await forwardNews(id, type, m, r, baseline);
     }
   };
 
   // Threads an earlier pass couldn't read are retried every pass, whether or not their channel is due; a thread that still fails stays listed.
+  // A channel's history line is saved as `<scope>:from` when a read starts with no cursor (its first, or after it was skipped):
+  // what existed then is history, even when Slack lists it late. A channel read before lines existed gets its last read less the
+  // overlap (not its cursor: a quiet channel's newest message can be weeks old, and the replies under it were never all stored).
+  const lineOf = (scope: string) => { const st = synced.get(scope); return synced.get(`${scope}:from`)?.cursor ?? (st?.cursor ? tsAt(st.syncedAt - LATE_WINDOW_MS) : undefined); };
   const due = new Set(todo.map((c) => c.id));
   const typeById = new Map(convs.map((c) => [c.id, c.type]));
   let retriedChannels = 0;
@@ -427,7 +432,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const left: string[] = [];
     for (const ts of st.cursor.split(",").filter(Boolean)) {
       try {
-        await readThread(id, typeById.get(id), ts, undefined, false, new Set());
+        await readThread(id, typeById.get(id), ts, undefined, Number(lineOf(`${chan}${id}`) ?? Infinity), new Set());
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (PERMANENT.test(msg)) { // the channel is unreadable for good (left, archived): its pending threads are dropped, not retried forever
@@ -449,20 +454,22 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     try {
     const scope = `${chan}${id}`;
     const st = synced.get(scope) ?? { baselined: false, cursor: null };
-    const baseline = !st.baselined;
     const weekAgo = tsAt(now - BASELINE_DAYS * DAY);
-    // A message Slack lists late lands behind the cursor: each read starts LATE_WINDOW_MS before it (a row already written is "same", so only a late one is new and replays).
-    const oldest = st.cursor && !reconcile ? tsAt(Number(st.cursor) * 1000 - LATE_WINDOW_MS) : weekAgo;
+    // A message Slack lists late lands behind the cursor: each read starts LATE_WINDOW_MS before it (a row already written is "same", so only a late one is new and is posted). The weekly reconcile reads the week, or from the cursor when that is older (a long outage).
+    const oldest = st.cursor ? tsAt(Math.min(Number(st.cursor) * 1000 - LATE_WINDOW_MS, reconcile ? Number(weekAgo) * 1000 : Infinity)) : weekAgo;
     let newest = st.cursor ?? oldest;
     const seen = new Set<string>();
     const threads = new Set<string>();
     const readFrom = tsAt(Date.now()); // messages newer than the reads began (live arrivals) aren't in `seen`, and aren't tombstoned
+    const line = st.cursor ? lineOf(scope)! : tsAt(now);
+    if (synced.get(`${scope}:from`)?.cursor !== line) await store.saveScope(`${scope}:from`, line);
     for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
       seen.add(m.ts);
       const w = messageWrite(team, id, m, type);
-      const r = await writeMessage(store, w.table, w.row, baseline, true);
+      const isBaseline = Number(m.ts) <= Number(line);
+      const r = await writeMessage(store, w.table, w.row, isBaseline, true);
       if (r !== "same") written++;
-      await replay(id, type, m, r, baseline, !reconcile || Number(m.ts) > Number(st.cursor ?? 0));
+      await forwardNews(id, type, m, r, isBaseline);
       if (Number(m.ts) > Number(newest)) newest = m.ts;
       if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
     }
@@ -471,10 +478,18 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const pendingKey = `${scope}:threads`;
     const pending = ((await store.scope(pendingKey)).cursor ?? "").split(",").filter(Boolean);
     for (const ts of pending) threads.add(ts);
-    // A polled workspace has no live feed and history lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread. On the weekly reconcile a bounded, rotating slice of the channel's stored parents is checked too (each read names the week as its `oldest`).
+    // History lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread.
+    // Every stored root is a candidate, not only one with a reply already stored; newest first.
+    const parentsOf = async (limit: number) => (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, limit])).rows.map((r) => String(r.ts));
+    // The live workspace's socket delivers replies, except while slack-live was down: the first pass after a start that finds the
+    // channel unread for longer than a few passes checks its newest stored parents once.
+    const swept = sweptLive.get(store) ?? new Set<string>();
+    sweptLive.set(store, swept);
+    const restarted = live && !!st.cursor && !swept.has(scope) && now - at(id) > RESTART_GAP_MS;
+    if (restarted) for (const ts of await parentsOf(THREAD_SWEEP)) threads.add(ts);
+    // A polled workspace has no socket: the weekly reconcile checks a bounded, rotating slice of its stored parents.
     if (reconcile && !live) {
-      // Every stored root is checked, not only one with a reply already stored; newest first, so a busy channel's recent parents are covered first.
-      const parents = (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, THREAD_WATCH])).rows.map((r) => String(r.ts));
+      const parents = await parentsOf(THREAD_WATCH);
       if (parents.length) {
         const sweepKey = `${scope}:sweep`;
         const n = Math.min(THREAD_SWEEP, parents.length);
@@ -486,7 +501,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const gone = new Set<string>();
     for (const ts of threads) {
       try {
-        await readThread(id, type, ts, oldest, baseline, seen);
+        await readThread(id, type, ts, oldest, Number(line), seen);
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (!GONE_THREAD.test(msg)) throw err;
@@ -495,6 +510,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       }
     }
     if (gone.size || pending.length) await store.saveScope(pendingKey, [...gone].join(",")); // not done: retried next pass
+    if (live) swept.add(scope); // only once its threads were read: a failed pass sweeps again
     if (reconcile) {
       const ours = await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $5 AND channel_id = $1 AND NOT deleted AND ts > $2 AND ts < $4 AND (thread_ts IS NULL OR thread_ts = ts OR thread_ts = ANY($3))`, [id, weekAgo, [...threads].filter((t) => !gone.has(t)), readFrom, T]);
       for (const r of ours.rows) if (!seen.has(r.ts) && (await writeMessage(store, TOMBSTONE, tombstone(team, id, r.ts, type), false)) !== "same") written++;
@@ -560,61 +576,6 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
       log.error({ team: w.team_id, err: String(err).slice(0, 300) }, "src_slack gap sync failed for this workspace");
     }
   }
-}
-
-/** One reconcile (the kernel's gap replay, `POST /reconcile { since, run }`): the gap pass's read from `since` (ms) instead of each channel's cursor, over every connected workspace; every message found is forwarded as an event of run `run` (original id, so a consumer settles each once). Read-only: no warehouse row, cursor, tombstone or cycle is touched, so it runs beside the 15-minute pass. Messages addressed to our bots and pairing codes are not replayed. `complete` is false when the budget ran out or a workspace or conversation couldn't be read for a reason that may pass; one Slack will never let us read (left, archived) is skipped as the gap pass skips it. */
-export async function reconcileSince(relay: (team: string) => Api, ws: Workspaces, since: number, run: string, forward: (e: SourceEvent) => Promise<void>, o: { bot?: string; ownerId?: string; route?: Route; budgetMs?: number; log?: Pick<Logger, "warn">; active?: (team: string, channel: string, since: number) => Promise<string[]> } = {}): Promise<{ posted: number; complete: boolean }> {
-  // Without the warehouse (`active`), a reply under a parent older than the window can't be found: the replay says so.
-  let complete = Boolean(o.active);
-  const started = Date.now(), budgetMs = o.budgetMs ?? PASS_BUDGET_MS;
-  let posted = 0;
-  const oldest = tsAt(since);
-  for (const w of ws.workspaces) {
-    const api = relay(w.team_id);
-    let extra: Extra | undefined;
-    const names = new Map<string, string>();
-    const send = async (id: string, type: string | undefined, m: Record<string, any>) => {
-      if ((type === "im" || type === "mpim" || type === undefined) && carriesCode(m)) return;
-      const e = messageEvent(m, id, type, names.get(id), { ownerId: o.ownerId, route: o.route, ...(extra ? { extra } : {}) });
-      if (!e || e.to_agent) return;
-      await forward({ ...e, replay: run });
-      posted++;
-    };
-    try {
-      extra = extraOf(ws, w, o.bot);
-      for await (const c of pages(api, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
-        const type = conversationType(c), id = String(c.id);
-        if (c.name) names.set(id, String(c.name));
-        if (type === "im" && c.user && !extra) o.route?.peers?.set(id, String(c.user));
-        if (Date.now() - started >= budgetMs) { complete = false; break; }
-        try {
-          const threads = new Set<string>();
-          const over = () => { if (Date.now() - started < budgetMs) return false; complete = false; return true; };
-          for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
-            if (over()) break;
-            await send(id, type, m);
-            if (m.reply_count && Number(m.latest_reply) > Number(oldest)) threads.add(m.ts);
-          }
-          for (const ts of (await o.active?.(w.team_id, id, since)) ?? []) threads.add(ts);
-          for (const ts of threads) {
-            try {
-              if (over()) break;
-              for await (const m of pages(api, "conversations.replies", { channel: id, ts, oldest }, "messages")) { if (over()) break; if (m.ts !== ts) await send(id, type, m); }
-            } catch (err) {
-              if (!GONE_THREAD.test(String((err as Error)?.message ?? err))) throw err;
-            }
-          }
-        } catch (err) {
-          const msg = String((err as Error)?.message ?? err);
-          if (!PERMANENT.test(msg)) throw err;
-        }
-      }
-    } catch (err) {
-      complete = false;
-      o.log?.warn({ team: w.team_id, err: String((err as Error)?.message ?? err).slice(0, 200) }, "slack reconcile could not read a workspace");
-    }
-  }
-  return { posted, complete };
 }
 
 /** Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the owner through `relay`; with none connected only removed ones are cleaned up. */

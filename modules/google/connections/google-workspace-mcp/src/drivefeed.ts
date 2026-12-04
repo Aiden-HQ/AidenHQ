@@ -10,17 +10,16 @@ import type { ReachState } from "./reach.js";
 import type { MultiWorkspace } from "./accounts.js";
 import type { DriveFile } from "./workspace.js";
 
-const RECONCILE_MAX = 2000;
 const FOLDER = "application/vnd.google-apps.folder";
 type Log = { warn: (o: object, msg: string) => void };
 type Drive = Pick<MultiWorkspace, "accounts" | "startPageToken" | "changes" | "modifiedSince">;
 
-/** The event for one file as an account saw it. The id carries the revision: each edit is its own event, a replay of it the same id. */
-export function driveEvent(account: string, f: DriveFile, replay?: string): FeedEvent {
+/** The event for one file as an account saw it. The id carries the revision: each edit is its own event. */
+export function driveEvent(account: string, f: DriveFile): FeedEvent {
   const rev = f.version ?? f.modifiedTime ?? "";
   const by = f.lastModifyingUser;
   return {
-    connection: "google_workspace", resource: account, id: `drive:${account}:${f.id}:${rev}`, kind: "drive_file", object: f.id, ...(rev ? { revision: rev } : {}), ...(replay ? { replay } : {}),
+    connection: "google_workspace", resource: account, id: `drive:${account}:${f.id}:${rev}`, kind: "drive_file", object: f.id, ...(rev ? { revision: rev } : {}),
     ...(by?.emailAddress ? { author: by.emailAddress.toLowerCase() } : {}), ...(by?.displayName ? { author_name: by.displayName } : {}),
     text: f.name, bot: false, url: f.webViewLink ?? `https://drive.google.com/open?id=${f.id}`, thread: f.id,
     data: { file_id: f.id, account, ...(f.mimeType ? { mime_type: f.mimeType } : {}), ...(f.modifiedTime ? { modified_time: f.modifiedTime } : {}) },
@@ -86,33 +85,7 @@ export class DriveFeed {
     await docs?.sync(files, false);
     if (next) this.o.state.setDriveToken(account, next);
     // A normal pass row per successful poll (after the events, the warehouse and the token all landed): the source's health stays
-    // fresh, and any gap marker (a rejected token, an incomplete or failed reconcile) is cleared by the first pass after it.
+    // fresh, and any gap marker (a rejected token) is cleared by the first pass after it.
     await this.o.pass("drive_feed", account);
-  }
-
-  /** Replays the files modified since `since` (ms) as events of the run `run`, under their live ids; `complete` is false when an account's listing was cut or failed (a recorded gap). */
-  async reconcile(since: number, run: string): Promise<{ posted: number; complete: boolean }> {
-    const ws = this.o.drive();
-    if (!ws) throw new Error("no Google account is connected");
-    let posted = 0, complete = true;
-    for (const account of ws.accounts()) {
-      try {
-        const events: FeedEvent[] = [];
-        let page: string | undefined, incomplete = false;
-        do {
-          const r = await ws.modifiedSince(new Date(since).toISOString(), page, account);
-          incomplete ||= !!r.incompleteSearch;
-          for (const f of r.files) if (wanted(f)) events.push(driveEvent(account, f, run));
-          page = r.nextPageToken;
-        } while (page && events.length < RECONCILE_MAX);
-        if (page || incomplete) { complete = false; await this.o.gap("drive_feed", account, `reconcile ${run} for ${account} read only part of the Drive files since ${new Date(since).toISOString()}`); }
-        await this.o.post(events);
-        posted += events.length;
-      } catch (err) {
-        complete = false;
-        await this.o.gap("drive_feed", account, `reconcile ${run} for ${account} failed: ${String((err as Error).message).slice(0, 200)}`);
-      }
-    }
-    return { posted, complete };
   }
 }

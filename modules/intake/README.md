@@ -37,11 +37,12 @@ than 12 hours (mail you were only copied on, muted chats, group messages not add
 instead of waiting. Never while the judgment routine is paused.
 
 **The page** (Fleet, Intake) shows the queue (what waits, what the agent has now, the oldest items), every rule grouped by
-where it came from with its count (Undo on yours and the learned ones), and the look-back.
+where it came from with its count (Undo on yours and the learned ones).
 
-**Look-back.** Run once when you set up a teammate that works from Intake's tasks: every source Intake reads replays its
-last 7 days (Gmail and Slack can; a source that can't says so), and the replayed items go through the same rules and queue,
-each once.
+**Day 0.** Sources post only what is new to the install, so a source's history is never judged item by item. Once per
+source, an hour after Intake first reads it, the `inbox-day0` routine looks at its last 7 days (the warehouse, or Gmail
+live) and hands Intake the conversations still waiting on you or on someone you asked, one per conversation; Intake queues
+the newest 50 for judgment and tells you in one line if it found more. A second connect of the same source never repeats it.
 
 Chasing what others owe you is the optional `open-loops` module, which reads the `waiting-on` tasks Intake files.
 
@@ -51,11 +52,11 @@ Needs `slack` and `google` connected, and `owner_email` set. The Slack user id i
 
 ## What agents get
 
-- `inbox-agent`: the judgment queue (`intake_items`, `intake_decide`, `intake_rules`, `intake_lookback`), Slack and Gmail
-  reads (`gmail_label` only clears `Aiden` from a thread whose task is closed), its run's events (`routine_events`), its
+- `inbox-agent`: the judgment queue (`intake_items`, `intake_decide`, `intake_rules`, `intake_day0`), Slack and Gmail
+  reads, `warehouse_query` for day 0 (`gmail_label` only clears `Aiden` from a thread whose task is closed), its run's events (`routine_events`), its
   teammates' descriptions (`task_team`), tasks and notify. It has no web access, since it reads untrusted text.
 - Routines: `intake-judgment` (live, as batches are announced), `primer-digest` (each morning, with `primer`), and
-  `inbox-lookback` (a trial: run once when you set up a teammate that works from Intake's tasks).
+  `inbox-day0` (once per source, woken by the service).
 - Other modules contribute rules for their own items with `contributes: { "intake.rules?": [ { match, action } ] }`
   (`match` uses the event selector's keys; `action` is `drop`, `note`, `leave`, `route:owner` or `route:<agent>`).
 
@@ -63,5 +64,4 @@ Needs `slack` and `google` connected, and `owner_email` set. The Slack user id i
 
 In the default bundle. The judgment routine runs as batches arrive, so nothing runs until a source is connected and sends
 items. The service settles items in code (labels and pinned messages become tasks, noise is set aside) and queues the rest
-for the routine. The `primer-digest` routine waits for Primer (`needs`). Setting up a teammate that needs Intake (onboarding
-or hiring) runs the look-back once.
+for the routine. The `primer-digest` routine waits for Primer (`needs`). Each source's day 0 runs an hour after its first item.

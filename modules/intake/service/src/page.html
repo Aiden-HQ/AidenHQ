@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Intake's Fleet page: an MCP Apps view (text/html;profile=mcp-app) the intake connection serves as ui://intake/page.
      Its own parts only: the shared kit (kernel/sdk/assets/page-kit.css and .js) is inlined where the markers sit (@aidenhq/sdk/module-mcp pageHtml).
-     Calls intake_rules (the queue, the look-back and the rules), intake_rule_add ("Never show me this") and intake_rule_undo.
+     Calls intake_rules (the queue and the rules), intake_rule_add ("Never show me this") and intake_rule_undo.
      Layout: the Maintainer page (modules/AGENTS.md "Settings pages"). Item text never shows here: only who, where and when. -->
 <html lang="en">
 <head>
@@ -52,7 +52,6 @@
   function covers(m, name) {
     if (m.held) return "Messages in a chat where a teammate was summoned";
     if (m.present?.includes("automated")) return "Automated mail (lists, bulk, auto-replies, no-reply senders)";
-    if (m.data?.backfill) return "Older items a source loaded when it was connected";
     if (m.bot) return "Messages from bots";
     const parts = [];
     if (m.connection) parts.push(src(m.connection));
@@ -79,17 +78,13 @@
         ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}${i.resource_name ? ` in ${i.resource_name}` : ""}`, null, ago(i.at),
           i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`), "quiet") : null, i.url))
           : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));
-    const runs = s.lookback ?? [];
-    const back = h("div", { className: "card" }, sec("Look-back", "The last days, replayed through the same rules",
-      ...(runs.length ? runs.map((r) => row(src(r.connection), r.state === "running" ? "Replaying…" : r.state === "failed" ? r.error : r.complete ? "Complete" : "Partly: the source stopped at its limit", r.state === "done" ? `${r.posted} items` : "", null))
-        : [h("div", { className: "none", textContent: "Not run yet. It runs once when you set up a teammate that works from Intake's tasks." })])));
     const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
     const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
       const rs = s.rules.filter((r) => r.origin === o);
       return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed."), "quiet") : null))
         : [h("div", { className: "none", textContent: o === "owner" ? "None yet. Cancel a task Intake filed, or move it to a teammate, and Intake makes it a rule." : "None." })]));
     }));
-    $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules, back));
+    $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules));
   }
   async function load() { try { draw(await tool("intake_rules", {})); } catch (e) { say(e.message, true); } }
   start("intake", load);

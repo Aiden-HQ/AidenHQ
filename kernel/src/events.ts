@@ -21,21 +21,20 @@ import type { Connection, Grant as AgentGrant } from "./identity.ts";
 /** `thread`: the conversation an event replies in (a Slack reply's thread root ts), when it is a reply. */
 /** `data`: a small flat object of what a consumer keys on (head, number, state…); never a stranger's words (those are `text`). */
 /** `object`: the message, thread or PR the event is about (default: `id`); an edit or delete is its own event (`revision`, `deleted`). */
-/** `replay`: a source's reconcile run (stored as release `replay:<run>`, so it may repeat an id once). */
 /** `from_owner`: the owner wrote it, as the source module decided in code from the authenticated identity (summon.ts). `to_agent`:
  * the message was sent to an agent's entry point (an agent key, or "*": route by name, else the chief of staff), and `entry`
  * names that entry point as the source owns it (`slack:bot`, `gmail:<account>:<address>`). All three are kept only from a module
  * the summon path says attests its connection (role kernel.attest-owner), silently dropped from any other. `author_name`: the
  * sender's display name. */
 export type EventData = Record<string, string | number | boolean | null | (string | number)[]>;
-export type SourceEvent = { connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; deleted?: true; replay?: string; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
+export type SourceEvent = { connection: string; resource: string; id: string; kind: string; object?: string; revision?: string; deleted?: true; author?: string; author_name?: string; text?: string; labels?: string[]; bot?: boolean; url?: string; thread?: string; truncated?: boolean; data?: EventData; from_owner?: boolean; to_agent?: string; entry?: string };
 export type LoggedEvent = SourceEvent & { seq: number; at: string; held?: true };
 /** A routine reader (grants.json `routine_events[<Paperclip routine id>]`): its compiled key, its assignee, what it reads, live or scheduled. */
 export type RoutineReader = { key: string; agent: string; selector: Selector; live: boolean };
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
-export type EventsConnection = Connection & { events?: { reads?: string[]; reconcile?: string } };
+export type EventsConnection = Connection & { events?: { reads?: string[] } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; replays: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+export type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
@@ -81,14 +80,14 @@ function envelope(e: unknown): SourceEvent | string {
   if (!str(o.connection, 100) || !str(o.resource, 200) || !str(o.id, 200) || !str(o.kind, 100)) return "connection, resource, id and kind are short strings";
   if (!opt(o.author, 200) || !opt(o.url, 500) || !opt(o.thread, 200) || (o.text !== undefined && typeof o.text !== "string")) return "author, url, thread and text are strings";
   if (!opt(o.author_name, 200) || !opt(o.to_agent, 100) || !opt(o.entry, 300)) return "author_name, to_agent and entry are short strings";
-  if (!opt(o.object, 200) || !opt(o.revision, 200) || !opt(o.replay, 100) || (o.deleted !== undefined && o.deleted !== true)) return "object, revision and replay are short strings; deleted is true";
+  if (!opt(o.object, 200) || !opt(o.revision, 200) || (o.deleted !== undefined && o.deleted !== true)) return "object and revision are short strings; deleted is true";
   if ((o.bot !== undefined && typeof o.bot !== "boolean") || (o.truncated !== undefined && typeof o.truncated !== "boolean") || (o.from_owner !== undefined && typeof o.from_owner !== "boolean")) return "bot, truncated and from_owner are true or false";
   if (o.labels !== undefined && (!Array.isArray(o.labels) || o.labels.length > LABELS_MAX || o.labels.some((l) => !str(l, 100)))) return `labels are at most ${LABELS_MAX} short strings`;
   if (!dataOk(o.data)) return `data is a flat object of at most ${DATA_KEYS} short values (${DATA_BYTES} bytes)`;
   const pick = (k: string) => (o[k] !== undefined ? { [k]: o[k] } : {});
   return {
     connection: o.connection as string, resource: o.resource as string, id: o.id as string, kind: o.kind as string,
-    ...pick("object"), ...pick("revision"), ...pick("deleted"), ...pick("replay"),
+    ...pick("object"), ...pick("revision"), ...pick("deleted"),
     ...pick("author"), ...pick("author_name"), ...(o.text !== undefined ? { text: (o.text as string).slice(0, TEXT_MAX) } : {}),
     ...pick("labels"), ...pick("bot"), ...pick("url"), ...pick("thread"), ...(o.text !== undefined && (o.truncated === true || (o.text as string).length > TEXT_MAX) ? { truncated: true } : {}),
     ...pick("data"), ...pick("from_owner"), ...pick("to_agent"), ...pick("entry"),
@@ -124,8 +123,6 @@ export function createEvents(o: {
   routine: (id: string) => Promise<{ status: string; assignee: string } | undefined>;
   /** A task's status; undefined when it is gone (404). Throws when it can't be read now. */
   issue: (id: string) => Promise<{ status: string } | undefined>;
-  /** A call to a source's own reconcile URL with its connection's key (main.ts: board-api.ts forward); the answer's JSON. */
-  replay?: (connection: EventsConnection, url: string, body: { since: string; run: string }) => Promise<{ status: number; json: unknown }>;
   /** The summon path (summon.ts): whether `module` attests its connection, and whether it takes an event (inside a kernel.db transaction). */
   summon?: { attests: (module: string, connection: string) => boolean; claim: (ev: SourceEvent, t: number) => boolean; claimed: () => void };
   now?: () => number; log?: Log;
@@ -419,6 +416,8 @@ export function createEvents(o: {
       list.forEach((e, i) => {
         const ev = envelope(e);
         if (typeof ev === "string") { results[i] = { index: i, refused: ev }; return; }
+        // One release: history from sources built before the log carried only news (delete next release).
+        if ((e as { replay?: unknown }).replay || ev.data?.backfill === true) { results[i] = { id: ev.id, duplicate: true }; return; }
         if (!o.summon?.attests(module, ev.connection)) { delete ev.from_owner; delete ev.to_agent; delete ev.entry; }
         const { connection: _c, ...rest } = ev;
         good.push({ i, ev, body: JSON.stringify(rest) });
@@ -431,12 +430,11 @@ export function createEvents(o: {
       const claimed = new Set<number>();
       if (o.summon && good.length) {
         db.exec("BEGIN IMMEDIATE");
-        // History a source backfilled or replayed (a look-back) never summons anyone (an old mention is not a new ask).
-        try { for (const g of good) if (g.ev.data?.backfill !== true && !g.ev.replay && o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
+        try { for (const g of good) if (o.summon.claim(g.ev, t)) claimed.add(g.i); db.exec("COMMIT"); } catch (e) { db.exec("ROLLBACK"); throw e; }
       }
       let out: Awaited<ReturnType<EventsDb["append"]>>;
       try {
-        out = await store.append(good.map((g) => ({ connection: g.ev.connection, resource: g.ev.resource, id: g.ev.id, object: g.ev.object ?? g.ev.id, kind: g.ev.kind, author: g.ev.author ?? null, bot: g.ev.bot === true, held: claimed.has(g.i) || g.ev.to_agent !== undefined, release: g.ev.replay ? `replay:${g.ev.replay}` : "", body: g.body, at: t })));
+        out = await store.append(good.map((g) => ({ connection: g.ev.connection, resource: g.ev.resource, id: g.ev.id, object: g.ev.object ?? g.ev.id, kind: g.ev.kind, author: g.ev.author ?? null, bot: g.ev.bot === true, held: claimed.has(g.i) || g.ev.to_agent !== undefined, release: "", body: g.body, at: t })));
       } catch (e) {
         log("events: append failed", { module, err: String((e as Error).message).slice(0, 200) });
         throw new EventsError(503, "the event log couldn't take the batch; try again", RETRY_AFTER_S);
@@ -525,26 +523,6 @@ export function createEvents(o: {
       const p = await read(r, Math.max(after, pruned), undefined, { events: Math.min(Math.max(1, limit), PAGE_EVENTS), bytes: PAGE_BYTES, scan: WINDOWS * PAGE_SCAN });
       return { events: p.rows.map(logged), next: p.next, gap, more: p.more, tail: p.tail };
     },
-    /**
-     * A reader asks a source to replay a gap (a look-back, or past retention): the kernel forwards `{ since, run }` to the
-     * connection's compiled `events.reconcile` (its own service, with its own key) and answers `{ run, posted, complete }`. The
-     * source posts the replayed items with `replay: <run>` (stable ids), so every reader of the connection may see them again
-     * once. Only a module whose subscription reads the connection may ask.
-     */
-    async reconcile(module: string, connection: string, since: unknown): Promise<{ run: string; posted: number; complete: boolean }> {
-      if (!active) throw inactive();
-      if (typeof since !== "string" || !Number.isFinite(Date.parse(since))) throw new EventsError(422, "since is an ISO instant");
-      const reads = Object.keys(modSubs()[module] ?? {}).some((k) => moduleReader(module, k)?.grants.some((g) => g.connection === connection));
-      if (!reads) throw new EventsError(403, `${module} doesn't read ${connection.slice(0, 100)}'s events`);
-      const c = o.connections()[connection], url = c?.events?.reconcile;
-      if (!c || !url || !o.replay) throw new EventsError(404, `${connection.slice(0, 100)} can't replay a gap`);
-      const run = randomUUID();
-      const r = await o.replay(c, url, { since: new Date(since).toISOString(), run });
-      const j = (r.json ?? {}) as { posted?: unknown; complete?: unknown };
-      if (r.status !== 200 || typeof j.posted !== "number") throw new EventsError(503, `${connection.slice(0, 100)}'s source answered ${r.status}`, RETRY_AFTER_S);
-      log("events: a source replayed a gap", { module, connection, run, posted: j.posted, complete: j.complete === true });
-      return { run, posted: j.posted, complete: j.complete === true };
-    },
     /** The event connections an agent may read (it holds one of each one's `reads` tools): where a module may route an item to it. */
     readable: (agent: string): string[] => evented().filter((c) => reads(agent, c)),
     /** Every declared reader: where it is, when it last read, how many of its events wait (counted within WAITING_SCAN rows). */
@@ -561,8 +539,7 @@ export function createEvents(o: {
         out.push({
           reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key, routine_id: r.routine.id, live: r.routine.live } : {}), connection: r.sel.connection,
           ...(seen !== undefined || (cur.gap_at && cur.gap_why !== "retention") ? { seen_at: iso(seen ?? cur.gap_at!) } : {}),
-          // What it reads now, and which of those can replay a gap (POST /v1/events/reconcile).
-          connections: conns, replays: conns.filter((c) => o.connections()[c]?.events?.reconcile), ...(st !== null ? { paused: st?.status !== "active" } : {}),
+          connections: conns, ...(st !== null ? { paused: st?.status !== "active" } : {}),
           after: cur.acked, read_at: cur.read_at ? iso(cur.read_at) : null, read: cur.read_at !== null && cur.read_at !== 0, unknown: cur.read_at === 0, waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
           ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
         });

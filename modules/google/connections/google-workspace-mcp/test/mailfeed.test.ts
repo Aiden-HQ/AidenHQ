@@ -98,7 +98,7 @@ describe("the Gmail feed", () => {
     expect(t.events).toHaveLength(4);
   });
 
-  it("expired history reconciles before adopting the new checkpoint and reports a gap", async () => {
+  it("expired history re-lists before adopting the new checkpoint and reports a gap", async () => {
     const old = { id: "old", threadId: "to", at: NOW - 30_000 }, fresh = { id: "new", threadId: "tn", at: NOW - 10_000 };
     const g = mailbox({ messages: [old, fresh], profile: "900", listing: ["new", "old"] });
     const t = feedOf(g);
@@ -143,12 +143,12 @@ describe("the Gmail feed", () => {
     expect(t.passes).toEqual([]);
   });
 
-  it("the first poll posts the retired inbox's backlog as a replay (never live: no summons, no routine), and only later mail live", async () => {
+  it("the first poll posts the retired inbox's mail since its saved position as news", async () => {
     const mail = { id: "m1", threadId: "t1", at: NOW - 3600_000, payload: { mimeType: "text/plain", headers: [{ name: "From", value: "Dana <dana@example.com>" }, { name: "To", value: ME }, { name: "Subject", value: "Deck?" }], body: { data: b64("Can you send the deck?") } } };
     const g = mailbox({ messages: [mail], profile: "60", listing: ["m1"] });
     const t = feedOf(g, () => NOW - 2 * 3600_000);
     await t.feed.poll();
-    expect(t.events.filter((e) => e.kind === "message").map((e) => [e.id, e.replay])).toEqual([[`${ME}:m1`, "first-poll"]]);
+    expect(t.events.filter((e) => e.kind === "message").map((e) => e.id)).toEqual([`${ME}:m1`]);
   });
 
   it("existing Aiden labels are seeded once", async () => {
@@ -164,16 +164,6 @@ describe("the Gmail feed", () => {
     g.box.profile = "51";
     await t.feed.poll();
     expect(t.events.slice(2).map((e) => [e.id, e.data])).toEqual([[`${ME}:m8:label:51`, { added: ["Aiden"], removed: [] }]]);
-  });
-
-  it("reconcile replays the mail since a time as one run, once per message, and says when the listing was cut", async () => {
-    const m = { id: "r1", threadId: "tr", at: NOW - 5_000 };
-    const g = mailbox({ messages: [m], listing: ["r1"] });
-    const t = feedOf(g);
-    t.state.setHistory(ME, "100", NOW);
-    expect(await t.feed.reconcile(new Date(NOW - 86_400_000).toISOString(), "run-1")).toEqual({ posted: 1, complete: true });
-    expect(t.events).toMatchObject([{ id: `${ME}:r1`, kind: "message", replay: "run-1" }]);
-    expect(t.state.history(ME)?.id).toBe("100"); // a replay moves nothing
   });
 });
 

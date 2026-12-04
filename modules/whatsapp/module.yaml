@@ -30,7 +30,7 @@ contributes:
         - { name: messages, time: ingested_at, channel: chat_jid, tsv: true }
         - { name: chats, time: ingested_at, channel: chat_jid }
         - { name: changes, time: observed_at, channel: chat_jid }
-# kernel.events: whatsapp-live posts each kept message, edit, delete and history message from its outbox to the kernel's event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the stored chats) with the module's own token.
+# kernel.events: whatsapp-live posts each kept live message, edit and delete from its outbox to the kernel's event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the stored chats) with the module's own token. History is stored in the warehouse, never posted.
 # kernel.owner-notice: tells the owner when WhatsApp unlinks the account or signals a ban (POST /v1/connections/need). kernel.attest-owner: marks which messages the owner wrote (from_owner: the outgoing flag), so the owner's `cc <teammate>` summons one.
 roles:
   requests: [ kernel.events, kernel.owner-notice, kernel.attest-owner ]

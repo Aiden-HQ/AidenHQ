@@ -66,7 +66,7 @@ describe("src_slack", () => {
       if (method === "conversations.history") return { ok: true, messages: history[p.channel!]!.filter((m) => Number(m.ts) > Number(p.oldest)) };
       return { ok: true, messages: [] };
     };
-    const now = 200_000;
+    const now = 110_000;
     await gapSync(store, api, A, now);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "100.0", channel_type: "public" }), baseline: true }]);
     expect(scopes.get("T1:channel:C1")).toMatchObject({ baselined: true, cursor: "100.0" });
@@ -116,7 +116,7 @@ describe("src_slack", () => {
     expect(sent).toEqual([]);
   });
 
-  it("gap sync never replays a pairing code to the event router", async () => {
+  it("gap sync never posts a pairing code to the event router", async () => {
     const { store } = fakeStore();
     const history: any[] = [];
     const api: Api = async (method, p) => {
@@ -126,7 +126,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
     // After the baseline: a plain DM, a code DM, then ordinary text.
     history.push({ ts: "150.0", text: "hello there", user: "U1" });
     history.push({ ts: "151.0", text: "C".repeat(22), user: "U1" });
@@ -136,7 +136,7 @@ describe("src_slack", () => {
     expect(sent.slice(before).map((e) => e.text)).toEqual(["hello there", "ordinary"]);
   });
 
-  it("gap sync replays a code-shaped message that sat in a private channel: there it is ordinary text", async () => {
+  it("gap sync posts a code-shaped message that sat in a private channel: there it is ordinary text", async () => {
     const { store } = fakeStore();
     const history: any[] = [];
     const api: Api = async (method, p) => {
@@ -146,14 +146,14 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
     const before = sent.length;
     history.push({ ts: "150.0", text: "D".repeat(22), user: "U1" });
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent.slice(before).map((e) => e.text)).toEqual(["D".repeat(22)]);
   });
 
-  it("gap sync: a newly inserted message is replayed to the event router; the baseline is not", async () => {
+  it("gap sync: a newly inserted message is posted to the event router; the baseline is not", async () => {
     const { store } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "old", user: "U1" }];
     const api: Api = async (method, p) => {
@@ -163,14 +163,15 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward);
     expect(sent).toEqual([]);
     history.push({ ts: "150.0", text: "missed while down", user: "U2" });
+    history.push({ ts: "105.0", text: "from before the baseline, listed late", user: "U3" }); // history: stored, never posted
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent).toEqual([expect.objectContaining({ connection: "slack", resource: "C1", id: "C1:150.0", kind: "message", author: "U2", text: "missed while down", bot: false })]);
   });
 
-  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and replayed once", async () => {
+  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and posted once", async () => {
     const { store, writes } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "first", user: "U1" }];
     const api: Api = async (method, p) => {
@@ -180,7 +181,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward);
     history.push({ ts: "150.0", text: "newest", user: "U1" });
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     history.push({ ts: "120.0", text: "late", user: "U2" }); // indexed after 150.0 was read
@@ -191,5 +192,56 @@ describe("src_slack", () => {
     expect(sent.map((e) => e.id)).toEqual(["C1:120.0"]);
     await gapSync(store, api, A, 380_000, undefined, undefined, forward);
     expect(sent).toHaveLength(1);
+  });
+  it("gap sync posts news however late it is read: a row new to the store past the channel's history line, wherever it was found", async () => {
+    const { store, scopes, clock } = fakeStore();
+    const history: any[] = [{ ts: "100.0", text: "seed", user: "U1" }];
+    const replies: Record<string, any[]> = {};
+    const read: string[] = [];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
+      if (method === "conversations.replies") return (read.push(p.ts!), { ok: true, messages: replies[p.ts!] ?? [] });
+      return { ok: true, members: [], messages: [] };
+    };
+    const sent: any[] = [];
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline: its line is the pass's start
+    expect(scopes.get("T1:channel:C1:from")?.cursor).toBe("110.000000");
+    // Read 27 h later: a message 8 h after the cursor is still news.
+    history.push({ ts: "30000.0", text: "while away", user: "U2" });
+    await gapSync(store, api, A, 100_000_000, undefined, undefined, forward);
+    expect(sent.map((e) => e.text)).toEqual(["while away"]);
+    // A thread's replies: one from before the line is history; one never stored, though far behind the cursor, is news.
+    history.push({ ts: "40000.0", text: "parent", user: "U2", reply_count: 3, latest_reply: "40001.0" });
+    replies["40000.0"] = [{ ts: "40000.0", text: "parent", user: "U2" }, { ts: "105.0", text: "before connect", user: "U3", thread_ts: "40000.0" }, { ts: "5000.0", text: "missed reply", user: "U3", thread_ts: "40000.0" }, { ts: "40001.0", text: "new reply", user: "U3", thread_ts: "40000.0" }];
+    sent.length = 0;
+    await gapSync(store, api, A, 100_060_000, undefined, undefined, forward);
+    expect(sent.map((e) => e.text).sort()).toEqual(["missed reply", "new reply", "parent"]);
+    // The live workspace, back after an outage: its first pass checks the newest stored parents once, so a first reply to an old thread posted meanwhile is found.
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: "100.0" });
+    replies["100.0"] = [{ ts: "100.0", text: "seed", user: "U1" }, { ts: "100100.0", text: "late first reply", user: "U4", thread_ts: "100.0" }];
+    sent.length = 0;
+    clock.t = 0;
+    await gapSync(store, api, A, 100_060_000 + 3_600_000, undefined, undefined, forward, undefined, undefined, true);
+    expect(sent.map((e) => e.text)).toEqual(["late first reply"]);
+    read.length = 0;
+    await gapSync(store, api, A, 100_060_000 + 7_200_000, undefined, undefined, forward, undefined, undefined, true);
+    expect(read).not.toContain("100.0"); // once per start
+  });
+
+  it("a channel read before history lines existed takes its last read as its line, not its weeks-old cursor", async () => {
+    const { store, scopes } = fakeStore();
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "quiet", is_channel: true }] };
+      if (method === "conversations.replies") return { ok: true, messages: p.ts === "100.0" ? [{ ts: "100.0", text: "parent", user: "U1" }, { ts: "50000.0", text: "never stored", user: "U2", thread_ts: "100.0" }, { ts: "2000000.0", text: "during the outage", user: "U3", thread_ts: "100.0" }] : [] };
+      return { ok: true, members: [], messages: [] };
+    };
+    scopes.set("T1:channel:C1", { baselined: true, cursor: "100.0", syncedAt: 1_000_000_000 }); // quiet since ts 100, last read at 1,000,000 s
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: "100.0" });
+    const sent: any[] = [];
+    await gapSync(store, api, A, 2_000_000_000, undefined, undefined, async (e) => void sent.push(e), undefined, undefined, true);
+    expect(sent.map((e) => e.text)).toEqual(["during the outage"]);
+    expect(scopes.get("T1:channel:C1:from")?.cursor).toBe("992800.000000");
   });
 });

@@ -115,8 +115,7 @@ connections:
     # `calendar_reply` (an invitation's REPLY or COUNTER) and `label_change` (data: added, removed). A routine subscribes to a mailbox its agent's gmail_read_thread reaches.
     # `drive_file` (every connected account's Drive Changes feed, one event per new or changed file; resource: the account address, text: the file name, url: its link, data: file_id, account, mime_type, modified_time; the
     # first poll of an account posts nothing). A routine subscribes with drive_read_file.
-    # `reconcile`: the kernel asks this service to replay a gap (POST, { since, run }, with the connection's key): the mail and the Drive files since `since`.
-    events: { resource: "account address", kinds: [ message, calendar_reply, label_change, drive_file ], filter: [ kind, author, label, contains, bot, data.automated, data.method, data.from_owner, data.mime_type ], reads: [ gmail_read_thread, drive_read_file ], reconcile: http://google-workspace-mcp:8081/reconcile }
+    events: { resource: "account address", kinds: [ message, calendar_reply, label_change, drive_file ], filter: [ kind, author, label, contains, bot, data.automated, data.method, data.from_owner, data.mime_type ], reads: [ gmail_read_thread, drive_read_file ] }
 # kernel.events: the mail feed stores every event (messages of a connected mailbox, calendar replies, label changes, mail to or cc an agent's address) in a durable outbox file and posts it to the kernel's
 # event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the covered mailboxes) with google_token.
 # kernel.attest-owner: marks which mail the owner sent (from_owner: the mailbox's SENT label, never the From header), so the owner's own words naming a teammate

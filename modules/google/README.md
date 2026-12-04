@@ -59,7 +59,7 @@ to reconnect it once, and a write on it asks for that reconnect too. Turn on the
 
 ## Drive events
 
-Every connected account's Drive Changes feed is an event source too (`google_workspace`, kind `drive_file`, resource: the account's address), polled every minute from a saved page token per account and sent through the same outbox. One event per new or changed file (folders and trashed files excluded): `text` the file name, `url` its link, `author` the last editor, `data`: `file_id`, `account`, `mime_type`, `modified_time`; its id carries the revision, so each edit is its own event. An account's first poll, and a token Drive rejects, post nothing (the second records a gap); the one exception is the first poll after an upgrade, which resumes from the page token the `src_docs` sync had saved and so posts the changes since that pass; the kernel's reconcile replays the files modified since its `since`. A routine reads them with `drive_read_file`: the Meetings agent's `meeting-drive` routine, on `contains` "Transcript" or "Notes by Gemini" (its ops-mcp then reads each document whole through the module's `calls:`). This is the one reader of the Changes feed: for the primary account the same changes also write the `src_docs` rows (the warehouse's 30-day baseline listing and its 15-minute re-list of the last 2 hours stay).
+Every connected account's Drive Changes feed is an event source too (`google_workspace`, kind `drive_file`, resource: the account's address), polled every minute from a saved page token per account and sent through the same outbox. One event per new or changed file (folders and trashed files excluded): `text` the file name, `url` its link, `author` the last editor, `data`: `file_id`, `account`, `mime_type`, `modified_time`; its id carries the revision, so each edit is its own event. An account's first poll, and a token Drive rejects, post nothing (the second records a gap); the one exception is the first poll after an upgrade, which resumes from the page token the `src_docs` sync had saved and so posts the changes since that pass. A routine reads them with `drive_read_file`: the Meetings agent's `meeting-drive` routine, on `contains` "Transcript" or "Notes by Gemini" (its ops-mcp then reads each document whole through the module's `calls:`). This is the one reader of the Changes feed: for the primary account the same changes also write the `src_docs` rows (the warehouse's 30-day baseline listing and its 15-minute re-list of the last 2 hours stay).
 
 ## Gmail events
 
@@ -84,10 +84,7 @@ moves only after every page was read and its events are in the service's durable
   `data.agent_address` names the agents whose address already took the ask, so the kernel summons only the other teammates it names and the
   copy never becomes a second Intake item.
 - Gmail may drop an old History id (a long outage): the feed then reads the current id, re-lists the mail since it last saved, posts what
-  is new, records a gap (a failed `gmail_feed` run in `src_meta.ingest_run`) and adopts the current id. Label changes inside the gap are lost.
-- **Reconcile.** The kernel asks the service to replay a window (`POST /reconcile { since, run }`, with the connection's key; the answer is
-  `{ posted, complete }`): the mail since `since` goes out again as events of that run, with their original ids. Mail to an agent's address is
-  left out (a replay never summons); a listing that was cut is `complete: false` and a recorded gap.
+  is new, records a gap (a failed `gmail_feed` run in `src_meta.ingest_run`) and adopts the current id. Label changes inside the gap are lost. With no saved poll time there is nothing to list from: the feed only adopts the current id and records the gap.
 
 ## Agent email addresses
 

@@ -26,13 +26,11 @@ import { b64url, header, type GmailMessage, type GmailPart, type GmailRef, type 
 
 /** What the kernel's event log takes from this connection (kernel/src/events.ts SourceEvent). */
 export type FeedEvent = {
-  connection: "google_workspace"; resource: string; id: string; kind: string; object?: string; revision?: string; replay?: string; author?: string; author_name?: string; text?: string;
+  connection: "google_workspace"; resource: string; id: string; kind: string; object?: string; revision?: string; author?: string; author_name?: string; text?: string;
   labels?: string[]; bot: false; url: string; thread: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true; data?: Record<string, string | boolean | string[]>;
 };
 
 const TEXT_MAX = 2000, LABELS_MAX = 10, LIST_MAX = 5000, FETCH_AT_ONCE = 8, OVERLAP_MS = 120_000, SEED_MAX = 1000;
-const FALLBACK_LOOKBACK_MS = 7 * 86_400_000;
-const RECONCILE_BUDGET_MS = 120_000, RECONCILE_MAX = 2000;
 const HIDDEN = new Set(["DRAFT", "SPAM", "TRASH"]);
 const ICS_MAX = 200_000;
 
@@ -47,8 +45,8 @@ type Deps = {
   post: (events: FeedEvent[]) => Promise<void>;
   /** States the resources the feed covers (every connected account, and each agent address it reads as `<account>:<address>`). */
   scope?: (resources: string[]) => Promise<boolean>;
-  /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: the first poll lists from there, so
-   *  mail between its last read and the first History poll still reaches Intake. */
+  /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: a saved position, so the first poll
+   *  lists from there and the mail since reaches Intake as news. */
   legacyInbox?: (account: string) => number | undefined;
   /** Records a gap: mail the feed may have missed (a src_meta.ingest_run `gap` row named gmail_feed). */
   gap: (source: string, account: string, why: string) => Promise<void>;
@@ -59,8 +57,6 @@ type Deps = {
   now?: () => number;
 };
 
-/** The replay run a mailbox's first-poll backlog is posted under. */
-const FIRST_POLL = "first-poll";
 const isoAt = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 
 /** Whether an address header names `address` (To, Cc or Delivered-To: a group or alias delivery). */
@@ -218,21 +214,21 @@ export class MailFeed {
       events.push(...r.events);
       if (!r.complete) gaps.push(`agent-address mail since ${isoAt(Math.min(...since) - OVERLAP_MS)}`);
     }
-    // The rest of the mailbox since the retired inbox feed's last read: history, posted as a replay (run `first-poll`), so it never
-    // summons and no live routine acts on it, while Intake's reader still settles each item through its rules.
     const inbox = this.o.legacyInbox?.(account);
     if (inbox !== undefined) {
-      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, `${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
-      events.push(...r.events.map((e) => ({ ...e, replay: FIRST_POLL })));
+      // Only what the retired feed read (inbox mail from others) has a saved position; the rest starts at the History id.
+      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, ` in:inbox -from:me${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
+      events.push(...r.events);
       if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
     }
     await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap("gmail_feed", account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
   }
 
-  /** Gmail no longer holds the saved History id: current id first, then the listing, then the gap, then the new id. */
+  /** Gmail no longer holds the saved History id: current id first, then (with a saved poll time) the listing since it, then the gap, then the new id. Without one there is no position to read from: the current id is the new start, and the gap says so. */
   private async expired(account: string, ws: Workspace, mine: Address[], unknown: Set<string>, savedAt: number | undefined, now: number): Promise<void> {
     const profile = await ws.gmailProfile();
-    const from = (savedAt ?? now - FALLBACK_LOOKBACK_MS) - OVERLAP_MS;
+    if (savedAt === undefined) return this.commit(account, [], profile.historyId, now, () => this.o.gap("gmail_feed", account, `Gmail History expired for ${account} with no saved poll time: re-baselined at the current History id; mail in the gap was not read`));
+    const from = savedAt - OVERLAP_MS;
     const r = await this.listed(account, ws, from, { agents: true, mine, unknown });
     await this.commit(account, r.events, profile.historyId, now, () => this.o.gap("gmail_feed", account, `Gmail History expired for ${account}: re-listed the mail since ${isoAt(from)} (${r.complete ? "complete" : "incomplete: older mail in that window was not read"}); label changes in the gap are lost`));
   }
@@ -253,49 +249,16 @@ export class MailFeed {
     return events.filter((e) => !this.o.state.seen(e.id) && !ids.has(e.id) && ids.add(e.id));
   }
 
-  // ------------------------------------------------------------------------------------------------ reconcile
-
-  /**
-   * Replays the mail since `since` (an ISO instant or ms) as events of the run `run`: their original ids, so a consumer settles each
-   * object once. Mail to an agent's address is left to the live path (a replay never summons). `complete` is false when a mailbox's
-   * listing was cut (too much mail, the time budget) or could not be read: that is a recorded gap.
-   */
-  async reconcile(since: string | number, run: string): Promise<{ posted: number; complete: boolean }> {
-    const from = typeof since === "number" ? since : Date.parse(since);
-    if (!Number.isFinite(from)) throw new Error("since is not a time");
-    const all = this.accounts();
-    if (!all) throw new Error("no Google account is connected");
-    const exclude = this.o.addresses.length ? ` -${agentQuery(this.o.addresses.map((a) => a.address))}` : "";
-    const until = this.now() + RECONCILE_BUDGET_MS;
-    let posted = 0, complete = true;
-    for (const account of all.names) {
-      const ws = all.mail.workspace(account);
-      if (!ws) continue;
-      this.labels.delete(account);
-      try {
-        const r = await this.listed(account, ws, from, { agents: false, mine: [], unknown: new Set(), replay: run }, exclude, until);
-        await this.o.post(r.events);
-        posted += r.events.length;
-        if (!r.complete) { complete = false; await this.o.gap("gmail_feed", account, `reconcile ${run} for ${account} read only part of the mail since ${isoAt(from)}`); }
-      } catch (err) {
-        complete = false;
-        await this.o.gap("gmail_feed", account, `reconcile ${run} for ${account} failed: ${String((err as Error).message).slice(0, 200)}`);
-      }
-    }
-    return { posted, complete };
-  }
-
   // ------------------------------------------------------------------------------------------------ messages as events
 
   /** The mail since `from` (ms), oldest first, as events; `complete` false when the listing or the time ran out before all of it was read. */
-  private async listed(account: string, ws: Workspace, from: number, o: Classify, extra = "", until = Number.POSITIVE_INFINITY): Promise<{ events: FeedEvent[]; complete: boolean }> {
+  private async listed(account: string, ws: Workspace, from: number, o: Classify, extra = ""): Promise<{ events: FeedEvent[]; complete: boolean }> {
     const q = `after:${Math.max(0, Math.floor(from / 1000))} -in:drafts${extra}`;
-    const listing = await ws.gmailIds(q, o.replay ? RECONCILE_MAX : LIST_MAX, (o.replay ? RECONCILE_MAX : LIST_MAX) / 100, 100);
+    const listing = await ws.gmailIds(q, LIST_MAX, LIST_MAX / 100, 100);
     let complete = listing.complete;
     const ids = listing.ids.reverse();
     const events: FeedEvent[] = [];
     for (let i = 0; i < ids.length; i += FETCH_AT_ONCE) {
-      if (this.now() >= until) { complete = false; break; }
       const got = await this.fetch(ws, ids.slice(i, i + FETCH_AT_ONCE));
       for (const id of ids.slice(i, i + FETCH_AT_ONCE)) {
         const m = got.get(id);
@@ -357,7 +320,7 @@ export class MailFeed {
     }
     const who = personOf(header(m, "From"));
     const subject = (header(m, "Subject") ?? "(no subject)").replace(/\s+/g, " ").slice(0, 190);
-    const base = { connection: "google_workspace" as const, resource: account, id: `${account}:${m.id}`, author: who.address.slice(0, 200), ...(who.name ? { author_name: who.name.slice(0, 200) } : {}), bot: false as const, url: this.o.link(m.threadId, account), thread: m.threadId, ...(o.replay ? { replay: o.replay } : {}) };
+    const base = { connection: "google_workspace" as const, resource: account, id: `${account}:${m.id}`, author: who.address.slice(0, 200), ...(who.name ? { author_name: who.name.slice(0, 200) } : {}), bot: false as const, url: this.o.link(m.threadId, account), thread: m.threadId };
     if (!owner) {
       const reply = await this.calendarReply(m, ws, who.address);
       if (reply) return [{ ...base, kind: "calendar_reply", text: subject, data: reply }];
@@ -384,6 +347,6 @@ export class MailFeed {
   }
 }
 
-/** How a message is classified: with the agent addresses (the live path) or without (a replay), and the run that replays it. */
-type Classify = { agents: boolean; mine: Address[]; unknown: Set<string>; replay?: string };
+/** How a message is classified: with the agent addresses (the live path) or without. */
+type Classify = { agents: boolean; mine: Address[]; unknown: Set<string> };
 

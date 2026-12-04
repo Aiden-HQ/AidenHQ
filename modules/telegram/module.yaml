@@ -32,7 +32,7 @@ contributes:
         - { name: messages, time: ingested_at, channel: chat_id, tsv: true }
         - { name: chats, time: ingested_at, channel: chat_id }
         - { name: changes, time: observed_at, channel: chat_id }
-# kernel.events: telegram-live posts each kept message, edit, delete and backfilled message from its outbox to the kernel's event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the stored chats) with the module's own token.
+# kernel.events: telegram-live posts each kept live or reconciled message, edit and delete from its outbox to the kernel's event log (POST /v1/events in batches, removed once answered; PUT /v1/events/scope names the stored chats) with the module's own token. Backfilled history is stored in the warehouse, never posted.
 # kernel.owner-notice: tells the owner when Telegram signs the account out (POST /v1/connections/need). kernel.attest-owner: marks which messages the owner wrote (from_owner: TDLib's outgoing), so the owner's `cc <teammate>` summons one.
 roles:
   requests: [ kernel.events, kernel.owner-notice, kernel.attest-owner ]

@@ -1,5 +1,5 @@
-// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, a
-// backfilled one, an edit, a delete) and the chat's checkpoint into a local outbox; two drains then empty the outbox into
+// Ingest: every kept TDLib update commits, in one SQLite transaction, its warehouse rows, its kernel event (a new message, an edit, a delete; never
+// a backfilled one: history is stored, not posted) and the chat's checkpoint into a local outbox; two drains then empty the outbox into
 // idempotent sinks (keyed warehouse upserts; the kernel's log, in batches, by event id), so a crash never loses or double-fires a message. TDLib recovers its own update gaps; on top of that each chat
 // keeps a durable checkpoint (Aria's lesson: GramJS's catchUp was a stub), reconciled from history on start, on reconnect and
 // on TDLib's gap signals. Nothing here marks anything read (td.ts refuses those calls).
@@ -46,7 +46,7 @@ const EDIT_SEQ = "edit_seq";
 /** What ingest keeps of a chat: TDLib's chat object, kept current from its updates. */
 export type ChatState = { id: number; kind: ChatKind; title: string; notif: Td.chatNotificationSettings; lists: Td.ChatList[]; last?: { id: number; date: number } };
 
-/** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (an event too, marked data.backfill). */
+/** live: an update; reconcile: a missed live message read from history (fires its event); backfill: old history (rows only, no event). */
 type Mode = "live" | "reconcile" | "backfill";
 
 export interface Ingest {
@@ -234,7 +234,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       q.setRoot.run(m.chat_id, m.id, root);
       pushRow({ t: "chat", row: chatRow(c, v.muted) }, `chat:${c.id}`);
       pushRow({ t: "message", row: messageRow(m, { root, mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me }), ...(mode === "live" ? {} : { history: true }), ...(mode === "backfill" ? { baseline: true } : {}) });
-      if (verdict.event) {
+      if (verdict.event && mode !== "backfill") {
         const shown = text || `[${messageRow(m, { mentions_me: false, replies_to_me: false }).media_kind ?? "message"}]`;
         const sender = m.sender_id._ === "messageSenderUser" ? m.sender_id.user_id : undefined;
         const thread = topic !== undefined ? `t${topic}` : r ? String(root) : undefined;
@@ -242,7 +242,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
           connection: "telegram_account", resource: String(m.chat_id), id: `${m.chat_id}:${m.id}`, kind: "message", author: senderId(m.sender_id),
           text: shown.slice(0, 2000), ...(shown.length > 2000 ? { truncated: true } : {}), bot: sender !== undefined && bots.get(sender) === true,
           from_owner: ownerAuthored(m, owner), labels: verdict.labels,
-          data: { chat_type: c.kind, ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}), ...(mode === "backfill" ? { backfill: true } : {}) },
+          data: { chat_type: c.kind, ...(c.title ? { resource_name: c.title.slice(0, 120) } : {}), mentions_me: verdict.mentions_me, replies_to_me: verdict.replies_to_me, outgoing: m.is_outgoing, ...(thread ? { thread } : {}) },
         };
         push("kernel", e);
       }
@@ -415,6 +415,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       let from = 0;
       let stalled = false;
       let reachedEnd = false;
+      let floorHit = false;
       for (;;) {
         // From 0 the newest page; then strictly older than the oldest seen (offset 0 starts below from_message_id). A page with
         // nothing new is asked once more before it counts as the end (TDLib answers from its local copy first).
@@ -427,7 +428,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
           seen.add(m.id);
           fresh++;
           newest = Math.max(newest, m.id);
-          if (m.id <= cp || m.date < floor) reached = true;
+          if (m.id <= cp) reached = true;
+          else if (m.date < floor) reached = floorHit = true;
           else missed.push(m);
         }
         // TDLib may answer with fewer than `limit`: page on until the checkpoint or the window's edge.
@@ -445,6 +447,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       }
       missed.sort((a, b) => a.id - b.id);
       for (const m of missed) await ingestOne(m, "reconcile");
+      if (floorHit) log.warn({ chat: id, since: new Date(floor * 1000).toISOString() }, "reconcile stopped at the backfill window before the checkpoint: messages older than this are not in the event log");
       // History that stalled before the checkpoint may hide messages between: the checkpoint stays and the read is retried, as a failed one is; after STRIKES it moves on (a cleared chat has nothing below it).
       if (!reachedEnd) {
         const n = (strikes.get(id) ?? 0) + 1;

@@ -1031,14 +1031,13 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
         if (healthProbeOwners[pn]) fail(`two connections declare health probe ${pn}: ${healthProbeOwners[pn]} and ${k}`);
         healthProbeOwners[pn] = k;
       }
-      // events: what the source sends the kernel's event log: `reads` tools an agent must hold, `filter` keys a reader may select on, `reconcile` the module URL the kernel asks to replay a gap.
+      // events: what the source sends the kernel's event log: `reads` tools an agent must hold, `filter` keys a reader may select on,.
       if (c.events != null) {
         const ev = c.events;
-        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools], reconcile?: <its service's url> }`);
+        if (typeof ev !== "object" || Array.isArray(ev) || !Array.isArray(ev.reads) || !ev.reads.length || ev.reads.some((t: string) => !c.tools.read.includes(t)) || !Array.isArray(ev.filter) || ev.filter.some((f: unknown) => typeof f !== "string")) fail(`connection ${k}: events is { resource, kinds, filter: [keys], reads: [its read tools] }`);
         // Only keys the kernel's matcher evaluates (kernel/sdk/src/selector.ts).
         const unknown = ev.filter.filter((f: string) => !/^(kind|author|label|contains|bot|data\..+)$/.test(f));
         if (unknown.length) fail(`connection ${k}: events.filter ${unknown.join(", ")} isn't a key a reader may select on (kind, author, label, contains, bot, data.<key>)`);
-        if (ev.reconcile != null) ownEndpoint(name, def, ev.reconcile, `connection ${k}: events.reconcile`, endpoints);
       }
       put(paperclip.mcp_servers, k, { ...c, module: name }, "connection");
     }

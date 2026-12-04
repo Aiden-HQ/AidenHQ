@@ -18,10 +18,20 @@ it("slack_owner returns the sign-in's user id (from slack-mcp) without a bot, th
   const client = new Client({ name: "t", version: "0" });
   await client.connect(b);
   const owner = async () => JSON.parse(((await client.callTool({ name: "slack_owner", arguments: {} })).content as { text: string }[])[0]!.text);
-  expect(await owner()).toEqual({ user_id: null });
+  expect(await owner()).toEqual({ user_id: null, workspaces: [] });
   signedIn = true;
-  expect(await owner()).toEqual({ user_id: "U1" });
+  expect(await owner()).toEqual({ user_id: "U1", workspaces: [] });
   expect(seen[0]).toBe("http://slack-mcp:8082/internal/owner Bearer k");
   cfg.ownerId = "U2"; // paired: the bot's owner decides (/aiden, a bound thread's "forget")
-  expect(await owner()).toEqual({ user_id: "U2" });
+  expect(await owner()).toEqual({ user_id: "U2", workspaces: [] });
+});
+
+it("slack_owner names the owner's id and the event id prefix in each workspace", async () => {
+  const [a, b] = InMemoryTransport.createLinkedPair();
+  const none = (async () => new Response("{}", { status: 409 })) as unknown as typeof fetch;
+  await buildServer(kv(openDb(":memory:")), { botToken: "", ownerId: "U1" }, ownerReader("http://slack-mcp:8082", "k", none), undefined, async () => [{ team_id: "T1", user_id: "U9", home: true }, { team_id: "T2", user_id: "W2", home: false }]).connect(a);
+  const client = new Client({ name: "t", version: "0" });
+  await client.connect(b);
+  const r = JSON.parse(((await client.callTool({ name: "slack_owner", arguments: {} })).content as { text: string }[])[0]!.text);
+  expect(r.workspaces).toEqual([{ team_id: "T1", user_id: "U1", prefix: "" }, { team_id: "T2", user_id: "W2", prefix: "T2:" }]);
 });

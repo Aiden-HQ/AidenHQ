@@ -53,13 +53,13 @@ it("src_docs: a quiet pass does nothing until the visibility window is due; a la
   expect(warned.length).toBeGreaterThan(0); // a possible loss is logged
 });
 
-it("src_docs: a rebaseline of an already baselined table lists the baseline window and logs its rows as changes", async () => {
+it("src_docs: a rebaseline of an already baselined table lists the baseline window as baseline rows", async () => {
   const { store, writes } = fakeStore();
   await store.saveScope("drive", null, true);
   let listed = 0;
   await docsSink(store, { modifiedSince: async () => (listed++, { files: [file("a", "2026-11-10T00:00:00.000Z")] }) }).sync([], true, Date.parse("2026-11-11T00:00:00Z"));
   expect(listed).toBe(2); // the baseline, then the visibility window
-  expect(writes.map((w) => w.baseline)).toEqual([false, false]);
+  expect(writes.map((w) => w.baseline)).toEqual([true, false]);
 });
 
 it("summary uses role:default over responses", async () => {

@@ -124,7 +124,7 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
     { team_id: "T2", channel_id: "C1", ts: NEW_TS, text: "globex news", permalink: `https://globex.slack.com/archives/C1/${p(NEW_TS)}` },
   ]);
   expect(await q(`SELECT team_id, entity_id, url FROM src_slack.changes`)).toEqual([{ team_id: "T1", entity_id: `T1/C1/${OLD_TS}`, url: `https://acme.slack.com/archives/C1/${p(OLD_TS)}` }]);
-  expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:legacy-team", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
+  expect((await q(`SELECT scope FROM src_slack.scope ORDER BY scope`)).map((r) => r.scope)).toEqual(["T1:channel:C1", "T1:channel:C1:from", "T1:legacy-team", "T1:reconcile", "T1:reconcile-cycle", "T1:users", "T2:channel:C1", "T2:channel:C1:from", "T2:reconcile", "T2:reconcile-cycle", "T2:users"]);
   expect(await q(`SELECT team_id, channel_id FROM src_slack.channel ORDER BY team_id`)).toEqual([{ team_id: "T1", channel_id: "C1" }, { team_id: "T2", channel_id: "C1" }]);
   expect(await q(`SELECT team_id, user_id FROM src_slack.users ORDER BY team_id`)).toEqual([{ team_id: "T1", user_id: "U1" }, { team_id: "T2", user_id: "U1" }]);
   // Each workspace its own pass record: the failing one is recorded and logged, the others are not failed by it.
@@ -165,27 +165,24 @@ it("events from every workspace: the extra one's DMs and mentions are posted und
   const w = ws({ workspaces: [A, { ...B, name: "Globex", user_id: "UB" }, C] });
   await gapPass(store, relay, w, log, replay, undefined, NOW); // the baseline
   expect(sent).toEqual([]);
-  history.T1!.C1!.push({ ts: `${S - 300}.0`, text: "acme chatter", user: "U1" });
-  history.T2!.C1!.push({ ts: `${S - 300}.0`, text: "globex chatter", user: "U2" }, { ts: `${S - 290}.0`, text: "ping <@UB> please look", user: "U2" });
-  history.T2!.D1!.push({ ts: `${S - 280}.0`, text: "dm to you", user: "U9" });
+  // Messages arrive after the baseline was recorded (a message dated before it is history, however late Slack lists it).
+  history.T1!.C1!.push({ ts: `${S + 30}.0`, text: "acme chatter", user: "U1" });
+  history.T2!.C1!.push({ ts: `${S + 30}.0`, text: "globex chatter", user: "U2" }, { ts: `${S + 40}.0`, text: "ping <@UB> please look", user: "U2" });
+  history.T2!.D1!.push({ ts: `${S + 50}.0`, text: "dm to you", user: "U9" });
   // The owner's own reply in Globex: triage must still see it as theirs (data.from_owner), though the summon
   // path's top-level flag stays off (summoning is the bot workspace's).
-  history.T2!.D1!.push({ ts: `${S - 270}.0`, text: "my answer", user: "UB", thread_ts: `${S - 280}.0` });
+  history.T2!.D1!.push({ ts: `${S + 55}.0`, text: "my answer", user: "UB", thread_ts: `${S + 50}.0` });
   await gapPass(store, relay, w, log, replay, undefined, NOW + 60_000);
   expect(sent.map((e) => [e.id, e.resource, e.url, e.from_owner, e.to_agent, e.data])).toEqual([
-    [`C1:${S - 300}.0`, "C1", `https://slack.com/archives/C1/${p(`${S - 300}.0`)}`, false, undefined, undefined],
-    [`T2:C1:${S - 290}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S - 290}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
-    [`T2:D1:${S - 280}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 280}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
-    [`T2:D1:${S - 270}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 270}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", from_owner: true }],
+    [`C1:${S + 30}.0`, "C1", `https://slack.com/archives/C1/${p(`${S + 30}.0`)}`, false, undefined, undefined],
+    [`T2:C1:${S + 40}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S + 40}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
+    [`T2:D1:${S + 50}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S + 50}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
+    [`T2:D1:${S + 55}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S + 55}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", from_owner: true }],
   ]);
   // The next passes re-read the overlap: nothing is posted twice.
   sent.length = 0;
   await gapPass(store, relay, w, log, replay, undefined, NOW + 120_000);
   expect(sent).toEqual([]);
-  // Reconcile namespaces the same way (the same ids, tagged with the run).
-  const { reconcileSince } = await import("../src/sources.js");
-  await reconcileSince(relay, w, (S - 400) * 1000, "run-1", async (e) => void sent.push(e), { ownerId: "UA", log: { warn() {} } });
-  expect(sent.map((e) => e.id)).toEqual([`C1:${S - 300}.0`, `T2:C1:${S - 290}.0`, `T2:D1:${S - 280}.0`, `T2:D1:${S - 270}.0`]);
 });
 
 it("the primary's own events say when they are a DM or a mention of the owner, except in a bot's conversation", async () => {

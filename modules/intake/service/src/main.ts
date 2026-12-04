@@ -9,8 +9,9 @@ import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
 import { drain } from "./effects.ts";
 import { createJudgment } from "./judgment.ts";
 import { corrections, proposeLearned, ruleExecutor } from "./learn.ts";
-import { createReader, lookback, lookbackRuns } from "./reader.ts";
-import { BUILTIN, type Ctx } from "./rules.ts";
+import { due, init } from "./day0.ts";
+import { createReader } from "./reader.ts";
+import { BUILTIN, objectOf, type Ctx, type Ev } from "./rules.ts";
 import { openStore, type Match } from "./store.ts";
 import { intakeTools } from "./tools.ts";
 
@@ -20,7 +21,6 @@ const log = (msg: string, f?: Record<string, unknown>) => console.log(new Date()
 const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 // The token file is read on every call: the vault may write it after the service starts.
 const kernel = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE)).call(m, p, b) };
-// A source's replay can take minutes.
 const tool = async (connection: string, name: string, args: Record<string, unknown>) => {
   const { message } = await mcpClient({ url: (c: string) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${file(env.INTAKE_TOKEN_FILE)}` } })
     .request(connection, "tools/call", { name, arguments: args }, { signal: AbortSignal.timeout(60_000), tool: name });
@@ -28,7 +28,6 @@ const tool = async (connection: string, name: string, args: Record<string, unkno
   if (message.error || message.result?.isError) throw new Error(`${connection}.${name}: ${String(message.error?.message ?? JSON.stringify(message.result?.content ?? "")).slice(0, 200)}`);
   return message.result;
 };
-const slow = { call: (m: string, p: string, b?: unknown) => kernelClient(kernelUrl, file(env.INTAKE_TOKEN_FILE), { timeoutMs: 20 * 60_000 }).call(m, p, b) };
 const now = () => Date.now();
 const store = openStore(env.INTAKE_DB ?? "/data/intake.db");
 const judgment = createJudgment(store);
@@ -40,7 +39,15 @@ store.tx(() => {
   const contributed = (existsSync(points) ? JSON.parse(readFileSync(points, "utf8")).rules ?? [] : []) as { module: string; match: Match; action: string }[];
   const sources = contributed.map((r, i) => { const source = `module:${r.module}:${i}`; store.putRule({ origin: "module", match: r.match, action: r.action, source }, now()); return source; });
   store.keepRules("module", sources);
+  // One release: history a look-back or a source backfill queued before the log carried only news leaves the queue, an offered
+  // batch's too (its judge then gets `already`); delete next release.
+  for (const r of store.db.prepare("SELECT id, refs FROM pending WHERE state IN ('queued', 'offered') AND (json_extract(refs, '$.replay') IS NOT NULL OR json_extract(refs, '$.data.backfill') = 1)").all() as { id: string; refs: string }[]) {
+    store.markProcessed(objectOf(JSON.parse(r.refs) as Ev), now());
+    store.db.prepare("UPDATE pending SET state = 'decided' WHERE id = ?").run(r.id);
+    store.count("leave", now());
+  }
 });
+init(store, now());
 
 // Intake's own agent (the one holding ROLE) and whom it may hand items to (the kernel's directory: `delegates` by the kernel's one
 // rule, and each agent's readable event connections). Routing in code needs both; the task then goes to that agent's id.
@@ -65,13 +72,12 @@ async function holder(): Promise<string> {
   return String(t.id);
 }
 
-type ReaderRow = { reader?: string; routine?: string; after?: number; paused?: boolean; replays?: string[] };
+type ReaderRow = { reader?: string; routine?: string; after?: number; paused?: boolean };
 const readerRows = async (): Promise<ReaderRow[]> => ((await kernel.call("GET", "/v1/events/readers").catch(() => ({ readers: [] }))) as { readers?: ReaderRow[] }).readers ?? [];
 async function judgeReader(): Promise<{ after?: number; paused?: boolean }> {
   const r = (await readerRows()).find((x) => x.routine === "intake-judgment");
   return { after: r?.after, paused: r?.paused };
 }
-const replayable = async () => (await readerRows()).find((x) => x.reader === "module:intake:*")?.replays ?? [];
 
 /** Open tasks the agent filed before (today's markers: gmail:, slack:, telegram:, whatsapp:) become the conversations' open tasks, read at every start, so a later message is noted on them and a removed label closes them. */
 async function rebuildMarkers() {
@@ -86,7 +92,7 @@ async function rebuildMarkers() {
   }
 }
 
-const status = () => ({ ...judgment.status(now()), lookback: lookbackRuns(store), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
+const status = () => ({ ...judgment.status(now()), rules: store.rules().length, today: store.counts(new Date().toISOString().slice(0, 10)) });
 const reader = createReader({ kernel, store, ctx, now, log });
 const kick = async () => { await drain(kernel, store, { now, log, logged: judgment.logged, agentId: (key) => team.ids[key], tool }); };
 
@@ -99,6 +105,7 @@ void (async () => {
       if (!rebuilt) rebuilt = await rebuildMarkers().then(() => true, (e) => (log("open tasks not read yet; retried", { err: String(e.message).slice(0, 200) }), false));
       await reader.tick();
       judgment.cut(now());
+      due(store, now());
       await kick();
       if (now() - last > 60_000) {
         last = now();
@@ -118,7 +125,7 @@ void (async () => {
 })();
 
 const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
-const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, status, lookback: async (days) => lookback(slow, store, days, now(), log, await replayable()) }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
+const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, ctx, status }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
   () => file(env.INTAKE_SERVICE_KEY_FILE), (req) => verifyCaller(req, jwks, "intake"));
 const executor = serveExecutor(ruleExecutor(store, now), { key: file(env.INTAKE_SERVICE_KEY_FILE), kernelUrl, log });
 
