@@ -162,6 +162,7 @@ export function resolveSkills(skills: SkillRef[], harness: string, at: { base: s
     }
     const from = p.owner ? join(root, "skills", `${p.owner}__${p.repo}`) : join(root, "skills");
     let found: string[] = [];
+    // ignore: a missing or unreadable folder reads as none
     try { found = readdirSync(from, { recursive: true }).map(String).filter((f) => basename(dirname(f)) === p.name && basename(f) === "SKILL.md" && !f.split("/").includes("node_modules")).sort().map((f) => join(from, dirname(f))); } catch {}
     if (!found.length && p.owner) throw new Error(`skill ${p.name} isn't installed from ${p.owner}/${p.repo}`);
     for (const d of found.slice(0, 1)) if (!all.skillDirs.includes(d)) all.skillDirs.push(d);
@@ -314,6 +315,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   }
   let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = "";
+  // ignore: a missing or unreadable file reads as none
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
@@ -449,6 +451,7 @@ async function codegenie({ model, effort, root, base, minutes, scratch, own, tru
     env: { PATH: String(process.env.PATH), HOME: home, OPENROUTER_API_KEY: String(process.env.OPENROUTER_API_KEY ?? ""), CODEGENIE_GATEWAY: gateway(), NODE_OPTIONS: `--import=${join(HERE, "gateway-fetch.ts")}` },
   });
   let v: GenieReview | undefined;
+  // ignore: a body that isn't JSON reads as none
   try { v = JSON.parse(r.stdout); } catch {}
   if (r.code !== 0 || !v || !Array.isArray(v.findings)) return { message: "", read: false, cause: stopped(r) };
   const b = v.budgetSummary, cov = v.coverage;
@@ -463,6 +466,7 @@ export function nativeReview(rollouts: string[]): NativeReview | undefined {
   let found: NativeReview | undefined;
   for (const text of rollouts) for (const l of text.split("\n")) {
     if (!l.includes("ExitedReviewMode")) continue;
+    // ignore: a body that isn't JSON reads as none
     try { const e = JSON.parse(l); if (e?.payload?.item?.type === "ExitedReviewMode" && e.payload.item.review_output) found = e.payload.item.review_output; } catch {}
   }
   return found;
@@ -643,6 +647,7 @@ async function codexNative({ instructions, model, effort, root, files, head, lef
     const r = await run("codex", ["exec", "review", "-", "--skip-git-repo-check", "--ignore-rules", "--json", "-o", join(tmp, "answer.txt")], { cwd, minutes: remaining, env: codexEnv(home), input });
     const events: CodexEvent[] = r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter(Boolean);
     let rollouts: string[] = [];
+    // ignore: a missing or unreadable folder reads as none
     try { rollouts = readdirSync(join(home, "sessions"), { recursive: true }).map(String).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(join(home, "sessions", f), "utf8")); } catch {}
     const v = nativeReview(rollouts);
     // A group is delivered when its turn completed and its verdict parsed (codex leaves overall_correctness empty when the model's answer didn't).

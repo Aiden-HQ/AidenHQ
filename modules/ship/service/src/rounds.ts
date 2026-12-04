@@ -84,6 +84,7 @@ const UNRULED_MAX = 5;
 /** The task's record of `body` filed since `since`, or an open one the kernel would answer the same request with; null when the
  * task's records can't be read now (nothing is known). */
 async function filedSince(kernel: Kernel, body: { kind: string; task?: string; args: Record<string, unknown> }, since: string): Promise<string | undefined | null> {
+  // ignore: a failed read reads as none
   const work = body.task ? await kernel.call("GET", `/v1/work?task=${encodeURIComponent(body.task)}`).catch(() => null) : undefined;
   if (work === null) return null;
   const filed = ((work?.records ?? []) as { id?: string; kind?: string; state?: string; args?: unknown; created_at?: string }[])

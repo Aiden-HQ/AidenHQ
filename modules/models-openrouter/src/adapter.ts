@@ -49,6 +49,7 @@ export function classifyError(status: number, text: string): ProviderError | und
     // An in-band error event may carry its fields at the top (a Responses `{"type":"error","code":402,...}`) rather than nested.
     const event = j.type === "error" ? j : undefined;
     e = (j.error && typeof j.error === "object" ? j.error : j.response?.error) ?? event ?? {};
+  // ignore: a body that isn't JSON is told by its status
   } catch {}
   // The code an error event carries says as much as an HTTP answer's: an event's own 402 counts even with no nested error.
   const code = Number(e.code);

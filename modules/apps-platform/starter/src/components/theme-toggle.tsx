@@ -29,7 +29,7 @@ export function useThemeMode() {
       if (m === "system") localStorage.removeItem("theme")
       else localStorage.setItem("theme", m)
     } catch {
-      /* private mode: the choice lasts for this page only */
+      /* ignore: private mode: the choice lasts for this page only */
     }
     setMode(m)
     window.dispatchEvent(new Event("themechange"))

@@ -75,6 +75,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     });
     let res = await go(t);
     if (res.status === 401) {
+      // ignore: the body is only being freed
       await res.body?.cancel().catch(() => {});
       try {
         const next = await refresh(s, o, t.access_token);
@@ -111,6 +112,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
         let rows: Record<string, unknown>[] = [];
         for (const v of ["99.0.0", "0.0.0"]) {
           const res = await send("GET", `/models?client_version=${v}`, undefined, AbortSignal.timeout(20_000));
+          // ignore: the body is only being freed
           if (!res.ok) { await res.body?.cancel().catch(() => {}); continue; }
           rows = ((await res.json()) as { models?: Record<string, unknown>[] }).models ?? [];
           if (rows.length) break;
@@ -150,6 +152,7 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
     classify(status, text) {
       type E = { code?: unknown; type?: unknown; message?: unknown; param?: unknown; resets_at?: unknown; resets_in_seconds?: unknown; plan_type?: unknown };
       let j: E & { error?: E; response?: { error?: E }; detail?: unknown } = {};
+      // ignore: a body that isn't JSON reads as none
       try { j = JSON.parse(text); } catch {}
       const e = j.error ?? j.response?.error ?? j; // a body, a response.failed event, or an error event with its code on top
       const at = status >= 400 ? status : undefined; // an in-band failure rides a 200: the kind's own status then
@@ -182,7 +185,9 @@ export function createAdapter(deps: Pick<AdapterDeps, "secret" | "saveSecret" | 
             const data = ev.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
             let j: { type?: string } = {};
             try { j = JSON.parse(data); } catch { continue; }
+            // ignore: the body is only being freed
             if (j.type === "response.completed") { void rd.cancel().catch(() => {}); return true; }
+            // ignore: the body is only being freed
             if (j.type === "response.failed" || j.type === "error") { void rd.cancel().catch(() => {}); return a.classify(res.status, data) ?? new ProviderError("unavailable", "ChatGPT's answer failed"); }
           }
         }

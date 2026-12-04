@@ -63,7 +63,10 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   pass is only an outage 30 minutes after the last good one (slack's is an hour).
   The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
   `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
-  pass is retired, so its detector key recovers within one tick instead of after the 8-day window. A scope left behind by a
+  pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
+  A gap marker (`status = 'gap'`, the missed stretch in `detail`) is not a pass: it has no error, so `/internal/sources` never
+  counts it as a scope's good pass or as its latest failure, the scope's next normal pass row is its recovery, and a name
+  whose only rows are gap markers (a feed with no warehouse source of its own) is not reported at all. A scope left behind by a
   rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
   last good pass, so one failure with nothing after it is not "every pass has failed".
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)

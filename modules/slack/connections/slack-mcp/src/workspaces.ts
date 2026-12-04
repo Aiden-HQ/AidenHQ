@@ -48,6 +48,7 @@ export function workspacesFile(path: string, state?: StateOptions) {
       }
       return result;
     });
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     queue = run.catch(() => undefined);
     return run;
   };
@@ -163,7 +164,7 @@ export function searchPage(r: CallToolResult): { results: string; next_cursor?: 
       const next = typeof j.pagination_info === "string" ? /cursor `([^`]+)`/.exec(j.pagination_info)?.[1] : undefined;
       return { results: j.results, ...(next ? { next_cursor: next } : {}) };
     }
-  } catch { /* not JSON: kept as text */ }
+  } catch { /* ignore: not JSON: kept as text */ }
   return { results: text };
 }
 
@@ -358,6 +359,7 @@ export function workspaces(o: WorkspacesOptions) {
   /** Whether this workspace's own session advertises `name` (on the read endpoint: as a read): asked of the session the call will use, so a healthy workspace's search is never refused because another's sign-in failed. Undefined when the session couldn't list its tools (callers answer "unknown", a retry). */
   async function advertises(id: string, name: string, readOnly: boolean): Promise<boolean | undefined> {
     const t = team(id);
+    // ignore: a failed read reads as none
     const list = await t.proxy.list().catch(() => undefined);
     if (!list) return undefined;
     const tool = list.find((x: Tool) => x.name === name);

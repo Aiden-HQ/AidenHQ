@@ -15,7 +15,7 @@ export function siteCloudId(result: { content?: unknown; structuredContent?: unk
   const lists: unknown[] = [];
   if (result.structuredContent) lists.push(result.structuredContent);
   for (const c of (Array.isArray(result.content) ? result.content : []) as { type?: string; text?: string }[]) {
-    if (c.type === "text" && c.text) try { lists.push(JSON.parse(c.text)); } catch { /* not JSON */ }
+    if (c.type === "text" && c.text) try { lists.push(JSON.parse(c.text)); } catch { /* ignore: not JSON */ }
   }
   for (const l of lists) {
     // A bare list, { resources }, or (Atlassian, 2026-11) { data: { resources } }; the id is `id` or `cloudId`.

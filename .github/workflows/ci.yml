@@ -507,7 +507,7 @@ jobs:
       pull-requests: read # the PR's current head
     steps:
       # A newer push cancels this run's jobs, yet this job still runs and would post a red for the old head. When a job was
-      # cancelled and the PR's head has moved on, cancel this run too and post nothing; a cancelled job on the current head (a
+      # cancelled and the PR's head has moved on (or a newer run of this head replaced it), cancel this run too and post nothing; a cancelled job on the current head (a
       # timeout, a manual cancel) falls through to the gate and fails it.
       - if: ${{ github.event_name == 'pull_request' && contains(needs.*.result, 'cancelled') }}
         env:
@@ -518,7 +518,9 @@ jobs:
           RUN_ID: ${{ github.run_id }}
         run: |
           now=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) || exit 0
-          [ "$now" != "$HEAD_SHA" ] || exit 0
+          # A newer run on the same head (a retarget or edit replaced this one) superseded it too.
+          newer=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request" --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length") || exit 0
+          [ "$now" != "$HEAD_SHA" ] || [ "$newer" != 0 ] || exit 0
           gh run cancel "$RUN_ID" -R "$REPO" || exit 0
           sleep 60 # the cancel ends this job
       - env:

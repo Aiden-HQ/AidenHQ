@@ -66,6 +66,7 @@ function holdForPause(objects: KubeObject[]): KubeObject[] {
     }
     db.prepare("INSERT OR REPLACE INTO ops_state (k, v) VALUES ('pause', ?)").run(JSON.stringify({ at: rec.at ?? new Date().toISOString(), ...rec }));
     db.exec("COMMIT");
+  // ignore: the rollback of a failed write; the write's own error is handled around it
   } catch (e) { try { db.exec("ROLLBACK"); } catch {} throw e; } finally { db.close(); }
   return objects;
 }

@@ -38,8 +38,11 @@ async function devtools() {
 // request (redirects and subresources included). Browser-wide, before the first navigation.
 async function guard(dt, headers, own) {
   dt.on["Fetch.requestPaused"] = ({ requestId, request: q }) => {
+    // ignore: the page's request is already gone
     if (q.method !== "GET" && q.method !== "HEAD") return dt.send("Fetch.failRequest", { requestId, errorReason: "BlockedByClient" }).catch(() => {});
+    // ignore: a url that doesn't parse is not the app's own origin
     let ok = false; try { ok = new URL(q.url).origin === own; } catch {}
+    // ignore: the page's request is already gone
     dt.send("Fetch.continueRequest", ok ? { requestId, headers: Object.entries({ ...q.headers, ...headers }).map(([name, value]) => ({ name, value: String(value) })) } : { requestId }).catch(() => {});
   };
   await dt.send("Fetch.enable", { patterns: [{ urlPattern: "*", requestStage: "Request" }] });

@@ -16,5 +16,6 @@ console.log(body);
 let status: unknown;
 try {
   status = JSON.parse(body).status;
+// ignore: a health answer that isn't JSON counts as unhealthy
 } catch {}
 process.exit(res.ok && status === "healthy" ? 0 : 1);

@@ -1,5 +1,5 @@
 // Observations only (deploys, incidents). Desired state lives in git (the instance apps.yaml + config/apps.modules.yaml).
-import Database from "better-sqlite3";
+import { openDb, tx } from "@aidenhq/sdk/sqlite";
 
 export interface Deploy {
   id: number; app: string; sha: string; images_json: string; by: string; at: number; status: string; detail: string; disqualified?: number;
@@ -9,8 +9,7 @@ export interface PreviewRow { name: string; app: string; pr: number; port: numbe
 export interface Incident { id: number; app: string; opened_at: number; closed_at: number | null; kind: string; detail: string }
 
 export function openStore(path: string) {
-  const db = new Database(path);
-  db.pragma("journal_mode = WAL");
+  const db = openDb(path);
   db.exec(`
     CREATE TABLE IF NOT EXISTS deploys (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, sha TEXT, images_json TEXT, by TEXT, at INTEGER, status TEXT, detail TEXT);
     CREATE TABLE IF NOT EXISTS incidents (id INTEGER PRIMARY KEY AUTOINCREMENT, app TEXT, opened_at INTEGER, closed_at INTEGER, kind TEXT, detail TEXT);
@@ -19,9 +18,9 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS withheld (app TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS previews (name TEXT PRIMARY KEY, app TEXT NOT NULL, pr INTEGER NOT NULL, port INTEGER NOT NULL UNIQUE, sha TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, comment_id INTEGER, reason TEXT);`);
   // A database from before `reason`: added here, under the write lock so two openers can't both try the ALTER.
-  db.transaction(() => {
+  tx(db, () => {
     if (!(db.prepare(`PRAGMA table_info(previews)`).all() as { name: string }[]).some((c) => c.name === "reason")) db.exec(`ALTER TABLE previews ADD COLUMN reason TEXT`);
-  }).immediate();
+  });
   const putPreview = db.prepare(`INSERT INTO previews (name, app, pr, port, sha, status, at, comment_id, reason) VALUES (@name, @app, @pr, @port, @sha, @status, @at, @comment_id, @reason)
     ON CONFLICT (name) DO UPDATE SET sha = excluded.sha, status = excluded.status, at = excluded.at, comment_id = excluded.comment_id, reason = excluded.reason`);
   const allPreviews = db.prepare(`SELECT * FROM previews ORDER BY app, pr`);
@@ -46,7 +45,8 @@ export function openStore(path: string) {
   const closeInc = db.prepare(`UPDATE incidents SET closed_at = ? WHERE app = ? AND closed_at IS NULL AND (? IS NULL OR kind IN (SELECT value FROM json_each(?)))`);
   return {
     /** The new deploy row's id. */
-    addDeploy: (d: Omit<Deploy, "id">) => Number(addDeploy.run(d).lastInsertRowid),
+    addDeploy: (d: Omit<Deploy, "id">) =>
+      Number(addDeploy.run({ app: d.app, sha: d.sha, images_json: d.images_json, by: d.by, at: d.at, status: d.status, detail: d.detail }).lastInsertRowid),
     lastDeploy: (app: string) => lastDeploy.get(app) as Deploy | undefined,
     /**
      * The deploy of what runs now: the last record, unless that one is of another commit than the running one (a build that
@@ -57,7 +57,7 @@ export function openStore(path: string) {
       const last = lastDeploy.get(app) as Deploy | undefined;
       const sha = (getRunning.get(app) as { sha: string } | undefined)?.sha;
       if (!last || !sha || last.sha === sha) return last;
-      return (deploysOf.all(app, sha) as Deploy[]).find((d) => d.status === "healthy") ?? last;
+      return (deploysOf.all(app, sha) as unknown as Deploy[]).find((d) => d.status === "healthy") ?? last;
     },
     /**
      * The commit whose containers are up (set when `compose up` succeeds: deploy, rollback, auto-rollback; cleared when a
@@ -66,7 +66,7 @@ export function openStore(path: string) {
     running: (app: string) => (getRunning.get(app) as { sha: string } | undefined)?.sha,
     setRunning: (app: string, sha: string, at = Date.now()) => void setRunning.run(app, sha, at),
     clearRunning: (app: string) => void clearRunning.run(app),
-    goodDeploys: (app: string) => goodDeploys.all(app) as Deploy[],
+    goodDeploys: (app: string) => goodDeploys.all(app) as unknown as Deploy[],
     /**
      * Whether the app may be served. Three conditions, all cheap on a per-tick path: a revision in the `running` row (a
      * confirmed stop clears it, and a healthy row in the history proves nothing about what is up), no hold from a failed
@@ -84,7 +84,7 @@ export function openStore(path: string) {
       return !was;
     },
     /** A deploy recorded healthy is the proof that what is up is the commit that was checked: serve again. True when held. */
-    unwithhold: (app: string) => clearWithheld.run(app).changes > 0,
+    unwithhold: (app: string) => !!clearWithheld.get(app),
     /** A healthy deploy that failed later (the post-deploy watch rolled it back): never a rollback target again. */
     markRolledBack: (id: number, why: string) => void rolledBack.run(why, id),
     /**
@@ -92,19 +92,20 @@ export function openStore(path: string) {
      * so its row cannot honestly be marked `rolled_back`.
      */
     disqualify: (id: number, why: string) => void disqualify.run(why, id),
-    recentDeploys: (app: string, n = 5) => recent.all(app, n) as Deploy[],
+    recentDeploys: (app: string, n = 5) => recent.all(app, n) as unknown as Deploy[],
     /**
      * Every deploy of one exact commit, newest first, over the whole table (never a window): a merged commit stops being
      * provable as deployed once the bounded list has moved past it, which is not the same as never having deployed.
      */
-    deploysOf: (app: string, sha: string) => deploysOf.all(app, sha) as Deploy[],
-    previews: () => allPreviews.all() as PreviewRow[],
-    putPreview: (r: PreviewRow) => void putPreview.run(r),
+    deploysOf: (app: string, sha: string) => deploysOf.all(app, sha) as unknown as Deploy[],
+    previews: () => allPreviews.all() as unknown as PreviewRow[],
+    putPreview: (r: PreviewRow) =>
+      void putPreview.run({ name: r.name, app: r.app, pr: r.pr, port: r.port, sha: r.sha, status: r.status, at: r.at, comment_id: r.comment_id ?? null, reason: r.reason ?? null }),
     dropPreview: (name: string) => void dropPreview.run(name),
     openIncident: (app: string) => openInc.get(app) as Incident | undefined,
-    addIncident: (app: string, kind: string, detail: string, at = Date.now()) => addInc.run(app, at, kind, detail).lastInsertRowid as number,
+    addIncident: (app: string, kind: string, detail: string, at = Date.now()) => Number(addInc.run(app, at, kind, detail).lastInsertRowid),
     /** Closes the app's open incident (of the given kinds only, when set). */
-    closeIncident: (app: string, kinds?: string[], at = Date.now()) => closeInc.run(at, app, kinds ? 1 : null, JSON.stringify(kinds ?? [])).changes > 0,
+    closeIncident: (app: string, kinds?: string[], at = Date.now()) => Number(closeInc.run(at, app, kinds ? 1 : null, JSON.stringify(kinds ?? [])).changes) > 0,
   };
 }
 export type Store = ReturnType<typeof openStore>;

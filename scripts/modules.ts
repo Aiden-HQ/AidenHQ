@@ -541,7 +541,7 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   notify_attention: "gone: routine messages are digested, nothing is capped",
   notify_daily_cap: "gone: routine messages are digested, nothing is capped",
   notify_blocked: "gone: routine messages are digested, nothing is muted per agent",
-  notify_digest_hours: "a fixed 9:00, 13:00 and 18:00 owner-local",
+  notify_digest_hours: "a fixed 9:00 owner-local (one digest a day)",
   telegram_backfill_days: "a fixed 30 days",
   hubspot_history_days: "a fixed 365 days",
   history_days: "a fixed 365 days",
@@ -591,6 +591,7 @@ function ownerTerms(own: Obj, settings: Obj, declared: Obj) {
     if (Array.isArray(v) || (v && typeof v === "object")) return Object.values(v).forEach(walk);
     if (typeof v !== "string") return;
     for (const m of v.matchAll(/([\w.+-]+)@([\w-]+(?:\.[\w-]+)+)/g)) { add(m[0]); add(m[1]); add(m[2]); }
+    // ignore: a value that isn't a URL names no host
     if (/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) { try { add(new URL(v).hostname); } catch {} }
     else if (/^(?:[a-z0-9-]+\.)+[a-z]{2,}$/i.test(v)) add(v);
   };
@@ -611,7 +612,7 @@ function substitute(value: any, settings: Obj, compose = false): any {
 /** A module's agent and routine values as compiled without overrides (settings substituted; raw while its settings are unset). */
 function moduleDefaults(def: Obj, settings: Obj) {
   let d = def;
-  try { d = substitute(def, settings); } catch { /* a disabled module's settings may be unset */ }
+  try { d = substitute(def, settings); } catch { /* ignore: a disabled module's settings may be unset */ }
   return { agents: d.agents ?? {}, routines: Object.fromEntries(Object.entries(d.routines ?? {}).map(([k, { when: _w, ...r }]: [string, any]) => [k, r])) };
 }
 

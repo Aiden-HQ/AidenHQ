@@ -1,4 +1,4 @@
-import Database from "better-sqlite3";
+import { DatabaseSync } from "node:sqlite";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
@@ -162,7 +162,7 @@ describe("PR previews", () => {
 
     // A database from before the column: its preview row still reads, and writing it again adds the reason.
     const file = `${s.appsData}/old.sqlite`;
-    const old = new Database(file);
+    const old = new DatabaseSync(file);
     old.exec(`CREATE TABLE previews (name TEXT PRIMARY KEY, app TEXT NOT NULL, pr INTEGER NOT NULL, port INTEGER NOT NULL UNIQUE, sha TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, comment_id INTEGER);
       INSERT INTO previews (name, app, pr, port, sha, status, at, comment_id) VALUES ('demo-pr-2', 'demo', 2, 39100, '${sha("2")}', 'failed', 1, NULL);`);
     old.close();

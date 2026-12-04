@@ -83,6 +83,7 @@ export function createSummon(d: { td: () => TdClient | undefined; store: Store; 
       if (s?._ !== "messageSenderUser") return String(s?.chat_id ?? "");
       if (!names.has(s.user_id)) {
         if (now() >= until) return String(s.user_id);
+        // ignore: a failed read reads as none
         const u = await within(c.td.invoke<any>({ _: "getUser", user_id: s.user_id }), until - now()).catch(() => undefined);
         names.set(s.user_id, [u?.first_name, u?.last_name].filter(Boolean).join(" ") || String(s.user_id));
       }

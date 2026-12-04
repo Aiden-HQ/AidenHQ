@@ -29,6 +29,7 @@ import { identifierRefused } from "./task-identifier.ts";
 import { codeRefusal, ownerVeto } from "./review-loop.ts";
 import { colleagueReply } from "./colleague-reply.ts";
 import { AUTONOMY, RETRY_MS, retryWait, capText, computeTier, shadowed, type Autonomy, type Raise, type Cap, type Tier, type Verdict } from "./tier.ts";
+import { maxOf } from "./extent.ts";
 
 /** A session's code host write (a kind's args, or a GitHub tool's arguments) that names the instance repo: refused in code, as the session git token's route refuses it (only Apply writes there). */
 export function instanceRefusal(instance: string | undefined, args: unknown): Verdict | undefined {
@@ -133,7 +134,7 @@ export function render(t: Partial<Card>, values: { [k: string]: unknown }, detai
 const literal = (c: Partial<Card>) => Object.fromEntries(Object.keys(c).filter((k) => k !== "reason").map((k) => [k, `{{${k}}}`])) as Partial<Card>;
 
 /** Text a module wrote, inside a fence it can't close, for a notice posted on a task. */
-export const fenced = (text: string) => { const f = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${text}\n${f}`; };
+export const fenced = (text: string) => { const f = "`".repeat(maxOf([...text.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${text}\n${f}`; };
 export const MARKER = "<!-- aidenhq-approval -->";
 /** Marks a comment as a wake notice too: dispatch reads it as data that wakes the agent, never the owner's words (escalate.ts). */
 export const WAKE_MARK = "<!-- aidenhq-wake -->";

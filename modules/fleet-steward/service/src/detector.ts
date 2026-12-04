@@ -7,6 +7,9 @@ import { addDays, dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 const MIN = 60_000;
 const DAY_MS = 24 * 60 * MIN;
 const DOWN_MS = 15 * MIN; // an app incident open this long (the app-incident loop had its chance)
+/** A dispatch stall is recovered for good only after this long healthy: a 15-minute blip inside a longer stall is the same
+ * incident, not a new one to page. */
+const DISPATCH_RECOVER_MS = 30 * MIN;
 const STALE_MS = 60 * MIN; // a source with no good pass this long
 /** Sources on their own cadence: the security scanner runs daily; the GitHub change feed records a run every 5 minutes. */
 const STALE_FOR: Record<string, number> = { security: 26 * 60 * MIN, github_feed: 15 * MIN };
@@ -203,6 +206,29 @@ export function detectorState(kv: Pick<Kv, "get">): State {
   }
 }
 
+/**
+ * The dispatch page's decide step, kept pure so it is tested apart from the kernel read: one page per stall. While the stall
+ * stands, page only if this incident has not paged yet. A healthy sample starts a recovery window; the incident is forgotten
+ * (so its next occurrence pages again) only once the fleet has been healthy for DISPATCH_RECOVER_MS, never on a blip inside a
+ * longer stall.
+ */
+export function dispatchDecision(o: { stalled: boolean; paged: boolean; healthySince?: number }, t: number): { page: boolean; healthySince?: number; forget: boolean } {
+  if (o.stalled) return { page: !o.paged, forget: false };
+  if (!o.paged) return { page: false, forget: false };
+  const since = o.healthySince ?? t;
+  // A polling interval lands on or just past the threshold: forgetting at exactly DISPATCH_RECOVER_MS (not only beyond it) keeps
+  // an interval that steps over the boundary from carrying the old page marker into a later outage, which would then never page.
+  if (t - since >= DISPATCH_RECOVER_MS) return { page: false, forget: true };
+  return { page: false, healthySince: since, forget: false };
+}
+
+/** An open flag the owner should hear about: never filed to a task (`fired`), never told, and older than a day. `fired` is the
+ * only evidence a flag was heard: a flag's `task` names the task it is *about* (a review card's), not a task it was filed to, so it
+ * does not count. A flag that recovers leaves `open` (and its `told` with it), so a genuinely new incident is told again. */
+export function unheardFlags(open: Record<string, { at: string; fired: boolean; told?: boolean }>, t: number, max = DAY_MS): string[] {
+  return Object.entries(open).filter(([, o]) => !o.fired && !o.told && t - Date.parse(o.at) > max).map(([key]) => key);
+}
+
 type Check = () => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
 export const QUIET_MS = 30 * MIN;
@@ -215,6 +241,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
   const groups = Object.keys(checks);
   for (const key of Object.keys(s.open)) if (!groups.some((g) => key.startsWith(`${g}:`))) delete s.open[key];
   for (const [group, check] of Object.entries(checks)) {
+    // ignore: a failed read reads as none
     const found = await check().catch(() => undefined);
     if (!found) continue;
     const tripped = new Map(found.map((i) => [`${group}:${i.key}`, i]));
@@ -234,11 +261,22 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     }
   }
   // The owner hears only that the Steward itself can't be reached: a flag no task has carried for a day (one fixed line, never
-  // a flag's own text), since that is the case where nobody else would act.
-  const unheard = Object.values(s.open).filter((o) => !o.fired && !o.told && Date.parse(at) - Date.parse(o.at) > DAY_MS);
+  // a flag's own text), since that is the case where nobody else would act. The line states that fact only: this path files no
+  // check task, so it can't promise one is running, and it asks the owner to do nothing.
+  const unheard = unheardFlags(s.open, Date.parse(at));
   if (unheard.length) {
-    // Marked told only once the notice went out (a kernel blip is retried on the next tick).
-    if (await notify("The Fleet Steward is unreachable: its health flags have not reached it for a day. Ask Aiden to check the fleet-steward module.").then(() => true, () => false)) for (const o of unheard) o.told = true;
+    // Marked told only once the notice went out (a kernel blip is retried on the next tick); a flag that recovers loses the mark
+    // with its open entry, so a genuinely new incident is told again.
+    // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
+    // Named keys are capped so the line fits a phone notification's 300-character body: a long list would be clipped there, and the
+    // flags past the cut were still marked told. The count says how many there were, so none is silently left out.
+    const cleaned = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120));
+    const shown: string[] = [];
+    for (const k of cleaned) if ([...shown, k].join("`, `").length <= 160) shown.push(k); else break;
+    const more = cleaned.length - shown.length;
+    const named = `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+    const text = `The Fleet Steward's health flags have not reached it for a day (${named}).`;
+    if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }
   // A jammed gate (a PR on code review, an approval card with the AI reviewer, an answered wait that never resumed) stays closed for
   // everyone while it is open, so two hours after it was raised the Steward gets its own check task naming it (the Steward didn't clear
@@ -414,6 +452,7 @@ export async function unresumedWaits(rows: StateRow[], t: number, comments: (tas
   for (let n = 0; n < scan; n++) {
     const r = due[(start + n) % due.length]!;
     const since = r.wait_since ?? r.since;
+    // ignore: a failed read reads as none
     const mine = r.reason === "delegator_wait" ? await holder(r.task).catch(() => undefined) : undefined;
     const answer = (await comments(r.task).catch(() => [])).find((c) => !c.deletedAt && Date.parse(c.createdAt) > Date.parse(since) && age(c.createdAt, t) > UNRESUMED_MS && (r.reason === "owner_wait" ? ownerWords(c) : !internalNote(c) && c.authorAgentId !== (mine ?? r.holder)));
     if (answer) found.push({ key: r.task, reason: `task ${r.identifier ?? r.task} has not resumed ${mins(age(answer.createdAt, t))} after its ${r.reason === "owner_wait" ? "owner's" : "delegator's"} answer arrived (the wait began ${mins(age(since, t))} ago)` });
@@ -545,7 +584,7 @@ export function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   }).map((s) => s.name);
 }
 
-export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
+export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string, key?: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
   const now = d.now ?? (() => Date.now());
   let appsOkAt = now(); // apps-mcp's last answer: a restart (an apply) is not an outage
   const companies = async () => (await d.kernel.read("/api/companies")) as Company[];
@@ -556,6 +595,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     const seen = new Map<string, IssueRow>();
     return async (id: string) => {
       let i = seen.get(id);
+      // ignore: a failed read reads as none
       if (!i) { i = (await (d.kernel.read(`/api/issues/${encodeURIComponent(id)}`) as Promise<IssueRow>).catch(() => undefined)) ?? undefined; if (i) seen.set(id, i); }
       return i;
     };
@@ -631,6 +671,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       for (const a of await agents()) {
         for (const j of await jobsOf(a.id)) {
           if (!j.task || j.state !== "failed" || age(j.ended_at, t) > SHARED_FAIL.windowMs || looked++ >= SHARED_FAIL.lookups) continue;
+          // ignore: a failed read reads as none
           const final = ((await d.kernel.call("GET", `/v1/work?job=${encodeURIComponent(j.id)}`).catch(() => undefined)) as { final?: string | null } | undefined)?.final ?? "";
           const error = /^The job failed: (.+)/s.exec(final)?.[1];
           const name = error ? await lookup()(j.task) : undefined;
@@ -721,9 +762,30 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     async dispatch() {
       const t = now();
       const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null }; last_started_at?: string | null };
-      if (!w.waiting?.count || age(w.waiting.oldest_at, t) <= DOWN_MS || age(w.last_started_at, t) <= DOWN_MS) return (forgetTold("dispatch-stalled", []), []);
-      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting.oldest_at, t)))} while ${w.waiting.count} wake${w.waiting.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting.oldest_cause)}).`;
-      await announce("dispatch-stalled", text, (x) => d.owner?.(x));
+      const stalled = Boolean(w.waiting?.count && age(w.waiting.oldest_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
+      const paged = told().includes("dispatch-stalled");
+      const since = Number(d.kv.get("dispatch_healthy_since") ?? "") || undefined;
+      const decide = dispatchDecision({ stalled, paged, ...(since ? { healthySince: since } : {}) }, t);
+      // A stall restarts the recovery window from its own start, so a later healthy spell is timed from then, not from a stale one.
+      if (stalled || decide.healthySince === undefined) d.kv.set("dispatch_healthy_since", "");
+      else d.kv.set("dispatch_healthy_since", String(decide.healthySince));
+      if (decide.forget) {
+        forgetTold("dispatch-stalled", []);
+        d.kv.set("dispatch_healthy_since", "");
+        d.kv.set("dispatch_incident", "");
+        return [];
+      }
+      if (!stalled) return [];
+      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)}).`;
+      // Each stall episode gets its own router dedupe key. Not the text (same count and rounded age hash alike) and not the oldest
+      // waiting wake either: that wake outlives a healthy spell, so two episodes would share a key and the router would drop the
+      // second page as a duplicate while `announce` recorded it as told. The episode id is minted when a stall starts, kept while it
+      // stands (so a failed send retries with the same key), and cleared when the recovery window forgets the incident.
+      if (decide.page) {
+        let id = d.kv.get("dispatch_incident") ?? "";
+        if (!id) { id = String(t); d.kv.set("dispatch_incident", id); }
+        await announce("dispatch-stalled", text, (x) => d.owner?.(x, `steward:dispatch-stalled:${id}`));
+      }
       return [{ key: "stalled", critical: true, reason: text }];
     },
     // Orphaned work: the kernel's task state (nothing running, filed or waiting on the task: unpolled, orphaned, unknown or
@@ -811,6 +873,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
           // Past this pass's reads, a handback already open stays open (a later pass reads it); a failed read is unknown, so it is
           // raised, and not read again for an hour.
           if (looked++ >= MAX_LOOKUPS) { if (d.openKeys().includes(`judgement:${i.task}`)) out.push({ key: i.task, reason: "" }); continue; }
+          // ignore: a failed read reads as none
           const task = (await (d.kernel.read(`/api/issues/${encodeURIComponent(i.task)}`) as Promise<IssueRow>).catch(() => undefined)) ?? undefined;
           if (task) agentMade.set(i.task, Boolean(task.createdByAgentId && !task.createdByUserId));
           else unreadUntil.set(i.task, t + HOUR_MS);
@@ -828,6 +891,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         const todo = (await d.kernel.read(`/api/companies/${c.id}/issues?status=todo&limit=200&excludeRoutineExecutions=true`)) as IssueRow[];
         for (const i of todo.filter((x) => x.parentId && x.assigneeAgentId && !exempt(x) && age(x.createdAt, t) > UNSTARTED_MS && looked < MAX_LOOKUPS)) {
           looked++;
+          // ignore: a failed read reads as none
           const w = (await d.kernel.call("GET", `/v1/work?task=${encodeURIComponent(i.id)}`).catch(() => undefined)) as { busy?: boolean; jobs?: unknown[] } | undefined;
           if (w && !w.busy && !w.jobs?.length) out.push({ key: i.id, reason: `delegated task ${i.identifier ?? i.id} has had no run ${mins(age(i.createdAt, t))} after it was assigned` });
         }
@@ -981,6 +1045,7 @@ const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
  * reply's budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. One per
  * state matters: a later comment must not hide an earlier approval an approve ask needs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
+  // ignore: a failed read reads as none
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
   if (!pr || typeof pr.state !== "string") return undefined;
@@ -1023,7 +1088,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     }
   }
   let checked: Record<string, string> = {};
-  try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* a fresh record */ }
+  try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* ignore: a fresh record */ }
   const unique = [...new Map(open.map((i) => [i.id, i])).values()];
   const picked = pickRecheck(unique, checked, t);
   // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
@@ -1031,6 +1096,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => openIds.has(id)), ...picked.map((i) => [i.id, new Date(t).toISOString()])]);
   d.kv.set(RECHECKED, JSON.stringify(checked));
   // Each task's last reopen (task_get's `reopened_at`): without it no merge is decisive, as it may predate the owner's reopen.
+  // ignore: a failed read reads as none
   const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((i) => i.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
   const tasks = [];
   // The slice's reads share one deadline: past it a row goes out without its PR detail, never with the pass overrun.

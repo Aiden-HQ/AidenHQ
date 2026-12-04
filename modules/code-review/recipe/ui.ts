@@ -46,7 +46,7 @@ async function startApp([pm, ...via]: string[], ws: string, env: Record<string, 
       const status = (await fetch(`http://127.0.0.1:${PORT}/`, { signal: AbortSignal.timeout(2000) })).status;
       answered ??= Date.now();
       if (status < 500 || Date.now() - answered >= 60_000) return stop;
-    } catch { /* not up yet */ }
+    } catch { /* ignore: not up yet */ }
     await new Promise((ok) => setTimeout(ok, 1000));
   }
   stop();
@@ -101,7 +101,7 @@ export function captureReport(o: { model: string; repo?: string; head?: string; 
 
 export async function capture({ spec, ws, out, env = process.env }: { spec: UiSpec; ws: string; out: string; env?: NodeJS.ProcessEnv }) {
   let scripts: Record<string, unknown> | undefined, packageManager: unknown;
-  try { ({ scripts, packageManager } = JSON.parse(readSmall(join(ws, "package.json"), 1_000_000) ?? "{}") as { scripts?: Record<string, unknown>; packageManager?: unknown }); } catch { /* no start script */ }
+  try { ({ scripts, packageManager } = JSON.parse(readSmall(join(ws, "package.json"), 1_000_000) ?? "{}") as { scripts?: Record<string, unknown>; packageManager?: unknown }); } catch { /* ignore: no start script */ }
   if (typeof scripts?.start !== "string" || !scripts.start.trim()) throw new Error('no start command: add a "start" script to package.json');
   // Yarn and pnpm through corepack, which takes the version package.json names (`packageManager`); a pnpm lockfile older than
   // version 9 with no such field gets pnpm 8, which reads it (a newer pnpm refuses it under --frozen-lockfile).

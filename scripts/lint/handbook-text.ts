@@ -5,15 +5,14 @@
 // - the product-bug step: the Maintainer's `github_product_issue` card reads the delegating task's text as the request, so the
 //   task must open with the filing ask and keep its title, body and evidence neutral (`<host>`, by role, no task ids).
 // - the handbook's `## Monitors` rule: a monitor run ends by arming its next check with `task_wait`.
-import { test } from "node:test";
-import assert from "node:assert/strict";
+import { check as test, assert } from "./lib.ts";
 import { readFileSync, readdirSync } from "node:fs";
 
-const skills = new URL("../skills/", import.meta.url);
+const skills = new URL("../../modules/fleet-steward/skills/", import.meta.url);
 // The skill and the reference files it points at (its detail moved there to keep the skill under the read cap).
 const fleetCheckDir = new URL("fleet-check/", skills);
 const fleetCheck = [readFileSync(new URL("SKILL.md", fleetCheckDir), "utf8"), ...readdirSync(new URL("references/", fleetCheckDir)).map((f) => readFileSync(new URL(`references/${f}`, fleetCheckDir), "utf8"))].join("\n");
-const stewardHandbook = readFileSync(new URL("../agents/fleet-steward/AGENTS.md", import.meta.url), "utf8");
+const stewardHandbook = readFileSync(new URL("../../modules/fleet-steward/agents/fleet-steward/AGENTS.md", import.meta.url), "utf8");
 
 /** A skill split into sections: a top-level bullet or a heading starts one; its continuation lines belong to it. */
 function sections(text) {

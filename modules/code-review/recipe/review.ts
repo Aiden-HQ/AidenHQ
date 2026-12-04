@@ -108,7 +108,7 @@ export function readFirst(raw: string | undefined): { files: string[]; changed: 
 /** The files with a rerun's unseen ones first (the engines that submit files in turn under one deadline reach them before the rest). */
 export function priority(files: string[], raw: string | undefined) {
   let u: { files?: unknown } = {};
-  try { u = JSON.parse(raw || "{}"); } catch { /* none */ }
+  try { u = JSON.parse(raw || "{}"); } catch { /* ignore: none */ }
   const have = new Set(files), first = [...new Set(Array.isArray(u.files) ? u.files.filter((p): p is string => typeof p === "string" && have.has(p)) : [])];
   const head = new Set(first);
   return first.length ? [...first, ...files.filter((p) => !head.has(p))] : files;
@@ -350,6 +350,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const prChanged = new Set(h.git(["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", h.base, "HEAD"]).split("\0").filter(Boolean));
   // (A tree's files are all "changed": generated ones are left out, not a hiding place.)
   let declared: ReturnType<typeof generatedRules> = [];
+  // ignore: no .gitattributes at that commit declares no generated files
   if (!tree) try { declared = generatedRules(h.git(["show", `${h.base}:.gitattributes`])); } catch {}
   // A file this PR adds is never left out by that declaration: it is for what the repo already had, never a place to hide new code.
   const added = new Set(tree ? [] : h.git(["-c", "core.quotePath=false", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", h.base, "HEAD"]).split("\0").filter(Boolean));
@@ -363,6 +364,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   try {
     const items: ChecklistItem[] = list ? JSON.parse(list).items : [];
     checks = checklistText(checklistDiff(h.git, h.from, reviewed, Array.isArray(items) ? items : []));
+  // ignore: a checklist that doesn't parse adds no checks
   } catch {}
   // Text addressed to a reviewer is looked for in the whole change, left-out files included (they can't hide it).
   // The PR's title and body (spec.intent) too: steering text there is the same attempt.

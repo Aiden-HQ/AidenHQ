@@ -49,6 +49,7 @@ export async function pruneReviewedRefs(cacheDir: string, { days = REVIEWED_RETE
     const tip = await git(cacheDir, e.repo, ["rev-parse", "--verify", "--quiet", `${e.ref}^{commit}`]).catch(() => "");
     if (tip && Date.parse(e.at) >= cut) kept.push(e);
     else {
+      // ignore: a leftover local ref is harmless
       if (tip) await git(cacheDir, e.repo, ["update-ref", "-d", e.ref]).catch(() => {});
       removed.push(e.ref);
     }

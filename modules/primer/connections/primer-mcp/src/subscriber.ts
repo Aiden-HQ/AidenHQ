@@ -52,7 +52,7 @@ export function createdIds(text: string): string[] {
       else walk(x, k);
     }
   };
-  for (const m of text.matchAll(/\{[\s\S]*\}/g)) { try { walk(JSON.parse(m[0])); } catch { /* not JSON */ } }
+  for (const m of text.matchAll(/\{[\s\S]*\}/g)) { try { walk(JSON.parse(m[0])); } catch { /* ignore: not JSON */ } }
   return [...out];
 }
 
@@ -93,7 +93,7 @@ export function createSubscriber(o: {
       const j = r.ok ? ((await r.json()) as { id?: unknown; kind?: unknown; viaUserId?: unknown }) : undefined;
       const self = id(j?.id);
       if (self) me = { self, owner: id(j?.viaUserId), agent: j?.kind === "agent" };
-    } catch { /* not now: the next event asks again */ }
+    } catch { /* ignore: not now: the next event asks again */ }
     return me;
   }
   let inflight = 0;
@@ -144,7 +144,7 @@ export function createSubscriber(o: {
       const r = await f(`${o.primer}/api/documents/${encodeURIComponent(d)}`, { headers: await o.headers(), signal: AbortSignal.timeout(10_000) });
       const t = r.ok ? ((await r.json()) as { title?: unknown }).title : undefined;
       if (typeof t === "string" && t.trim()) title = t.trim().slice(0, 150);
-    } catch { /* the id is title enough */ }
+    } catch { /* ignore: the id is title enough */ }
     const t = await o.kernel.file({
       title: `Revisions: ${title}`,
       description: `People are commenting on or editing Primer document ${d}, which you published on a task that is now closed. Revisions for it come here.\n\n${notice(d, undefined, "(see the open threads)", s.pending.length)}`,

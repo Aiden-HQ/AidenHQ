@@ -86,7 +86,7 @@ export function relay(o: RelayDeps) {
       const up = await doFetch(`https://slack.com/api/${call.method}`, { method: "POST", headers: { ...(await account.headers()), "content-type": "application/json; charset=utf-8" }, body: JSON.stringify(call.body), signal: AbortSignal.timeout(30_000) });
       const retry = up.headers.get("retry-after");
       const answer = await up.text();
-      if (call.method === "chat.postMessage") { try { const r = JSON.parse(answer) as { ok?: boolean; channel?: string; ts?: string }; if (r.ok && r.channel && r.ts) account.posted.record(r.channel, r.ts); } catch { /* not JSON: nothing to record */ } }
+      if (call.method === "chat.postMessage") { try { const r = JSON.parse(answer) as { ok?: boolean; channel?: string; ts?: string }; if (r.ok && r.channel && r.ts) account.posted.record(r.channel, r.ts); } catch { /* ignore: not JSON: nothing to record */ } }
       return (send(up.status, answer, retry ? { "retry-after": retry } : {}), true);
     }
     if (url.pathname === "/internal/owner") return (send(200, { user_id: account.user_id ?? null, team_id: account.team_id }), true);

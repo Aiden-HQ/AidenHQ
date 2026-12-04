@@ -101,6 +101,7 @@ export class GoogleClient {
 
   async checkAuth(): Promise<AuthStatus> {
     this.accessToken = undefined;
+    // ignore: a failed token refresh is seen by the call that needs it
     await this.token().catch(() => {});
     return this.authStatus();
   }

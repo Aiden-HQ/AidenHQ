@@ -64,6 +64,7 @@ const post = poster(store, { botToken: cfg.botToken, allowed: new Set((process.e
 const bind = binder(store, { get ownerId() { return cfg.ownerId; }, agents: async () => (await kernel.call("GET", "/v1/agents")).agents ?? {} });
 // The conversation a task was filed for (the kernel, GET /v1/conversations?task=): the link channel_memory is allowed by.
 const conversationOf = async (task: string): Promise<{ resource: string; thread: string } | undefined> => {
+  // ignore: a failed read reads as none
   const c = await kernel.call("GET", `/v1/conversations?task=${encodeURIComponent(task)}`).catch(() => undefined);
   return c && typeof c.resource === "string" ? { resource: c.resource, thread: String(c.thread ?? "") } : undefined;
 };
@@ -166,6 +167,7 @@ let updateNote: string | undefined;
 const health = async () => {
   // Only a missing bot has to ask slack-mcp whether Slack is signed in at all: for a configured bot the answer cannot change
   // `ok`, so a stalled relay must not hold this health check past Docker's timeout.
+  // ignore: a failed read reads as none
   const ownerNow = bot ? undefined : await owner().catch(() => null);
   // The app made or updated for the bot lists the summon user scopes: slack-mcp's Connect pre-selects them then (and only then).
   // The dedicated agent apps, from their installation records and workers (reach.ts): the board's "How to reach" card reads this.
@@ -372,6 +374,7 @@ const pair = (body: unknown, ack?: () => Promise<void>) =>
 const sources = SourceStore.fromEnv("slack");
 // The bot's own workspace (auth.test with its token: team and domain), for its live rows and for rows from before workspaces.
 const botTeam = async () => {
+  // ignore: the identity is loaded again on next use
   await botIdentity.load().catch(() => undefined);
   return botIdentity.team && botIdentity.domain ? { team: botIdentity.team, domain: botIdentity.domain } : undefined;
 };
@@ -439,11 +442,13 @@ const deliver = async (event: SourceEvent) => {
   // A bound channel's mentions are rate limited: over it, a reaction and no task.
   const bound = event.to_agent && event.entry === BOT_ENTRY && event.to_agent !== "*" && bindings(store).get(event.resource)?.agent === event.to_agent;
   if (bound && !admit(event.resource)) {
+    // ignore: the hourglass reaction is cosmetic
     await slackApi("reactions.add", { channel: event.resource, timestamp: event.id.slice(event.id.lastIndexOf(":") + 1), name: "hourglass_flowing_sand" }).catch(() => undefined);
     return;
   }
   // Names, never ids, for readers (Intake's rules and page): the sender's and, in a channel, the channel's (each looked up once).
   // Best effort and bounded: a slow lookup never holds the event back from its durable outbox.
+  // ignore: a name that can't be read stays unnamed
   const quick = <T,>(p: Promise<T>) => Promise.race([p.catch(() => undefined), new Promise<undefined>((r) => { setTimeout(r, NAME_MS); })]);
   // An extra workspace's event (data.team) was named by its own pass: the bot and the primary's sign-in know nothing of its ids.
   const own = !event.data?.team;

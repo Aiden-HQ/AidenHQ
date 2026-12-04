@@ -4,7 +4,7 @@
 // as resumable baseline rows. One failing type or record never fails the others. HubSpot sends no delete signal. No LLM.
 import type { Logger } from "pino";
 import { ACTIVITY_TYPES, dealPipelines, isoOf, ownerEmails, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
-import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
+import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const CONTACT: Table = {
   name: "contact",
@@ -119,6 +119,7 @@ const OVERLAP_IDS = 100;
 const SHORT_PAGE_RETRY_MS = 2_000;
 /** A request bounded by what is left of the pass budget so a slow answer can't overrun it; `"budget"` means the deadline passed in flight. */
 const bounded = async <T>(p: Promise<T>, deadline: number): Promise<T | "budget"> => {
+  // ignore: a late rejection of a request already given up on is not an unhandled one
   void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
   let timer: NodeJS.Timeout | undefined;
   const spent = new Promise<"budget">((r) => (timer = setTimeout(() => r("budget"), Math.max(0, deadline - Date.now()))));
@@ -436,12 +437,9 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
   }
 }
 
-/** The counters and completion flag a pass reports: the SDK's `Pass` shape, kept structural so the module typechecks at a pin older than the SDK that added the fields. */
-export type PassCounters = { total?: number; fetched?: number; finished?: boolean };
-
 /** One object type's pass. Returns rows written with a difference; `o.pass` receives the counters the pass measured (HubSpot's total against the records read) and whether the search reached its end. */
 
-export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: PassCounters }): Promise<number> {
+export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: Pass }): Promise<number> {
   const def = OBJECTS[kind]!;
   const isActivity = (ACTIVITY_TYPES as readonly string[]).includes(kind);
   const scope = isActivity ? `activity:${kind}` : kind;
@@ -575,8 +573,7 @@ export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[]
     for (const kind of kinds) {
       if (Date.now() >= passEnd) break;
       try {
-        // The module's SDK pin predates `Pass`'s counters: the pass object is the SDK's, read structurally until the pin moves.
-        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass: pass as unknown as PassCounters }));
+        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass }));
         log.info({ kind, rows }, "src_hubspot sync done");
       } catch (err) {
         log.warn({ kind, err: String(err).slice(0, 300) }, "src_hubspot sync failed");

@@ -74,6 +74,7 @@ import { CALLS_KEPT_MS, costReports, costRollup, pruneCalls, type CostReport } f
 import { defaultState, providerFile, resolveRole, type Adapter, type ProviderState, type Route } from "./providers.ts";
 import { ProviderError, STATUS, type Price } from "../../sdk/src/provider.ts";
 import { MODEL_BODY_MAX, verifyToken } from "./token.ts";
+import { minOf } from "../extent.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 /** A run key: the sha256 of the caller's own credential (or the board aside's day key). The ledger keys on it. */
@@ -1209,7 +1210,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     // return up to the model's whole ceiling, so the hold must cover that ceiling — not 16k tokens, which no vendor enforces — or
     // settlement could push the spend far past the cap. An adapter that honours the field is bounded by the room it sizes.
     const floor = a.billing === "plan" && path !== "embeddings" ? (price.out / 1e6) * (a.boundsOutput === false ? price.max_output : 16000) : 0;
-    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, Math.min(price.max_output, ...asked), floor);
+    const r = reserve(who, t0, id, body.model, inUsd, path === "embeddings" ? 0 : price.out / 1e6, minOf(asked, price.max_output), floor);
     if ("over" in r) {
       const over = r.over;
       void tell(who, over); // the 402 never waits on the notice
@@ -1388,7 +1389,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
           const held = `gw:${randomUUID()}`;
           const billable = failed === NO_OUTPUT;
           const spent = billable ? (!a.trueUp ? hold : inUsd) : 0;
-          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, Math.min(price.max_output, ...asked), floor);
+          const again = rehold(who, t0, id, held, body.model, spent, inUsd, price.out / 1e6, minOf(asked, price.max_output), floor);
           if (!("usd" in again)) break;
           hold = again.usd;
           body[field] = again.maxOutput;

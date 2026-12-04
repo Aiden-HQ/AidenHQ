@@ -36,6 +36,7 @@ export async function postTelegram(cfg: TgConfig, text: string, markup?: unknown
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ chat_id: cfg.telegramChatId, ...body }),
+    // ignore: a failed Telegram call reads as no answer; the caller sees the missing reply
     }).catch(() => null);
   const send = (body: Record<string, unknown>) => call("sendMessage", { disable_web_page_preview: true, ...(markup ? { reply_markup: markup } : {}), ...body });
   let res = await send({ text: head.html + toTelegramHtml(fit(text), cfg.taskUrl, cfg.boardUrl), parse_mode: "HTML" });
@@ -58,8 +59,10 @@ export async function editTelegram(cfg: TgConfig, messageId: number, text: strin
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ chat_id: cfg.telegramChatId, message_id: messageId, text: toTelegramHtml(fit(text), cfg.taskUrl, cfg.boardUrl), parse_mode: "HTML", reply_markup: { inline_keyboard: [] } }),
+  // ignore: a failed Telegram call reads as no answer; the caller sees the missing reply
   }).catch(() => null);
   if (res?.ok) return true;
+  // ignore: a failed Telegram call reads as no answer
   const why = String(((await res?.json().catch(() => null)) as { description?: string } | null)?.description ?? "");
   return /message to edit not found|message is not modified|message can't be edited/i.test(why);
 }

@@ -45,9 +45,9 @@ export function teamProblems(name: string, t: unknown): string[] {
   if (!isMap(t.members) || !Object.keys(t.members).length) out.push(`${at}.members: at least one member`);
   else for (const [k, m] of Object.entries(t.members)) {
     if (!KEY.test(k)) out.push(`${at}.members.${k}: a member's key is lowercase letters, digits and - (it is permanent)`);
-    out.push(...memberProblems(`${at}.members.${k}`, m, true));
+    for (const p of memberProblems(`${at}.members.${k}`, m, true)) out.push(p);
   }
-  if (t.defaults != null) out.push(...memberProblems(`${at}.defaults`, t.defaults, false));
+  if (t.defaults != null) for (const p of memberProblems(`${at}.defaults`, t.defaults, false)) out.push(p);
   if (t.caps != null) out.push(`${at}.caps is gone: one install limit, spend_day_usd / spend_month_usd, and settings.task_usd per task`);
   if (t.routing != null) {
     const w = isMap(t.routing) ? t.routing.weights : undefined;

@@ -264,6 +264,7 @@ export function createService(o: Options) {
 
   /** Who may publish to `branch`, from the open PRs on it and their recorded owner tasks (pr-tasks.json): "own" (every open PR recorded to this task, still open), "handoff" (every open PR recorded to a task no longer open — ship's keepForSuccessor, the one path to another task's branch), "free" (no open PR), else "refused" (another live task's, recorded to nobody, or unreadable: never a guess). One unit is the head ref: the push moves `refs/heads/<branch>`, so every base's PR on it advances and is gated together; `base` is the one the change is reviewed against (an owned PR's, else `def`). */
   async function ownershipOf(s: { slug: string; org: string }, branch: string, task: string, def: string): Promise<{ state: "own" | "handoff" | "free" | "refused"; base?: string }> {
+    // ignore: a failed read reads as none
     const all = await api("GET", `/repos/${s.slug}/pulls?state=open&head=${encodeURIComponent(`${s.org}:${branch}`)}`).catch(() => undefined);
     if (!Array.isArray(all)) return { state: "refused" };
     if (!all.length) return { state: "free" };
@@ -271,6 +272,7 @@ export function createService(o: Options) {
     const owners = all.map((p: { html_url?: string }) => prTasks()[String(p.html_url ?? "").toLowerCase()]?.task ?? "").filter(Boolean) as string[];
     if (owners.length !== all.length) return { state: "refused" }; // an open PR on it that nobody here opened: not this task's to take
     const status = async (t: string) => {
+      // ignore: a failed read reads as none
       const r = await kernel("GET", `/v1/work?task=${encodeURIComponent(t)}`).catch(() => undefined);
       const v = (r as { status?: unknown } | undefined)?.status;
       return typeof v === "string" ? v : undefined;
@@ -562,6 +564,7 @@ export function createService(o: Options) {
   /** The changed files' text for the reviewer (fileContext): every one in order, a file unreadable at the head (deleted) skipped. */
   async function readFiles(list: { name: string; read: () => Promise<string> }[]) {
     const files: { name: string; text: string | undefined }[] = [];
+    // ignore: a failed read reads as none
     for (const f of list) files.push({ name: f.name, text: await f.read().catch(() => undefined) });
     return fileContext(files);
   }
@@ -682,6 +685,7 @@ export function createService(o: Options) {
     if (!open[0]) flow.opened(s.slug, n, sha, b.branch, pr.created_at, a.workspace, undefined, { title: String(pr.title ?? text?.title ?? ""), author: String(pr.user?.login ?? "ghost"), author_kind: "agent" });
     else if (open[0].head?.sha && open[0].head.sha !== sha) {
       // Forced: the old head is no ancestor of the new one.
+      // ignore: a failed read reads as none
       const cmp = await api("GET", `/repos/${s.slug}/compare/${open[0].head.sha}...${sha}`).catch(() => undefined);
       flow.pushed(s.slug, n, sha, String(open[0].head.sha), cmp ? !["ahead", "identical"].includes(String(cmp.status)) : false, pushedBy, undefined, a.workspace);
     }
@@ -857,6 +861,7 @@ export function createService(o: Options) {
   }
   /** Why this write may not go on, or undefined. `push`: the push onto the PR's branch, the one write a `stalled` hold admits (ship clears such a hold on a new head). Approve, enqueue, repair and retarget keep `push` false: any hold refuses them, and a hand-back, stop or pause refuses the push too. Whether a hold admits the write is the plan's rule (`holdAdmits`), so the two never disagree. */
   async function adoptionEnded(repo: string, n: number, generation: number, head: string, check?: ShipCheck, push = false): Promise<string | undefined> {
+    // ignore: a failed read reads as none
     const at = o.ship ? await o.ship.generation(repo, n, head, check).catch(() => undefined) : undefined;
     if (at?.generation === generation && at.refused) return `${at.retry ? "ship-tier-pending" : "ship-tier"}: https://github.com/${repo}/pull/${n}: ${at.refused}: nothing was done.`;
     if (at?.generation !== generation) return `ship-generation: https://github.com/${repo}/pull/${n} is no longer adopted at generation ${generation} (handed back, stopped, paused or handed over again): nothing was done.`;
@@ -1102,6 +1107,7 @@ export function createService(o: Options) {
   /** A signed write that moved its branch to `r.sha`: announced through the change feed at once (feed.ts moved). */
   const announced = <T extends { sha: string }>(at: At, r: T): T => (feed?.moved(at.into, at.ref, r.sha), r);
   /** The branch's ref read now: its full sha, or "" where GitHub didn't answer it. */
+  // ignore: a failed read reads as none
   const tipOf = async (at: At) => { const now = await gh("GET", refPath(at.into, at.ref)).catch(() => undefined); return now && now.status < 300 ? String(now.body?.object?.sha ?? "") : ""; };
   /** A GitHub answer that is no answer (a 5xx, a rate limit): the write fails as an error and is asked again, never a refusal held for a person. */
   const unanswered = (status: number, why: string) => status >= 500 || status === 429 || (status === 403 && /rate limit/i.test(why));
@@ -1362,11 +1368,15 @@ export function createService(o: Options) {
     if (p.head === undefined || p.head === p.mb && (await git(p.dir, ["rev-parse", "--verify", "--quiet", createdRef(p.branch, p.record)]).catch(() => "")) === p.mb) {
       // A commit that didn't answer leaves the new branch for this publish to resume; one GitHub refused (a rule, a stale head, the workflow scope) takes it away again, only while it still stands where this made it (the delete is bound to `mb` via updateRefs' beforeOid), so nothing is left that reads as published.
       const drop = async () => {
+        // ignore: best-effort cleanup of a ref the push created
         const repo = await gh("GET", `/repos/${p.s.slug}`).catch(() => undefined);
+        // ignore: best-effort cleanup of a ref the push created
         if (repo?.body?.node_id) await p.actor.mutate("UPDATE_REFS", { input: { repositoryId: repo.body.node_id, refUpdates: [{ name: `refs/heads/${p.branch}`, beforeOid: p.mb, afterOid: "0".repeat(40) }] } }).catch(() => undefined);
+        // ignore: best-effort cleanup of a ref the push created
         await git(p.dir, ["update-ref", "-d", createdRef(p.branch, p.record)]).catch(() => undefined);
       };
       const r = await commitSigned(at, p.mb, await tree(p.mb), p.sha, message).catch(async (e: { need?: unknown }) => { if (e?.need) await drop(); throw e; });
+      // ignore: best-effort cleanup of a ref the push created
       if ("sha" in r) await git(p.dir, ["update-ref", "-d", createdRef(p.branch, p.record)]).catch(() => undefined);
       else await drop();
       return landed(r);
@@ -1562,14 +1572,17 @@ export function createService(o: Options) {
     // A read GitHub can't answer is a wait, never a hold: asked again next round; every answer below is a judgement and one made on a failed read would park the PR for good.
     const retry = (why: string) => ({ ok: false, text: `ship-tier-pending: ${url}: ${why}: not queued.` }) as { ok: boolean; text: string };
     // Code review's gate holds a queued merge as it holds a direct one (merges.ts): only its pass queues. Asked first so the PR read below is the last before the mutation.
+    // ignore: a failed read reads as none
     const live = await read().catch(() => undefined);
     if (!live) return retry("GitHub couldn't read it for the enqueue");
     const review = await o.reviewGate(s.slug, n, a.head, { base: String(live.baseRefName ?? ""), association: String(live.authorAssociation ?? "") });
     // A wait blocks a new enqueue, not confirming that an earlier attempt already queued (or merged) this head. `ship-tier-pending`: a gate that waits (or is unreachable) is asked again at this head next round (a plain "not queued" would hold the PR for good). The confirmation read is best-effort: a transient failure there must not replace the retryable answer with a thrown error.
     if (review && "wait" in review) {
+      // ignore: a failed read reads as none
       const back = await read().catch(() => undefined);
       return (back && settled(back)) ?? { ok: false, text: `ship-tier-pending: not queued: ${review.wait}${review.unblock ? ` (${review.unblock})` : ""}` };
     }
+    // ignore: a failed read reads as none
     const pr = await read().catch(() => undefined);
     if (!pr) return retry("GitHub couldn't read it for the enqueue");
     const now = settled(pr);
@@ -1584,8 +1597,10 @@ export function createService(o: Options) {
     // GitHub may still count an earlier commit's.
     const mine = appApprovals.of(s.slug, n);
     if ((pr.reviewDecision === "REVIEW_REQUIRED" || pr.reviewDecision === "APPROVED") && !approvedAt(pr, a.head, mine)) return { ok: false, text: `ship-tier-pending: ${url} has no approval on \`${String(a.head).slice(0, 12)}\` from someone who can push: not queued; queued again once it has one.` };
+    // ignore: a failed read reads as none
     const out = await enqueueAsync(actor, s, n, a, url, async () => { const back = await read().catch(() => undefined); return back && settled(back); }, async () => {
       // Every authorizing gate is read again right before the request (a kept request is read first, which takes minutes): the REST request binds the head alone, never the approval, code-review pass, base or hold.
+      // ignore: a failed read reads as none
       const now = await read().catch(() => undefined);
       // Can't read it, can't authorize it: the head is asked again next round, never held on a transient failure.
       if (!now) return `ship-tier-pending: ${url} couldn't be read again before the enqueue: not queued.`;
@@ -1602,6 +1617,7 @@ export function createService(o: Options) {
     if (!out.ambiguous) return out;
     // No answer at all, or another head's request: read the PR back, and unless it is queued or merged at this head the next
     // round reads it and asks again.
+    // ignore: a failed read reads as none
     const back = await read().catch(() => undefined);
     return (back && settled(back)) ?? { ok: false, text: out.text };
   }
@@ -1613,6 +1629,7 @@ export function createService(o: Options) {
     const r = await actor.rest("POST", `/orgs/${s.org}/repos`, { name: s.name, private: true, auto_init: true });
     if (r.status === 201) {
       // The opt-in is a follow-up, never part of the create: a member who may create repos but not set this still gets the repo.
+      // ignore: setting auto-delete of merged branches is best effort
       const opt = await actor.rest("PATCH", `/repos/${s.slug}`, { delete_branch_on_merge: true }).catch(() => undefined);
       if (!opt || opt.status >= 300) log("new repo not opted in to deleting head branches", { repo: s.slug, status: opt?.status });
       return "created";

@@ -107,6 +107,7 @@ void (async () => {
         judgment.digest(now(), r.paused);
         await corrections(kernel, store, now(), log).catch((e) => log("facts not read", { err: String(e.message).slice(0, 200) }));
         await proposeLearned(kernel, store, now(), holder, log);
+        // ignore: the team list is reloaded on the next pass
         await loadTeam().catch(() => {});
         store.prune(now());
         await kick();

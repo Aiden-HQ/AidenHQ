@@ -583,7 +583,8 @@ const MOVED_TRIES = 3;
 export function createUpdates({ db, dir, board, generations, inst, ownerLine, alert = () => {}, check, main, file, record, close, log = () => {}, now = Date.now }: {
   db: DatabaseSync; dir: string; board?: string; generations?: string;
   inst?: string;
-  ownerLine: (text: string) => void;
+  /** A release notice for the owner, as a digest item (kind `owner`): release available/updated is routine, not a page. */
+  ownerLine: (text: string, kind: "owner") => void;
   /** Pages the owner when the check has failed ALERT_AFTER passes in a row (said once; a passing check clears it). */
   alert?: (text: string) => void;
   /** Runs `node kernel/src/updates.ts check [release by]` (a child process: its git and network work stays off the kernel's loop). */
@@ -695,7 +696,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       }
     });
     for (const e of readState(dir).events ?? []) {
-      if (db.prepare("INSERT OR IGNORE INTO update_notices (id, at) VALUES (?, ?)").run(e.id, new Date(now()).toISOString()).changes === 1) ownerLine(e.text);
+      if (db.prepare("INSERT OR IGNORE INTO update_notices (id, at) VALUES (?, ?)").run(e.id, new Date(now()).toISOString()).changes === 1) ownerLine(e.text, "owner");
     }
   }
 

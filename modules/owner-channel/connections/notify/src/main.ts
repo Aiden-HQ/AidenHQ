@@ -2,11 +2,8 @@
 // the board and the runner queue theirs at the kernel, which this service takes and routes the same way. Channels
 // (channel-telegram, slack) are transports the kernel sends one message to at a time. No channel token, no
 // control-plane key: everything goes through the kernel with this service's own token.
-import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import pino from "pino";
 import { dropQueuedNeeds, flushDigest } from "./attention.js";
 import { kernelClient } from "./kernel.js";
 import { buildServer } from "./mcp.js";
@@ -15,13 +12,10 @@ import { openStore } from "./store.js";
 import { isSummoned, ownerViaOf, taskForNotify } from "./threads.js";
 import { startWatch } from "./watch.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
+import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "owner-channel" }, redact: ["authorization", "*.authorization"] });
+const log = serviceLog("owner-channel");
 const jwks = kernelJwks();
-const env = (name: string): string => {
-  const file = process.env[`${name}_FILE`];
-  return (file ? readFileSync(file, "utf8") : (process.env[name] ?? "")).trim();
-};
 const list = (v: string | undefined) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean);
 
 const token = env("MCP_BEARER_TOKEN");
@@ -61,23 +55,15 @@ const d: Deps = {
   },
 };
 
-function authorized(req: IncomingMessage): boolean {
-  const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const expected = Buffer.from(token);
-  return presented.length === expected.length && timingSafeEqual(presented, expected);
-}
-
 const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
-  if (url.pathname === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  if (url.pathname === "/healthz") return json(res, 200, { ok: true });
   if (url.pathname !== "/mcp") return void res.writeHead(404).end();
-  if (!authorized(req)) return void res.writeHead(401).end();
+  if (!bearer(req, token)) return void res.writeHead(401).end();
   if (req.method !== "POST") return void res.writeHead(405).end();
   try {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    const body = await readJson(req);
     // Every tools/call needs the kernel's assertion of who is calling; a refusal is a tool result the agent can read.
     const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: unknown }[];
     let caller: Awaited<ReturnType<typeof verifyCaller>> | undefined;
@@ -88,7 +74,7 @@ const http = createServer(async (req, res) => {
         const reason = (err as Error).message;
         log.warn({ reason }, "tool call refused");
         const refusal = (m: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: { isError: true, content: [{ type: "text", text: `Refused: ${reason}` }] } });
-        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!)));
+        return json(res, 200, Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!));
       }
     }
     const server = buildServer(d, caller && { id: caller.agent, name: caller.name, key: caller.key, roles: caller.roles, assertion: String(req.headers["x-aidenhq-caller"]), task: caller.task });
@@ -143,6 +129,7 @@ setInterval(() => {
   if (flushing) return;
   flushing = true;
   void flushDigest(store, d.attention!, (text) => sendDigest(d, text), Date.now(), () => kernel.connectionNeeds())
+    // ignore: a failed digest flush runs again on the next tick
     .catch(() => undefined)
     .finally(() => { flushing = false; });
 }, 5 * 60_000).unref();

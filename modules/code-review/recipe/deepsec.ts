@@ -71,7 +71,9 @@ const settled = (r: Record<string, unknown>) => JSON.stringify({ ...r, lastScann
 function recordsIn(files: string) {
   const out = new Map<string, Record<string, unknown>>();
   let names: string[] = [];
+  // ignore: a missing or unreadable folder reads as none
   try { names = readdirSync(files, { recursive: true }).map(String).filter((f) => f.endsWith(".json")); } catch {}
+  // ignore: an unreadable or malformed file reads as none
   for (const n of names) { try { const r = JSON.parse(readFileSync(join(files, n), "utf8")); if (r && recordPath(r.filePath)) out.set(r.filePath, r); } catch {} }
   return out;
 }
@@ -110,6 +112,7 @@ export function leave({ was, gone }: ReturnType<typeof layCarried>, files: strin
 export function readRecords(dir: string) {
   const findings: DeepsecFinding[] = [], covered: string[] = [], pending: string[] = [];
   let names: string[] = [];
+  // ignore: a missing or unreadable folder reads as none
   try { names = readdirSync(dir, { recursive: true }).map(String).filter((f) => f.endsWith(".json")); } catch {}
   for (const n of names) {
     let r: Record_;
@@ -154,6 +157,7 @@ export async function deepsec({ root, target, base, trusted = base, model, effor
 
   const lst = lstatSync(ws, { throwIfNoEntry: false });
   let committed = !!lst && !lst.isDirectory();
+  // ignore: a missing or unreadable folder reads as none
   try { committed ||= !!lst?.isDirectory() && readdirSync(ws, { recursive: true }).some((f) => !lstatSync(join(ws, String(f))).isDirectory()); } catch {}
   const pending = Object.entries(setupFiles ?? {}).filter(([p, t]) => setupPath(p) && typeof t === "string");
   const ids = plain(root, ".deepsec/data") ? readdirSync(join(ws, "data")).filter((d) => ID.test(d) && plain(root, `.deepsec/data/${d}/INFO.md`)) : [];

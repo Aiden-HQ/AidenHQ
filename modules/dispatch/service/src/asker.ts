@@ -23,6 +23,7 @@ export function createAsker(kernel: Kernel) {
     // The task that asked for this one, not the task the control plane placed it under: a grandchild request becomes a
     // sibling of its requester, and its requester still hears it (requested-parent.ts).
     const asked = requestedParentOf(task);
+    // ignore: a failed read reads as none
     const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
     if (parent && !CLOSED.has(String(parent.status))) return (await kernel.wake(parent.id, text, id), { heard: "parent" });
     if (!needs || !agentMade(task)) return { heard: false };

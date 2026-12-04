@@ -100,6 +100,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     // grading and task-tool readers already do. A row counts only when it records this task as the one that asked for it.
     children: async (parent, company) => {
       const query = (f: string) => call("GET", `/v1/cp/read/api/companies/${e(company)}/issues?${f}&status=todo,in_progress,in_review,blocked,backlog,done,cancelled&limit=200`) as Promise<Issue[]>;
+      // ignore: a failed read reads as none
       const task = await call("GET", `/v1/cp/read/api/issues/${e(parent)}`).catch(() => undefined) as Issue | undefined;
       const places = [...new Set([parent, typeof task?.parentId === "string" ? task.parentId : undefined].filter(Boolean) as string[])];
       const [under, from] = await Promise.all([Promise.all(places.map((p) => query(`parentId=${e(p)}`))), query(`createdFromIssueId=${e(parent)}`)]);

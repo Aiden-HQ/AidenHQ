@@ -64,6 +64,7 @@ export async function prTick(d: { prs: Prs; firePr: FirePr; store: Kv; log: Log;
   let state: PrState = {};
   try {
     state = JSON.parse(d.store.meta(PR_STATE_KEY) ?? "{}") as PrState;
+  // ignore: a malformed state means no earlier run
   } catch {}
   if (state.at && now - state.at < PR_EVERY) return 0;
   let batch: MaintainerPrBatch;
@@ -94,6 +95,7 @@ export async function prTick(d: { prs: Prs; firePr: FirePr; store: Kv; log: Log;
       if (!due) continue;
       // A close reads the PR again first: the author may have acted, or a review been asked, since the batch was read.
       if (due === "close") {
+        // ignore: a failed read reads as none
         const fresh = (await d.prs([b.repo]).catch(() => undefined))?.repos.find((x) => x.repo === b.repo)?.prs?.find((p) => p.number === pr.number);
         if (!fresh) continue; // gone, or unread: the next look decides
         if (Date.parse(fresh.last_author_activity) > Date.parse(nudged[pr.number]!.author_activity_at)) { delete nudged[pr.number]; continue; }

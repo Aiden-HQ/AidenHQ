@@ -136,6 +136,7 @@ export function adoptedPass(o: AdoptedOptions) {
     if (work.status === "cancelled") {
       if (a.kept === task) return true;
       const text = `Left open by the code host: ${task}, the task this PR was for, is cancelled. The PR and its branch \`${pr.headRefName}\` are left as they are for a successor task to finish, and this PR is not closed or deleted while it waits. A successor takes it over by checking \`${pr.headRefName}\` out and publishing to it (\`aidenhq publish\` with that branch): that records the successor as the PR's task and the PR is worked for it again.`;
+      // ignore: a failed read reads as none
       const c = await o.gh("POST", `/repos/${view.repo}/issues/${view.number}/comments`, { body: withFooter(text, "Ship") }).catch(() => undefined);
       if (!c || c.status >= 300) { o.log("cancelled task's PR left open: note not posted, retried next pass", { pr: view.url, task }); return true; }
       o.state.put({ ...a, kept: task } as Kept);
@@ -166,6 +167,7 @@ export function adoptedPass(o: AdoptedOptions) {
     if (a.retarget?.head === view.head) {
       // Filed at this head: a record that ended without it (a refusal, a veto) holds the PR with its reason; a moved head or a stale
       // record the kernel couldn't file again is filed again below against the PR as read now.
+      // ignore: a failed read reads as none
       const read = await current(o.kernel, a.retarget.record).catch(() => undefined);
       if (!read) return false;
       const { id, r } = read;
@@ -230,6 +232,7 @@ export function adoptedPass(o: AdoptedOptions) {
         if (live.some((r: Json) => !own.has(String(r.id)))) return;
       } else if (a.task && !a.hold) {
         // A ship task cancelled outside a wake ends the adoption (a hold): never a close of the PR or a touch of its ref.
+        // ignore: a failed read reads as none
         const w = await o.kernel.call("GET", `/v1/work?task=${encodeURIComponent(a.task)}`).catch(() => undefined);
         if (w?.status === "cancelled") { handBack(o.state, repo, pr.number, "its task was cancelled"); return; }
       }

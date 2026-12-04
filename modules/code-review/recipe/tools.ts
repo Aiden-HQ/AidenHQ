@@ -51,6 +51,7 @@ function exec(cmd: string, cwd: string, env: Record<string, string>, tmp: string
     const fd = openSync(file, "w");
     let stderr = "", timedOut = false, error: string | undefined, done = false;
     const child = spawn("sh", ["-c", cmd], { cwd, env, detached: true, stdio: ["ignore", fd, "pipe"] });
+    // ignore: already closed or gone
     const group = () => { try { process.kill(-child.pid!, "SIGKILL"); } catch {} };
     const timer = setTimeout(() => { timedOut = true; group(); }, ms);
     child.stderr!.on("data", (d) => { stderr = (stderr + d).slice(-TAIL * 4); });
@@ -94,6 +95,7 @@ export async function runTools({ spec, ws, out, env = process.env, minutes = TOO
     if (timeLeft() < 1000) { usedUp(); continue; }
     // One copy per tool, so a tool that writes beside the code or runs repo code never changes what the next one scans; findings are placed against the checkout itself. An unremovable copy stays: the box is thrown away.
     const work = join(tmp, `work-${Object.keys(counts).length + failed.length}`);
+    // ignore: already closed or gone
     const drop = () => { try { rmSync(work, { recursive: true, force: true }); } catch {} };
     try { cpSync(ws, work, { recursive: true, filter: (src) => { const st = lstatSync(src); return st.isFile() || st.isDirectory(); } }); }
     catch (e) { drop(); fail(`not run: its copy of the checkout failed: ${String((e as Error).message).slice(0, 200)}`); continue; }

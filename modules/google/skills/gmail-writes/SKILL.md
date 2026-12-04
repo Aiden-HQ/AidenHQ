@@ -45,7 +45,7 @@ you, and permanent only when he explicitly asked for a permanent deletion; never
 Archive, trash, permanent and untrash are reviewed before they run. Permanent delete needs Gmail's full-mailbox access:
 an account connected before it answers that the owner must reconnect Google once, and that call changes nothing until he
 has. Archive, trash and untrash act on the thread; permanent acts on the messages you passed. Read the thread with
-`gmail_read_thread` first and pass all the message ids it answered as `message_ids`: the write re-reads the thread and
+`gmail_read_thread` first, following `next_cursor` until it has none, and pass every page's `message_ids` (together, the thread's whole set) as `message_ids`: the write re-reads the thread and
 refuses if it gained or lost a message while the call waited, so a reply that arrived in the meantime is never deleted
 unseen. On that refusal, re-read the thread and ask the owner again rather than retrying as it was. A call that failed
 inside Gmail (an error rather than the changed-thread refusal) may be retried with the same `thread_id` and `message_ids`

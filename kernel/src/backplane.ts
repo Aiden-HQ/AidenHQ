@@ -382,7 +382,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
   /** Every connection's /healthz (health.ts createConnectionHealth). */
   connectionHealth?: () => Promise<Record<string, unknown>>;
   /** Connect on first use (connection-state.ts): the board's /ok and the dispatcher's down list. */
-  connectionState?: Pick<ConnectionState, "ok" | "okModule" | "downFor" | "needs" | "has" | "report" | "owns">;
+  connectionState?: Pick<ConnectionState, "ok" | "okModule" | "downFor" | "needs" | "needsState" | "has" | "report" | "owns">;
   /** A local module's share: its preview, and the owner's save of it (module-share.ts createSharing). */
   sharing?: { preview(b: Record<string, unknown>): Promise<unknown>; share(b: Record<string, unknown>): Promise<unknown> };
   /** The owner's typed settings change on their settings task (settings-change.ts). */
@@ -818,7 +818,9 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         }
         case "GET /v1/connections/needs": {
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
-          return send(res, 200, { lines: connectionState.needs() });
+          // `needs` carries each line's state key; `lines` stays the plain list older routers read.
+          const needs = connectionState.needsState();
+          return send(res, 200, { lines: needs.map((n) => n.line), needs });
         }
         case "GET /v1/connections/health": if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required"); return send(res, 200, { probes: connectionHealth ? await connectionHealth() : {} });
         case "GET /v1/advisories": if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required"); return send(res, 200, { advisories: advisories() });

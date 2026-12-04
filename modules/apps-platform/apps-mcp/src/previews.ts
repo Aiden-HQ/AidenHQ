@@ -158,6 +158,7 @@ async function teardown(d: PreviewDeps, r: PreviewRow): Promise<void> {
   rmSync(`${d.secretsDir}/${r.name}`, { recursive: true, force: true });
   rmSync(`${d.gitDir}/${r.name}.git`, { recursive: true, force: true });
   const parent = d.apps().find((a) => a.name === r.app);
+  // ignore: the preview comment is best effort
   if (parent && r.comment_id) await d.github.comment(parent.repo, r.pr, `**Preview** of \`${r.sha.slice(0, 12)}\` removed.`, r.comment_id).catch(() => undefined);
   d.store.dropPreview(r.name);
   d.log.info({ app: r.app, pr: r.pr }, "preview removed");

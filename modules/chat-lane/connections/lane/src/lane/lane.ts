@@ -349,6 +349,7 @@ export function makeLane(d: LaneDeps) {
       if (!agent) return Promise.reject(new Error(`${agentKey} has no fast lane`));
       // Settles with this wake's own turn: a later turn of the same run that fails does not hand it back to a retry.
       const ran = new Promise<void>((done, fail) => wakes.set(agentKey, [...(wakes.get(agentKey) ?? []), { note, id, done, fail }]));
+      // ignore: the failure reaches each queued wake through fail()
       void schedule(agent).catch(() => {}); // the failure reaches each queued wake through fail()
       return ran;
     },

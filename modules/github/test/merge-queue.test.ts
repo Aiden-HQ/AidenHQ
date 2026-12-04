@@ -1137,6 +1137,9 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   // A suite's own skipped result is legitimate (the change didn't touch it): only the gate's skip is no verdict.
   assert.equal(decide(data(), H, { queue: false, approve: false, required: ["packages (2)"], checks: [gate("SKIPPED", 3, "packages (2)"), gate("SUCCESS", 4)] }).do, "merge",
     "a skipped suite is a pass, as before");
+  // A suite that failed, then skipped in a retarget's run, is still the failure.
+  assert.equal(decide(data(), H, { queue: false, approve: false, required: ["packages (2)"], checks: [gate("FAILURE", 1, "packages (2)"), gate("SKIPPED", 4, "packages (2)")] }).do, "fix_ci",
+    "a later skip never replaces a suite's failure");
 });
 
 test("a skipped aggregate or image-scan newer than a real result never masks it", () => {
