@@ -390,6 +390,8 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply("Use `<invoke> to call it.\n</invoke>"), "Use `<invoke> to call it.", "an unclosed code span keeps its prose");
   assert.equal(sanitizeReply("Use ``<invoke>`` to call it.\n</invoke>"), "Use ``<invoke>`` to call it.", "double-backtick code keeps its prose");
   assert.equal(sanitizeReply("<invoke><parameter>a literal ` here</parameter></invoke><invoke><parameter>two</parameter></invoke>"), "", "a payload's backtick does not shield the next call");
+  assert.equal(sanitizeReply("Done `foo` <invoke><parameter>x</parameter></invoke>"), "Done `foo`", "a code span already closed before a call does not shield it");
+  assert.equal(sanitizeReply("Use \\` for one, then `<invoke> to call it.\n</invoke>"), "Use \\` for one, then `<invoke> to call it.", "an escaped backtick does not open a span");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
