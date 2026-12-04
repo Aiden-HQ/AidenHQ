@@ -1097,14 +1097,21 @@ test("a PR wait until deployed is not ended by its merge, only by the deploy", a
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/product#12 is deployed (generation 8). You waited: verify the fix"]);
 });
 
-test("an `on` that is not one of the typed forms is refused at once, naming them", async (t) => {
+test("an `on` that is not one of the typed forms is refused at once, naming them; words from an old caller are a plain timer", async (t) => {
   const w = world(t, { product: "acme/product" });
   const wait = (on) => w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "x", on });
-  for (const on of ["PR acme/widgets#12 merges", { ref: "#12", until: "merged" }, { ref: "acme/widgets#12" }, { sha: "xyz", until: "merged" }, { sha: "0123456789ab", until: "closed" }, { task: "T9", until: "merged" }, { ref: "acme/widgets#12", task: "T9", until: "merged" }]) {
+  for (const on of [{ ref: "#12", until: "merged" }, { ref: "acme/widgets#12" }, { sha: "xyz", until: "merged" }, { sha: "0123456789ab", until: "closed" }, { task: "T9", until: "merged" }, { ref: "acme/widgets#12", task: "T9", until: "merged" }]) {
     await assert.rejects(wait(on), { status: 400, message: /on is \{ref: "owner\/repo#N"/ }, JSON.stringify(on));
   }
   await assert.rejects(wait({ ref: "acme/widgets#12", until: "deployed" }), { status: 400, message: /only acme\/product deploys/ });
   assert.equal(w.rows().length, 0, "nothing armed");
+  // A caller still on the old schema during an apply: its words are a plain day-long timer, never a refusal.
+  const r = await wait("PR acme/widgets#12 merges");
+  assert.equal(Date.parse(r.until), w.now() + 864e5);
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "words are not read");
 });
 
 test("at start, an agent wait stored with an untyped `on` is made due once so its agent waits again; an owner or connection wait is left alone", async (t) => {
@@ -1122,7 +1129,7 @@ test("at start, an agent wait stored with an untyped `on` is made due once so it
   const logs = [];
   const start = () => createIdle({ db: w.db, facts: w.facts, state: { read: () => ({ tasks: [] }) }, wakes: w.wakes, owner: async () => ({ status: 404, json: {} }), now: w.now, log: (m, d) => logs.push([m, d]) });
   start();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.task), ["t1"], "only the plain agent wait is due");
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", 'wait: you waited on "PR acme/widgets#12 merges"; task_wait `on` now names a ref, a sha or a task, so wait again with it. You waited: the fix lands']], "only the plain agent wait is due, with its old words");
   assert.deepEqual(logs.filter(([m]) => m === "task wait untyped made due"), [["task wait untyped made due", { n: 1 }]]);
   start();
   assert.equal(logs.filter(([m]) => m === "task wait untyped made due").length, 1, "a second start finds nothing");

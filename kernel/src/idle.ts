@@ -370,14 +370,16 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   let untyped = 0;
   for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
     const x = waitOf(task);
-    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task, x.on)) { due(x.w, "waits now name what they wait for (task_wait `on`: a ref, a sha or a task), so wait again"); untyped++; }
+    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task, x.on)) { due(x.w, `you waited on "${x.on.slice(0, 120)}"; task_wait \`on\` now names a ref, a sha or a task, so wait again with it`); untyped++; }
   }
   if (untyped) log("task wait untyped made due", { n: untyped });
   const api = {
     /** The job's own task waits (or, with `task`, another open task its agent holds): `reason`, `until` (ISO) and/or `on` (what it waits for: WaitOn); `for` owner or delegator with the `question` they answer. `asked: true` (with `for: owner`): the question already went, so it is recorded, not sent; `handoff: true` marks a wait on the owner's reply to a handoff. */
     async wait(job: { agent: string; key: string; task: string }, b: { reason?: unknown; until?: unknown; on?: unknown; task?: unknown; for?: unknown; question?: unknown; detail?: unknown; asked?: unknown; handoff?: unknown }) {
       const reason = typeof b.reason === "string" ? b.reason.trim().slice(0, 300) : "";
-      const on = waitOn(b.on);
+      // A caller still on the old schema (a module not yet recreated during an apply) sends words: a plain timer, as words always were unless parsed.
+      const words = typeof b.on === "string" && b.on.trim() !== "";
+      const on = words ? undefined : waitOn(b.on);
       const who = b.for === undefined ? undefined : b.for === "owner" || b.for === "delegator" ? b.for : null;
       const question = typeof b.question === "string" ? b.question.trim().slice(0, 1500) : "";
       if (!reason) throw fail(400, "bad_request", "send {reason, until?, on?, for?, question?}: why the task waits");
@@ -411,7 +413,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (!Number.isFinite(until) || until < t + MIN_WAIT) throw fail(400, "bad_request", "until is an ISO time with Z or an offset (2026-11-28T09:00Z), at least 15 minutes ahead");
           if (until > t + MAX_WAIT) throw fail(400, "bad_request", "until is at most 7 days ahead: wait again then if it still waits");
         } else if (who) until = t + MAX_WAIT;
-        else if (on) until = t + DAY;
+        else if (on || words) until = t + DAY;
         else throw fail(400, "bad_request", "send until (an ISO time, at most 7 days ahead) or on (the event it waits for)");
         return until;
       };
