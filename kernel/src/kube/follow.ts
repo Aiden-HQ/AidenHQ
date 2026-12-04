@@ -165,9 +165,12 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     for (let n = 0; !whole && n < 5; n++) { if (n) await unlessStopped(sleep(2000)); const again = await unlessStopped(read(false)); if (again === STOPPED) return stopAndExit(); whole = again; }
     if (!whole) { note("the pod's output couldn't be read"); return 1; }
     for (let waited = 0; !existsSync(spec.committed); waited += 500) {
+      // A stop leaves as one (143) after its deletion's outcome is written, even mid-wait: never the run's code from a stopped attempt.
+      if (signal?.aborted) return stopAndExit();
       if (waited >= commitWaitMs) { note("files were not returned"); return 1; }
-      await unlessStopped(sleep(500));
+      if ((await unlessStopped(sleep(500))) === STOPPED) return stopAndExit();
     }
+    if (signal?.aborted) return stopAndExit();
     return t.exitCode;
   }
 }
@@ -178,7 +181,9 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const stop = new AbortController();
   process.on("SIGTERM", () => stop.abort());
   runFollow(file, kubeClient(spec.api ? { base: spec.api } : {}), { signal: stop.signal }).then(
-    (code) => process.exit(code),
+    // 143 is `stopAndExit`, which already awaited the deletion's budget; any other code that races a stop still gives the
+    // DELETE it started the budget before the process exits, rather than cutting it off.
+    async (code) => { if (stop.signal.aborted && code !== 143) await new Promise((r) => setTimeout(r, STOP_WAIT_MS)); process.exit(code); },
     (e) => { process.stdout.write(`# follow failed: ${(e as Error).message}\n`); process.exit(1); },
   );
 }

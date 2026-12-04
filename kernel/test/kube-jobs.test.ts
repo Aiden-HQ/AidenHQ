@@ -167,6 +167,32 @@ test("a stop whose Job deletion stalls says so before the follower exits", async
   assert.match(said2.join(""), /not confirmed removed/);
 });
 
+test("a stop while waiting for the files marker leaves as a stop (143), not the run's code", async () => {
+  // The container ended, its commit marker never appears, and SIGTERM lands during the wait: the follower must stop, not report
+  // the run's own exit (or "files were not returned") while its Job deletion is cut off.
+  const dir = tmp();
+  const kube = {
+    async request(method: string, path: string) {
+      if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } };
+      if (method === "GET" && path.includes("/pods?")) return { status: 200, json: { items: [{ metadata: { name: "pod-1" }, status: { phase: "Running", containerStatuses: [{ name: "main", state: { terminated: { exitCode: 0 } } }] } }] } };
+      if (method === "GET" && path.endsWith("/pods/pod-1")) return { status: 200, json: { status: { containerStatuses: [{ name: "main", state: { terminated: { exitCode: 0 } } }] } } };
+      return { status: 200, json: {} };
+    },
+    async stream() { return Readable.from(["2026-12-01T00:00:00.000000000Z done\n"]); },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stop = new AbortController();
+  let markerWaits = 0;
+  // The stop lands in the marker wait; its 5 s budget then times out at once.
+  const sleep = async (ms: number) => { if (ms === 500 && ++markerWaits === 1) stop.abort(); };
+  const said: string[] = [];
+  const code = await runFollow(spec(dir, { uid: "mine", committed: join(dir, "never.committed") }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal, commitWaitMs: 60_000 });
+  assert.equal(code, 143);
+  assert.equal(markerWaits, 1, "the wait loop stopped at once, not spun through its deadline");
+  assert.match(said.join(""), /aborted Job aj-job-1-1 not confirmed removed/);
+  assert.doesNotMatch(said.join(""), /files were not returned/);
+});
+
 test("files-out refuses a link escape and an over-cap archive", async () => {
   const f = await filesApi(16384);
   try {
