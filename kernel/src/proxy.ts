@@ -520,7 +520,7 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
             // A plain error carrying the unknown-outcome word means the call may have run: the record never reads as an ordinary failure.
             // An app's write with no reply to it (a stream that closed early) may have run: unknown, never a plain failure.
             const unknown = rec && ((!okAnswer && text.includes(UNKNOWN_OUTCOME)) || (app && !answered));
-            if (rec) done(okAnswer, unknown ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : text);
+            if (rec) done(okAnswer, !unknown ? text : text.includes(UNKNOWN_OUTCOME) ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : `${UNKNOWN_OUTCOME} ${connection} sent no answer to the call (it may have run; it is not sent again)`);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);
               else if (setupKey && captured) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }

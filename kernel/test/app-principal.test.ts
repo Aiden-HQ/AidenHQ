@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
 import { verifyCaller } from "../sdk/src/caller.ts";
-import { kernel, moduleServer } from "./helpers.ts";
+import { kernel, moduleServer, serve } from "./helpers.ts";
 
 const APP = { owner: "ag-owner", task: "TASK-APP", calls: { gh: ["pull_request_read", "issue_write", "issue_delete"] } };
 const until = async (fn: () => boolean) => { for (let i = 0; i < 200 && !fn(); i++) await new Promise((r) => setTimeout(r, 10)); assert.ok(fn()); };
@@ -82,4 +82,14 @@ test("an app's destructive write waits for the AI reviewer, and its approved rep
   await until(() => ["done", "failed"].includes(k.records.get(rec.id)!.state));
   assert.match(k.records.get(rec.id)!.outcome!.text, /no longer granted to the app acme/);
   assert.deepEqual(calls(), []);
+});
+
+test("an app's write whose stream ends with no answer to it reads unknown", async (t) => {
+  // The connection takes the call, sends only a progress notification and closes: it may have run.
+  const mod = await serve((req, res) => void req.resume().on("end", () => res.writeHead(200, { "content-type": "text/event-stream" }).end(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: {} })}\n\n`)));
+  t.after(() => mod.s.close());
+  const k = await kernel(t, { secrets: { gh_key: "gh-key" }, connections: { gh: { url: `${mod.url}/mcp`, auth_secret: "gh_key", module: "github", returns: "untrusted", tools: { read: [], write: ["issue_write"], destructive: [], app: ["issue_write"] } } }, apps: { acme: { ...APP, calls: { gh: ["issue_write"] } } } });
+  const r = await fetch(`${k.appsUrl}/c/gh/mcp`, { method: "POST", headers: { authorization: `Bearer ${k.appPrincipal.issue("acme").token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "issue_write", arguments: {}, _meta: { idempotency_key: "click-0009" } } }) });
+  await r.text();
+  assert.match(k.records.get(r.headers.get("x-aidenhq-record")!)!.outcome!.text, /^outcome unknown:/);
 });
