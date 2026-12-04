@@ -70,6 +70,7 @@ contributes:
         - { name: messages, time: ingested_at, channel: channel_id, tsv: true }
         - { name: threads, time: ingested_at, channel: channel_id }
         - { name: changes, time: observed_at, channel: channel_id }
+        - { name: users, time: ingested_at }
 # A channel (channel@1): what the owner writes in their command channel is posted as theirs (stamped [slack]); as a transport the kernel sends it owner-channel's messages one at a time.
 privileged: [ speaks-as-owner ]
 # kernel.events: slack-live posts its outbox of kept Slack events to the kernel's event log in batches. kernel.attest-owner: marks which messages the owner wrote (from_owner), so the owner's `cc <teammate>` summons one.
