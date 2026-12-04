@@ -301,7 +301,9 @@ const applies = createApply({ db: records.db, log, providerRefusal: (headText, b
 const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
-  preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)) });
+  preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)),
+  // The settings only the owner grants: an agent's change to one goes to the owner's card.
+  ownerSettings: () => catalog().flatMap((m) => Object.entries((m as { settings?: Record<string, { writers?: unknown }> }).settings ?? {}).filter(([, d]) => [d?.writers].flat().includes("owner")).map(([k]) => k)) });
 // The modules' checks (config/kernel/checks.json): the task.rubric ones (module-filed rubrics) and the write.filed ones every filing runs.
 const checksRegistry = checksFile(path.join(configDir, "kernel", "checks.json"));
 // Security work opens branches and PRs only where the Maintainer entry sets security_prs, or unlisted in the fleet's own orgs (security-prs.ts).
@@ -534,6 +536,7 @@ const settingsChange = createSettingsChanges({
   },
   provider: () => gw.provider().provider,
   providerModule: providerModuleOf,
+  validate: (module, settings) => moduleValidate(module, { settings }),
   credentialAccount: async (c) => {
     if ("mcp" in c) return (await accounts?.mcpGrant(c.mcp.token, c.mcp.resource))?.account.id;
     const who = await accounts?.uiSession("board", c.board);
@@ -1008,7 +1011,7 @@ async function precheck(who: Parameters<typeof writes.preview>[0], b: { kind: st
   });
   const hard = v.decision === "reject" && (v.model === "kernel/code" || (p.rec!.cap?.by === "foreign-authority" && grantsTable().autonomy === "full"));
   const said = v.decision === "approve" ? "would approve it" : v.decision === "reject" ? "would reject it" : v.code === "owner_veto" ? "would leave it to the owner (their veto on this task)" : shadow ? "couldn't finish (a filed write is tried once more, then goes to the owner, since autonomy is below full)" : "couldn't finish (a filed write is tried once more, then approved)";
-  const why = p.rec!.cap?.by === "foreign-authority" ? "It brings authority from a marketplace or a fork" : "Autonomy is below full";
+  const why = p.rec!.cap?.by === "foreign-authority" ? "It brings authority only the owner grants" : "Autonomy is below full";
   const note = shadow && !hard && v.code !== "reviewer_failed" && v.code !== "owner_veto" ? ` ${why}, so filed, its verdict would be a note and the owner decides.` : "";
   return { decision: v.decision, text: `${v.model === "kernel/code" ? "The kernel's own rules" : `The AI reviewer (${v.model})`} ${said}.${note} Nothing was filed.`, reason: v.reason };
 }

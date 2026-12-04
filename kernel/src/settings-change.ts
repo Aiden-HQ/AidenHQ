@@ -2,7 +2,7 @@
 // here it is checked again (the gate: known kinds, schema-checked values, what it names exists, no free-form YAML), written as exactly
 // the files its kind allows (instance.yaml through the yaml Document API, so comments stay) by the instance repo's code host, and filed as a kernel.apply.
 // A change saved in the owner's signed-in board session or through his MCP client's sign-in is his own approval (decided as his account at filing);
-// any other filing (an agent's asAgent) is tiered on its merits by the planner. No model writes the commit.
+// any other filing (an agent's asAgent, the chief of staff's change_settings included) is tiered on its merits by the planner. No model writes the commit.
 // An agent's change to itself (self_change) takes the same path, checked and compiled at the main it fetched, filed with the agent as requester.
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
@@ -14,6 +14,7 @@ import { urlSettingProblem } from "../sdk/src/url-setting.ts";
 import { hasBounds, numberProblem } from "../sdk/src/number-setting.ts";
 import { isRefusal, parseSchedule } from "../sdk/src/schedule.ts";
 import { teammateNameProblem } from "../sdk/src/teammate-name.ts";
+import { effortsOf } from "../sdk/src/efforts.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
@@ -26,6 +27,7 @@ import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-pa
 import { branchNameOf, branchOf, checkProposal, ProposalRefused, proposalHash } from "./module-proposal.ts";
 import { APPS_MOVE, type Requester } from "./records.ts";
 import { APPS_FILE, appsOf, convertFeedback, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
+import type { Validation } from "./module-validate.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
 export type Credential = { board: string } | { mcp: { token: string; resource: string } };
@@ -187,8 +189,9 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       const ok = Object.hasOwn(okFor, c.field) ? okFor[c.field] : undefined;
       if (!ok) refuse(`${c.field} isn't an agent field the board may change`);
       if (c.field === "heartbeat" && (a.team || a.member_of)) refuse(`${c.agent} is on a team: a team's agents have no heartbeat of their own`);
+      const efforts = c.field === "reasoning_effort" ? effortsOf(a.engine) : undefined;
+      if (efforts && !efforts.includes(String(c.value))) refuse(`${c.agent}'s effort is one of ${efforts.join(", ")}`);
       if (c.field === "name") {
-        if (self) refuse("an agent never renames a teammate: the owner does");
         if (!a.teammate || a.team || a.member_of) refuse(`${c.agent} isn't a teammate: only a teammate is renamed`);
         const bad = teammateNameProblem(c.value, String(c.agent), Object.fromEntries(Object.entries<Dict>(compiled?.agents ?? {}).map(([k, x]) => [k, { name: String(x.name ?? "") }])));
         if (bad) refuse(bad);
@@ -254,8 +257,7 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       return;
     }
     case "all_skills": {
-      // The owner's every-agent list (overrides.all.skills.add); compile fails a skill some agent lacks the grants for, and the planner's card lists each agent that newly gets it.
-      if (self) refuse("all_skills is the owner's change");
+      // The every-agent list (overrides.all.skills.add); compile fails a skill some agent lacks the grants for, and the planner's card lists each agent that newly gets it.
       only(c, ["kind", "add", "remove"]);
       const ids = (v: unknown) => v == null || (Array.isArray(v) && v.length <= 50 && v.every((id) => typeof id === "string" && SKILL_ID.test(id))) || refuse("add and remove are lists of skill ids (<module>.<name>)");
       ids(c.add), ids(c.remove);
@@ -555,6 +557,8 @@ type SettingsDeps = {
   credentialAccount: (c: Credential) => Promise<string | undefined>;
   /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
   provider?: () => string;
+  /** A module's own check of settings about to be filed (module.yaml `validate:`, module-validate.ts): the hook the board's save asks. */
+  validate?: (module: string, settings: Record<string, unknown>) => Promise<Validation>;
   /** The module providing provider `id` (config/providers.json), or undefined: read here and again at the apply (apply.ts). */
   providerModule?: (id: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
@@ -573,7 +577,8 @@ function filesUnder(root: string, rel = ""): string[] {
 export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
 
 /** POST /v1/settings/change: the owner's typed change on their settings task, written and filed as one kernel.apply. `asAgent` (POST /v1/settings/agent): an agent's typed change on its own task, filed with the agent as requester and tiered like any instance change:
- * through `self_change`, a self kind about the agent itself; through any other tool, a `setting` whose module lets one of the agent's roles write it (settings.<key>.writers). */
+ * through `self_change`, a self kind about the agent itself; through `change_settings`, the chief of staff's (kernel.fleet-admin) change of any kind the owner's Save takes;
+ * through any other tool, a `setting` whose module lets one of the agent's roles write it (settings.<key>.writers). */
 export function createSettingsChanges(d: SettingsDeps) {
   const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")) });
   const count = (changes: unknown) => ((Array.isArray(changes) && changes.length && changes.length <= 10) || refuse("changes: one to ten typed changes"));
@@ -602,8 +607,30 @@ export function createSettingsChanges(d: SettingsDeps) {
   }
   async function asAgent(requester: Requester, taskId: string, changes: unknown, module: string, { tool, why }: { tool?: string; why?: unknown } = {}): Promise<{ record: string; tier: number; state: string; sha: string }> {
     count(changes);
-    if (tool === "self_change") return self(requester, taskId, changes as unknown[], why);
+    if (why != null && (typeof why !== "string" || why.length > 500 || !plain(why.replace(/\n/g, " ")))) refuse("why: one plain line of at most 500 characters");
+    if (tool === "self_change") return self(requester, taskId, changes as unknown[], why as string | undefined);
     const src = sources();
+    // The chief of staff's change_settings: any change the owner's Save makes, on its own task, tiered on its merits (the
+    // planner sends what the owner holds to his card). A setting a module lets only its writer roles change goes through that
+    // module's own tool, which carries the module's own rules (ship_configure refuses a loosening).
+    if (tool === "change_settings") {
+      if (!requester.roles.includes("kernel.fleet-admin")) refuse("change_settings is the chief of staff's (kernel.fleet-admin): ask Aiden");
+      const byModule = new Map<string, Dict>();
+      for (const ch of changes as Dict[]) {
+        const m = isMap(ch) && ch.kind === "setting" ? src.catalog.find((x) => x.enabled && has(x.settings, ch.key)) : undefined;
+        if (!m) continue;
+        const writers = [m.settings[ch.key].writers ?? []].flat().filter((r: unknown) => r !== "owner");
+        if (writers.length) refuse(`${ch.key} changes through ${m.name}'s own tool, by its ${writers.join(", ")} role`);
+        byModule.set(m.name, { ...byModule.get(m.name), [ch.key]: ch.value });
+      }
+      // The module's own check of the values, as the board's save asks it: its errors are the refusal.
+      for (const [module, settings] of byModule) {
+        const v = d.validate ? await d.validate(module, settings).catch((e: Error) => refuse(`couldn't check ${module}'s settings: ${e.message}`)) : undefined;
+        if (v && !v.ok) refuse(v.errors.map((e) => (e.field ? `${e.field}: ${e.message}` : e.message)).join(" "));
+      }
+      const issue = (await d.task(taskId)) ?? refuse("no such task");
+      return write(taskId, issue, changes as unknown[], src, requester, undefined, why as string | undefined);
+    }
     // The filing module speaks only of its own settings, and only for an agent holding a role the setting's `writers` names
     // (an agent of another module may hold it: the Maintainer changing ship's settings).
     const deny = () => refuse(`${module || "this module"} files settings changes only for agents holding a role its setting names a writer, and ${requester.key || requester.name} holds none`);
@@ -616,10 +643,9 @@ export function createSettingsChanges(d: SettingsDeps) {
     return write(taskId, issue, changes as unknown[], src, requester);
   }
   /** An agent's change to itself, validated at the instance main it fetched (`base`), never the live config: compiled in a scratch folder before and after the changes; any refusal comes before a branch is written. The commit is on that same base, so a main that moved since is the code host's "file again". */
-  async function self(requester: Requester, taskId: string, changes: unknown[], why: unknown) {
+  async function self(requester: Requester, taskId: string, changes: unknown[], why?: string) {
     const key = requester.key || refuse("the job's agent has no key");
     for (const ch of changes) if (!isMap(ch) || !SELF_KINDS.includes(String(ch.kind))) refuse(`self_change takes ${SELF_KINDS.join(", ")} changes`);
-    if (why != null && (typeof why !== "string" || why.length > 500 || !plain(why.replace(/\n/g, " ")))) refuse("why: one plain line of at most 500 characters");
     const issue = (await d.task(taskId)) ?? refuse("no such task");
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     const { base } = await d.main([]);
@@ -643,12 +669,12 @@ export function createSettingsChanges(d: SettingsDeps) {
         else (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
       }
       try { compileTree(d.product, dir); } catch (e) { refuse(`it doesn't compile: ${(e as Error).message}`); }
-      return commit(repo, base, taskId, issue, typed, files, requester, undefined, typeof why === "string" ? why : undefined);
+      return commit(repo, base, taskId, issue, typed, files, requester, undefined, why);
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  async function write(taskId: string, issue: Dict, changes: unknown[], src: Sources, requester?: Requester, owner?: { account: string; via: string }) {
+  async function write(taskId: string, issue: Dict, changes: unknown[], src: Sources, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     for (const ch of changes) checkTyped(ch, src);
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
@@ -671,7 +697,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const stray = [...files.keys()].filter((f) => !allowed.includes(f));
     if (stray.length) refuse(`it would change ${stray.join(", ")}, which these changes may not touch`);
     if (!files.size) refuse("it changes nothing: the instance is already like this");
-    return commit(repo, base, taskId, issue, typed, files, requester, owner);
+    return commit(repo, base, taskId, issue, typed, files, requester, owner, why);
   }
   async function commit(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     const ident = String(issue.identifier ?? taskId).toLowerCase();
@@ -889,7 +915,7 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
 /** A local module's files that steer its agents (its manifest, handbooks, and skills' SKILL.md and references/*.md): any other file of it is code, a script in a skill folder too. */
 const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/;
 
-/** Both sides of an apply as the planner reads them: compiled skill lists and skill files at the base and with the commit on top, and the authority diff of each touched local module. `fetch` brings the instance checkout up to main first (the base is on it). */
+/** Both sides of an apply as the planner reads them: compiled skill and tool lists and skill files at the base and with the commit on top, and the authority diff of each touched local module. `fetch` brings the instance checkout up to main first (the base is on it). */
 export function applySides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
@@ -901,9 +927,14 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
       // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
       const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
-      // Each side's agents' skill lists and its registry's apps (the owner's sharing merged in).
-      const side = () => { const out = compileTree(product, dir); return { lists: Object.fromEntries(Object.entries<Dict>(out.paperclip.agents).map(([k, a]) => [k, (a.skills ?? []) as string[]])), apps: (out.apps.apps ?? []) as Dict[] }; };
-      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, apps: [] as Dict[] }; } })();
+      // Each side's agents' skill lists and granted tools (`<connection>.<tool>`), the write checks and reviewer that run, and its registry's apps (the owner's sharing merged in).
+      const side = () => {
+        const out = compileTree(product, dir);
+        const agents = Object.entries<Dict>(out.paperclip.agents);
+        const reviewer = (out.kernelModules as Dict).reviewer?.module;
+        return { lists: Object.fromEntries(agents.map(([k, a]) => [k, (a.skills ?? []) as string[]])), tools: Object.fromEntries(agents.map(([k, a]) => [k, Object.entries<string[]>(a.enabled_tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`))])), enforcement: [...Object.keys(out.checks ?? {}).map((id) => `check ${id}`), ...(reviewer ? [`the AI reviewer (${reviewer})`] : [])], apps: (out.apps.apps ?? []) as Dict[] };
+      };
+      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, tools: {} as Record<string, string[]>, enforcement: [] as string[], apps: [] as Dict[] }; } })();
       const before = was.lists;
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;
@@ -931,7 +962,7 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
         .filter((d) => d.changes.some((x) => x.what !== "text only"))
         .concat(appSharingChanges(was.apps, now.apps));
-      return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
+      return { before, after, tools: { before: was.tools, after: now.tools }, enforcement: { before: was.enforcement, after: now.enforcement }, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

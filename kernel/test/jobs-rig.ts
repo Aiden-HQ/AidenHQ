@@ -53,6 +53,8 @@ export function sandbox() {
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run that reports its steps (as a real engine's tool calls do) and is then OOM-killed: what the message must quote.
   const burst = engine("burst.mjs", `emit({ t: "progress", steps: [{ at: "2026-12-03T17:34:00Z", kind: "tool", text: "read kernel/src/jobs.ts" }, { at: "2026-12-03T17:35:40Z", kind: "tool", text: "write /tmp/hs/probe.test.ts" }, { at: "2026-12-03T17:35:50Z", kind: "tool", text: "run bun test /tmp/hs/probe.test.ts" }] });\nconsole.error('Failed (exit code 128): waiting on pid 19: urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
+  // An engine whose own final line is the exec's closed-stdin error, then exits 128 as the run's box dies at its memory cap.
+  const closed = engine("closed.mjs", `emit({ t: "final", text: "write_stdin failed: stdin is closed for this session" });\nprocess.exit(128);`);
   // A run whose docker exec lost its daemon mid-turn (dockerd restarted): it had said something, then Docker's own error.
   const daemon = engine("daemon.mjs", `emit({ t: "final", text: "working on it" });\nconsole.error("Error response from daemon: No such exec instance: 2eeaa37a");\nprocess.exit(1);`);
   const near = engine("near.mjs", `console.error("codex failed: error during connect: No such exec instance in the tool's sandbox");\nprocess.exit(1);`);
@@ -65,6 +67,7 @@ export function sandbox() {
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },
     dies: { module: "test", dir: join(dir, "engines"), bin: dies, kind: "dies", box: true },
     oom: { module: "test", dir: join(dir, "engines"), bin: oom, kind: "oom", box: true },
+    closed: { module: "test", dir: join(dir, "engines"), bin: closed, kind: "closed", box: true },
     burst: { module: "test", dir: join(dir, "engines"), bin: burst, kind: "burst", box: true },
     daemon: { module: "test", dir: join(dir, "engines"), bin: daemon, kind: "daemon", box: true },
     near: { module: "test", dir: join(dir, "engines"), bin: near, kind: "near", box: true },

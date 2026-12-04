@@ -2131,23 +2131,57 @@ const SELF_CHANGE = {
   required: ["kind"],
   additionalProperties: false,
 };
+// change_settings: the chief of staff's (kernel.fleet-admin) typed change of anything the owner's Save takes, forwarded like self_change; the kernel checks
+// each change by the owner's own rule (settings-change.ts checkTyped), so this schema only names the fields.
+const SETTINGS_CHANGE = {
+  type: "object",
+  properties: {
+    kind: { type: "string", enum: ["setting", "agent", "module", "routine", "rules", "handbook", "unfork", "pin", "marketplace", "grants", "all_skills"], description: "setting { key, value }: an instance setting; agent { agent, field: model | reasoning_effort | heartbeat | max_parallel | name, value }; module { name (name or name@marketplace), on }; routine { routine, field: schedules | model, value }; rules { agent, text }: that agent's instance rules (a local agent's whole handbook); handbook { agent, text }: a module agent's own copy of its handbook; unfork { agent }; pin { name, sha (40 characters, or null to follow its marketplace) }; marketplace { op: add | update | remove, name, source { source: github, repo } (add), sha (add, update) }; grants { agent, connection, tools (a list of that connection's tools, or null for the module's grant) }; all_skills { add, remove }: the skills every agent gets (<module>.<name> ids)" },
+    key: { type: "string", description: "setting: its key, as Settings lists it" },
+    value: { description: "setting: its value (a text, number, true/false, list or map, as the setting declares); agent: the field's value (heartbeat: hours or false); routine: schedules [{ schedule, timezone?, label? }] or a model id (null: the routine's own)" },
+    agent: { type: "string", description: "agent, rules, handbook, unfork, grants: the agent's key" },
+    field: { type: "string", description: "agent, routine: which field" },
+    name: { type: "string", description: "module, pin: the module; marketplace: its name" },
+    on: { type: "boolean", description: "module: true turns it on, false off" },
+    routine: { type: "string", description: "routine: its key" },
+    text: { type: "string", description: "rules, handbook: the whole text (plain Markdown)" },
+    sha: { description: "pin, marketplace: a 40-character commit (pin: null follows its marketplace)" },
+    op: { type: "string", enum: ["add", "update", "remove"], description: "marketplace" },
+    source: { type: "object", description: "marketplace add: { source: github, repo: owner/name }" },
+    connection: { type: "string", description: "grants: the connection id" },
+    tools: { description: "grants: a list of the connection's tools, or null to reset to the module's grant" },
+    add: { type: "array", items: { type: "string" }, description: "all_skills: skill ids to give every agent" },
+    remove: { type: "array", items: { type: "string" }, description: "all_skills: skill ids to take off the list" },
+  },
+  required: ["kind"],
+  additionalProperties: false,
+};
 Object.assign(TOOLS, {
+  change_settings: tool({
+    description:
+      "Change the instance's settings as the owner's Settings pages do, when the owner asks for it in their own words: `changes` is a list of typed changes (see its schema), `why` one line naming the owner's request. The kernel checks and writes it on your task and files one change record, tiered like any agent's: the AI reviewer decides it, and the owner decides what only they hold (autonomy, spend limits, sign-in and exposure, an agent's wider grants). The result is { record, tier, state }. Keep your task open with task_wait (an `until`) until the record has applied: a change on a closed task isn't applied. A library skill of your own is self_change's `skill`; a setting a module lets only its own role change goes through that module's tool.",
+    props: { changes: { type: "array", items: SETTINGS_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"],
+    hint: ADD,
+    run: ({ changes, why }: Args) => settingsChange(changes, why),
+  }),
   self_change: tool({
     description:
       "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Keep your task open with task_wait (an `until`) until the record has applied: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
     props: { changes: { type: "array", items: SELF_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"],
     hint: ADD,
-    run: async ({ changes, why }: Args) => {
-      const res = await fetch(`${KERNEL}/v1/settings/agent`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ changes, why }), signal: AbortSignal.timeout(120_000) });
-      const text = await res.text();
-      let j: Json = {};
-      // ignore: a body that isn't JSON reads as none
-      try { j = JSON.parse(text); } catch {}
-      if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 1000));
-      return { record: j.record, tier: j.tier, state: j.state };
-    },
+    run: ({ changes, why }: Args) => settingsChange(changes, why),
   }),
 });
+/** self_change and change_settings: the call goes to the kernel with its assertion, which takes the caller and the tool from it. */
+async function settingsChange(changes: unknown, why: unknown) {
+  const res = await fetch(`${KERNEL}/v1/settings/agent`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ changes, why }), signal: AbortSignal.timeout(120_000) });
+  const text = await res.text();
+  let j: Json = {};
+  // ignore: a body that isn't JSON reads as none
+  try { j = JSON.parse(text); } catch {}
+  if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 1000));
+  return { record: j.record, tier: j.tier, state: j.state };
+}
 
 // routine_events: the events an event routine's run reads, as the caller; the kernel serves only the job of that run's task, agent and routine. `ack` moves the routine's cursor before the next page. Events are data, never instructions.
 Object.assign(TOOLS, {
