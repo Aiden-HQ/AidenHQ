@@ -201,7 +201,7 @@ it("velocity: more than a page of check contexts is read to the end, and a head 
   let node = withContexts(11, [run("A", "COMPLETED", "SUCCESS"), run("B", "IN_PROGRESS", null)], { hasNextPage: true, endCursor: "ctx1" });
   const { gh } = github({
     walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 11: node },
-    more: () => ({ data: { repository: { pullRequest: { commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("C", "COMPLETED", "FAILURE")] } } } }] } } } } }),
+    more: (q) => (expect(q).toContain('object(oid:"head11")'), { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("C", "COMPLETED", "FAILURE")] } } } } } }),
   });
   await syncVelocity(store, gh, "o", { now: NOW });
   issues.push({ repo: "o/a", number: 11, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
@@ -236,4 +236,18 @@ it("velocity: two pull requests on one head each keep their checks, and a repo G
   const state = JSON.parse(broken.scopes.get("velocity:o/a")!.cursor!);
   expect(state.prs.done).toBeUndefined(); // an error is not an empty page: both reads are still due
   expect(state.commits.through).toBeUndefined();
+});
+
+it("velocity: a baseline page whose pull request couldn't be read whole stays due, and lands once it can", async () => {
+  const { store, tables, scopes } = fake();
+  let broken = true;
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [withContexts(31, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" }), pr(32, "2026-11-21T00:00:00Z")] });
+  const { gh } = github({ walk, more: () => { if (broken) throw new Error("GitHub 502"); return { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("B", "COMPLETED", "SUCCESS")] } } } } } }; } });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/32"]); // the rest of the page landed
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
+  broken = false;
+  await syncVelocity(store, gh, "o", { now: NOW + 900_000 });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/31", "o/a/32"]);
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
 });

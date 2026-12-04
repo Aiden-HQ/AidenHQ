@@ -236,17 +236,19 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   /** The rest of a pull request's reviews, timeline events and head check contexts when GitHub paged them (each read gives 100). */
   const complete = async (r: Repo, n: any) => {
     const head = (conn: any) => conn?.pageInfo?.hasNextPage;
-    const more = async (conn: any, select: (after: string) => string, pick: (data: any) => any) => {
+    const more = async (conn: any, select: (after: string) => string, pick: (repo: any) => any) => {
       for (let pages = 0; head(conn) && pages < 20; pages++) {
-        const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequest(number:${Number(n.number)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } } rateLimit{cost remaining} }`, true)).data?.repository?.pullRequest);
+        const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } rateLimit{cost remaining} }`, true)).data?.repository);
         if (!next) throw new Error("a pull request page was refused");
         conn.nodes.push(...(next.nodes ?? []));
         conn.pageInfo = next.pageInfo;
       }
     };
-    await more(n.reviews, (a) => `reviews(first:100, after:${a}){${PAGE} nodes{${REVIEW}}}`, (pr) => pr?.reviews);
-    await more(n.timelineItems, (a) => `timelineItems(first:100, after:${a}, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}`, (pr) => pr?.timelineItems);
-    await more(n.hc?.nodes?.[0]?.commit?.statusCheckRollup?.contexts, (a) => `commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100, after:${a}){${PAGE} nodes{${CONTEXT}}}}}}}`, (pr) => pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts);
+    await more(n.reviews, (a) => `pullRequest(number:${Number(n.number)}){ reviews(first:100, after:${a}){${PAGE} nodes{${REVIEW}}} }`, (repo) => repo?.pullRequest?.reviews);
+    await more(n.timelineItems, (a) => `pullRequest(number:${Number(n.number)}){ timelineItems(first:100, after:${a}, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}} }`, (repo) => repo?.pullRequest?.timelineItems);
+    // The head the first page was read at, by its oid: a push between pages must not mix another commit's checks in.
+    const oid = n.hc?.nodes?.[0]?.commit?.oid;
+    await more(n.hc?.nodes?.[0]?.commit?.statusCheckRollup?.contexts, (a) => `object(oid:${JSON.stringify(oid)}){ ... on Commit{ statusCheckRollup{ contexts(first:100, after:${a}){${PAGE} nodes{${CONTEXT}}} } } }`, (repo) => repo?.object?.statusCheckRollup?.contexts);
   };
 
   const save = async (r: Repo) => {
@@ -258,18 +260,21 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }, false);
   };
   /** A pull request's rows into the store; one that doesn't map is skipped (logged), never failing the rest. */
-  const writePr = async (r: Repo, n: any, baseline: boolean): Promise<boolean> => {
+  // "skipped": the item itself doesn't map (nothing to retry); "retry": GitHub failed to give all of it (it stays due: in the queue, or its walk page).
+  const writePr = async (r: Repo, n: any, baseline: boolean): Promise<"ok" | "skipped" | "retry"> => {
     let rows: Out[];
-    try {
-      if (n) await complete(r, n);
-      rows = prRows(r.full, n);
-    } catch (err) {
-      if (limited(err)) throw err;
+    try { rows = prRows(r.full, n); } catch (err) {
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request was skipped");
-      return false;
+      return "skipped";
     }
+    try { await complete(r, n); } catch (err) {
+      if (limited(err)) throw err;
+      log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's pages couldn't be read; it is read again");
+      return "retry";
+    }
+    rows = prRows(r.full, n); // again, now with every page
     for (const x of rows) await put(x.table, x.row, baseline);
-    return true;
+    return "ok";
   };
 
   try {
@@ -414,10 +419,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         const conn = res.data?.repository?.pullRequests;
         let old = !conn;
+        let retry = false;
         for (const n of conn?.nodes ?? []) {
           if (n?.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          await writePr(r, n, true);
+          if ((await writePr(r, n, true)) === "retry") retry = true;
         }
+        if (retry) { await save(r); break; } // the page is read again next pass (what landed is a no-op then)
         if (old || !conn?.pageInfo?.hasNextPage) walk.done = true;
         else walk.after = conn.pageInfo.endCursor;
         await save(r);
