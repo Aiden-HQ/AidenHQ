@@ -78,7 +78,8 @@ test("the page's write actions file the typed kinds, never a command: patch, reb
   assert.match(html, /patchNow\(name, "full"\)/);
   assert.match(html, /st\.state === "host-key-changed" && st\.fingerprint/, "the re-pin is offered only with a fingerprint the page was shown");
   assert.match(html, /repinNow\(name, st\.fingerprint\)/);
-  assert.ok(html.indexOf("const repinAct") < html.indexOf("...(repinAct ? [repinAct] : [])"), "the re-pin is declared before the list that reads it");
+  const repinDecl = html.indexOf("const repinAct"), repinUse = html.indexOf("...(repinAct ? [repinAct] : [])");
+  assert.ok(repinDecl >= 0 && repinUse > repinDecl, "the re-pin is declared before the list that reads it");
   // §10: the fingerprint is on the card, in the state line, before the button — on a reload the earlier check's message is gone, so a
   // click that accepted an unseen key would be the whole defect.
   assert.match(html, /presented \$\{st\.fingerprint\}/, "the state line names the fingerprint the host presented");
