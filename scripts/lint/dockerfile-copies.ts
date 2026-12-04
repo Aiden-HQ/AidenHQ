@@ -25,11 +25,11 @@ test("the image ships every file the gate imports at runtime (main.ts's own impo
 test("the repository's own Dockerfiles meet the image-scan exceptions that name them", () => {
   // The front door's own Dockerfile must hold its exception: the scan reads the base's package database.
   const df = read("services/caddy/Dockerfile");
-  const caddy = readExceptions(read(".github/image-scan-exceptions.yaml")).filter((e) => e.image === "caddy");
+  const caddy = readExceptions(read(".github/image-scan-exceptions.yaml")).filter((e) => e.image === "caddy" && e.path === "/lib/apk/db/installed");
   assert.equal(caddy.length, 1);
   assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
   // The repository's own cadvisor Dockerfile satisfies it: only libpfm's three files and the binaries leave upstream.
-  const cadvisor = readExceptions(read(".github/image-scan-exceptions.yaml")).filter((e) => e.image === "ghcr.io/google/cadvisor");
+  const cadvisor = readExceptions(read(".github/image-scan-exceptions.yaml")).filter((e) => e.image === "ghcr.io/google/cadvisor" && e.path === "/lib/apk/db/installed");
   assert.equal(cadvisor.length, 1);
   assert.ok(bases(read("modules/monitoring/cadvisor/Dockerfile")).uses.some((u) => meets(cadvisor[0]!, u)),
     "modules/monitoring/cadvisor/Dockerfile satisfies the cadvisor build-stage exception");
