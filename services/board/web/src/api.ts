@@ -338,6 +338,8 @@ export const api = {
   agents: () => call<Agents>("GET", "/api/agents"),
   /** The fleet without run history: the Agents page's first paint. */
   roster: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster"),
+  /** Not the server's cached list: a teammate that was just added is in it. */
+  rosterFresh: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster?fresh"),
   agentProfile: (key: string) => call<{ profile: AgentProfile }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}`),
   /** Lane B: pause or resume an agent now; `stop` also cancels its live runs. */
   pauseAgent: (key: string, body: { paused: boolean; stop?: boolean }) => call<{ status: string }>("POST", `/api/agents/by-key/${encodeURIComponent(key)}/pause`, body),
@@ -424,6 +426,8 @@ export const api = {
   sharePreview: (b: { module: string; repo: string; ref: string }) => call<SharePreview>("POST", "/api/modules/share/preview", b),
   settingsChanges: () => call<{ changes: FiledChange[] }>("GET", "/api/settings/changes"),
   apps: () => call<{ apps: AppRow[]; builds?: BuildRow[]; error?: string; node?: { up: boolean; login_url?: string } }>("GET", "/api/apps"),
+  /** New teammates being designed or just hired: the same record as an app's build, by the agent's key. */
+  teammateBuilds: () => call<{ builds: BuildRow[] }>("GET", "/api/teammate-builds"),
   appLogs: (name: string) => call<{ logs: string }>("GET", `/api/apps/${encodeURIComponent(name)}/logs`),
   buildBuilders: () => call<{ app: { key: string; name: string } | null; teammate: { key: string; name: string } | null }>("GET", "/api/build/builders"),
   buildPrompt: () => call<{ template: string }>("GET", "/api/build/prompt"),
