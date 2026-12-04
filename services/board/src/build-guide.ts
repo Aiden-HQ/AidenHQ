@@ -3,6 +3,7 @@
 // product's `modules/` read-only), so it always matches the instance's version. No rule is copied here: the files hold them.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
+import YAML from "yaml";
 
 export type Kind = "app" | "teammate";
 /** A reply stays under ~8k characters (conventions): pages of this many characters of text, with a little structure beside. */
@@ -84,7 +85,7 @@ export function guidePages(kind: Kind): string[] {
  * ignored `.env` or `.npmrc` may sit there). The config dotfiles the starter builds, lints and tests with (`.oxlintrc.json`, ...)
  * and its `bun.lock` (its Dockerfile needs it) are served; a package-lock the starter doesn't use is not.
  */
-const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)\.(env[^/]*|npmrc|netrc|git-credentials)$|(^|\/)package-lock\.json$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
+export const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$|(^|\/)package-lock\.json$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
 
 function walk(root: string, rel = ""): string[] {
   return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {
@@ -125,6 +126,14 @@ export function kitPages(kind: Kind, path?: string, module?: string): string[] {
   if (!path) return paged(`${files.length} files.${missing} Fetch one with its path (template/… is the module's shape, starter/… the app's code, module/… the existing module); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
   const f = files.find((x) => x.path === path) ?? (() => { throw new Error(`no kit file ${path.slice(0, 120)}: read the index first (no path)`); })();
   return paged(readFileSync(f.abs, "utf8"));
+}
+
+/** The repository an existing local module's app lives in (its `apps:` entry's `own_repo`), if it names one. */
+export function moduleAppRepo(module: string): string | undefined {
+  const f = join(process.env.BOARD_INSTANCE_DIR ?? "/handbooks/instance", "modules", module, "module.yaml");
+  if (!existsSync(f)) return undefined;
+  const apps = (YAML.parse(readFileSync(f, "utf8"))?.apps ?? []) as { own_repo?: unknown }[];
+  return apps.map((a) => a?.own_repo).find((r): r is string => typeof r === "string");
 }
 
 /** The design tokens' names (custom properties of the starter's tokens.css): what mockups and code may use, by name. */

@@ -212,7 +212,7 @@ function createRepoPart(s: State) {
   return T(0, "create-repo", `creating ${repo} is a new private repository: it changes no code, settings or access elsewhere`);
 }
 
-/** publish_app: { repo, branch, … }, an app's code from the owner's own Claude: only a repo of the agents org (created when absent, named as create_repo names one), never the product or instance repo or one on this server. The files are the AI reviewer's to read (Tier 1). */
+/** publish_app: { repo, branch, … }, an app's code from the owner's own Claude: only a repo of the agents org (created when absent, named as create_repo names one), never the product or instance repo or one on this server. Tier 0: it only opens a pull request, which CI, code review and ship gate. */
 function publishAppPart(s: State) {
   const repo = String(s.repo ?? "");
   const name = repo.split("/")[1] ?? "";
@@ -220,7 +220,7 @@ function publishAppPart(s: State) {
   if (same(repo, s.productRepo) || same(repo, s.instanceRepo)) return REJECT("core-repo-publish", `${repo} is the product or instance repo`);
   if (isLocal(repo)) return REJECT("local-publish", `${repo} is on this server: an app's repo is on GitHub`);
   if (name.length > 63 || !NEW_REPO_NAME.test(name)) return REJECT("new-repo-name", `\`${name}\` isn't an app repository's name: lowercase letters, digits and single hyphens, starting with a letter, 63 at most`);
-  return T(1, "publish-app", `the owner's Claude's app code to ${repo} on a new branch, as a pull request`);
+  return T(0, "publish-app", `the owner's Claude's app code to ${repo} on a new branch, as a pull request that CI, code review and ship gate`);
 }
 
 /** publish_module: { repo, ref, base, … }, the owner's share of a local module (docs/design/sharing.md). Always the owner's (Tier 2, filed only by his save): never the product or instance repo, never a repo on this server, only owner/name. */

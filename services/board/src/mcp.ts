@@ -16,7 +16,7 @@ import { EFFORTS } from "./board.js";
 import { BUCKETS } from "./store.js";
 import { VIEW_MIME, type PagePoint } from "./module-views.js";
 import { OWNER_TOOLS } from "./mcp-tools.js";
-import { guidePages, kitPages, PAGE, type Kind } from "./build-guide.js";
+import { guidePages, kitPages, moduleAppRepo, paged, SKIP, PAGE, type Kind } from "./build-guide.js";
 
 type CallRoute = (method: string, path: string, body?: unknown) => Promise<any>;
 
@@ -94,7 +94,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   teammate_ref: re(new RegExp(`^${TEAMMATE_REF}$`)), first: re(new RegExp(`^${TEAMMATE_REF}$`)),
   digest: re(/^[0-9a-f]{40,64}$/),
   sha: re(/^[0-9a-f]{7,64}$/),
-  base: re(/^[0-9a-f]{40}$/), build: oneOf("app", "teammate"),
+  base: re(/^[0-9a-f]{40}$/), app_base: re(/^[0-9a-f]{40}$/), build: oneOf("app", "teammate"),
   tier: re(/^[0-2]$/),
   next_cursor: re(/^\d{1,9}$/),
   boardTimezone: re(/^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+){0,2}$/),
@@ -631,12 +631,27 @@ export function createMcp(d: McpDeps) {
       "build_kit",
       "The starting files for a build, at this instance's product version: with no path, the index (each file with its size); with a path, that file's text, in pages. An app gets the app template (the module's shape) and the starter's code; a teammate gets the agent templates. With `module`, the files of that existing local module as they are now, to improve it. Fetch only what you use.",
       { kind: z.enum(["app", "teammate"]), path: z.string().max(300).optional().describe("A path from the index"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files instead"), cursor: z.string().max(20).optional() },
-      { build: z.string(), path: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable() },
+      { build: z.string(), path: z.string().nullable(), app_base: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable() },
       "read",
       async (a) => {
-        const pages = kitPages(a.kind as Kind, a.path, a.module);
+        // An existing module's app code lives in its own repository (own_repo): served beside the module's files as app/…, at its head.
+        const repo = a.module ? moduleAppRepo(a.module) : undefined;
+        let appBase: string | null = null;
+        let pages: string[];
+        if (repo && a.path?.startsWith("app/")) {
+          const f = (await call("POST", "/api/build/app-files", { repo, path: a.path.slice(4) })) as { head: string; text: string };
+          appBase = f.head;
+          pages = paged(f.text);
+        } else {
+          pages = kitPages(a.kind as Kind, a.path, a.module);
+          if (repo && !a.path) {
+            const f = (await call("POST", "/api/build/app-files", { repo })) as { head: string; files: { path: string; bytes: number }[] };
+            appBase = f.head;
+            pages = paged(`${pages.join("")}\nThe app's repository ${repo} at ${f.head}: send app_base ${f.head} with app_files (added or changed) and app_delete (removed) paths.\n${f.files.filter((x) => !SKIP.test(x.path)).map((x) => `app/${x.path}  ${x.bytes}`).join("\n")}\n`);
+          }
+        }
         const i = at(a.cursor, pages.length);
-        return out(pages[i]!, { build: a.kind, path: a.path ?? null, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
+        return out(pages[i]!, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
       },
     );
 
@@ -655,11 +670,11 @@ export function createMcp(d: McpDeps) {
     tool(
       "propose_module",
       "Propose the module you built as a local module of this instance: `files` are every file of the module (paths relative to modules/<name>/; a file left out is removed; text only, no secrets), `base` the commit build_guide returned, `plan` the one-page plan. It compiles, files one card the AI reviewer decides, and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
-      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), app_files: z.record(z.string().max(300), z.string().max(400_000)).optional().describe("An app's code, by path in its own repository (the module's apps entry names it as own_repo): it opens a reviewed pull request there"), plan: z.string().min(1).max(8000) },
+      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), app_files: z.record(z.string().max(300), z.string().max(400_000)).optional().describe("An app's code, by path in its own repository (the module's apps entry names it as own_repo): added or changed files; opens a pull request there"), app_delete: z.array(z.string().max(300)).max(200).optional().describe("Paths to delete in that repository"), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("For an existing repository: its head (from build_kit with module)"), plan: z.string().min(1).max(8000) },
       { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional(), app_record: z.string().optional(), app_state: z.string().optional() },
       "write",
       async (a) => {
-        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan, ...(a.app_files ? { app_files: a.app_files } : {}) });
+        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan, ...(a.app_files ? { app_files: a.app_files } : {}), ...(a.app_delete ? { app_delete: a.app_delete } : {}), ...(a.app_base ? { app_base: a.app_base } : {}) });
         return out(`${r.existing ? "Already filed" : "Filed"} ${r.record} for ${a.name}: ${r.state}. The AI reviewer decides it; read the outcome with approvals or status.`, { record: r.record, state: r.state, tier: r.tier, task: r.identifier, link: `${ctx.origin}/#/approvals/${r.record}`, ...(r.existing ? { existing: true } : {}), ...(r.app ? { app_record: r.app.record, app_state: r.app.state } : {}) });
       },
     );

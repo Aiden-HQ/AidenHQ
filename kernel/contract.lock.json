@@ -181,6 +181,7 @@
     "route POST /v1/library/install": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/library/plan": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/memory/:op": {"state":"experimental","fp":"auth=module+assertion"},
+    "route POST /v1/modules/app-files": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/modules/propose": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/modules/share": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/modules/share/preview": {"state":"experimental","fp":"auth=board"},

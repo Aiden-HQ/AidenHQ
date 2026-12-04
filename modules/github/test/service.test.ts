@@ -1018,12 +1018,16 @@ test("publish_app: the app's code is one commit on a new branch of its repo and 
     if (m === "GET" && p === "/repos/acme-agents/widget") return { status: 200, body: { default_branch: "main" } };
     if (m === "POST" && p === "/orgs/acme-agents/repos") return { status: 422, body: { message: "Validation Failed", errors: [{ message: "name already exists on this account" }] } };
     if (m === "POST" && p === "/repos/acme-agents/widget/pulls") return { status: 201, body: { number: 7, html_url: "https://github.com/acme-agents/widget/pull/7" } };
+    if (m === "GET" && p.startsWith("/repos/acme-agents/widget/pulls?")) return { status: 200, body: [{ number: 5, head: { ref: "build/0123456789ab" } }, { number: 3, head: { ref: "feature" } }] };
+    if (m === "PATCH" && p === "/repos/acme-agents/widget/pulls/5") return { status: 200, body: {} };
+    if (m === "POST" && p === "/repos/acme-agents/widget/issues/5/comments") return { status: 201, body: {} };
+    if (m === "POST" && p === "/repos/acme-agents/widget/pulls" ) return { status: 201, body: { number: 8, html_url: "https://github.com/acme-agents/widget/pull/8" } };
     return undefined;
   } });
   const args = { repo: "acme-agents/widget", branch: "build/0123456789ab", title: "feat: the widget app", body: "Plan.", files: [{ path: "server.mjs", text: "// serve\n" }, { path: "src/App.tsx", text: "export const App = 1;\n" }] };
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.publish_app", args, requester: { kind: "kernel", roles: [] }, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
-  assert.equal(plan.json.raise.tier, 1, "the AI reviewer reads the files");
+  assert.equal(plan.json.raise, undefined, "it only opens a PR: CI, code review and ship gate it (Tier 0)");
   assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.publish_app", args: { ...args, repo: "stranger/widget" }, requester: { kind: "kernel", roles: [] }, task: "t1" })).json.error, /outside the agents org/);
   assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000d1", kind: "github.publish_app", args, digest: "d", idempotency_key: "a" })).json.accepted, true);
   for (let i = 0; i < 300 && !outcomes.length; i++) await new Promise((r) => setTimeout(r, 10));
@@ -1033,4 +1037,20 @@ test("publish_app: the app's code is one commit on a new branch of its repo and 
   assert.deepEqual(sh(origin, "ls-tree", "-r", "--name-only", "refs/heads/build/0123456789ab").split("\n"), ["README.md", "server.mjs", "src/App.tsx"]);
   assert.equal(ghCalls.find((c) => c.method === "POST" && c.path === "/repos/acme-agents/widget/pulls").body.head, "build/0123456789ab");
   assert.ok(ghCalls.some((c) => c.method === "POST" && c.path === "/repos/acme-agents/widget/issues/7/labels" && c.body.labels[0] === "ship"));
+
+  // A change set against the head the proposer read: a moved head is refused; a deletion is explicit; the earlier build/ PR is closed.
+  const head = sh(origin, "rev-parse", "refs/heads/main");
+  const second = { repo: "acme-agents/widget", branch: "build/aaaaaaaaaaaa", title: "feat: more", body: "b", base: head, files: [{ path: "src/New.tsx", text: "export const N = 1;\n" }], delete: ["server.mjs"] };
+  const stale = { ...second, branch: "build/bbbbbbbbbbbb", base: "0".repeat(40) };
+  assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000d2", kind: "github.publish_app", args: stale, digest: "d", idempotency_key: "b" })).json.accepted, true);
+  for (let i = 0; i < 300 && outcomes.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(outcomes[1]?.ok, false);
+  assert.match(outcomes[1].text, /moved since the proposal read it/);
+  assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000d3", kind: "github.publish_app", args: second, digest: "d", idempotency_key: "c" })).json.accepted, true);
+  for (let i = 0; i < 300 && outcomes.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(outcomes[2]?.ok, true, JSON.stringify(outcomes));
+  assert.deepEqual(sh(origin, "ls-tree", "-r", "--name-only", "refs/heads/build/aaaaaaaaaaaa").split("\n"), ["README.md", "src/New.tsx"]);
+  assert.ok(ghCalls.some((c) => c.method === "PATCH" && c.path === "/repos/acme-agents/widget/pulls/5" && c.body.state === "closed"), "the earlier build/ PR is closed");
+  assert.ok(ghCalls.some((c) => c.path === "/repos/acme-agents/widget/issues/5/comments" && /^superseded by #\d+$/.test(c.body.body)));
+  assert.ok(!ghCalls.some((c) => c.method === "PATCH" && c.path === "/repos/acme-agents/widget/pulls/3"), "a PR not from a build/ branch stays");
 });

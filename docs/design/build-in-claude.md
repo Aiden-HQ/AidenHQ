@@ -39,11 +39,10 @@ The prompt carries no rules; the instructions are served, so they always match t
 The apply card shows at most `DIFF_MAX` characters of changed text, so an app's code is not in the module card: the module's `apps:` entry
 names its own repository (`own_repo`, as fleet-built apps do), and `propose_module`'s `app_files` are filed as `github.publish_app`
 (`modules/github`): the repository is created when absent, the files are one commit on a `build/<hash>` branch, and a pull request opens
-with the `ship` label, so CI, code review and ship take it. The AI reviewer reads the files first (Tier 1). The answer carries the module
+with the `ship` label, so CI, code review and ship take it. The write is Tier 0: it only opens a PR, which those gates judge (the org, product and instance refusals stay in code). An existing repository is a change set (`app_files` added or changed, `app_delete`, against `app_base`, the head the proposer read; a moved head is refused like the module's `base`), and the PR closes the repository's earlier open `build/` PRs ("superseded by #n"). The answer carries the module
 card and the app's write (`app_record`); the pull request's address is in that record's outcome once it runs. A changed proposal closes
-the module's open card as `cancelled` (the records allow `stale` only from the owner state); an earlier app pull request stays open for
-its repository's own review. `build_kit` with `module` serves an existing local module's current files, to improve it; an app's repository
-files are not served (the board has no code host access).
+the module's open card as `cancelled` (the records allow `stale` only from the owner state); `build_kit` with `module` serves an existing local module's files and its repository's (`app/…`, with its head) at the default branch,
+through the code host's `head` and `snapshot` read ops under apps-platform's `codehost:` grant (`kernel/src/app-repo.ts`).
 
 ## New installs
 

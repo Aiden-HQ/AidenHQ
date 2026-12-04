@@ -15,6 +15,7 @@ const MODULE = (name: string, extra = "") => YAML.stringify({ name, description:
 const files = (name: string, text = "You keep the tracker.\n") => ({ "module.yaml": MODULE(name), [`agents/${name}-agent/AGENTS.md`]: `# Tracker\n\n${text}` });
 
 const published: { args: any; task: string }[] = [];
+const appHeads: Record<string, string | undefined> = {};
 async function setup(t: any) {
   const r = await rig(t);
   const main = checkoutMain(r.checkout);
@@ -24,13 +25,14 @@ async function setup(t: any) {
     task: async (id) => ({ id, identifier: "WOR-9", createdByUserId: "owner-user", labels: [{ name: "settings-change" }], status: "todo" }), owner: async () => "owner-user", filed: () => false,
     write: (w) => r.host.write(w), file: (args, task, requester, owner) => r.k.writes.fileKernel("kernel.apply", { args, task, requester: requester ?? { agent: "", key: "", name: "settings", roles: [], kind: "settings" }, ...(owner ? { owner } : {}) }),
     credentialAccount: async () => "acct-1",
+    appRepo: { head: async (r: string) => appHeads[r], files: async () => ({ head: "", files: [] }), file: async () => ({ head: "", path: "", text: "" }) } as any,
     publishApp: async (args, task) => (published.push({ args, task }), { id: "k-00000000000000bb", tier: 1, state: "review" }),
     proposals: {
       list: () => r.k.records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 200, { kinds: ["kernel.apply"] }).map((x: any) => ({ id: x.id, branch: x.args.branch, state: x.state, tier: x.tier, sha: x.args.sha })),
       close: (id, text) => r.k.records.close(id, "cancelled", text),
     },
   });
-  const propose = (name: string, f: Record<string, string>, plan = "One page.", at?: string, app_files?: Record<string, string>) => sc.proposeModule("00000000-0000-4000-8000-000000000a01", { name, base: at ?? base(), files: f, plan, ...(app_files ? { app_files } : {}) }, { board: "s" });
+  const propose = (name: string, f: Record<string, string>, plan = "One page.", at?: string, app_files?: Record<string, string>, app?: { app_base?: string; app_delete?: string[] }) => sc.proposeModule("00000000-0000-4000-8000-000000000a01", { name, base: at ?? base(), files: f, plan, ...(app_files ? { app_files } : {}), ...app }, { board: "s" });
   const branches = () => git(r.bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/module/").split("\n").filter(Boolean);
   return { ...r, sc, propose, branches, base };
 }
@@ -111,5 +113,46 @@ test("an app's code goes to its own repo as a publish_app write, and the module 
   assert.equal(published[0]!.args.repo, "acme-agents/acme-app");
   assert.match(published[0]!.args.branch, /^build\/[0-9a-f]{12}$/);
   assert.deepEqual(published[0]!.args.files.map((f: any) => f.path).sort(), [".oxlintrc.json", "server.mjs", "src/App.tsx"]);
-  assert.equal(branches().length, 1, "the module is its own commit, without the app's files");
+  assert.equal(published[0]!.args.base, undefined, "a new repository has no base");
+
+  // An existing repository is a change set against the head the proposer read.
+  appHeads["acme-agents/acme-app"] = "a".repeat(40);
+  const plan2 = "Second plan.";
+  await assert.rejects(propose("acme-app", withRepo, plan2, undefined, code), /app_base wasn't sent/);
+  await assert.rejects(propose("acme-app", withRepo, plan2, undefined, code, { app_base: "b".repeat(40) }), /is at a{40}, not b{40}/);
+  const ch = (await propose("acme-app", withRepo, plan2, undefined, { "src/New.tsx": "export const N = 1;\n" }, { app_base: "a".repeat(40), app_delete: ["server.mjs"] })) as any;
+  assert.ok(ch.app);
+  assert.deepEqual([published.at(-1)!.args.base, published.at(-1)!.args.delete], ["a".repeat(40), ["server.mjs"]]);
+  appHeads["acme-agents/acme-app"] = undefined;
+  await assert.rejects(propose("acme-app", withRepo, "Third.", undefined, code, { app_delete: ["x.ts"] }), /doesn't exist yet/);
+  assert.equal(branches().length, 2, "each proposal is one module commit, without the app files");
+});
+
+import { execFileSync } from "node:child_process";
+import { createReadStream, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { createAppRepo } from "../src/app-repo.ts";
+
+test("an app's repo is read through the code host's head and snapshot ops: its index and one file", async () => {
+  const src = mkdtempSync(`${tmpdir()}/app-src-`);
+  mkdirSync(`${src}/src`);
+  writeFileSync(`${src}/server.mjs`, "// serve\n");
+  writeFileSync(`${src}/src/App.tsx`, "export const App = 1;\n");
+  const tgz = `${src}.tgz`;
+  execFileSync("tar", ["-czf", tgz, "-C", src, "."]);
+  const sha = "c".repeat(40);
+  const asked: string[] = [];
+  const ask = async (module: string, op: string) => {
+    asked.push(`${module}:${op}`);
+    if (op === "head") return Object.assign((async function* () { yield JSON.stringify({ sha }); })(), { statusCode: 200, headers: {} }) as any;
+    return Object.assign(createReadStream(tgz), { statusCode: 200, headers: { "x-aidenhq-commit": sha } }) as any;
+  };
+  const repo = createAppRepo(ask as any);
+  assert.deepEqual((await repo.files("acme-agents/x")).files.map((f) => f.path), ["server.mjs", "src/App.tsx"]);
+  assert.equal((await repo.file("acme-agents/x", "src/App.tsx")).text, "export const App = 1;\n");
+  writeFileSync(`${src}/src/key.ts`, `const k = "${j("sk-", "proj-abcdefghijklmnopqrstuvwxyz0123456789")}";\n`);
+  execFileSync("tar", ["-czf", tgz, "-C", src, "."]);
+  await assert.rejects(repo.file("acme-agents/x", "src/key.ts"), /credential/);
+  await assert.rejects(repo.file("acme-agents/x", "../etc/passwd"), /isn't a file/);
+  assert.ok(asked.every((a) => a.startsWith("apps-platform:")), "under apps-platform's own grant");
 });

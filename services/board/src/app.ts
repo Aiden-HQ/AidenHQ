@@ -661,10 +661,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * description) and handed to the kernel, which checks and compiles it and files the card the AI reviewer decides. The same
    * proposal again reuses its task (the kernel answers with the same card).
    */
-  async function proposeModule(body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string> }) {
+  async function proposeModule(body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_delete?: string[]; app_base?: string }) {
     const credential = await ownerCredential();
     if (!credential) throw new HttpError(401, "sign in");
-    const key = `module-proposal:${createHash("sha256").update(JSON.stringify([body.name, body.base, body.plan, Object.entries(body.files ?? {}).sort(), Object.entries(body.app_files ?? {}).sort()])).digest("hex")}`;
+    const key = `module-proposal:${createHash("sha256").update(JSON.stringify([body.name, body.base, body.plan, Object.entries(body.files ?? {}).sort(), Object.entries(body.app_files ?? {}).sort(), body.app_delete ?? [], body.app_base ?? null])).digest("hex")}`;
     const ctx = await context();
     const kept = store.meta(key);
     // ignore: an unreadable task is made again
@@ -3006,6 +3006,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     },
     {
       method: "POST",
+      path: /^\/api\/build\/app-files$/,
+      handle: async (_m, body) => {
+        const b = parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), path: z.string().max(300).optional() }).strict(), body);
+        return records.appFiles(b.repo, b.path).catch((e: Error) => { throw new HttpError(422, e.message); });
+      },
+    },
+    {
+      method: "POST",
       path: /^\/api\/build\/sample$/,
       handle: async (_m, body) => {
         const b = parse(z.object({ source: z.string().min(1).max(40), view: z.string().min(1).max(60), limit: z.number().int().min(1).max(10).default(5) }).strict(), body);
@@ -4122,7 +4130,7 @@ const SaveSchema = z.object({
 }).strict();
 
 /** propose_module's body: the kernel checks every field again (kernel/src/module-proposal.ts); this only keeps the shape. */
-const ProposeSchema = z.object({ name: z.string().max(60), base: z.string().max(64), files: z.record(z.string().max(300), z.string().max(450_000)), app_files: z.record(z.string().max(300), z.string().max(450_000)).optional(), plan: z.string().max(20_000) }).strict();
+const ProposeSchema = z.object({ name: z.string().max(60), base: z.string().max(64), files: z.record(z.string().max(300), z.string().max(450_000)), app_files: z.record(z.string().max(300), z.string().max(450_000)).optional(), app_delete: z.array(z.string().max(300)).max(200).optional(), app_base: z.string().max(64).optional(), plan: z.string().max(20_000) }).strict();
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
   if (!r.success) throw new BadRequest(r.error.issues.map((i) => (i.path.join(".") === "guide" && i.code === "too_big" ? `guide: the pasted docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters; shorten them` : `${i.path.join(".") || "body"}: ${i.message}`)).join("; "));

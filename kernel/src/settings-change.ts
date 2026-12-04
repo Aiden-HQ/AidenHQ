@@ -526,7 +526,9 @@ type SettingsDeps = {
   /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
   proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
   /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
-  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[] }, task: string) => Promise<{ id: string; tier: number; state: string }>;
+  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }, task: string) => Promise<{ id: string; tier: number; state: string }>;
+  /** An app's own repository at its default branch (app-repo.ts): its head, its files, one file's text. */
+  appRepo?: ReturnType<typeof import("./app-repo.ts").createAppRepo>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
   /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
@@ -711,11 +713,15 @@ export function createSettingsChanges(d: SettingsDeps) {
       compiledAt("it doesn't compile");
       // The app's code goes to its own repo (the module's `own_repo`) as a reviewed pull request; filed first, so a refusal files no card.
       let app: { record: string; tier: number; state: string } | undefined;
-      if (p.appFiles) {
+      if (p.appFiles || p.appDelete) {
         const repo = ((YAML.parse(p.files["module.yaml"]!)?.apps ?? []) as Dict[]).map((a) => a?.own_repo).find((r) => typeof r === "string");
         if (!repo) refuse("app_files: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
         const publish = d.publishApp ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
-        const r = await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: Object.entries(p.appFiles).map(([path, text]) => ({ path, text })) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`));
+        const appHead = await (d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)")).head(String(repo));
+        // An existing repository is changed against the head the proposer read; a new one has none.
+        if (appHead === undefined && (p.appBase || p.appDelete?.length)) refuse(`app_base and app_delete: ${repo} doesn't exist yet: send only app_files`);
+        if (appHead !== undefined && p.appBase !== appHead) refuse(`app_base: ${repo} is at ${appHead}${p.appBase ? `, not ${p.appBase}` : " and app_base wasn't sent"}: read its files with build_kit (module) and propose against that head`);
+        const r = await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: Object.entries(p.appFiles ?? {}).map(([path, text]) => ({ path, text })), ...(p.appDelete?.length ? { delete: p.appDelete } : {}), ...(appHead ? { base: appHead } : {}) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`));
         app = { record: r.id, tier: r.tier, state: r.state };
       }
       const ident = String(issue.identifier ?? taskId).toLowerCase();
@@ -814,7 +820,12 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
   }
-  return Object.assign(apply, { asAgent, ownerTask, proposeModule, head: async () => (await d.main([])).base, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
+  return Object.assign(apply, { asAgent, ownerTask, proposeModule, head: async () => (await d.main([])).base,
+    appFiles: async (repo: unknown, path?: unknown) => {
+      if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) refuse("repo is owner/name");
+      const ar = d.appRepo ?? refuse("no GitHub code host here");
+      return path === undefined ? ar.files(repo as string) : ar.file(repo as string, String(path));
+    }, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {

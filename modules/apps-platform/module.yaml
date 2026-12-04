@@ -85,6 +85,8 @@ writes:
 # configuration.
 codehost:
   fetch: { repos: [ "@agents/*", "@orgs", "@instance" ] }
+  # snapshot: an app's own repo at its head, for the owner's Claude's build_kit (kernel/src/app-repo.ts).
+  snapshot: { repos: [ "@agents/*" ] }
   read: { repos: [ "*/*" ] }
   comment: { repos: [ "@agents/*" ] }
   commit: { repos: [ "@instance" ], paths: [ "apps.yaml" ] }

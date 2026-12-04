@@ -406,7 +406,7 @@ export function createService(o: Options) {
       if (!access.connected()) throw fail(503, "GitHub isn't connected");
       const s = slugOf(a.repo);
       const files: { path: string; text: string }[] = Array.isArray(a.files) ? a.files : [];
-      const shown = files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`).join("\n");
+      const shown = [...files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`), ...(Array.isArray(a.delete) ? a.delete.map((p: string) => `--- ${p} (deleted)`) : [])].join("\n");
       return { state: { ...base, repo: s.slug, ref: String(a.branch) }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
     }
     if (kind.endsWith(".create_repo")) {
@@ -2086,19 +2086,18 @@ export function createService(o: Options) {
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
   /**
-   * An app's code from the owner's own Claude (publish_app): the app's repo is created when absent, the files are one commit on a
-   * new branch off its default head (a file the proposal leaves out is removed, but the README), and a pull request opens with the
-   * ship label so CI, code review and ship take it from there.
+   * An app's code change from the owner's own Claude (publish_app): the app's repo is created when absent, the files and deletions
+   * are one commit on a new branch off its default head (only the head the proposer read: a moved one fails it), and a pull request
+   * opens with the ship label so CI, code review and ship take it. Earlier build/ pull requests of the repo are closed as superseded.
    */
-  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[] }) {
+  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }) {
     const s = slugOf(a.repo);
     await createRepo(s);
     const def = await defaultBranch(s.slug);
     const files = Object.fromEntries(a.files.map((f) => [f.path, f.text]));
-    const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (dir, head) => {
-      const had = (await git(dir, ["ls-tree", "-r", "-z", "--name-only", head])).split("\0").filter(Boolean);
-      if (had.some((p) => /[\n\r]/.test(p))) throw fail(422, `${s.slug} has a file whose name holds a line break: rename it there first`);
-      return { ...Object.fromEntries(had.filter((p) => p !== "README.md" && !Object.hasOwn(files, p)).map((p) => [p, null])), ...files };
+    const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (_dir, head) => {
+      if (a.base && head !== a.base) throw fail(409, `${s.slug}'s ${def} moved since the proposal read it (${head.slice(0, 12)}, not ${a.base.slice(0, 12)}): read it again and propose against the new head`);
+      return { ...Object.fromEntries((a.delete ?? []).filter((p) => !Object.hasOwn(files, p)).map((p) => [p, null])), ...files };
     });
     const dir = await cache(s, "ws");
     await push(await actorOn(s.slug, "push"), dir, ["push", "--quiet", "--no-verify", remote(s.slug), `${sha}:refs/heads/${a.branch}`]);
@@ -2106,6 +2105,14 @@ export function createService(o: Options) {
     // The ship label hands the PR to ship: it merges on green CI and review. Best effort: a missing label write leaves a PR the owner can hand over.
     // ignore: labelling is best effort; the PR stands
     await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(pr.number)}/labels`, { labels: ["ship"] }).catch(() => undefined);
+    // An earlier proposal's open pull request on this repo is superseded by this one (matching its module card's closing).
+    // ignore: closing the earlier pull requests is best effort; the new one stands
+    const open = await apiAs(await actorOn(s.slug, "pr"), "GET", `/repos/${s.slug}/pulls?state=open&per_page=100`).catch(() => []);
+    for (const old of (Array.isArray(open) ? open : []).filter((x: any) => /^build\/[0-9a-f]{12}$/.test(String(x.head?.ref)) && x.head.ref !== a.branch && Number(x.number) !== Number(pr.number))) {
+      // ignore: one earlier pull request that can't be closed doesn't undo the new one
+      await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(old.number)}/comments`, { body: `superseded by #${Number(pr.number)}` }).catch(() => undefined);
+      await apiAs(await actorOn(s.slug, "pr"), "PATCH", `/repos/${s.slug}/pulls/${Number(old.number)}`, { state: "closed" }).catch(() => undefined);
+    }
     log("app published", { repo: s.slug, branch: a.branch, pr: pr.number });
     return { ok: true, text: `Opened ${pr.html_url ?? `https://github.com/${s.slug}/pull/${pr.number}`} (branch ${a.branch}, ship label).`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }

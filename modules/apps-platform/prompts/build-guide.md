@@ -22,9 +22,9 @@ The plan is one page: what it is for, screens, its own data, sources, calls (rea
 
 ## App
 
-An app is a module (manifest, owning agent, routines) plus its code in its own repository. Put the module's files in `files` with an `apps:` entry naming `own_repo: <fleet org>/<name>` (the kit's app template shows the shape), and the app's code in `app_files`, by path in that repository (start from the kit's `starter/…` files; its `bun.lock` and config dotfiles are part of it). `propose_module` then files the module card and opens a pull request on the app's repository (created when absent) that CI, code review and ship take from there; it returns both. The module card holds only the module.
+An app is a module (manifest, owning agent, routines) plus its code in its own repository. Put the module's files in `files` with an `apps:` entry naming `own_repo: <fleet org>/<name>` (the kit's app template shows the shape), and the app's code in `app_files`, by path in that repository (start from the kit's `starter/…` files; its `bun.lock` and config dotfiles are part of it). `propose_module` then files the module card and opens a pull request on the app's repository (created when absent) that CI, code review and ship take from there; it returns both. A newer proposal closes the earlier open one. The module card holds only the module.
 
-To improve an existing app or module, read its current files with `build_kit` and `module: <name>`, change them, and propose again: `files` replaces the module's files, `app_files` is a new pull request on its repository.
+To improve an existing app or module, read its current files with `build_kit` and `module: <name>` (the module's as `module/…`, its repository's as `app/…`, with the head to send as `app_base`), change them, and propose again: `files` replaces the module's files; for the app, `app_files` holds the added or changed files, `app_delete` the paths to remove, and `app_base` the head you read (a moved head is refused: read it again).
 
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
 
