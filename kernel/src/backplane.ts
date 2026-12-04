@@ -1,160 +1,50 @@
 // The kernel's backplane listener (10.231.0.1:3130): the tool proxy, caller identity, the keys modules check assertions
-// with, the agent directory modules read, and the control plane as the calling agent.
-//   GET  /healthz              ok
-//   GET  /v1/jwks              the caller-assertion keys
-//   GET  /v1/whoami            (a kernel job's or a module's token) who the bearer is and its granted tools
-//   GET  /v1/agents            (module token) every agent's key, roles, profile and the fields setup records for it, and the event
-//                              connections it may read (`connections`), and for the module's own agents whom they may hand a task to
-//                              (`delegates`, ids), never its tools; `board_origin` (the board's public address, when it isn't
-//                              loopback) for a link a tool returns to the owner
-//   POST /c/<connection>/mcp   (run or module token) the tool proxy (proxy.ts)
-//   ANY  /v1/cp/agent/<path>   (module token + caller assertion) cp.ts; a status change to done passes the finish gate
-//   POST /v1/builds/app        (a module with role kernel.app-build) {app, service, context, dockerfile, commit}: one service image of a local module's app
-//                              (apps.modules.yaml `source: instance`) built in a build box from the instance at that app's pin
-//                              (local-images.ts ensureContextImage) -> {image}; anything but such an app's own context is refused
-//   PUT  /v1/builds/context?app=<app>&service=<compose service>  (hosted only, else 404; a module with role kernel.app-build) a gzip tar of
-//                              a build context (at most 512 MiB unpacked): one service image of that app built by Cloud Build
-//                              (local-images.ts ensureUploadedImage) -> {image: repo@digest}; 422 its own build failure, 502 anything else
-//   POST /v1/compile/check     (a module with role kernel.apply) {product, instance?, pin?}: does the instance at that commit (its
-//                              main by default), pinned to `pin` (product, by default), compile against `product`? The apply's own
-//                              staged compile, read-only (compile-check.ts): {ok} or {ok: false, error: the compiler's first message}
-//   POST /v1/writes            (run, module, or job token naming the kind) request a write (writes.ts); GET /v1/writes/:id its
-//                              record (own only; the board: any); a stale one names its re-filing in `next`
-//   POST /v1/writes/:id/outcome (the kind's executor module) the outcome of an execute
-//   POST /v1/writes/:id/wait (the kind's executor module) {reason}: why its claimed record is still running
-//   GET  /v1/writes            (the board's key) records by state or task (`tier0=1`: Tier 0 runs too; `after=<id>`: the next page)
-//   GET  /v1/writes/:id/chain  (the board's key) what the record's task asks, as the AI reviewer reads it (review-loop.ts requestChain)
-//   GET  /v1/channel/cards[?card=<id>], POST /v1/channel/{decide,owner-message,stop}  (a speaks-as-owner channel's token) cards
-//                              with decision tokens, a token spent, the owner's words (channels.ts)
-//   POST /v1/answers/{claim,release}  (the board's key, or a channel's own token) {task, wait_since}: the owner's answer to that
-//                              open wait is claimed once (200 ok, 409 stale|taken) before it is posted; a failed post releases it (answers.ts)
-//   GET  /v1/cp/read/<path>    (a channel, or a module with role kernel.cp-read) the control plane's read routes, as the owner;
-//                              with the board's key, the board's reads (cp.ts createBoardCp)
-//   POST /v1/cp/tasks          (the board's key) {company, ids, depth?, comments?}: the sub-tasks of those tasks (and theirs, `depth` levels) and the
-//                              newest comments of each task found, in one read (cp.ts createBoardCp)
-//   ANY  /v1/cp/owner/<path>   (the board's key) the owner's writes the board makes, X-AidenHQ-Account the admin's (cp.ts)
-//   POST /v1/brake/notify      (the owner's router) may an agent message the owner about a task again (brake.ts)
-//   POST /v1/channel/exchange  (a module with role kernel.lane) a fast-lane turn written to its agent's chat task (lane.ts)
-//   POST /v1/notify            (the board's key, or a module with role kernel.owner-notice) a message for the owner,
-//                              queued for the owner's router (notify.ts)
-//   POST /v1/notify/test       (the board's key) {to}: the fixed push-test card to that one channel's transport, its answer back
-//   GET  /v1/notify/take, POST /v1/notify/ack, POST /v1/notify/send  (the module with role kernel.notify) the queued owner messages, each until acknowledged; one
-//                              message to a channel's transport
-//   POST /v1/wakes/events      (the paperclip-events plugin's key) a Paperclip event's ids: its task is scanned (wakes.ts)
-//   POST /v1/wait              (a module with role kernel.wake, serving a job's task_wait, task_handoff or notify call in flight)
-//                              {reason, until?, on?, task?}: the calling job's own task waits
-//                              (idle.ts): a work.waiting fact and a wake at `until`
-//   POST /v1/wakes             (a module with role kernel.wake) a scheduled wake {task, agent?, at?, cause?, id?}; with
-//                              {task, text}: a labelled wake notice on the task now, which wakes its agent (no scheduled row); with
-//                              to: "asker", on the task's open requester instead when it has one
-//   GET  /v1/wakes/pending?task=  (a module with role kernel.jobs) whether a wake for the task still waits to start a job
-//   POST /v1/wakes/claim, POST /v1/wakes/:key/drop  (a module with role kernel.jobs) claim inbox rows; give one up
-//   POST /v1/routines/cancel   (a module with role kernel.jobs) {task, why: coalesced|stale, body}: an open or blocked routine run of an
-//                              agent it dispatches, cancelled as that agent (wakes.ts)
-//   POST /v1/wakes/:key/note   (the module that claimed it) {body}: a note on its task as its agent, once (no job answers it)
-//   POST /v1/board-tasks       (the board's key) {title, description, role | agent, source}: the same, as module "board" (app incidents for the chief of staff)
-//   POST /v1/tasks             (a module with role kernel.tasks) {title, description, role | agent | owner: true, source, labels?, parent?, quiet?, untrusted?}: a task of the module's
-//                              fixed text for the agent holding `role` (or `agent`, by id, or the owner), once per source (modtasks.ts); GET /v1/tasks?source=
-//                              the open tasks of a source family of the module's own (`<module>:…`, the code host's `release:instance:`, or any family its
-//                              own agents' tasks carry); POST /v1/tasks/:task/comment {body, key?} (once per key); POST /v1/tasks/:task/close
-//                              {status: done|cancelled, body}: one it filed. `quiet: true` files it in the backlog, a holder for
-//                              records whose assignment wakes nobody.
-//   POST /v1/reviews           (the runner's reviewer key) a check before filing: one review by the bound reviewer module → its verdict
-//   POST /v1/reviews/:review   (that review's token, once) the reviewer module's verdict
-//   POST /v1/jobs {wake, prompt, session?}, GET/DELETE /v1/jobs/:job, POST /v1/jobs/:job/input  (a module with role kernel.jobs)
-//                              a job on a wake it claimed, admitted (admission.ts: the only way a job starts), its status
-//                              (?after=<version>&wait=<ms> waits for a change), stop it, a comment into it (jobs.ts; `wake`: the claimed comment wake it delivers);
-//                              GET /v1/jobs?open=1 | ?task=<id>: its own jobs not yet acknowledged, or a task's; POST /v1/jobs/:job/ack: an ended job is dealt with
-//   POST /v1/codehost/:op      (a module's own token) token | snapshot | clone on the code host that owns the repo, under the module's
-//                              codehost grant (codehost.ts)
-//   POST /v1/jobs/workspace    (a module with role kernel.jobs) {task}: the workspace folder it may write into (a task of an agent it dispatches)
-//   GET  /v1/objects?ref=<ref> | ?type=pr&since=<iso>  (role kernel.work-read) whether a GitHub object is ours (objects.ts)
-//   GET  /v1/work[?task=|?job=|?record=|?agent=|?since=], GET /v1/work/metrics  (a module with role kernel.work-read) the jobs and records
-//                              of the kernel's work: a task's, one job, an agent's, the records and billed cost since a time, or what
-//                              runs and ended lately; Prometheus text (work.ts). ?spend_tasks=<source prefix>[&day=<owner's date>]: the confirmed
-//                              ledger charges in that owner's day (default today) on the tasks the module itself filed under that source prefix -> {day, from, by_task}
-//   GET  /v1/work[?task=|?job=|?record=|?agent=|?since=|?sessions=1|?session=<task>]  (the board) the same reads (the sessions' task, state, lease, times, last words and spend: work.ts sessions()); never the metrics or a token
-//   GET  /v1/flow?task=|?item=|?journeys=1|?idle=1|?journey=|?since=[&to=&by=&scope=]  (the board, or a module with role
-//                              kernel.flow-read) Flow's views over the fact log (flow.ts): a task's or item's waterfall, the declared journeys, a journey's items (journeys.ts), the summary with its insights
-//   GET  /v1/facts[?since=<seq>&limit=]  (role kernel.flow-read) the fact log after `since` in ingestion order: {facts: [{seq,
-//                              type, task}], tail}; without `since`, none and the tail (where a new incremental reader starts)
-//   GET  /v1/tasks/issues?ids=  (the board, or a module with role kernel.flow-read) the issue mirror's rows (wakes.ts): identifier,
-//                               title, status, assignee, parent and updatedAt of up to 200 tasks, by id or identifier, no Paperclip read
-//   GET  /v1/tasks/state?ids=|?open=1[&closed_since=<iso>]  (the board, or a module with role kernel.flow-read) each task's one
-//                              state, computed from its facts (task-state.ts): `ids` (≤ 200, ids or identifiers, closures included) or
-//                              every open task (and every task closed since `closed_since`, no id limit), in one snapshot, with the needs-you, failed and unexplained-idle counts (task-state-read.ts)
-//   POST /v1/work/grader-token  (the one module with role kernel.grader) {task} -> a gateway
-//                              token billed to the task's assignee under its caps, for a task that is done (its rubric check)
-//   POST /v1/jobs/:job/post    (that job's module) {kind: reply|status|notice, body, status?, blocked_by?, turn?, turn_start?, turn_reads?}:
-//                              posted on the job's task as its agent, once per kind (per `turn` for a session's turn reply, outcomes.ts;
-//                              `turn_start` and `turn_reads` are when that turn began and the owner's comments it read, for its relay)
-//   POST /v1/checks, GET /v1/checks/:check, POST /v1/receipts/verify  (a module with role kernel.checks) a credential-free check
-//                              job of repo@head and its signed receipt (?after=<version>&wait=<ms>), a receipt checked against
-//                              {repo, head, run, judge?, policy?} (checkjobs.ts)
-//   POST /v1/checks/inputs, GET /v1/checks/:check/kept  (the same) a file a later check's spec names by its sha256 (raw bytes in,
-//                              {sha256} out), and the file a keep recipe left after its run (raw bytes; 404 when none)
-//   POST /v1/checks/:check/stop  (the same) ends a running check now: its box is killed, it reads error (stopped) with its spend so far
-//   POST /v1/checkout          (a kernel job's own token) {repo, sha?}: a code host snapshot (tar.gz) for a job holding the
-//                              kernel.repo-checkout role, an agents-org repo only: GitHub's, or local/… from codehost-local (jobtools.ts checkout)
-//   POST /v1/jobtools/git-token {repo}   an agent job's own token: the code host's App token for that repo, at most an hour (jobtools.ts gitToken)
-//   POST /v1/jobtools/:cmd     (a kernel job's own token) reset | engine {engine, model?} | cleanup: what the running job asks of its
-//                              task's next turn (jobtools.ts); review {kind, args}: what the AI reviewer would say of that write,
-//                              filed by nothing (writes.preview, review-loop precheck), at most PRECHECKS reviewer calls a job
-//                              | clone {repo}: a repository its dispatcher's clone grant covers as a git bundle (its default
-//                              branch; every branch on this server), which the box clones, or fetches into its clone, itself
-//   POST /v1/jobtools/module/<module>/<op>  (a kernel job's own token, body ≤ 16 KB) one of the module's own job tools (module.yaml
-//                              providers.jobtools ops): the kernel POSTs {op, body, caller} to the module with its key and a caller
-//                              assertion in flight for the job; the module's status and answer (≤ 64 KB) go back (jobtools.ts createModuleTool)
-//   GET  /v1/advisories        (the board's key) the marketplace advisories open against installed modules (advisories.ts)
-//   GET  /v1/connections/health (the board's key) every connection's /healthz as the kernel reaches it -> {probes: {name: {ok, status?, state?, detail?, channels?, checkedAt}}} (health.ts)
-//   POST /v1/connections/:module/ok  (the board's key) a sign-in or setup flow of that module finished: its down state clears and
-//                              the tasks waiting on it wake -> {woken} (connection-state.ts); 404 for a module with no connection
-//   POST /v1/state/<name>      (a module with secrets.state, by its connection's service key; body = the file's text, ≤ 64 KiB, name one segment [\w.-]{1,100})
-//                              saves that module's own runtime state (a connector's token pair) through the secret store (module-secrets.ts SecretStore) -> {version},
-//                              answered only once the write is persisted; the target is the caller's module, never the request
-//   POST /v1/connections/need  (a module with role kernel.owner-notice) {connection, need}: its own call (not a tool call through the proxy)
-//                              that only the owner can fix, recorded as that connection's need (needs.ts) and routed like a tool call's -> {ok}
-//   POST /v1/connections/ok    (a module with role kernel.owner-notice) {connection, org}: a call to that org succeeded, so its sso
-//                              and restricted rows clear and their waiters wake -> {woken}
-//   GET  /v1/connections/down?agent=  (a module with role kernel.jobs) the agent's granted connections that are down ->
-//                              {down: [{connection, module, cause, since}]}: names, causes and dates only (the dispatch preamble)
-//   GET  /v1/connections/needs (the module with role kernel.notify) {lines}: the owner's digest lines for every connection need confirmed
-//                              down now (a connection that recovered or was removed is absent); the owner channel appends them to each digest
-//   POST /v1/auth/:op, /v1/auth/mcp/:op, /v1/owner/{decide,update}, /v1/accounts/:op, /v1/apps/:op, /v1/operator/:op  the accounts' routes (auth-api.ts): module UI
-//                              sessions and account admin (the board), in-app requests (apps-platform), setup links (operator)
-//   POST /v1/memory/:op       (a module with role kernel.memory, serving a job's memory_<op> call in flight) note | forget | read |
-//                              rewrite on the job's own agent's memory (memory.ts); read and a removals-only rewrite of any agent's
-//                              for a librarian. GET /v1/memory/:key (the board, or role kernel.lane) {view, facts, updated}
-//   POST /v1/events            (a module with role kernel.events) {events: [...]}: a batch of its connection's source events
-//                              (events.ts) -> {results}: each {id, seq, held?}, {id, duplicate} or {index, refused} (the schema
-//                              refused that one); 403 when an event names a connection that isn't the module's and 422 for a body
-//                              outside the limits (both final); 429 (behind) and 503 (not active yet) with Retry-After: keep and retry.
-//   PUT  /v1/events/scope      (the connection's module) {connection, resources: [...] | "*"}: what the owner approved on it; every
-//                              reader is limited to it from its next page. GET /v1/events/sources?connection= the resources its
-//                              readers select ("*" for all).
-//   POST /v1/events/reconcile  (role kernel.events, a module whose subscription reads the connection) {connection, since}: the source
-//                              replays the gap through its compiled events.reconcile, posting with `replay: <run>` -> {run, posted, complete}
-//   GET  /v1/events/log?connection=&after=&limit= (a module whose compiled `subscribes:` has that key: a connection or "*")
-//                              {events, next, gap, more, tail}: its selector's page after `after` (which it acknowledges); no `after`:
-//                              its acknowledged cursor. Caught up when `more` is false.
-//   GET  /v1/events/readers    (role kernel.flow-read) every reader: its cursor, last read, events waiting, gap and skipped ranges,
-//                              the connections it reads and which can replay, a routine's `paused`, `read` (whether it ever
-//                              acknowledged a page: a `retention` gap on one that hasn't lost nothing), and
-//                              `seen_at` (when a connection it reads last delivered an event; absent: certainly never).
-//   GET  /v1/events/range?after= and POST /v1/events/range/ack {through} (role kernel.events, serving a job's routine_events call
-//                              in flight) the job's routine's range page by page, and what it finished (events.ts range, ack)
-//   GET  /v1/conversations?task= (a summon module) -> {connection, resource, thread, entry}: the conversation a task was filed for
-//   POST /v1/conversation/context (the conversation connection's module, serving a job's conversation_context call in flight) {n?}
-//                              -> {conversation, messages}: the conversation the job's own task was summoned in (summon.ts)
-//   POST /v1/health/probe      (the host's health_probe_key, x-health-key) {probe}: one of the modules' declared health probes (health.ts), called as the
-//                              agent granted it -> {ok, ms, error?}, never the tool's answer; scripts/healthcheck.sh's reads
-//   POST /v1/views/<module>/mcp (the board's key) {view, method, params}: a module view's resources/read of itself or tools/call of a
-//                              tool its page lists (board.pages), sent to the module as the owner (views.ts) -> {result} | {error}
+// with, the agent directory modules read, and the control plane as the calling agent. `ROUTES` lists every route with who
+// may call it (`auth`) and the kernel role a module needs (`role`, checked once in `handle`); this header says only what the
+// table can't.
+//
+// Callers: "module" is a module's own token (a connection's service key where noted); "+assertion" adds a caller assertion,
+// so the route serves one kernel job's tool call in flight: the job, its task and agent are read from the job's own token and
+// the grants table, never from the body; "board" is the board's key; "job" a kernel job's own token.
+//
+// Non-obvious semantics:
+//   GET  /v1/agents            every agent's directory fields (DIRECTORY), its readable event connections and, for the module's
+//                              own agents, the ids they may hand a task to; never tools. `board_origin` only when not loopback.
+//   ANY  /v1/cp/agent/<path>   cp.ts; a status change to done passes the finish gate.
+//   POST /v1/builds/app        one service image of a local module's app, built from the instance at that app's pin; anything
+//                              but that app's own context is refused. PUT /v1/builds/context is hosted only (else 404): Cloud
+//                              Build from an uploaded gzip tar (≤ 512 MiB unpacked); 422 its own build failure, 502 anything else.
+//   POST /v1/compile/check     read-only: does the instance at a commit compile against `product`? 503 when it couldn't run.
+//   POST /v1/writes            any token naming the kind (writes.ts). GET /v1/writes/:id: own only (the board: any; the kind's
+//                              executor: its state); a stale one names its re-filing in `next`.
+//   /v1/channel/*, /v1/cp/read/*, /v1/brake/notify  a speaks-as-owner channel only with its own token (channels.ts). cp/read is a
+//                              channel's or role kernel.cp-read's (the board: createBoardCp); an attachment only if listed on ?task=.
+//   POST /v1/answers/{claim,release}  the owner's answer to one open wait is claimed once (409 stale|taken) before it is posted.
+//   POST /v1/notify            the board, or any token with role kernel.owner-notice (401 otherwise): queued for the owner's router.
+//   POST /v1/wakes             a scheduled wake; with {task, text} a labelled wake notice now (to: "asker": on its open parent,
+//                              unless that parent is gone or closed); `id` makes a retry post nothing.
+//   POST /v1/wakes/claim       ?wait=<s> (≤ 25) holds the claim until a wake opens or a job ends.
+//   POST /v1/tasks             a task of the module's fixed text, once per source (modtasks.ts); GET lists the open tasks of a
+//                              source family of its own. `quiet: true` files it in the backlog.
+//   POST /v1/jobs              admission.ts: the only way a job starts, on a wake its module claimed.
+//   POST /v1/jobs/:job/post    posted on the job's task as its agent, once per kind (per `turn` for a session's reply).
+//   GET  /v1/work              the board also reads sessions; a module never does. ?spend_tasks= is only the module's own tasks.
+//   POST /v1/work/grader-token a gateway token billed to the assignee of a task that is done.
+//   POST /v1/checks            a credential-free check job of repo@head and its signed receipt (checkjobs.ts).
+//   POST /v1/checkout, /v1/jobtools/clone  code from outside the repository (a fork PR's head) untrusts the task: its jobs get no
+//                              GitHub token after (jobtools.ts untrust).
+//   POST /v1/jobtools/module/<module>/<op>  one of the module's own job tools, forwarded with a caller assertion (body ≤ 16 KB).
+//   POST /v1/state/<name>      a module with secrets.state saves its own runtime state; answered only once persisted.
+//   POST /v1/connections/need  a need only the owner can fix: 400 for the request's own fault, 5xx for a failure recording it.
+//   POST /v1/events            429 and 503 carry Retry-After (keep and retry); 403 and 422 are final. GET /v1/events/log is the
+//                              module's compiled subscription's, no role.
+//   POST /v1/settings/agent    self_change is the agent's change to itself (never for an untrusted agent, nor a run fired by
+//                              events); any other tool changes a setting naming one of the agent's roles as a writer.
+//   POST /v1/health/probe      the host's health_probe_key (x-health-key): a probe's {ok, ms, error?}, never the tool's answer.
 import { SECURITY_PRS_OFF } from "./security-prs.ts";
 import type { Projects } from "./projects.ts";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
 import type { Asserter } from "./assert.ts";
 import type { Facts } from "./facts.ts";
 import type { Idle } from "./idle.ts";
@@ -174,7 +64,7 @@ import { notice, type Notify } from "./notify.ts";
 import { JOBTOOL_BODY_MAX, JOBTOOL_CLAIM, type JobTools, type ModuleTool } from "./jobtools.ts";
 import type { Routing } from "./routing-tune.ts";
 import { CODEHOSTS, hostOf, type Answer } from "./codehost.ts";
-import { fail } from "./proxy.ts";
+import { bearer, httpError as fail, readBody, safeEqual, sendJson as send } from "./http.ts";
 import { STATE_MAX, STATE_NAME } from "./module-secrets.ts";
 import { logTasks } from "./task-scope.ts";
 import type { Records, Requester, State } from "./records.ts";
@@ -206,7 +96,10 @@ const DIRECTORY = ["key", "name", "model", "roles", "profile", "description", "d
 const WAIT_TOOLS = ["task_wait", "task_handoff", "notify"];
 /** What a task shows when the owner stops its run: the kernel's own words, the dispatcher posts nothing else for it. */
 export const STOPPED_NOTE = "**Stopped by the owner.** Say **continue** to pick up where it stopped.";
-/** What the listener serves: the router dispatches from this table and scripts/lean/contract-lock.ts reads it, so the lock can't miss a route. */
+/**
+ * What the listener serves: the router dispatches from this table and scripts/lean/contract-lock.ts reads it, so the lock can't
+ * miss a route. `role`: the kernel role a calling module must hold (the board passes a "module|board" route without one).
+ */
 export const ROUTES = [
   { method: "GET", path: "/healthz", auth: "none" },
   { method: "GET", path: "/v1/jwks", auth: "none" },
@@ -238,44 +131,44 @@ export const ROUTES = [
   { method: "GET", path: "/v1/notify/take", auth: "module" },
   { method: "POST", path: "/v1/notify/ack", auth: "module" },
   { method: "POST", path: "/v1/notify/send", auth: "module" },
-  { method: "POST", path: "/v1/facts", auth: "module" },
-  { method: "GET", path: "/v1/facts", auth: "module" },
-  { method: "POST", path: "/v1/wait", auth: "module+assertion" },
+  { method: "POST", path: "/v1/facts", auth: "module", role: "kernel.facts" },
+  { method: "GET", path: "/v1/facts", auth: "module", role: "kernel.flow-read" },
+  { method: "POST", path: "/v1/wait", auth: "module+assertion", role: "kernel.wake" },
   { method: "POST", path: "/v1/wakes/events", auth: "events-key" },
-  { method: "POST", path: "/v1/wakes", auth: "module" },
+  { method: "POST", path: "/v1/wakes", auth: "module", role: "kernel.wake" },
   { method: "GET", path: "/v1/wakes/pending", auth: "module" },
   { method: "POST", path: "/v1/wakes/claim", auth: "module" },
   { method: "POST", path: "/v1/wakes/:key/drop", auth: "module" },
   { method: "POST", path: "/v1/wakes/:key/note", auth: "module" },
   { method: "POST", path: "/v1/routines/cancel", auth: "module" },
-  { method: "GET", path: "/v1/tasks/state", auth: "module|board" },
-  { method: "GET", path: "/v1/tasks/issues", auth: "module|board" },
-  { method: "POST", path: "/v1/tasks", auth: "module" },
-  { method: "POST", path: "/v1/tasks/:task/close", auth: "module" },
-  { method: "POST", path: "/v1/tasks/:task/comment", auth: "module" },
-  { method: "GET", path: "/v1/tasks", auth: "module" },
+  { method: "GET", path: "/v1/tasks/state", auth: "module|board", role: "kernel.flow-read" },
+  { method: "GET", path: "/v1/tasks/issues", auth: "module|board", role: "kernel.flow-read" },
+  { method: "POST", path: "/v1/tasks", auth: "module", role: "kernel.tasks" },
+  { method: "POST", path: "/v1/tasks/:task/close", auth: "module", role: "kernel.tasks" },
+  { method: "POST", path: "/v1/tasks/:task/comment", auth: "module", role: "kernel.tasks" },
+  { method: "GET", path: "/v1/tasks", auth: "module", role: "kernel.tasks" },
   { method: "POST", path: "/v1/reviews", auth: "reviewer-key" },
   { method: "POST", path: "/v1/reviews/:review", auth: "review-token" },
-  { method: "POST", path: "/v1/jobs", auth: "module" },
-  { method: "GET", path: "/v1/jobs", auth: "module" },
-  { method: "POST", path: "/v1/jobs/workspace", auth: "module" },
+  { method: "POST", path: "/v1/jobs", auth: "module", role: "kernel.jobs" },
+  { method: "GET", path: "/v1/jobs", auth: "module", role: "kernel.jobs" },
+  { method: "POST", path: "/v1/jobs/workspace", auth: "module", role: "kernel.jobs" },
   { method: "POST", path: "/v1/codehost/:op", auth: "module" },
-  { method: "GET", path: "/v1/jobs/:job", auth: "module" },
-  { method: "DELETE", path: "/v1/jobs/:job", auth: "module" },
-  { method: "POST", path: "/v1/jobs/:job/input", auth: "module" },
-  { method: "POST", path: "/v1/jobs/:job/ack", auth: "module" },
+  { method: "GET", path: "/v1/jobs/:job", auth: "module", role: "kernel.jobs" },
+  { method: "DELETE", path: "/v1/jobs/:job", auth: "module", role: "kernel.jobs" },
+  { method: "POST", path: "/v1/jobs/:job/input", auth: "module", role: "kernel.jobs" },
+  { method: "POST", path: "/v1/jobs/:job/ack", auth: "module", role: "kernel.jobs" },
   { method: "GET", path: "/v1/work", auth: "module|board" },
   { method: "GET", path: "/v1/work/metrics", auth: "module" },
-  { method: "GET", path: "/v1/objects", auth: "module" },
-  { method: "GET", path: "/v1/flow", auth: "module|board" },
+  { method: "GET", path: "/v1/objects", auth: "module", role: "kernel.work-read" },
+  { method: "GET", path: "/v1/flow", auth: "module|board", role: "kernel.flow-read" },
   { method: "POST", path: "/v1/work/grader-token", auth: "module" },
-  { method: "POST", path: "/v1/jobs/:job/post", auth: "module" },
-  { method: "POST", path: "/v1/checks", auth: "module" },
-  { method: "POST", path: "/v1/checks/inputs", auth: "module" },
-  { method: "GET", path: "/v1/checks/:check", auth: "module" },
-  { method: "GET", path: "/v1/checks/:check/kept", auth: "module" },
-  { method: "POST", path: "/v1/checks/:check/stop", auth: "module" },
-  { method: "POST", path: "/v1/receipts/verify", auth: "module" },
+  { method: "POST", path: "/v1/jobs/:job/post", auth: "module", role: "kernel.jobs" },
+  { method: "POST", path: "/v1/checks", auth: "module", role: "kernel.checks" },
+  { method: "POST", path: "/v1/checks/inputs", auth: "module", role: "kernel.checks" },
+  { method: "GET", path: "/v1/checks/:check", auth: "module", role: "kernel.checks" },
+  { method: "GET", path: "/v1/checks/:check/kept", auth: "module", role: "kernel.checks" },
+  { method: "POST", path: "/v1/checks/:check/stop", auth: "module", role: "kernel.checks" },
+  { method: "POST", path: "/v1/receipts/verify", auth: "module", role: "kernel.checks" },
   { method: "POST", path: "/v1/jobtools/:cmd", auth: "job" },
   { method: "POST", path: "/v1/jobtools/module/:module/:cmd", auth: "job" },
   { method: "POST", path: "/v1/checkout", auth: "job" },
@@ -283,16 +176,16 @@ export const ROUTES = [
   { method: "GET", path: "/v1/connections/health", auth: "board" },
   { method: "POST", path: "/v1/connections/:module/ok", auth: "board" },
   { method: "POST", path: "/v1/state/*", auth: "module" },
-  { method: "POST", path: "/v1/connections/need", auth: "module" },
+  { method: "POST", path: "/v1/connections/need", auth: "module", role: "kernel.owner-notice" },
   { method: "GET", path: "/v1/connections/served", auth: "module" },
   { method: "GET", path: "/v1/connections/list", auth: "board" },
   { method: "POST", path: "/v1/connections/test", auth: "board" },
   { method: "POST", path: "/v1/connections/refresh", auth: "board" },
   { method: "POST", path: "/v1/connections/save", auth: "board" },
   { method: "POST", path: "/v1/connections/remove", auth: "board" },
-  { method: "POST", path: "/v1/connections/ok", auth: "module" },
-  { method: "GET", path: "/v1/connections/down", auth: "module" },
-  { method: "GET", path: "/v1/connections/needs", auth: "module" },
+  { method: "POST", path: "/v1/connections/ok", auth: "module", role: "kernel.owner-notice" },
+  { method: "GET", path: "/v1/connections/down", auth: "module", role: "kernel.jobs" },
+  { method: "GET", path: "/v1/connections/needs", auth: "module", role: "kernel.notify" },
   { method: "POST", path: "/v1/settings/change", auth: "board" },
   { method: "POST", path: "/v1/library/plan", auth: "board" },
   { method: "POST", path: "/v1/library/install", auth: "board" },
@@ -300,22 +193,22 @@ export const ROUTES = [
   { method: "POST", path: "/v1/modules/share", auth: "board" },
   { method: "POST", path: "/v1/validate", auth: "board" },
   { method: "POST", path: "/v1/stop", auth: "board" },
-  { method: "POST", path: "/v1/compile/check", auth: "module" },
-  { method: "POST", path: "/v1/builds/app", auth: "module" },
-  { method: "PUT", path: "/v1/builds/context", auth: "module" },
-  { method: "POST", path: "/v1/routing/:op", auth: "module+assertion" },
-  { method: "POST", path: "/v1/settings/agent", auth: "module+assertion" },
-  { method: "POST", path: "/v1/memory/:op", auth: "module+assertion" },
-  { method: "GET", path: "/v1/memory/:key", auth: "module|board" },
-  { method: "POST", path: "/v1/events", auth: "module" },
-  { method: "GET", path: "/v1/events/sources", auth: "module" },
+  { method: "POST", path: "/v1/compile/check", auth: "module", role: "kernel.apply" },
+  { method: "POST", path: "/v1/builds/app", auth: "module", role: "kernel.app-build" },
+  { method: "PUT", path: "/v1/builds/context", auth: "module", role: "kernel.app-build" },
+  { method: "POST", path: "/v1/routing/:op", auth: "module+assertion", role: "kernel.routing" },
+  { method: "POST", path: "/v1/settings/agent", auth: "module+assertion", role: "kernel.settings" },
+  { method: "POST", path: "/v1/memory/:op", auth: "module+assertion", role: "kernel.memory" },
+  { method: "GET", path: "/v1/memory/:key", auth: "module|board", role: "kernel.lane" },
+  { method: "POST", path: "/v1/events", auth: "module", role: "kernel.events" },
+  { method: "GET", path: "/v1/events/sources", auth: "module", role: "kernel.events" },
   { method: "GET", path: "/v1/provider", auth: "module" },
   { method: "GET", path: "/v1/events/log", auth: "module" },
   { method: "GET", path: "/v1/events/readers", auth: "module" },
-  { method: "PUT", path: "/v1/events/scope", auth: "module" },
-  { method: "POST", path: "/v1/events/reconcile", auth: "module" },
-  { method: "GET", path: "/v1/events/range", auth: "module+assertion" },
-  { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion" },
+  { method: "PUT", path: "/v1/events/scope", auth: "module", role: "kernel.events" },
+  { method: "POST", path: "/v1/events/reconcile", auth: "module", role: "kernel.events" },
+  { method: "GET", path: "/v1/events/range", auth: "module+assertion", role: "kernel.events" },
+  { method: "POST", path: "/v1/events/range/ack", auth: "module+assertion", role: "kernel.events" },
   { method: "POST", path: "/v1/conversation/context", auth: "module+assertion" },
   { method: "GET", path: "/v1/conversations", auth: "module" },
   { method: "ANY", path: "/v1/board-api/:module/*", auth: "board" },
@@ -328,8 +221,8 @@ export const ROUTES = [
   { method: "POST", path: "/v1/accounts/:op", auth: "board+session" },
   { method: "POST", path: "/v1/apps/:op", auth: "module" },
   { method: "POST", path: "/v1/operator/:op", auth: "operator-key" },
-  { method: "POST", path: "/v1/test-session", auth: "module+assertion" },
-  { method: "POST", path: "/v1/test-session/:op", auth: "module+assertion" },
+  { method: "POST", path: "/v1/test-session", auth: "module+assertion", role: "kernel.test-session" },
+  { method: "POST", path: "/v1/test-session/:op", auth: "module+assertion", role: "kernel.test-session" },
   { method: "POST", path: "/v1/health/probe", auth: "health-key" },
 ] as const;
 // `:id` matches a record id, any other `:name` [a-z0-9_]+, a trailing `/*` the rest of the path, slash included.
@@ -338,19 +231,9 @@ const compiled = ROUTES.map((r) => ({ ...r, re: new RegExp(`^${r.path.replace(/:
 const ALL: State[] = ["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"];
 const LISTS: { [k: string]: State[] } = { review: ["review"], owner: ["owner"], pending: ["review", "owner"], approved: ["approved", "claimed"], live: ["review", "owner", "approved", "claimed"], recent: ALL, finished: ["done", "failed", "unknown"] };
 
-/** A raw body of at most `max` bytes. */
-async function bytes(req: IncomingMessage, max: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > max) throw fail(413, "too_large", "too large"); chunks.push(c); }
-  return Buffer.concat(chunks);
-}
-
 async function json(req: IncomingMessage, max = 1_000_000): Promise<any> {
-  const chunks: Buffer[] = [];
-  let n = 0;
-  for await (const c of req) { n += c.length; if (n > max) throw fail(413, "too_large", "too large"); chunks.push(c); }
-  try { return JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
+  const raw = (await readBody(req, max)).toString("utf8");
+  try { return JSON.parse(raw || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
 }
 
 /** GET /v1/work's reads, by query: ?job=, ?record=, ?task=, ?agent=, ?since=[&to=], ?generations=1, ?pauses=1, ?owner_cards=1[&after=&limit=], ?sessions=1, ?session=<task>, or what runs now (work.ts). */
@@ -540,11 +423,10 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
   };
   /** The chief of staff's agent id, from the grants table (where owner messages go by default). */
   const cos = () => chiefOfStaff(grantsFile().agents);
-  const keyIs = (req: IncomingMessage, key: string) => { const a = Buffer.from(bearer(req)), b = Buffer.from(key); return b.length > 0 && a.length === b.length && timingSafeEqual(a, b); };
+  const keyIs = (req: IncomingMessage, key: string) => safeEqual(bearer(req), key);
   const isBoard = (req: IncomingMessage) => keyIs(req, boardKey());
   const reviewer = (req: IncomingMessage) => { if (!keyIs(req, reviewerKey())) throw fail(401, "unauthorized", "the reviewer key is required"); };
   const record = (id: string) => records?.get(id) ?? (() => { throw fail(404, "not_found", `no record ${id}`); })();
-  const send = (res: ServerResponse, status: number, body: unknown): void => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   /** A failed app build: its error's own status (400 not this app's, 413 too large, 422 the commit's own build failure), else `other`. */
   const buildError = (res: ServerResponse, e: unknown, other: number) => {
     const status = (e as { status?: number }).status ?? other;
@@ -553,25 +435,28 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
   /** An event log refusal as its answer; push-back (429, 503) carries Retry-After, so a source keeps its items and tries again. */
   const eventsFail = (res: ServerResponse, e: unknown): void => {
     if (!(e instanceof EventsError)) throw e;
-    if (e.retry_after_s !== undefined) return void res.writeHead(e.status, { "content-type": "application/json", "retry-after": String(e.retry_after_s) }).end(JSON.stringify({ error: { code: e.status, type: "refused", message: e.message }, retry_after_s: e.retry_after_s }));
+    if (e.retry_after_s !== undefined) return send(res, e.status, { error: { code: e.status, type: "refused", message: e.message }, retry_after_s: e.retry_after_s }, { "retry-after": String(e.retry_after_s) });
     throw fail(e.status, "refused", e.message);
   };
-  const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim();
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const [path = "", q] = String(req.url ?? "").split(/\?(.*)/s);
     const query = q ? `?${q}` : "";
+    let me: ReturnType<typeof moduleOf> | undefined;
+    const caller = () => (me ??= moduleOf(req));
     try {
       const hit = compiled.find((r) => (r.method === "ANY" || r.method === req.method) && r.re.test(path));
       const m = hit ? hit.re.exec(path)!.slice(1) : [];
+      const role = hit && "role" in hit ? hit.role : undefined;
+      if (role && !(hit!.auth === "module|board" && isBoard(req))) {
+        const w = await caller();
+        if (!w.roles.includes(role)) throw fail(403, "forbidden", `${w.module} may not call ${hit!.method} ${hit!.path} (role ${role})`);
+      }
       switch (hit && `${hit.method} ${hit.path}`) {
         case "GET /healthz": return void res.writeHead(200, { "content-type": "text/plain" }).end("ok");
         case "GET /v1/jwks": return send(res, 200, asserter.jwks);
         case "POST /v1/wait": {
-          // A module with role kernel.wake serving a kernel job's task_wait, task_handoff or notify call in flight: the job is
-          // read from its own token (never the assertion's or the body's say-so), and the wait is on that job's own task or, named
-          // in the body, another open task its agent holds (idle.ts checks it against the control plane).
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.wake")) throw fail(403, "forbidden", `${w.module} may not record waits (role kernel.wake)`);
+          // The wait is on the job's own task or, named in the body, another open task its agent holds (idle.ts checks it).
+          const w = await caller();
           if (!idle) throw fail(503, "unavailable", "waits are off");
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
           const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
@@ -582,8 +467,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         case "GET /v1/facts": {
           // The fact log in ingestion order, for an incremental reader: each fact's seq, type and task (no data), after `since`;
           // without `since`, none and the tail (a first reader starts there).
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.flow-read")) throw fail(403, "forbidden", `${w.module} may not read the fact log (role kernel.flow-read)`);
           if (!facts) throw fail(503, "unavailable", "the fact log is off");
           const p = new URLSearchParams(query.slice(1));
           const since = p.get("since"), limit = Number(p.get("limit") ?? 1000);
@@ -593,8 +476,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           return send(res, 200, { facts: rows, tail: rows.at(-1)?.seq ?? (since === null ? facts.tail() : Number(since)) });
         }
         case "POST /v1/facts": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.facts")) throw fail(403, "forbidden", `${w.module} may not record facts (role kernel.facts)`);
+          const w = await caller();
           if (!facts || !records) throw fail(503, "unavailable", "the fact log is off");
           const b = await json(req, 5_000_000);
           if (!Array.isArray(b.facts) || b.facts.length > 500) throw fail(400, "bad_request", "send {facts: [...]} of at most 500");
@@ -708,7 +590,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           // The board, or a speaks-as-owner channel with its own token (as owner-message): the claimant is the caller.
           let by = "board";
           if (!isBoard(req)) {
-            const w = await moduleOf(req);
+            const w = await caller();
             if (!isChannel(modules().modules?.[w.module!]) || !w.own) throw fail(403, "forbidden", `${w.module} may not answer for the owner`);
             by = w.module!;
           }
@@ -727,14 +609,13 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           return send(res, 200, await tasks.file("board", await json(req)).catch((e: { name?: string; status?: number; message: string }) => { throw e.name === "TaskError" ? fail(e.status!, "bad_request", e.message) : e; }));
         }
         case "GET /v1/notify/take": case "POST /v1/notify/send": case "POST /v1/notify/ack": {
-          const w = await moduleOf(req);
+          const w = await caller();
           if (!notify) throw fail(503, "unavailable", "notify is off");
           if (hit!.path === "/v1/notify/ack") return send(res, 200, notify.ack(w.roles, await json(req)));
           return send(res, 200, hit!.method === "GET" ? notify.take(w.roles) : await notify.send(w.roles, await json(req)));
         }
         case "POST /v1/health/probe": {
-          const given = Buffer.from(String(req.headers["x-health-key"] ?? "")), want = Buffer.from(healthKey());
-          if (!want.length || given.length !== want.length || !timingSafeEqual(given, want)) throw fail(401, "unauthorized", "the health probe key is required");
+          if (!safeEqual(String(req.headers["x-health-key"] ?? ""), healthKey())) throw fail(401, "unauthorized", "the health probe key is required");
           if (!healthProbe) throw fail(503, "unavailable", "the health probe is off");
           return send(res, 200, await healthProbe(await json(req)));
         }
@@ -861,12 +742,12 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         // A module saves its own runtime state (a connector's token pair): the target is its token's module, never the request. The
         // answer comes only after the write is persisted, so the caller keeps nothing in memory that a restart would lose.
         case "POST /v1/state/*": {
-          const w = await moduleOf(req);
+          const w = await caller();
           if (!stateSecrets) throw fail(503, "unavailable", "runtime secrets are off");
           if (modules().modules?.[w.module!]?.state !== true) throw fail(403, "forbidden", `${w.module} keeps no state through the kernel (module.yaml secrets.state)`);
           const name = m[0]!.slice(1);
           if (!STATE_NAME.test(name)) throw fail(400, "bad_request", "a state file's name is one segment: letters, digits, . _ -");
-          const text = (await bytes(req, STATE_MAX)).toString("utf8");
+          const text = (await readBody(req, STATE_MAX)).toString("utf8");
           try {
             return send(res, 200, await stateSecrets(w.module!, name, text));
           } catch (e) {
@@ -874,8 +755,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           }
         }
         case "POST /v1/connections/need": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.owner-notice")) throw fail(403, "forbidden", `${w.module} may not report a connection need (role kernel.owner-notice)`);
+          const w = await caller();
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           const b = await json(req);
           const need = readNeed({ isError: true, structuredContent: { error: "needs_owner", need: b?.need } });
@@ -892,8 +772,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           return send(res, 200, { ok: true });
         }
         case "POST /v1/connections/ok": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.owner-notice")) throw fail(403, "forbidden", `${w.module} may not report a connection success (role kernel.owner-notice)`);
+          const w = await caller();
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           const b = await json(req);
           if (typeof b?.connection !== "string" || typeof b?.org !== "string" || !NAME.test(b.org)) throw fail(400, "bad_request", "send {connection, org}");
@@ -902,7 +781,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         }
         // The connector's config: only the connections module's own token reads it (no credential is in it: file paths only).
         case "GET /v1/connections/served": {
-          const w = await moduleOf(req);
+          const w = await caller();
           if (w.module !== "connections" || !w.own) throw fail(403, "forbidden", "only the connections module's connector reads this");
           if (!connectionsApi) throw fail(503, "unavailable", "connections are off");
           return send(res, 200, connectionsApi.served());
@@ -923,16 +802,12 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
         case "GET /v1/connections/down": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.jobs")) throw fail(403, "forbidden", `${w.module} may not read connection state (role kernel.jobs)`);
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           const agent = new URLSearchParams(q ?? "").get("agent") ?? "";
           if (!/^[\w-]{1,100}$/.test(agent)) throw fail(400, "bad_request", "send ?agent=<id>");
           return send(res, 200, { down: connectionState.downFor(agent) });
         }
         case "GET /v1/connections/needs": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.notify")) throw fail(403, "forbidden", `${w.module} may not read connection state (role kernel.notify)`);
           if (!connectionState) throw fail(503, "unavailable", "connection state is off");
           return send(res, 200, { lines: connectionState.needs() });
         }
@@ -964,27 +839,18 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
         }
         case "POST /v1/builds/app": {
-          // apps-mcp deploying a local module's app (role kernel.app-build): the kernel checks the request names that app's own context.
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
           if (!appBuild) throw fail(503, "unavailable", "local app builds are off");
           const b = await json(req);
           // 400: not this app's build; 422: the commit's own build failed; 503 (anything else): the host can't build now.
           try { return send(res, 200, await appBuild(b)); } catch (e) { return buildError(res, e, 503); }
         }
         case "PUT /v1/builds/context": {
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.app-build")) throw fail(403, "forbidden", `${w.module} may not build app images (role kernel.app-build)`);
+          const w = await caller();
           if (!appContext) throw fail(404, "not_found", "app images are built from a commit here (POST /v1/builds/app)");
           const q = new URLSearchParams(query);
           try { return send(res, 200, await appContext({ module: w.module!, app: q.get("app") ?? "", service: q.get("service") ?? "", body: req })); } catch (e) { return buildError(res, e, 502); }
         }
         case "POST /v1/compile/check": {
-          // A module with kernel.apply (the release train's code host) asks whether the instance as it stands compiles against
-          // a product commit, before it commits and files a pin bump to it. Read-only: the instance is read at its main, the
-          // target product's tree is compiled out of this checkout, and nothing is written on the host or filed.
-          const w = await moduleOf(req);
-          if (!w.roles.includes("kernel.apply")) throw fail(403, "forbidden", `${w.module} may not compile-check a product (role kernel.apply)`);
           if (!compileCheck) throw fail(503, "unavailable", "the compile preflight is off");
           const b = await json(req);
           const sha = (v: unknown) => typeof v === "string" && /^[0-9a-f]{40}$/.test(v);
@@ -1019,11 +885,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         }
       }
       if (hit?.path === "/v1/settings/agent") {
-        // A module holding kernel.settings, serving a kernel job's tool call in flight, on the job's own task: through the signed
-        // tool self_change, the agent's change to itself; through any other, a setting whose module names one of the agent's
-        // roles as a writer (settings-change.ts asAgent). The agent's key and roles are its live grants row's, never the assertion's.
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.settings")) throw fail(403, "forbidden", `${w.module} may not file settings changes (role kernel.settings)`);
+        // The agent's key and roles are its live grants row's, never the assertion's (settings-change.ts asAgent).
+        const w = await caller();
         if (!settingsChange?.asAgent) throw fail(503, "unavailable", "settings changes are off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
@@ -1044,12 +907,9 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         try { return send(res, 200, await settingsChange.asAgent(requester, job.task, b.changes, w.module!, { tool, why: b.why })); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
       }
       if (hit && (hit.path === "/v1/test-session" || hit.path === "/v1/test-session/:op")) {
-        // Test-user sessions (test-session.ts): a module holding kernel.test-session serves a kernel job's own tool call in
-        // flight (app_page_canary, or a module's job tool forwarded for that job). Who the agent is, and its roles, come from
-        // its job token and grants row, never from the request body; the app list and the task's assignee are re-read in
-        // test-session.ts. With no settings.edge.test_user the route refuses everything.
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.test-session")) throw fail(403, "forbidden", `${w.module} may not reach the test session (role kernel.test-session)`);
+        // Test-user sessions (test-session.ts), for app_page_canary or a module's job tool forwarded for that job. With no
+        // settings.edge.test_user the route refuses everything.
+        const w = await caller();
         const sessions = testSessions?.();
         if (!sessions) throw fail(503, "unavailable", "test sessions are off");
         // A module job tool's call (jobtools.ts createModuleTool) opens it too, but only that module's own `app-session` op.
@@ -1090,10 +950,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         }
       }
       if (hit?.path === "/v1/memory/:op") {
-        // A module holding kernel.memory, serving a kernel job's memory_<op> call in flight: the job is read from its own token
-        // and its agent from the grants table, never the body's say-so (a lane turn holds no job, so it never writes memory).
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.memory")) throw fail(403, "forbidden", `${w.module} may not reach agents' memory (role kernel.memory)`);
+        // A lane turn holds no job, so it never writes memory.
+        const w = await caller();
         if (!memory) throw fail(503, "unavailable", "memory is off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
@@ -1107,7 +965,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         try { return send(res, 200, memoryOp(memory, op, await json(req, 100_000), { key: row.key, job: job.job, task: job.task, librarian: (row.roles ?? []).includes("kernel.librarian") }, keys)); } catch (e) { if (e instanceof MemoryError) throw fail(e.status, "refused", e.message); throw e; }
       }
       if (hit?.path === "/v1/memory/:key") {
-        if (!isBoard(req)) { const w = await moduleOf(req); if (!w.roles.includes("kernel.lane")) throw fail(403, "forbidden", `${w.module} may not read agents' memory (role kernel.lane)`); }
         if (!memory) throw fail(503, "unavailable", "memory is off");
         const key = decodeURIComponent(m[0]!);
         if (!Object.values(grantsFile().agents ?? {}).some((g) => g.key === key)) throw fail(404, "not_found", `no agent ${key.slice(0, 60)}`);
@@ -1116,7 +973,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       }
       if (hit?.path === "/v1/events/log" || hit?.path === "/v1/events/readers") {
         // The log's own grant: the module's compiled subscription (events.log refuses one without it); readers is fleet state.
-        const w = await moduleOf(req);
+        const w = await caller();
         if (!events) throw fail(503, "unavailable", "events are off");
         const p = new URLSearchParams(q ?? "");
         try {
@@ -1131,12 +988,11 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       }
       if (hit?.path === "/v1/provider") {
         // Any module's: which provider its work runs on (code review maps its recipes to it).
-        await moduleOf(req);
+        await caller();
         return send(res, 200, { provider: activeProvider() });
       }
       if (hit?.path.startsWith("/v1/events")) {
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.events")) throw fail(403, "forbidden", `${w.module} may not reach the event log (role kernel.events)`);
+        const w = await caller();
         if (!events) throw fail(503, "unavailable", "events are off");
         try {
           if (hit.path === "/v1/events") return send(res, 200, await events.ingest(w.module!, await json(req, 1_100_000)));
@@ -1163,7 +1019,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       }
       if (hit?.path === "/v1/conversations") {
         // The module serving a summoned conversation's connection: which conversation a task was filed for (slack's channel memory).
-        const w = await moduleOf(req);
+        const w = await caller();
         if (!summon) throw fail(503, "unavailable", "summons are off");
         const task = String(new URLSearchParams(q ?? "").get("task") ?? "");
         const c = task ? summon.conversationOf(w.module!, task) : undefined;
@@ -1173,7 +1029,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       if (hit?.path === "/v1/conversation/context") {
         // The conversation connection's module, serving a kernel job's conversation_context call in flight: the job, its task and
         // agent from its own token, never the body's say-so; the conversation is the one its task was summoned in.
-        const w = await moduleOf(req);
+        const w = await caller();
         if (!summon) throw fail(503, "unavailable", "summons are off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
@@ -1183,10 +1039,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         try { return send(res, 200, await summon.context({ task: job.task, key: job.key }, b?.n)); } catch (e) { const st = (e as { status?: number }).status; if (st && st < 500) throw fail(st, "refused", (e as Error).message); throw fail(502, "upstream", (e as Error).message); }
       }
       if (hit?.path === "/v1/routing/:op") {
-        // A module holding kernel.routing (the fleet-steward), serving a kernel job's tool call in flight: the job is read from
-        // its own token, which the kernel keeps for that call, and must hold the kernel.routing-tuner role. Never the body's say-so.
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.routing")) throw fail(403, "forbidden", `${w.module} may not tune routing (role kernel.routing)`);
+        // The job itself must hold kernel.routing-tuner.
+        const w = await caller();
         if (!routing) throw fail(503, "unavailable", "routing tuning is off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
@@ -1201,7 +1055,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
       }
       if (hit?.path === "/v1/tasks/state") {
-        if (!isBoard(req)) { const w = await moduleOf(req); if (!w.roles.includes("kernel.flow-read")) throw fail(403, "forbidden", `${w.module} may not read task state (role kernel.flow-read)`); }
         if (!taskStates) throw fail(503, "unavailable", "task state reads are off");
         const p = new URLSearchParams(q ?? ""), ids = p.get("ids")?.split(",").map((s) => s.trim()).filter(Boolean);
         const since = p.get("closed_since");
@@ -1211,15 +1064,13 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         return send(res, 200, await taskStates.named(taskStates.read({ ids })));
       }
       if (hit?.path === "/v1/tasks/issues") {
-        if (!isBoard(req)) { const w = await moduleOf(req); if (!w.roles.includes("kernel.flow-read")) throw fail(403, "forbidden", `${w.module} may not read task state (role kernel.flow-read)`); }
         if (!taskStates) throw fail(503, "unavailable", "task state reads are off");
         const ids = new URLSearchParams(q ?? "").get("ids")?.split(",").map((s) => s.trim()).filter(Boolean);
         if (!ids?.length || ids.length > 200 || ids.some((s) => s.length > 100)) throw fail(400, "bad_request", "send ?ids= (1 to 200 task ids or identifiers, comma-separated)");
         return send(res, 200, taskStates.issues(ids));
       }
       if (hit?.path.startsWith("/v1/tasks")) {
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.tasks")) throw fail(403, "forbidden", `${w.module} may not file tasks (role kernel.tasks)`);
+        const w = await caller();
         if (!tasks) throw fail(503, "unavailable", "module tasks are off");
         if (hit.method === "GET") {
           const r = await tasks.list(w.module!, String(new URLSearchParams(q ?? "").get("source") ?? "")).catch((e: { name?: string; status?: number; message: string }) => {
@@ -1240,9 +1091,8 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           void wakes.event(b);
           return send(res, 200, { queued: true });
         }
-        const w = await moduleOf(req);
+        const w = await caller();
         if (hit.path === "/v1/wakes") {
-          if (!w.roles.includes("kernel.wake")) throw fail(403, "forbidden", `${w.module} may not schedule wakes (role kernel.wake)`);
           const b = await json(req);
           if (typeof b.text === "string") {
             // A wake notice now: the labelled comment on the task, posted as the owner, which wakes its agent.
@@ -1317,7 +1167,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         return send(res, 200, wakes.drop(w.module!, decodeURIComponent(m[0]!), String(b.why ?? "")));
       }
       if (hit && /^\/v1\/(channel|cp\/read|brake)/.test(hit.path)) {
-        const w = await moduleOf(req);
+        const w = await caller();
         const mod = w.module!;
         // A channel's authority is its own token's: a module's other services hold connection keys, which never speak as the owner.
         if (isChannel(modules().modules?.[mod]) && !w.own) throw fail(403, "forbidden", `${mod} speaks as the owner only with its own token, not a connection's key`);
@@ -1364,7 +1214,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         return await accounts(req, res, hit.path.split("/")[2]!, hit.path.startsWith("/v1/owner/") ? hit.path.slice(10) : hit.path === "/v1/auth/mcp/:op" ? `mcp/${m[0]}` : m[0]!);
       }
       if (hit?.path === "/v1/flow") {
-        if (!isBoard(req)) { const w = await moduleOf(req); if (!w.roles.includes("kernel.flow-read")) throw fail(403, "forbidden", `${w.module} may not read flow (role kernel.flow-read)`); }
         if (!flow) throw fail(503, "unavailable", "flow reads are off");
         return send(res, 200, flowRead(flow, new URLSearchParams(q ?? "")));
       }
@@ -1375,7 +1224,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
       if (hit && hit.path.startsWith("/v1/work")) {
         // The sessions' leases are the board's alone.
         { const p = new URLSearchParams(q ?? ""); if (p.has("sessions") || p.has("session")) throw fail(403, "forbidden", "session reads are the board's"); }
-        const w = await moduleOf(req);
+        const w = await caller();
         if (hit.path !== "/v1/work/grader-token" && !w.roles.includes("kernel.work-read")) throw fail(403, "forbidden", `${w.module} may not read kernel work (role kernel.work-read)`);
         if (!work) throw fail(503, "unavailable", "work reads are off");
         if (hit.path === "/v1/work/grader-token") {
@@ -1401,8 +1250,6 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         return send(res, 200, await workRead(work, p));
       }
       if (hit?.path === "/v1/objects") {
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.work-read")) throw fail(403, "forbidden", `${w.module} may not read kernel work (role kernel.work-read)`);
         if (!records) throw fail(503, "unavailable", "records are off");
         const p = new URLSearchParams(q ?? "");
         const ref = p.get("ref");
@@ -1412,13 +1259,12 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         return send(res, 200, { refs: records.objectsSince(new Date(since).toISOString()) });
       }
       if (hit?.path === "/v1/codehost/:op") {
-        const w = await moduleOf(req);
+        const w = await caller();
         if (!codehost) throw fail(404, "not_found", "no GitHub code host here");
         return await codehost(w.module!, m[0]!, await json(req), res);
       }
       if (hit && hit.path.startsWith("/v1/jobs")) {
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.jobs")) throw fail(403, "forbidden", `${w.module} may not run jobs (role kernel.jobs)`);
+        const w = await caller();
         if (!jobs) throw fail(503, "unavailable", "jobs are off");
         try {
           switch (`${hit.method} ${hit.path}`) {
@@ -1469,8 +1315,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         }
       }
       if (hit && ["/v1/checks", "/v1/checks/inputs", "/v1/checks/:check", "/v1/checks/:check/kept", "/v1/checks/:check/stop", "/v1/receipts/verify"].includes(hit.path)) {
-        const w = await moduleOf(req);
-        if (!w.roles.includes("kernel.checks")) throw fail(403, "forbidden", `${w.module} may not run checks (role kernel.checks)`);
+        const w = await caller();
         if (!checkJobs) throw fail(503, "unavailable", "check jobs are off");
         try {
           if (hit.path === "/v1/checks") {
@@ -1478,7 +1323,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
             return send(res, 200, checkJobs.start(w.module!, await json(req)));
           }
           if (hit.path === "/v1/receipts/verify") { const b = await json(req); return send(res, 200, checkJobs.verify(b.receipt, b.for ?? {})); }
-          if (hit.path === "/v1/checks/inputs") return send(res, 200, checkJobs.putInput(w.module!, await bytes(req, INPUT_MAX)));
+          if (hit.path === "/v1/checks/inputs") return send(res, 200, checkJobs.putInput(w.module!, await readBody(req, INPUT_MAX)));
           if (hit.path === "/v1/checks/:check/stop") return send(res, 200, checkJobs.stop(w.module!, m[0]!));
           if (hit.path === "/v1/checks/:check/kept") {
             const data = checkJobs.kept(w.module!, m[0]!);
