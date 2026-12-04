@@ -166,12 +166,12 @@ const coverageName = (e: string) => e.toLowerCase();
 /** How many times an item that can't be read is tried again before its place moves past it (it stays recorded either way). */
 const UNREAD_TRIES = 3;
 /** Keep an unread item in the repo's place by its PR number (or page index), with when and why it couldn't be read whole; the oldest go past `limit`. */
-const remember = (into: Record<string, Unread>, key: string, error: string, at: string, history = true) => {
+const remember = (into: Record<string, Unread>, key: string, error: string, o: { at: string; history?: boolean }) => {
   const prev = into[key];
   const tries = (prev?.tries ?? 0) + 1;
   delete into[key];
   // A live read stays live: once recorded as news, a later baseline re-record can't turn it into history.
-  into[key] = { at, error: error.slice(0, 200), tries, history: prev?.history === false ? false : history };
+  into[key] = { at: o.at, error: error.slice(0, 200), tries, history: prev?.history === false ? false : (o.history ?? true) };
   for (const old of Object.keys(into)) if (Object.keys(into).length > 200) delete into[old]; else break;
   return tries;
 };
@@ -413,7 +413,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           const r = byName.get(name)!;
           const walk = (states.get(r.full)!.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
           // A live read is never history: a later successful retry writes the row as news.
-          const record = (key: string, error: string) => remember((walk.unread ??= {}), key, error, iso(now), false);
+          const record = (key: string, error: string) => remember((walk.unread ??= {}), key, error, { at: iso(now), history: false });
           for (const n of nums) {
             if (failed.has(`r${k}`) || failed.has(`r${k}/p${n}`) || failed.has("")) continue;
             await writePr(r, res.data?.[`r${k}`]?.[`p${n}`] ?? null, false, { record, keepDue: true });
@@ -521,7 +521,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const s = states.get(r.full)!;
             const through = s[kind]?.through;
             const stop = through && kind === "deployments" ? Date.parse(through) - DEPLOYMENT_OVERLAP : now - BASELINE_DAYS * DAY;
-            const record = (key: string, text: string) => remember(((s[kind] ??= {}).unread ??= {}), key, text, iso(now));
+            const record = (key: string, text: string) => remember(((s[kind] ??= {}).unread ??= {}), key, text, { at: iso(now) });
             if (error || conn === null) {
               // A connection GitHub refused or won't resolve isn't an empty one: recorded, and stepped past rather than retried forever.
               record("connection", error ?? "NOT_FOUND: the repository's connection is null");
@@ -599,7 +599,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const s = states.get(r.full)!;
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
-      const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, iso(now), history);
+      const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
       // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
       const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u)).slice(0, WALK_PAGE);
       if (again.length && !over()) {
@@ -679,7 +679,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const conn: any = res.data?.repository?.pullRequests;
             const bad = pageErrors(res.errors).items;
             let old = !conn;
-            const record = (key: string, error: string) => remember((s.prs!.unread ??= {}), key, error, iso(now), false);
+            const record = (key: string, error: string) => remember((s.prs!.unread ??= {}), key, error, { at: iso(now), history: false });
             let nulled = false;
             for (const [i, n] of (conn?.nodes ?? []).entries()) {
               const unread = bad.get(i);
