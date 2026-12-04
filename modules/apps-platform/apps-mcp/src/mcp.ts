@@ -64,7 +64,10 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
   };
   const name = z.string().describe("app name");
 
-  tool("app_list", "List the apps you can read (owner, url, status) and the builds in progress or finished in the last 7 days (stage, plan, designs, pr).", {}, false, async () => ({ apps: (await p.listing()).filter((l) => canRead(p.find(l.name), caller)), builds: p.store.builds().filter((b) => { const a = p.apps().find((x) => x.name === b.name); return !a || canRead(a, caller); }) }));
+  tool("app_list", "List the apps you can read (owner, url, status) and the builds in progress or finished in the last 7 days (stage, plan, designs, pr).", {}, false, async () => {
+    const registry = new Map(p.apps().map((a) => [a.name, a]));
+    return { apps: (await p.listing()).filter((l) => canRead(registry.get(l.name)!, caller)), builds: p.store.builds().filter((b) => { const a = registry.get(b.name); return !a || canRead(a, caller); }) };
+  });
   // The build record (builds.ts): the App builder and the UI designer write it as they work, an app's owner for its changes.
   tool(
     "app_build_update",
@@ -73,7 +76,7 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     true,
     async (args) => {
       const owned = p.apps().find((a) => a.name === args.name)?.owner === caller.key;
-      if (!owned && !["app-maintainer", "ui-designer"].includes(caller.key) && !caller.roles.includes("app-requests")) throw new Error(`${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
+      if (!owned && !["app-maintainer", "ui-designer"].includes(caller.key)) throw new Error(`${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
       const b = mergeBuild(p.store.build(args.name), args);
       p.store.putBuild(b);
       return b;
