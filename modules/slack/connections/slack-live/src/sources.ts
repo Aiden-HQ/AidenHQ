@@ -69,7 +69,7 @@ CREATE OR REPLACE VIEW src_slack.threads AS
 COMMENT ON VIEW src_slack.threads IS 'One row per Slack thread (team_id, channel_id, thread_ts): first and last ts, reply count, participants (src_slack.users ids in its team_id), the last message text; seq is the newest message''s, so a thread comes back in source_new when it gets activity.';
 CREATE OR REPLACE VIEW src_slack.changes AS
   SELECT seq, entity, entity_id, split_part(entity_id, '/', 1) AS team_id, scope AS channel_id, field, old_value, new_value, url, observed_at, false AS baseline FROM src_slack.change;
-COMMENT ON VIEW src_slack.changes IS 'Edits (field text: old_value is the previous revision) and deletes of Slack messages, with observed_at. entity_id is team_id/channel_id/ts.';
+COMMENT ON VIEW src_slack.changes IS 'Changes with observed_at, by entity. entity = message: edits (field text: old_value is the previous revision) and deletes (field deleted), entity_id team_id/channel_id/ts. entity = users: a person''s changed tz, title or deleted (deactivated), entity_id team_id/user_id, channel_id empty. Filter on entity before field.';
 COMMENT ON TABLE src_slack.users IS 'Slack people per workspace, by (team_id, user_id): handle, display name, email (when the token may read it), bots, and each person''s own timezone (tz = IANA name, tz_offset = seconds from UTC now, so it moves with daylight saving), job title and deleted (deactivated). A changed tz, title or deleted is logged in src_slack.changes; refreshed daily.';
 GRANT SELECT ON src_slack.messages, src_slack.threads, src_slack.changes, src_slack.users TO agents_open;`;
 
