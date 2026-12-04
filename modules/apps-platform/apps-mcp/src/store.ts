@@ -1,5 +1,6 @@
 // Observations only (deploys, incidents). Desired state is the compiled registry (config/apps.modules.yaml).
 import { openDb, tx } from "@aidenhq/sdk/sqlite";
+import { LIVE_KEPT_MS, type BuildRow } from "./builds.js";
 
 export interface Deploy {
   id: number; app: string; sha: string; images_json: string; by: string; at: number; status: string; detail: string; disqualified?: number;
@@ -16,11 +17,20 @@ export function openStore(path: string) {
     CREATE INDEX IF NOT EXISTS deploys_app ON deploys (app, id);
     CREATE TABLE IF NOT EXISTS running (app TEXT PRIMARY KEY, sha TEXT NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS withheld (app TEXT PRIMARY KEY, why TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS builds (name TEXT PRIMARY KEY, body TEXT NOT NULL, stage TEXT NOT NULL, updated_at INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS shots (app TEXT PRIMARY KEY, png BLOB NOT NULL, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS previews (name TEXT PRIMARY KEY, app TEXT NOT NULL, pr INTEGER NOT NULL, port INTEGER NOT NULL UNIQUE, sha TEXT NOT NULL, status TEXT NOT NULL, at INTEGER NOT NULL, comment_id INTEGER, reason TEXT);`);
   // A database from before `reason`: added here, under the write lock so two openers can't both try the ALTER.
   tx(db, () => {
     if (!(db.prepare(`PRAGMA table_info(previews)`).all() as { name: string }[]).some((c) => c.name === "reason")) db.exec(`ALTER TABLE previews ADD COLUMN reason TEXT`);
   });
+  const getBuild = db.prepare(`SELECT body FROM builds WHERE name = ?`);
+  const putBuild = db.prepare(`INSERT INTO builds (name, body, stage, updated_at) VALUES (@name, @body, @stage, @updated_at) ON CONFLICT (name) DO UPDATE SET body = excluded.body, stage = excluded.stage, updated_at = excluded.updated_at`);
+  const allBuilds = db.prepare(`SELECT body FROM builds WHERE NOT (stage = 'live' AND updated_at < ?) ORDER BY updated_at DESC`);
+  const dropOldBuilds = db.prepare(`DELETE FROM builds WHERE stage = 'live' AND updated_at < ?`);
+  const putShot = db.prepare(`INSERT INTO shots (app, png, at) VALUES (?, ?, ?) ON CONFLICT (app) DO UPDATE SET png = excluded.png, at = excluded.at`);
+  const getShot = db.prepare(`SELECT png, at FROM shots WHERE app = ?`);
+  const shotAt = db.prepare(`SELECT at FROM shots WHERE app = ?`);
   const putPreview = db.prepare(`INSERT INTO previews (name, app, pr, port, sha, status, at, comment_id, reason) VALUES (@name, @app, @pr, @port, @sha, @status, @at, @comment_id, @reason)
     ON CONFLICT (name) DO UPDATE SET sha = excluded.sha, status = excluded.status, at = excluded.at, comment_id = excluded.comment_id, reason = excluded.reason`);
   const allPreviews = db.prepare(`SELECT * FROM previews ORDER BY app, pr`);
@@ -98,6 +108,17 @@ export function openStore(path: string) {
      * provable as deployed once the bounded list has moved past it, which is not the same as never having deployed.
      */
     deploysOf: (app: string, sha: string) => deploysOf.all(app, sha) as unknown as Deploy[],
+    build: (name: string) => { const r = getBuild.get(name) as { body: string } | undefined; return r ? (JSON.parse(r.body) as BuildRow) : undefined; },
+    putBuild: (b: BuildRow) => {
+      void putBuild.run({ name: b.name, body: JSON.stringify(b), stage: b.stage, updated_at: b.updated_at });
+      void dropOldBuilds.run(b.updated_at - LIVE_KEPT_MS);
+    },
+    /** Newest first; a live build drops out 7 days after its last update. */
+    builds: (now = Date.now()) => (allBuilds.all(now - LIVE_KEPT_MS) as { body: string }[]).map((r) => JSON.parse(r.body) as BuildRow),
+    /** The newest app_view screenshot of an app (PNG bytes), for the board's Live stage. */
+    putShot: (app: string, png: Buffer, at = Date.now()) => void putShot.run(app, png, at),
+    shot: (app: string) => getShot.get(app) as { png: Uint8Array; at: number } | undefined,
+    shotAt: (app: string) => (shotAt.get(app) as { at: number } | undefined)?.at,
     previews: () => allPreviews.all() as unknown as PreviewRow[],
     putPreview: (r: PreviewRow) =>
       void putPreview.run({ name: r.name, app: r.app, pr: r.pr, port: r.port, sha: r.sha, status: r.status, at: r.at, comment_id: r.comment_id ?? null, reason: r.reason ?? null }),
