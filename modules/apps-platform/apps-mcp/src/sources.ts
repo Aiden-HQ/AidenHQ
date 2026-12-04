@@ -295,18 +295,68 @@ export async function sourceAck(d: WarehouseDeps, agentId: string, view: string,
 }
 
 /**
- * Security Watch's verdict on a finding (src_security.verdict, shown on the findings view while the finding is unchanged).
- * The finding's current severity, fix and presence are copied in by the statement itself, so the verdict lapses when they change.
+ * Security Watch's verdict (src_security.verdict, shown on the findings view while the finding is unchanged), over one
+ * finding or a group it verified together: explicit finding ids, or the exact package + version + vuln_id scope (optionally
+ * narrowed by target). The rows' current severity, fix and presence are copied in by the statement itself, so a verdict
+ * lapses when they change.
  */
-export async function findingVerdict(d: WarehouseDeps, agentName: string, findingId: string, verdict: "not-affected" | "confirmed", reason: string) {
-  const r = await d.pool.query("SELECT 1 FROM src_security.findings WHERE finding_id = $1", [findingId]);
-  if (!r.rows.length) throw new Error(`no finding ${findingId}`);
+export interface FindingScope {
+  finding_id?: string;
+  finding_ids?: string[];
+  package?: string;
+  version?: string;
+  vuln_id?: string;
+  targets?: string[];
+}
+
+/** One call records one verdict a person can read and audit: a group over this many rows is refused, not swept in. */
+export const VERDICT_MAX_IDS = 200;
+
+const scopeText = (s: FindingScope) => `${s.package} ${s.version} ${s.vuln_id}${s.targets?.length ? ` on ${s.targets.join(", ")}` : ""}`;
+
+/** The concrete finding ids a scope names: validated ids checked to exist, or the exact scope resolved in SQL. */
+async function resolveFindings(d: Pick<WarehouseDeps, "pool">, s: FindingScope): Promise<string[]> {
+  const explicit = s.finding_id != null ? [s.finding_id] : s.finding_ids;
+  const scoped = s.package != null || s.version != null || s.vuln_id != null;
+  if (s.finding_id != null && s.finding_ids) throw new Error("give finding_id or finding_ids, not both");
+  if (explicit && scoped) throw new Error("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
+  if (scoped && !(s.package != null && s.version != null && s.vuln_id != null)) throw new Error("an exact scope needs package, version and vuln_id together");
+  if (s.targets && !scoped) throw new Error("targets narrows the package + version + vuln_id scope; give that scope too");
+  if (s.targets?.length === 0) throw new Error("targets is empty; drop it or name the targets to narrow the scope to");
+  if (explicit) {
+    const ids = [...new Set(explicit)];
+    if (ids.length > VERDICT_MAX_IDS) throw new Error(`${ids.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
+    // The readonly pool reaches the curated view, not the private base table.
+    const r = await d.pool.query("SELECT finding_id FROM src_security.findings WHERE finding_id = ANY($1::text[])", [ids]);
+    const have = new Set(r.rows.map((x) => String(x.finding_id)));
+    const missing = ids.filter((id) => !have.has(id));
+    if (missing.length) throw new Error(`no finding ${missing.join(", ")}`);
+    return ids;
+  }
+  if (!scoped) throw new Error("give finding_id, finding_ids, or package + version + vuln_id");
+  const values: unknown[] = [s.package, s.version, s.vuln_id];
+  let where = "package = $1 AND version = $2 AND vuln_id = $3";
+  if (s.targets?.length) {
+    values.push(s.targets);
+    where += ` AND target = ANY($${values.length}::text[])`;
+  }
+  // count(*) OVER () counts the whole match before LIMIT, so a refusal can name how many rows the scope reaches.
+  const r = await d.pool.query(`SELECT finding_id, count(*) OVER () AS total FROM src_security.findings WHERE ${where} ORDER BY finding_id LIMIT ${VERDICT_MAX_IDS + 1}`, values);
+  const total = Number(r.rows[0]?.total ?? 0);
+  if (!total) throw new Error(`no finding matches ${scopeText(s)}`);
+  if (total > VERDICT_MAX_IDS) throw new Error(`${total} findings match ${scopeText(s)}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
+  return r.rows.map((x) => String(x.finding_id));
+}
+
+export async function findingVerdict(d: WarehouseDeps, agentName: string, scope: FindingScope, verdict: "not-affected" | "confirmed", reason: string) {
+  const ids = await resolveFindings(d, scope);
+  // One INSERT over every resolved id: one statement, so the group's verdicts land together or not at all.
   await d.sql(
     `INSERT INTO src_security.verdict (finding_id, verdict, reason, by_agent, at_severity, at_fixed_version, at_fix_state, at_present)
-     SELECT finding_id, :'verdict', :'reason', :'agent', severity, fixed_version, fix_state, present FROM src_security.finding WHERE finding_id = :'id'
+     SELECT finding_id, :'verdict', :'reason', :'agent', severity, fixed_version, fix_state, present FROM src_security.finding WHERE finding_id IN (SELECT value FROM jsonb_array_elements_text(:'ids'::jsonb))
      ON CONFLICT (finding_id) DO UPDATE SET verdict = EXCLUDED.verdict, reason = EXCLUDED.reason, by_agent = EXCLUDED.by_agent, decided_at = now(),
        at_severity = EXCLUDED.at_severity, at_fixed_version = EXCLUDED.at_fixed_version, at_fix_state = EXCLUDED.at_fix_state, at_present = EXCLUDED.at_present;`,
-    { id: findingId, verdict, reason, agent: agentName },
+    { ids: JSON.stringify(ids), verdict, reason, agent: agentName },
   );
-  return { finding_id: findingId, verdict };
+  return { finding_ids: ids, count: ids.length, verdict };
 }

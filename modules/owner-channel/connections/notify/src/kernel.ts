@@ -12,7 +12,13 @@ export function kernelClient(url: string, token: string, f: typeof fetch = fetch
       return { messages: (r.messages ?? []) as any[], silent: Array.isArray(r.silent) ? r.silent.map(String) : [] };
     },
     ack: async (ids: number[]): Promise<void> => { if (ids.length) await call("POST", "/v1/notify/ack", { ids }); },
-    connectionNeeds: async (): Promise<string[]> => ((await call("GET", "/v1/connections/needs")).lines ?? []) as string[],
+    /** The confirmed connection needs: each with its state key (connection, cause, scope/account) and the line the owner reads. */
+    connectionNeeds: async (): Promise<{ key: string; line: string }[]> => {
+      const r = await call("GET", "/v1/connections/needs");
+      const needs = Array.isArray(r.needs) ? (r.needs as { key?: unknown; line?: unknown }[]) : [];
+      if (needs.length) return needs.filter((n) => typeof n.line === "string").map((n) => ({ key: String(n.key ?? n.line), line: String(n.line) }));
+      return ((r.lines ?? []) as unknown[]).map((l) => ({ key: String(l), line: String(l) }));
+    },
     send: async (to: string, message: Message): Promise<{ sent: boolean; off?: boolean }> => {
       const r = await raw("POST", "/v1/notify/send", { to, message });
       if (r.status === 404) return { sent: false, off: true };

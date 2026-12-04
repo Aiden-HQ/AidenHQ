@@ -10,7 +10,7 @@ import { canView, viewApp, viewContent, webView } from "./view.js";
 import { decideIdentity } from "./people.js";
 import { canaryContent, pageCanary, type CanaryRequest, type CanaryResult } from "./canary.js";
 import { pageRows } from "@aidenhq/sdk/repeat";
-import { findingVerdict, sourceAck, sourceNew, SOURCES, VIEWS, warehouseQuery } from "./sources.js";
+import { findingVerdict, sourceAck, sourceNew, SOURCES, VIEWS, warehouseQuery, type FindingScope } from "./sources.js";
 
 /** POSTs to the kernel's /v1/apps/<op> with this module's token (main.ts): in-app requests, app roles. */
 export type Board = (path: string, body: unknown) => Promise<any>;
@@ -253,12 +253,21 @@ export function buildServer(p: Platform, caller: Caller, repo: { dir: string; pu
 
   tool(
     "finding_verdict",
-    "Record your verdict on a security finding (finding_id from src_security.findings): not-affected (a false positive; it drops out of source_new and shows the verdict in warehouse_query until the finding changes or 30 days pass) or confirmed. Give the evidence in reason. Only the security agent (`security-watch`) holds this.",
-    { finding_id: z.string().regex(/^[0-9a-f]{16}$/), verdict: z.enum(["not-affected", "confirmed"]), reason: z.string().min(1).max(1000) },
+    "Record your verdict on a finding (from src_security.findings) or a verified group: not-affected (a false positive; drops out of source_new until it changes or 30 days pass) or confirmed. Name the rows with finding_id, finding_ids, or the exact package + version + vuln_id scope, optionally narrowed by targets: exact strings, at most 200 rows, an empty match errors. Each row keeps its own verdict and at_* snapshot; one reason (the evidence, with links) covers the group. Only `security-watch` holds this.",
+    {
+      finding_id: z.string().regex(/^[0-9a-f]{16}$/).optional(),
+      finding_ids: z.array(z.string().regex(/^[0-9a-f]{16}$/)).min(1).max(200).optional().describe("explicit finding ids, at most 200 per call"),
+      package: z.string().min(1).max(300).optional().describe("exact package name (with version and vuln_id)"),
+      version: z.string().min(1).max(300).optional().describe("exact version (with package and vuln_id)"),
+      vuln_id: z.string().min(1).max(100).optional().describe("exact vuln_id (with package and version)"),
+      targets: z.array(z.string().min(1).max(300)).min(1).max(200).optional().describe("image:/repo:/app:/host targets to narrow an exact scope to"),
+      verdict: z.enum(["not-affected", "confirmed"]),
+      reason: z.string().min(1).max(1000),
+    },
     true,
-    ({ finding_id, verdict, reason }) => {
+    ({ verdict, reason, ...scope }: { verdict: "not-affected" | "confirmed"; reason: string } & FindingScope) => {
       if (!caller.roles.includes("security-verdict")) throw new Error("finding_verdict needs the security-verdict role (the security agent)");
-      return findingVerdict(p.warehouse(), caller.name, finding_id, verdict, reason);
+      return findingVerdict(p.warehouse(), caller.name, scope, verdict, reason);
     },
   );
 

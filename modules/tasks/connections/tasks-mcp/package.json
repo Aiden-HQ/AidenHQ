@@ -12,6 +12,6 @@
     "test": "bun test --parallel --timeout=60000 ./test/"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.30"
+    "@aidenhq/sdk": "0.5.32"
   }
 }

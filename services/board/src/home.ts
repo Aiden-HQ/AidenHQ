@@ -43,7 +43,7 @@ export type NeedRow =
   | { id: string; kind: "open"; teammate: FaceRef; since: string; task: TaskRef; question: string; reply?: Reply; about?: About };
 export type Waiting = { id: string; identifier: string; title: string; age_days: number; quiet_days: number; about: About };
 /** `reopen`: an owner task its filing agent closed on evidence (skill owner-triage): the row offers one-tap Reopen. */
-export type SinceItem = { teammate: FaceRef; text: string; at: string; task: string | null; kind: "done" | "fyi" | "digest" | "report" | "closed"; reopen?: true };
+export type SinceItem = { teammate: FaceRef; text: string; at: string; task: string | null; kind: "done" | "fyi" | "digest" | "owner" | "report" | "closed"; reopen?: true };
 export type Home = {
   as_of: string;
   since_from: string;
@@ -84,7 +84,7 @@ const DAY = 86_400_000;
 const MAX_WINDOW = 14 * DAY;
 const TODAY_MS = 5 * 60_000;
 /** Kinds of ledger rows Home tells again (decisions and alerts are needs or already seen; a report is told once, for the record). */
-const SINCE_KINDS = ["done", "fyi", "digest", "report"];
+const SINCE_KINDS = ["done", "fyi", "digest", "owner", "report"];
 /** The most since items one response carries ("All N" says when it shows fewer than the total). */
 const SINCE_ITEMS = 200;
 type Told = { source: string; task: string | null; kind: string; at: string; cursor: string; text: string };

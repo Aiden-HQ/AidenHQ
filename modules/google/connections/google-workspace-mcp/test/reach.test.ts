@@ -65,7 +65,7 @@ function setup(msgs: Msg[], o: { failSend?: number; addresses?: { agent: string;
   const identities = new Identities((a) => ws.workspace(a));
   const events: FeedEvent[] = [];
   const scopes: string[][] = [];
-  const feed = new MailFeed({ mail: () => ws, addresses, state, identities, post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true), gap: async () => {}, link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW });
+  const feed = new MailFeed({ mail: () => ws, addresses, state, identities, post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true), gap: async () => {}, pass: async () => {}, link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW });
   const calls = summon({ mail: () => ws, addresses: () => addresses, identities, ledger, link: gmailLink });
   return { g, ws, state, events, scopes, feed, calls, ledger };
 }

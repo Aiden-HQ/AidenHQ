@@ -9,6 +9,7 @@
 import { randomUUID } from "node:crypto";
 import { keysOf, type Ev } from "./rules.ts";
 import type { Pending, Store } from "./store.ts";
+import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
 export const COALESCE_MS = 120_000, BATCH_ITEMS = 20, BATCH_BYTES = 40_000, REANNOUNCE_MS = 2 * 3600_000, LOG_KEEP_MS = 3 * 864e5;
 export const DIGEST_PENDING = 2000, DIGEST_AGE_MS = 24 * 3600_000, DIGEST_LOW_MS = 12 * 3600_000;
@@ -110,20 +111,26 @@ export function createJudgment(store: Store) {
       if (batch) q("UPDATE batches SET seq = ? WHERE id = ?").run(seq, batch);
     },
 
-    digest(now: number, paused: boolean | undefined): number {
+    /** One digest per owner-local day: `day` is the owner's own date (YYYY-MM-DD), so a second batch the same day adds nothing new. */
+    digest(now: number, paused: boolean | undefined, day = ownerDay(now, ownerZone())): number {
       if (paused !== false) return 0;
       return store.tx(() => {
         const s = q("SELECT COUNT(*) AS n, MIN(at) AS oldest FROM pending WHERE state IN ('queued', 'offered')").get() as { n: number; oldest: number | null };
         if (!(s.n > DIGEST_PENDING || (s.oldest !== null && s.oldest < now - DIGEST_AGE_MS))) return 0;
         const rows = q("SELECT id, refs FROM pending WHERE state IN ('queued', 'offered') AND low = 1 AND at < ?").all(now - DIGEST_LOW_MS) as { id: string; refs: string }[];
         if (!rows.length) return 0;
+        // Today's digest is already owed or went: leave these rows queued for the next owner-local day, so none is marked digested
+        // without reaching the owner (a second aged batch the same day waits rather than disappearing).
+        const key = `notify:digest:${day}`;
+        const owed = q("SELECT 1 FROM outbox WHERE key = ?").get(key) ?? q("SELECT 1 FROM effects WHERE key = ?").get(key);
+        if (owed) return 0;
         const by = new Map<string, number>();
         for (const r of rows) { const c = (JSON.parse(r.refs) as Ev).connection; by.set(c, (by.get(c) ?? 0) + 1); }
         const parts = [...by].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} from ${c}`).join(", ");
         const text = `Intake is behind, so it set aside ${rows.length} lower-priority item${rows.length === 1 ? "" : "s"} older than 12 hours (${parts}): mail you were only copied on, muted chats and group messages not addressed to you. Intake's page shows the queue.`;
         q(`UPDATE pending SET state = 'digested' WHERE id IN (${rows.map(() => "?").join(",")})`).run(...rows.map((r) => r.id));
-        store.enqueue("notify", `notify:digest:${now}`, { kind: "digest", text, dedupe_key: `intake:digest:${new Date(now).toISOString().slice(0, 13)}` }, now);
-        store.count("digested", now, rows.length);
+        store.enqueue("notify", key, { kind: "digest", text, dedupe_key: `intake:digest:${day}` }, now);
+        store.count("digested", now, rows.length, day);
         return rows.length;
       });
     },
@@ -133,7 +140,7 @@ export function createJudgment(store: Store) {
       const oldest = q("SELECT refs, state, at FROM pending WHERE state IN ('queued', 'offered') ORDER BY at LIMIT 10").all() as { refs: string; state: string; at: number }[];
       return {
         pending: (s.queued ?? 0) + (s.offered ?? 0), offered: s.offered ?? 0, oldest_at: s.oldest ? new Date(s.oldest).toISOString() : null,
-        digested_today: store.counts(new Date(now).toISOString().slice(0, 10)).digested ?? 0,
+        digested_today: store.counts(ownerDay(now, ownerZone())).digested ?? 0,
         oldest_items: oldest.map((r) => { const e = JSON.parse(r.refs) as Ev; return { connection: e.connection, author: e.author, author_name: e.author_name, resource_name: e.data?.resource_name, kind: e.kind, url: e.url, state: r.state, at: new Date(r.at).toISOString() }; }),
       };
     },
