@@ -42,6 +42,7 @@ const HOST_SERVICES = [
   "allow in on ahq-computers to 10.231.2.1 port 8200 proto tcp comment AidenHQ computers to host",
   "allow in on ahq-canary to 10.231.6.1 port 3132 proto tcp comment AidenHQ test-user canary to the gate's test listener",
   "allow in on ahq-computers to 10.231.6.1 port 3132 proto tcp comment AidenHQ app-tester computers to the gate's test listener",
+  "allow in on ahq-apptools to 10.231.7.1 port 3133 proto tcp comment AidenHQ apps to the kernel's apps listener",
 ];
 
 test("ufw-rules: every mode opens the host listeners containers use, and nothing on the public interface", () => {
