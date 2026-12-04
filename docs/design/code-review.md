@@ -1,10 +1,9 @@
 # Code Review: an agent that reviews pull requests
 
-The `code-review` module (`modules/code-review`) watches the repos you list, or reviews one PR on request, and posts one
+The `code-review` module (`modules/code-review`) watches the fleet org's repos (the agents org, `github_fleet_org`, with the default entry below, new repos included) and the repos you list, or reviews one PR on request, and posts one
 GitHub review per PR head for each combo (engine, model, effort) the moment runs. It models Anthropic's hosted Claude Code Review (not the CI action): per-repo triggers,
-several finders then a verification pass. A combo may be mandatory: its review then gates the repo's merges (below). It is separate from the CI `code-review` job (which blocks and stays
-for repos that carry it) and from the AI reviewer (a write-authority gate, not a code reviewer). In the default bundle, idle
-until a repo is added: nothing runs or spends by itself. Everything is set up by telling Aiden (or on the board).
+several finders then a verification pass. A combo may be mandatory: its review then gates the repo's merges (below). It is the only reviewer of app repos (the app CI template has no review job; owner, 2026-12-04) and is separate from the AI reviewer (a
+write-authority gate, not a code reviewer). Nothing runs or spends by itself beyond those repos' PRs. Everything is set up by telling Aiden (or on the board).
 
 Rules that bind (owner and design):
 
@@ -107,9 +106,9 @@ PR state, not config.
 ## Risk tiers
 
 Every open PR head gets one tier from cheap facts about its own change, by the repo's ordered rules; no model call, no labels.
-Code review owns the rules and serves the tier on its verdict; ship and the CI template read it (end of this section). The
+Code review owns the rules and serves the tier on its verdict; ship reads it (end of this section). The
 classifier (`classify`), the facts and the default rules are `kernel/sdk/src/tiers.ts`, copied by `scripts/sync-shared.ts` into
-code review's service and recipe, the engineer image and the CI template (`.github/tiers.ts`).
+code review's service and recipe, and the engineer image.
 
 - **Tiers** (a fixed set): `skip` (no review), `trivial` (a small change by a member), `standard`, `sensitive` (sensitive paths,
   outsiders, big changes, critical repos). Risk tiers are always named; the kernel's write tiers are numbered.
@@ -169,9 +168,7 @@ code review's service and recipe, the engineer image and the CI template (`.gith
   `scripts/modules.ts`): every watched repo with a mandatory combo in some tier (`gatesAny`), the repos whose merges need the
   `aidenhq/review` status. An advice-only repo gets no status and merges as before. An entry in an old shape (`on_open`, `on_push` or `push_rounds` at the top level) fails the compile.
 - **Readers.** Ship reads `tier`, `requires_review` and `policy`: its per-tier `by_tier.<tier>.approve` and `merge` (and
-  `unwatched.merge`), waiting on `pending` and binding its approval to the policy (`modules/ship/README.md`). The CI template
-  classifies the whole PR with the same file and the gateway's per-repo rules, and picks its review depth by tier
-  (`modules/ci/README.md`).
+  `unwatched.merge`), waiting on `pending` and binding its approval to the policy (`modules/ship/README.md`). 
 
 ## Triggers
 
@@ -528,3 +525,13 @@ report. Advanced (rail, collapsed): each watched repo's rules, reviewers per lev
 PR (paste its link; reviewers default to the repo's `on_open` combos, Review again on a review does the same) and Review a repo (pick the
 checks) start one-off reviews; Ask opens the owner's chat with the message ready (`ui/message`). The frame has no navigation, so GitHub and Primer addresses are shown as text; titles, findings and
 reports are shown as plain text, never as links or markup.
+
+## The fleet org is watched by default
+
+Every repo of the agents org (`<github_fleet_org>/*`, each user's own) is reviewed with the default entry (`standard` preset, `standard`
+class, no `rules`) with no line in `settings.code_review`; a listed entry for such a repo overrides the default. The service subscribes to
+every github feed event (`resource: "*"`) and takes the fleet's repos from them: a repo an event names is watched from then on and read
+whole first (like a newly listed repo: only its newest open PR and later ones are reviewed). At the feed's start and after a gap it also
+lists the fleet's repos (the github module's `GET /internal/fleet`, the code host's list of the org) so a repo created while it was down
+is watched. The compile adds `<org>/*` (minus `!<repo>` for a listed repo that doesn't gate) to the repos whose merges ask the verdict
+(`code_review_gated`, read by the github module's merge gate).

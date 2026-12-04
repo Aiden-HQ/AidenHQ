@@ -19,7 +19,6 @@
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the session image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
-//   modules/ci/template/.github/{code-review,review-tools,review-checklist}.ts  the review core, in the code review recipe
 //   node scripts/sync-shared.ts
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
@@ -52,7 +51,7 @@ function sharedCopies(root = repo) {
   "kernel/sdk/src/pass-rule.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/pass-rule.ts"],
   // Risk tiers: code review's service (the compiler and the kernel import its config.ts from the checkout, which has no service install) and its
   // recipe (no install step; the engineer image builds from that folder); the CI template classifies an app repo's PR itself.
-  "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "modules/ci/template/.github/tiers.ts"],
+  "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts"],
   // The judges' shared library: the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
   // The one Responses reader and the provider's words (roles, error kinds): every other first-party model caller imports @aidenhq/sdk.
@@ -65,11 +64,6 @@ function sharedCopies(root = repo) {
   "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
-  // The reliability checklist's matcher: the CI template's (MIT), used by its code review and by the AI reviewer.
-  "modules/ci/template/.github/review-checklist.ts": ["modules/code-review/recipe/review-checklist.ts"],
-  // The review core (the CI reviewer's codex runner, its brief and parse, and its read-only repo tools): CI's code-review job
-  // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
-  ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
   "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
   // opencode's curated plugin set: the session image installs exactly this list (its build context is the image folder).

@@ -1,6 +1,6 @@
 # House rules for this repository
 
-The code reviewer reads this file from the base commit (`.github/code-review.ts`). Edit it for this repository.
+The code review module's reviewer reads this file from the base commit. Edit it for this repository.
 
 # Purpose
 
