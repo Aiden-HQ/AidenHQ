@@ -311,7 +311,7 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
             {a.primary && <span className="muted"> (calendar and meeting notes)</span>}
           </span>
           {!a.primary && <MakePrimary account={a.email} />}
-          <GoogleButton account={a.email} word="Reconnect" variant={a.state === "expired" ? "primary" : "quiet"} size="sm" />
+          <GoogleButton account={a.email} word="Reconnect" variant="quiet" size="sm" />
         </li>
       ))}
       <li>
