@@ -408,6 +408,25 @@ describe("Gmail writes", () => {
     expect(fullReads.length).toBeLessThan(ids.length);
   });
 
+  it("fails closed when the search is rejected, rather than serve a thread resource that may be partial", async () => {
+    // If the supplemental search is refused, nothing proves the thread resource's list is whole; a read or a guard on that subset
+    // could move unseen messages to Trash. The call refuses instead.
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" } });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/messages`) return new Response("thread: is not a supported query", { status: 400 });
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: [{ id: "m1" }] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    await expect(ws.gmailThread("t1")).rejects.toThrow(/not a supported query/);
+    await expect(ws.gmailUntrash("t1", ["m1"])).rejects.toThrow(/not a supported query/);
+  });
+
   it("keeps one message with huge headers under the page budget, with its next_cursor present", async () => {
     // A first message whose Cc lists thousands of addresses: uncapped it would push the cursor past the engine's cut, and the
     // caller would see a partial thread with no cursor. The row's headers are bounded, so the page fits and the cursor survives.

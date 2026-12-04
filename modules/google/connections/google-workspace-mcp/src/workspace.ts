@@ -608,18 +608,16 @@ export class Workspace {
    */
   private async threadMessageIds(threadId: string): Promise<string[]> {
     const ids = new Set<string>();
-    try {
-      // A thread far past this many pages is not one an agent read; stopping keeps a repeated page token from looping forever.
-      for (let page = 0, pageToken: string | undefined; page < 20; page++) {
-        const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
-        for (const m of listed.messages ?? []) if (m.threadId === threadId) ids.add(m.id);
-        pageToken = listed.nextPageToken;
-        if (!pageToken) break;
-      }
-    } catch (err) {
-      // A search Gmail won't run (400) is no worse than not having this supplement: the documented thread resource still answers.
-      if (!(err instanceof GoogleApiError && err.status === 400)) throw err;
+    let pageToken: string | undefined;
+    // A rejected search or one that will not finish cannot fill in a thread resource that may be partial: fail closed rather than let
+    // a read and a guard agree on a subset and move unseen messages to Trash.
+    for (let page = 0; page < 20; page++) {
+      const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
+      for (const m of listed.messages ?? []) if (m.threadId === threadId) ids.add(m.id);
+      pageToken = listed.nextPageToken;
+      if (!pageToken) break;
     }
+    if (pageToken) throw new Error(`thread ${threadId} has too many messages to list completely; try again later`);
     const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
     for (const m of messages) ids.add(m.id);
     // Sorted, so the fingerprint and the page cuts are the same for the same set however each source orders its rows.
@@ -641,8 +639,10 @@ export class Workspace {
     // the fingerprint, and the continuation is refused rather than resumed onto a set the caller never saw.
     const fingerprint = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16);
     // Order the ids by each message's own date once, from tiny metadata reads (never the whole thread): the search answers newest
-    // first and the thread resource oldest, so both sources' orders are brought into one chronological run.
-    const dated = await Promise.all(ids.map((id) => this.gmailMessage(id, "metadata")));
+    // first and the thread resource oldest, so both sources' orders are brought into one chronological run. In bounded batches, so a
+    // long thread never bursts past Gmail's per-user concurrency limit.
+    const dated: (GmailMessage | undefined)[] = [];
+    for (let i = 0; i < ids.length; i += THREAD_META_BATCH) dated.push(...(await Promise.all(ids.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")))));
     const ordered = ids
       .map((id, i) => ({ id, date: Number(dated[i]?.internalDate ?? 0) }))
       .sort((a, b) => a.date - b.date)
@@ -998,6 +998,8 @@ export class Workspace {
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 /** gmail_read_thread's whole reply (id list, message rows, cursor) stays under the engine's cut, so no id is lost before a cursor can continue it. */
 const THREAD_REPLY_CHARS = 7_000;
+/** Metadata reads per request batch: enough to be quick, under Gmail's per-user concurrency limit on a long thread. */
+const THREAD_META_BATCH = 10;
 /** A thread row's own header fields are bounded, so one row always fits a page beside the reply envelope and its cursor. */
 const THREAD_HEADER_CHARS = 500;
 const THREAD_ATTACHMENTS = 20;
