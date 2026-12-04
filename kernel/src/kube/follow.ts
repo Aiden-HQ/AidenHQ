@@ -19,6 +19,9 @@ export type FollowSpec = {
 };
 export const EV = "\u001eEV ";
 const COMMIT_WAIT_MS = 60_000;
+/** How long a stop's Job may be so: its deletion waits this long from SIGTERM, then the follower says it is unconfirmed (before
+ * the kernel's 10 s SIGKILL). The budget counts from the signal, not from a poll, so a stalled read never outlives it silently. */
+const STOP_WAIT_MS = 5_000;
 
 /** The events file made whole (a line cut off mid-write dropped) and how many lines it holds: the next event's number less one. */
 function eventsSoFar(file: string): number {
@@ -74,9 +77,27 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
     note(`Job ${spec.name} reattached (${uid})`);
   }
-  const stopped = () => kube.remove(job, { uid }).catch((e) => note(`aborted Job ${spec.name} not removed: ${String((e as Error)?.message ?? e).slice(0, 200)}`));
-  if (signal?.aborted) void stopped();
-  else signal?.addEventListener("abort", () => void stopped());
+  let deletion: Promise<void> | undefined;
+  const stopped = () => (deletion ??= kube.remove(job, { uid }).catch((e) => note(`aborted Job ${spec.name} not removed: ${String((e as Error)?.message ?? e).slice(0, 200)}`)));
+  /** A stop: the deletion starts here, and the budget counts from here too (never from a poll), so a stalled read can't outlive it. */
+  let settled: Promise<void> | undefined;
+  let confirmed = false;
+  const onStop = () => {
+    if (settled) return;
+    const del = stopped();
+    del.then(() => (confirmed = true), () => {}); // a failed removal is noted by `stopped` itself
+    settled = Promise.race([del.then(() => "deleted" as const), sleep(STOP_WAIT_MS).then(() => "timeout" as const)]).then((r) => {
+      if (r === "timeout" && !confirmed) note(`aborted Job ${spec.name} not confirmed removed: it may still be running`);
+    });
+  };
+  if (signal?.aborted) onStop();
+  else signal?.addEventListener("abort", onStop);
+  /** Leave once the budget's outcome is written; an unconfirmed deletion is said, never left as a silent exit. */
+  const stopAndExit = async () => { await settled; return 143; };
+  /** The stop as a value: every long wait races it, so a stalled read or API call can't keep the follower past its budget. */
+  const STOPPED = Symbol("stopped");
+  const stopping = new Promise<typeof STOPPED>((r) => { if (signal?.aborted) r(STOPPED); else signal?.addEventListener("abort", () => r(STOPPED), { once: true }); });
+  const unlessStopped = <T,>(p: Promise<T>) => Promise.race([p, stopping]);
 
   let have = spec.events ? eventsSoFar(spec.events) : 0;
   const event = (rest: string) => {
@@ -96,17 +117,20 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
   const stamp = (ts: string) => (/\.\d+Z$/.test(ts) ? ts.replace(/\.(\d+)Z$/, (_m, f: string) => `.${f.padEnd(9, "0")}Z`) : ts.replace(/Z$/, ".000000000Z"));
   const pods = `/api/v1/namespaces/${spec.namespace}/pods`;
   for (;;) {
-    if (signal?.aborted) return 143;
-    const g = await ask<KubeObject & { status?: { conditions?: { type: string; status: string; reason?: string; message?: string }[] } }>("GET", job);
+    if (signal?.aborted) return stopAndExit();
+    // Every wait races the stop: a read or API call that never answers can't keep the follower past its shutdown budget.
+    const g = await unlessStopped(ask<KubeObject & { status?: { conditions?: { type: string; status: string; reason?: string; message?: string }[] } }>("GET", job));
+    if (g === STOPPED) return stopAndExit();
     if (g.status === 404 || (g.status === 200 && g.json.metadata.uid !== uid)) return gone("deleted while it ran");
-    const list = await ask<{ items?: { metadata: { name: string }; status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number; reason?: string } } }[] } }[] }>("GET", `${pods}?labelSelector=${encodeURIComponent(`batch.kubernetes.io/controller-uid=${uid}`)}`);
+    const list = await unlessStopped(ask<{ items?: { metadata: { name: string }; status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number; reason?: string } } }[] } }[] }>("GET", `${pods}?labelSelector=${encodeURIComponent(`batch.kubernetes.io/controller-uid=${uid}`)}`));
+    if (list === STOPPED) return stopAndExit();
     const pod = list.json?.items?.[0];
     const ended = (p = pod) => p?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     const failed = g.json.status?.conditions?.find((c) => c.type === "Failed" && c.status === "True");
     if (!pod || pod.status?.phase === "Pending" || (pod.status?.phase === "Failed" && !ended())) {
       // Its files never arrived, or it never got a node: the attempt is lost (retried), never the command's own failure.
       if ((failed || pod?.status?.phase === "Failed") && !ended()) return gone(`it failed before its command ran: ${failed?.reason ?? ""} ${failed?.message ?? ""}`.trim());
-      await sleep(2000);
+      await unlessStopped(sleep(2000));
       continue;
     }
     /** The pod's log read to its end (true), or cut off by the API (false): events are numbered, so a read again adds nothing twice. */
@@ -123,25 +147,26 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
         return true;
       } catch { saveTs(true); return false; }
     };
-    const streamed = await read(true);
-    if (signal?.aborted) return 143;
-    const after = await ask<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`);
+    const streamed = await unlessStopped(read(true));
+    if (streamed === STOPPED) return stopAndExit();
+    const after = await unlessStopped(ask<{ status?: { phase?: string; containerStatuses?: { name: string; state?: { terminated?: { exitCode: number } } }[] } }>("GET", `${pods}/${pod.metadata.name}`));
+    if (after === STOPPED) return stopAndExit();
     const t = after.json?.status?.containerStatuses?.find((c) => c.name === "main")?.state?.terminated;
     if (!t) {
       if (after.status === 404) return gone("its pod was deleted");
       // Its files never arrived (the files-in container failed) or it was stopped before the command started.
       if (after.json?.status?.phase === "Failed" || failed) return gone("its pod ended before its command ran");
-      await sleep(1000);
+      await unlessStopped(sleep(1000));
       continue;
     }
     // The run's whole output before its end is reported: a log read the API cut off is read again, and one that can't be read
     // fails the run rather than lose its last events.
     let whole = streamed;
-    for (let n = 0; !whole && n < 5; n++) { if (n) await sleep(2000); whole = await read(false); }
+    for (let n = 0; !whole && n < 5; n++) { if (n) await unlessStopped(sleep(2000)); const again = await unlessStopped(read(false)); if (again === STOPPED) return stopAndExit(); whole = again; }
     if (!whole) { note("the pod's output couldn't be read"); return 1; }
     for (let waited = 0; !existsSync(spec.committed); waited += 500) {
       if (waited >= commitWaitMs) { note("files were not returned"); return 1; }
-      await sleep(500);
+      await unlessStopped(sleep(500));
     }
     return t.exitCode;
   }
@@ -153,7 +178,7 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
   const stop = new AbortController();
   process.on("SIGTERM", () => stop.abort());
   runFollow(file, kubeClient(spec.api ? { base: spec.api } : {}), { signal: stop.signal }).then(
-    async (code) => { if (stop.signal.aborted) { await new Promise((r) => setTimeout(r, 2000)); process.exit(143); } process.exit(code); },
+    (code) => process.exit(code),
     (e) => { process.stdout.write(`# follow failed: ${(e as Error).message}\n`); process.exit(1); },
   );
 }

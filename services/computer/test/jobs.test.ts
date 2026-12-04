@@ -80,6 +80,15 @@ test("a restarted launcher loads saved job records; a corrupt jobs.json refuses 
       assert.equal((e as Error & { status?: number }).status, 500);
       return true;
     });
+    // A valid JSON document that isn't the array the launcher writes (e.g. null) would otherwise read as empty and wipe the records.
+    for (const bad of ["null", "{}", '"x"', "3"]) {
+      writeFileSync(file, bad);
+      assert.throws(() => loadJobs(new Jobs(), file), (e: Error) => {
+        assert.match(e.message, /jobs\.json isn't readable, refusing to start with no job records/);
+        assert.match(e.message, /not the array the launcher writes/);
+        return true;
+      }, `${bad} is corrupt`);
+    }
     const missing = new Jobs();
     loadJobs(missing, join(dir, "absent.json"));
     assert.deepEqual(missing.containers(), []);

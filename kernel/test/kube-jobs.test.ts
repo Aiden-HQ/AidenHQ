@@ -136,6 +136,37 @@ test("a stop deletes only its own attempt's Job, by its UID", async () => {
   assert.deepEqual(removed, [{ path: "/apis/batch/v1/namespaces/jobs/jobs/aj-job-1-1", uid: "mine" }]);
 });
 
+test("a stop whose Job deletion stalls says so before the follower exits", async () => {
+  // A Job whose pod never starts: the follower polls, and the stop lands in that poll. Its delete stalls, so the budget times out.
+  const kube = {
+    async request(method: string, path: string) {
+      if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } };
+      if (method === "GET" && path.includes("/pods?")) return { status: 200, json: { items: [{ metadata: { name: "pod-1" }, status: { phase: "Pending" } }] } };
+      return { status: 200, json: {} };
+    },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stop = new AbortController();
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => { sleeps.push(ms); if (ms === 2000) stop.abort(); };
+  const said: string[] = [];
+  const code = await runFollow(spec(tmp(), { uid: "mine" }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal });
+  assert.equal(code, 143);
+  assert.deepEqual(sleeps, [2000, 5_000], "the budget starts at the stop and times out once");
+  assert.match(said.join(""), /aborted Job aj-job-1-1 not confirmed removed: it may still be running/);
+
+  // A read that never ends at the stop still leaves at the budget: the loop never reaches its own abort check.
+  const stalledKube = {
+    async request(method: string, path: string) { if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } }; if (method === "GET" && path.includes("/pods?")) return new Promise(() => {}); return { status: 200, json: {} }; },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stalled = new AbortController();
+  const said2: string[] = [];
+  globalThis.setTimeout(() => stalled.abort(), 5);
+  assert.equal(await runFollow(spec(tmp(), { uid: "mine" }), stalledKube, { out: (s: string) => void said2.push(s), sleep: async () => {}, signal: stalled.signal }), 143);
+  assert.match(said2.join(""), /not confirmed removed/);
+});
+
 test("files-out refuses a link escape and an over-cap archive", async () => {
   const f = await filesApi(16384);
   try {

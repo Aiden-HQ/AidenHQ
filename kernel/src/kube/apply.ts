@@ -85,7 +85,8 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
   const sel = `?labelSelector=${encodeURIComponent("aidenhq.ai/managed=modules")}`;
   const patch = async (kind: "deployments" | "cronjobs", name: string, body: unknown) => {
     const r = await kube.request("PATCH", `/apis/${kind === "deployments" ? "apps/v1" : "batch/v1"}/namespaces/${namespace}/${kind}/${encodeURIComponent(name)}`, body, "application/merge-patch+json");
-    if (r.status >= 300 && r.status !== 404) throw new Error(`${kind} ${name}: ${r.status}`);
+    // The status says the API refused it (nothing changed); an error without one is a lost answer, which may have applied.
+    if (r.status >= 300 && r.status !== 404) throw Object.assign(new Error(`${kind} ${name}: ${r.status}`), { status: r.status });
   };
   const start = async (changed: Workload[], opts: { ready?: boolean; waitMs?: number } = {}) => {
     for (const w of changed) await (w.kind === "deployment" ? patch("deployments", w.name, { spec: { replicas: w.replicas ?? 1 } }) : patch("cronjobs", w.name, { spec: { suspend: false } }));
@@ -109,8 +110,9 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
         try { await start(changed); } catch (putBack) {
           const stopped = changed.map((w) => w.name).join(", ");
           const why = (x: unknown) => String((x as Error)?.message ?? x).slice(0, 300);
-          // `stopped` is what resume must restore: the put-back left them at zero.
-          throw Object.assign(new Error(`stopping the module services failed (${why(e)}); ${stopped} left stopped, and putting them back failed (${why(putBack)})`), { stopped: changed });
+          // `stopped` is what resume must restore: the put-back left them at zero, or the API answered one with a status that
+          // doesn't prove it stayed up (a 5xx), so they are restored either way.
+          throw Object.assign(new Error(`stopping the module services failed (${why(e)}); putting them back failed (${why(putBack)}), so ${stopped} may be stopped`), { stopped: changed });
         }
         throw e;
       }
@@ -118,13 +120,27 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
     startWorkloads: (changed, opts) => start(changed, { ...opts, ...(waitMs === undefined ? {} : { waitMs }) }),
   };
   async function stopAll(changed: Workload[]): Promise<Workload[]> {
+    // A 4xx is the API's definite refusal (nothing changed). A 5xx (a gateway timeout: the scale-down may have applied before the
+    // answer failed) or a lost answer (no status) is kept, so the put-back restores it at its original scale: a no-op when it
+    // never changed either.
+    const patchOrKeep = async (w: Workload, run: () => Promise<unknown>) => {
+      try { await run(); } catch (e) {
+        const status = (e as { status?: unknown })?.status;
+        if (typeof status !== "number" || status >= 500) changed.push(w);
+        throw e;
+      }
+      changed.push(w);
+    };
     {
       const deps = await kube.request<{ items?: { metadata: { name: string; labels?: Record<string, string> }; spec?: { replicas?: number } }[] }>("GET", `/apis/apps/v1/namespaces/${namespace}/deployments${sel}`);
       if (deps.status !== 200) throw new Error(`listing the module services: ${deps.status}`);
-      for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) { await patch("deployments", d.metadata.name, { spec: { replicas: 0 } }); changed.push({ kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1, ...(d.metadata.labels?.["aidenhq.ai/module"] ? { module: d.metadata.labels["aidenhq.ai/module"] } : {}) }); }
+      for (const d of deps.json.items ?? []) if ((d.spec?.replicas ?? 1) > 0) {
+        const w: Workload = { kind: "deployment", name: d.metadata.name, replicas: d.spec?.replicas ?? 1, ...(d.metadata.labels?.["aidenhq.ai/module"] ? { module: d.metadata.labels["aidenhq.ai/module"] } : {}) };
+        await patchOrKeep(w, () => patch("deployments", w.name, { spec: { replicas: 0 } }));
+      }
       const crons = await kube.request<{ items?: { metadata: { name: string }; spec?: { suspend?: boolean } }[] }>("GET", `/apis/batch/v1/namespaces/${namespace}/cronjobs${sel}`);
       if (crons.status !== 200) throw new Error(`listing the module CronJobs: ${crons.status}`);
-      for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { await patch("cronjobs", c.metadata.name, { spec: { suspend: true } }); changed.push({ kind: "cronjob", name: c.metadata.name }); }
+      for (const c of crons.json.items ?? []) if (!c.spec?.suspend) { const w: Workload = { kind: "cronjob", name: c.metadata.name }; await patchOrKeep(w, () => patch("cronjobs", w.name, { spec: { suspend: true } })); }
       return changed;
     }
   }

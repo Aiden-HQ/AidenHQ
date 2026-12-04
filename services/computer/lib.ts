@@ -231,7 +231,13 @@ export class Jobs {
     return i < 0 ? undefined : r!.leases!.splice(i, 1)[0];
   }
   dump() { return [...this.#by.values()]; }
-  load(rows: JobRec[] | undefined) { for (const r of rows ?? []) if (r?.container && (r.issueId || r.standing)) this.#by.set(r.container, r); }
+  /** A saved snapshot: a missing file is a first start (loadJobs never calls it), but any parsed value that isn't the array the
+   * launcher writes (null included) is corrupt and throws rather than passing for empty, which drops every saved record. */
+  load(rows: unknown) {
+    if (rows === undefined) return;
+    if (!Array.isArray(rows)) throw new Error(`jobs.json holds ${rows === null ? "null" : typeof rows}, not the array the launcher writes`);
+    for (const r of rows as JobRec[]) if (r?.container && (r.issueId || r.standing)) this.#by.set(r.container, r);
+  }
 }
 
 /**

@@ -211,9 +211,17 @@ export function createKernelAuth(o: KernelAuthOptions) {
     async signOut(req: IncomingMessage, res: ServerResponse, headers: Record<string, string>): Promise<void> {
       const token = cookie(req, COOKIE);
       if (token) {
+        // The session ends only once the kernel confirms it; a failed revocation keeps this origin's cookie, so the browser can
+        // retry (clearing it is not a sign-out: the kernel would still accept the token after it comes back up).
+        try {
+          await post("/v1/auth/sign_out", { token });
+        } catch (e) {
+          checked.delete(token);
+          const status = e instanceof AccountError ? (e.status >= 500 ? 503 : 502) : 503;
+          res.writeHead(status, { ...headers, "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify({ error: e instanceof AccountError ? `the kernel refused the sign-out (${e.status}): ${String((e as Error).message).slice(0, 200)}` : "the kernel couldn't be reached, so sign-out didn't finish; try again" }));
+          return;
+        }
         checked.delete(token);
-        // ignore: the cookie is already cleared; a kernel that missed the sign-out forgets the session when it expires
-        await post("/v1/auth/sign_out", { token }).catch(() => {});
       }
       res.writeHead(200, { ...headers, "content-type": "application/json", "set-cookie": setCookie(req, COOKIE, "", 0) }).end('{"ok":true}');
     },

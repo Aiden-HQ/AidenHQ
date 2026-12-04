@@ -102,8 +102,26 @@ test("a put-back that fails names the original failure, the workloads left stopp
   } as unknown as Kube;
   await assert.rejects(kubeRuntime({ kube, namespace: "ns" }).stopWorkloads(), (e: Error) => {
     assert.match(e.message, /stopping the module services failed \(deployments other-svc: 500\)/);
-    assert.match(e.message, /slack-live left stopped/);
+    assert.match(e.message, /slack-live, other-svc may be stopped/);
     assert.match(e.message, /putting them back failed \(deployments slack-live: 500\)/);
     return true;
   });
+});
+
+test("a scale-down whose answer is lost is still put back, not left at zero", async () => {
+  // The deployment's `replicas: 0` applies, but the connection drops before its answer: the request fails with no status, so the
+  // scale-down may have happened. The failed pass must put the workload back, at its original scale, rather than leave it at zero.
+  const patched: number[] = [];
+  let answers = 0;
+  const kube = {
+    async request(method: string, path: string, body?: any) {
+      if (method === "GET" && path.includes("/deployments?")) return { status: 200, json: { items: [{ metadata: { name: "slack-live" }, spec: { replicas: 2 } }] } };
+      if (method === "GET") return { status: 200, json: { items: [] } };
+      patched.push(body.spec.replicas);
+      if (answers++ === 0) throw new Error("the connection dropped"); // the stop applied, its answer lost
+      return { status: 200, json: {} };
+    },
+  } as unknown as Kube;
+  await assert.rejects(kubeRuntime({ kube, namespace: "ns" }).stopWorkloads(), /the connection dropped/);
+  assert.deepEqual(patched, [0, 2], "stopped, then put back at its original replicas");
 });
