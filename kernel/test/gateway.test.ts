@@ -999,7 +999,8 @@ test("gateway: interactive slot: with one agent call in flight on {max: 2, inter
 
 test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
   const held = [];
-  const upstream = await serve(async (req, res) => { const body = await read(req); held.push({ body, send: () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); } }); });
+  // Only the first vendor response is held; any later one answers at once, so a regression fails without hanging requests.
+  const upstream = await serve(async (req, res) => { const body = await read(req); const send = () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }; held.push({ body, send }); if (held.length > 1) send(); });
   // The second call's price lookup is held open until the test releases it: its caller hangs up during it, before the slot's
   // close listener exists (the gate's case).
   let priced = 0, pricing2, releasePrice2;
@@ -1029,7 +1030,6 @@ test("gateway: a caller that hung up while waiting for a slot is never sent up",
   await wait(2);
   assert.equal(held.length, 2);
   assert.equal(held[1].body.input, "third", "the hung-up caller was skipped");
-  held[1].send();
   assert.equal((await third).status, 200);
   assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 2);
 });
