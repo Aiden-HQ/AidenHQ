@@ -716,11 +716,28 @@ export class MeetingService {
     const edited = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.endMs!, false)).map((c) => c.event_id));
     const titleDate = ev.dateHint;
     const editDate = localParts(ev.endMs, this.cfg.timezone).date;
+    const explicit = candidates.filter((c) => c.explicit_link);
+    const soleExplicit = explicit.length === 1 ? explicit[0]! : undefined;
+    // A file attached to an event is that meeting's document when it was written a day or so later, the
+    // same lag a Gemini export lands within. It cannot prove ownership beyond that: a recurring series'
+    // later occurrence may be missing from a capped calendar page, and a standalone document may have
+    // been reused for a later meeting that is, or is not, in the offered list.
+    const attached = (id: string): boolean => {
+      if (!soleExplicit || id !== soleExplicit.event_id) return false;
+      if (eventsById.get(id)?.series_id !== undefined) return false;
+      if (this.occurrenceHasAnotherSource(s, id)) return false;
+      if (ev.endMs! - Date.parse(eventsById.get(id)!.end) > FIRST_WRITE_MAX_LAG_MS) return false;
+      // Only a later meeting can be the revision target; one sharing the document's title or people is
+      // plausible, while an unrelated event that merely falls in the mtime window is not.
+      const start = Date.parse(eventsById.get(id)!.start);
+      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && c.components.title + c.components.attendees >= 10);
+    };
+    const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
     // even when that is none of the offered ones (a window centred on the stale title offers only last
     // week). Otherwise last week's event would auto-match and its note be overwritten.
     if (titleDate !== undefined && titleDate !== editDate) {
-      const byEdit = candidates.filter((c) => edited.has(c.event_id));
+      const byEdit = candidates.filter(keep);
       if (byEdit.length > 0) return byEdit;
       // A first write exported just after its meeting (a "Notes by Gemini" doc saved the next day)
       // lets the source's own start hint stand when the edit time fits no occurrence: nothing was
@@ -733,9 +750,9 @@ export class MeetingService {
         );
       return [];
     }
-    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
+    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached(id));
     if (!contradicts) return candidates;
-    return candidates.filter((c) => edited.has(c.event_id));
+    return candidates.filter(keep);
   }
 
   /**
