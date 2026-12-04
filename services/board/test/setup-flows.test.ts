@@ -212,13 +212,13 @@ describe("setup flows", () => {
     expect(plainStatus.reads).toBe(warm + 1);
   });
 
-  it("a connect path's flow (Google) is read live by the setup route too, not from the service's cache", async () => {
-    // `docs` declares connect_url /google/connect: its state is the Google connection's, read live on each setup read.
+  it("a connect path's flow (Google) is read live by the setup route, once per read, not from the service's cache", async () => {
+    // `docs` declares connect_url /google/connect: its state is the Google connection's. Each setup read asks the service once
+    // (the flow's signedIn and its connect_url's state are the same answer), never the cache a read just wrote.
     await admin("GET", "/api/setup-flows");
     const warm = googleStatusReads;
     await admin("GET", "/api/setup-flows");
-    // asked again, never answered from the cache that read just wrote
-    expect(googleStatusReads).toBeGreaterThan(warm);
+    expect(googleStatusReads).toBe(warm + 1);
   });
 
   it("a sign-in that just finished is read live, while an ordinary read keeps the minute's cache", async () => {

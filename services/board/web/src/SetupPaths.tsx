@@ -14,7 +14,7 @@ type Board = { url: string };
 type Stage = { key: string; title: string; state: "open" | "done" | "wait"; body: ReactNode };
 
 /** `initial`: the path to open when the flow hasn't started one (a host that knows which it needs, e.g. onboarding's Slack DM). */
-export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved, initial }: { flow: SetupFlowView; board: Board; org: string | null; reload: () => Promise<void>; fail: (e: unknown) => void; restartFor?: number; onSaved: (ms: number) => void; initial?: Path }) {
+export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor, onSaved, initial }: { flow: SetupFlowView; waiting?: boolean; board: Board; org: string | null; reload: () => Promise<void>; fail: (e: unknown) => void; restartFor?: number; onSaved: (ms: number) => void; initial?: Path }) {
   const a = flow.advanced!;
   const app = flow.app;
   const status = app?.status ?? null;
@@ -54,7 +54,7 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
   const connect: Stage = {
     key: "connect",
     title: "Connect",
-    state: flow.signedIn ? "done" : clientReady ? "open" : "wait",
+    state: flow.signedIn ? "done" : waiting ? "wait" : clientReady ? "open" : "wait",
     body: (
       <>
       {flow.signedIn ? (
@@ -62,6 +62,8 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
           <p className="setup-ok-line">Connected{org && orgSigns ? ` with ${org}'s app` : ""}.</p>
           {flow.signin && <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "ok", offer: flow.scopes, mode: flow.signin_mode } }} />}
         </div>
+      ) : waiting ? (
+        <p className="setup-hint" role="status">Finishing connection…</p>
       ) : clientReady && flow.signin ? (
         <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
       ) : (

@@ -129,12 +129,15 @@ describe("a setup page open while its flow changes", () => {
     const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttons()).toContain("Connect");
 
-    // A connections event for another flow (a test in another tab) leaves this page's Connect where it is.
-    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "other-module" })));
-    await pump(350);
-    await settle();
-    expect(buttons()).toContain("Connect");
-    expect(el.textContent).not.toContain("Finishing connection…");
+    // A connections event for another flow, or an unnamed one (a test in another tab, a device code ending), refreshes but leaves
+    // this page's Connect where it is: only one naming this flow means its sign-in just finished.
+    for (const issue of ["other-module", undefined]) {
+      act(() => FakeEventSource.last!.emit("connections", JSON.stringify(issue ? { issue } : {})));
+      await pump(350);
+      await settle();
+      expect(buttons()).toContain("Connect");
+      expect(el.textContent).not.toContain("Finishing connection…");
+    }
 
     // The sign-in lands in the tab Connect opened. The read that follows still answers from before it settled: the page shows a
     // pending step instead of the Connect prompt, so it doesn't read as a failed sign-in or invite a second Connect.
@@ -151,6 +154,39 @@ describe("a setup page open while its flow changes", () => {
     await settle();
     expect(el.textContent).toContain("Connected.");
     expect(el.textContent).not.toContain("Finishing connection…");
+  });
+
+  it("a two-path flow's Connect stage shows the same pending step, not a second Connect", async () => {
+    const twoPath = (signedIn: boolean) => ({
+      module: "channel-hub", order: 20, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Sign in.", before_connect: "Press Allow.",
+      secrets: ["hub_client_id"], fields: [], present: { hub_client_id: true }, signedIn, scopes: false, paired: false, done: signedIn, dismissed: false, signin: "hub",
+      advanced: { title: "Hub bot", why: "A bot.", effort: "2 minutes", steps: "Make it.", capabilities: ["a bot"], secrets: [], fields: [], done: false },
+    });
+    const state = { signedIn: false };
+    const fetchMock = vi.fn(async (path: string) => {
+      const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+      if (path === "/api/setup-flows") return json({ flows: [twoPath(state.signedIn)], board_url: "http://localhost:3121" });
+      if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
+      if (path === "/api/session") return json({ account: { email: "a@example.com" } });
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
+    });
+    stubGlobal("fetch", fetchMock);
+    stubGlobal("EventSource", FakeEventSource);
+    vi.useFakeTimers();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(SetupFlow, { module: "channel-hub", onDone: () => {}, onSignIn: () => {} })));
+    await settle();
+    const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons()).toContain("Connect");
+
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    await pump(350);
+    await settle();
+    expect(el.textContent).toContain("Finishing connection…");
+    expect(buttons()).not.toContain("Connect");
   });
 
   it("the pending step falls back to the Connect prompt after 10 s, so a failed sign-in is still retryable", async () => {

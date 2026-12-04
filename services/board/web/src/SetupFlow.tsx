@@ -71,10 +71,12 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   useEffect(
     () =>
       subscribe(["connections"], (issue) => {
-        // The event names the flow its connection finished: another tab's test, or another connection's save, leaves this page be.
-        if (issue && issue !== module) return;
-        const f = live.current.flow;
-        if (f && !f.signedIn && (f.signin || f.connect_url)) setWaiting(true);
+        // Only an event naming this flow starts the wait: an unnamed one (a test elsewhere, a listed connection's save, a device
+        // code that ended) may still change the state, so it refreshes, but it must not put an open Connect dialog away.
+        if (issue === module) {
+          const f = live.current.flow;
+          if (f && !f.signedIn && (f.signin || f.connect_url)) setWaiting(true);
+        }
         void live.current.load();
       }),
     [module],
@@ -209,7 +211,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
       {flow.done && change && <Banner>Changing setup: your current choices are shown. A new pick files a settings change for approval; pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flow.advanced ? (
         <>
-          <SetupPaths flow={flow} board={board} org={org} reload={reload} fail={fail} restartFor={restartFor} onSaved={setSavedRestart} initial={path} />
+          <SetupPaths flow={flow} waiting={waiting} board={board} org={org} reload={reload} fail={fail} restartFor={restartFor} onSaved={setSavedRestart} initial={path} />
           {error && (
             <p className="setup-error" role="alert">
               {error}
@@ -222,6 +224,9 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
             <p className="setup-hint">Uses {orgMatch!.name}'s app (it matches your email).</p>
             {before?.next && <Steps text={fill(before.next)} />}
             <div className="setup-actions">
+              {waiting ? (
+                <p className="setup-hint" role="status">Finishing connection…</p>
+              ) : (
               <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => {
                 setError("");
                 const r = await api.organisationApply(orgMatch!.id, flow.module).catch((e: unknown) => (fail(e), null));
@@ -233,6 +238,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
                 setLaunched(true);
                 await reload();
               }} />
+              )}
             </div>
             {before?.trouble && (
               <details className="paths-more">
