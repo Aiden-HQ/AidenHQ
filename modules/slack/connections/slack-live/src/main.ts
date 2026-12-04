@@ -136,11 +136,16 @@ const learnDm = async (channel: string) => {
     peers.set(channel, "");
   }
 };
+/** Whether a Slack user is a bot, from src_slack's people (refreshed with the gap pass); known ids only, unknown left to the next event. */
+const knownBots = new Map<string, boolean>();
+const isBot = (user: string): boolean | undefined => knownBots.get(user);
+const rememberBots = (rows: { user_id: string; is_bot: boolean | null }[]) => { for (const r of rows) knownBots.set(r.user_id, r.is_bot === true); };
 const route = (): Route => ({
   peers,
   receiver: { to: "*", entry: BOT_ENTRY },
   bots: { ...(botIdentity.user ? { [botIdentity.user]: { to: "*", entry: BOT_ENTRY } } : {}), ...agentApps.bots() },
   bound: (channel) => bindings(store).get(channel)?.agent,
+  isBot,
   ...(pairing.owner()?.channel ? { ownerChannel: pairing.owner()!.channel } : {}),
 });
 // Summoning (summon.ts): an owner chat reads and writes as the owner through slack-mcp's relay (off without the relay key); a
@@ -382,11 +387,22 @@ const tee = sources && cfg.botToken ? slackTee(sources, log, botTeam, legacyTeam
 const queue = kernelQueue(db, store, (e) => attest(e, agentPosted));
 // Missed messages of every connected workspace go on to the event log only with the bot: without it, triage is off, as the
 // setup page says.
-if (sources && relayKey)
+// Slack people are read by the gap pass (daily, and on its first pass): the live socket classifies a mention of another bot from
+// the last read of src_slack.users, refreshed here while the socket runs.
+const readBots = async () => {
+  if (!sources || !botIdentity.team) return;
+  const r = await sources.pool.query(`SELECT user_id, is_bot FROM src_slack.users WHERE team_id = $1 AND is_bot IS NOT NULL`, [botIdentity.team]);
+  rememberBots(r.rows as { user_id: string; is_bot: boolean | null }[]);
+};
+if (sources && relayKey) {
+  // ignore: the first read may run before the gap pass has written any people; the next one fills them
+  void readBots().catch(() => undefined);
+  // ignore: a failed people read leaves the last known bots in place; the next pass retries
+  setInterval(() => void readBots().catch(() => undefined), 60_000).unref();
   startGapSync(sources, (team) => relayApi(slackMcp, relayKey, team), () => workspaces(), log,
     () => ({ ...(botIdentity.team ? { bot: botIdentity.team } : {}), ...(channelToken && bot ? { forward: (e) => forward(e), unverified: (e) => queue.keepUnverified(e) } : {}), ...(cfg.ownerId ? { ownerId: cfg.ownerId } : {}), route: route() }),
     async (team) => void (await notice("/internal/workspaces/purged", team)));
-else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
+} else log.warn(sources ? "RELAY_KEY not set; src_slack gets the bot's live events only (the gap sync reads through slack-mcp)" : "warehouse not configured; src_slack is off");
 
 // Channel binding: the owner's /aiden commands (a kernel record each).
 const binding = cfg.botToken ? {
