@@ -89,6 +89,15 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
+  // The newest call the board answered with an error: if it landed after the newest accepted proposal, Save must not file that
+  // earlier proposal (the page's latest edit was refused), so flush is no proof the draft is whole.
+  const refusedSeq = useRef(0);
+  // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
+  // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
+  // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
+  const asking = useRef(0);
+  const flushable = useRef(false);
+  const questions = useRef(new Map<string, (r: { result?: unknown; error?: { message?: string } }) => void>());
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
   // A page proposes from the settings as applied, so a proposal built while another change to the same settings is still under way
@@ -117,6 +126,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   useEffect(() => {
     loads.current = 0;
     started.current = false;
+    flushable.current = false;
   }, [id, attempt]);
   function loaded() {
     loads.current += 1;
@@ -151,8 +161,11 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
       const m = e.data as Msg;
       if (m?.jsonrpc !== "2.0") return;
+      // The view's answer to a question this host asked it (ui/flush): hand it to the one waiting on it.
+      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m as { result?: unknown; error?: { message?: string } }); return; }
       if (m.method === "ui/initialize") {
         started.current = true;
+        flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
         if (!live || e.source !== frame.current?.contentWindow || loads.current > 1) return;
@@ -204,6 +217,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       })();
       inflight.current.add(work);
       const r = await work.finally(() => inflight.current.delete(work));
+      if (r.error) refusedSeq.current = Math.max(refusedSeq.current, seq);
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
@@ -227,11 +241,28 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         <PageHeader title="No such page" sub="The module that declared it is off or removed." />
       </Page>
     );
+  /** Ask the view to settle its own draft (ui/flush): its debounced edits run and every proposal they queue is answered, so the bar
+   *  holds the page's latest value. False on a timeout or a refused answer, and a late answer is ignored: Save must not go on to
+   *  file a stale proposal. Only sent to a frame that advertised the capability at ui/initialize. */
+  function flushView(): Promise<boolean> {
+    const win = frame.current?.contentWindow;
+    if (!win) return Promise.resolve(false);
+    const id = `flush${++asking.current}`;
+    return new Promise((ok) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const done = (r?: { error?: unknown }) => { clearTimeout(timer); questions.current.delete(id); ok(!r?.error); };
+      timer = setTimeout(() => done({ error: true }), 3_000);
+      questions.current.set(id, done);
+      win.postMessage({ jsonrpc: "2.0", id, method: "ui/flush" }, "*");
+    });
+  }
   async function save() {
     if (!proposal) return;
     setSaving(true);
     try {
+      if (flushable.current && !(await flushView())) return setSaid("Not saved: the page didn't finish preparing its draft. Try Save again.");
       await Promise.allSettled(inflight.current);
+      if (refusedSeq.current > proposedSeq.current) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       const r = await api.viewSave(page!.id, latestProposal.changes);
