@@ -14,7 +14,9 @@ async function setup() {
       severity text, fixed_version text, fix_state text, present boolean);
     CREATE TABLE src_security.verdict (
       finding_id text PRIMARY KEY, verdict text NOT NULL, reason text NOT NULL, by_agent text NOT NULL,
-      decided_at timestamptz NOT NULL DEFAULT now(), at_severity text, at_fixed_version text, at_fix_state text, at_present boolean);`);
+      decided_at timestamptz NOT NULL DEFAULT now(), at_severity text, at_fixed_version text, at_fix_state text, at_present boolean);
+    -- The readonly pool reads the curated view, never the base table; the test's pool plays that role.
+    CREATE VIEW src_security.findings AS SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, fix_state, present FROM src_security.finding;`);
   // d.sql is psql with :'name' variables; here the script runs on PGlite with the values as literals.
   const lit = (v: string) => `'${v.replaceAll("'", "''")}'`;
   const d: WarehouseDeps = {

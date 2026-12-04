@@ -318,6 +318,7 @@ const scopeText = (s: FindingScope) => `${s.package} ${s.version} ${s.vuln_id}${
 async function resolveFindings(d: Pick<WarehouseDeps, "pool">, s: FindingScope): Promise<string[]> {
   const explicit = s.finding_id != null ? [s.finding_id] : s.finding_ids;
   const scoped = s.package != null || s.version != null || s.vuln_id != null;
+  if (s.finding_id != null && s.finding_ids) throw new Error("give finding_id or finding_ids, not both");
   if (explicit && scoped) throw new Error("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
   if (scoped && !(s.package != null && s.version != null && s.vuln_id != null)) throw new Error("an exact scope needs package, version and vuln_id together");
   if (s.targets && !scoped) throw new Error("targets narrows the package + version + vuln_id scope; give that scope too");
@@ -325,7 +326,8 @@ async function resolveFindings(d: Pick<WarehouseDeps, "pool">, s: FindingScope):
   if (explicit) {
     const ids = [...new Set(explicit)];
     if (ids.length > VERDICT_MAX_IDS) throw new Error(`${ids.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
-    const r = await d.pool.query("SELECT finding_id FROM src_security.finding WHERE finding_id = ANY($1::text[])", [ids]);
+    // The readonly pool reaches the curated view, not the private base table.
+    const r = await d.pool.query("SELECT finding_id FROM src_security.findings WHERE finding_id = ANY($1::text[])", [ids]);
     const have = new Set(r.rows.map((x) => String(x.finding_id)));
     const missing = ids.filter((id) => !have.has(id));
     if (missing.length) throw new Error(`no finding ${missing.join(", ")}`);
@@ -339,7 +341,7 @@ async function resolveFindings(d: Pick<WarehouseDeps, "pool">, s: FindingScope):
     where += ` AND target = ANY($${values.length}::text[])`;
   }
   // count(*) OVER () counts the whole match before LIMIT, so a refusal can name how many rows the scope reaches.
-  const r = await d.pool.query(`SELECT finding_id, count(*) OVER () AS total FROM src_security.finding WHERE ${where} ORDER BY finding_id LIMIT ${VERDICT_MAX_IDS + 1}`, values);
+  const r = await d.pool.query(`SELECT finding_id, count(*) OVER () AS total FROM src_security.findings WHERE ${where} ORDER BY finding_id LIMIT ${VERDICT_MAX_IDS + 1}`, values);
   const total = Number(r.rows[0]?.total ?? 0);
   if (!total) throw new Error(`no finding matches ${scopeText(s)}`);
   if (total > VERDICT_MAX_IDS) throw new Error(`${total} findings match ${scopeText(s)}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
