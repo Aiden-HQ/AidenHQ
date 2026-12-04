@@ -152,6 +152,29 @@ describe("connector", () => {
     expect(upstreamCalls).toBe(before);
   });
 
+  it("answers a connection with no address yet as not set up, never as a broken address", async () => {
+    const at = await start();
+    // An OAuth upstream before the owner saves its address: absent, or its url_file empty.
+    list = [
+      { ...base, name: "glean", kind: "mcp", auth: { mode: "oauth" } },
+      { ...base, name: "empty", kind: "mcp", url_file: file("empty-url", ""), auth: { mode: "oauth" } },
+    ];
+    const before = upstreamCalls;
+    for (const name of ["glean", "empty"]) {
+      const health = await fetch(`${at}/c/${name}/healthz`);
+      const body = (await health.json()) as { ok: boolean; state?: string; detail?: string };
+      expect(health.status).toBe(503);
+      expect(body.state).toBe("missing");
+      expect(body.detail).toMatch(/isn't set up/);
+      expect(JSON.stringify(body)).not.toContain("isn't a URL");
+      const call = await rpc(at, `/c/${name}/mcp`, "tools/call", { name: "search", arguments: {} });
+      expect(call.body.result.isError).toBe(true);
+      expect(call.body.result.content[0].text).toMatch(/not connected|isn't connected/);
+      expect(JSON.stringify(call.body)).not.toContain("isn't a URL");
+    }
+    expect(upstreamCalls).toBe(before);
+  });
+
   it("holds the HTTP destination policy", async () => {
     const policy = createPolicy({ kernelUrl: "http://10.231.0.1:3130" });
     await expect(policy.resolve("169.254.169.254")).rejects.toThrow(/refused/);
