@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { syncVelocity } from "../src/velocity.js";
+import { pageErrors, PR_SUBPAGE, syncVelocity } from "../src/velocity.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The velocity pass against an in-memory store (keyed upserts that answer new / changed / same, like the real one) and a fake GitHub that
@@ -500,12 +500,120 @@ it("velocity: a release/deployment page walked past is read again after its wait
   for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, gh, "o", { now: NOW + at });
   const past = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(past.deployments.through).toBeDefined();
-  expect(past.deployments.redo).toMatchObject({ after: null }); // its page is kept to be read again
+  expect(past.deployments.redo["page:start"]).toMatchObject({ after: null }); // its page is kept to be read again
   expect(tables.get("deployment")!.get("o/a/D2")).toMatchObject({ baseline: true }); // the page's other item landed as history
   refused = false;
   await syncVelocity(store, gh, "o", { now: NOW + 7 * 3_600_000 });
   expect(tables.get("deployment")!.get("o/a/D1")).toMatchObject({ baseline: true }); // recovered, still history not news
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.redo).toBeUndefined();
+});
+
+it("velocity: a skipped intermediate deployment page keeps its own replay cursor and is read again after its wait", async () => {
+  const { store, tables, scopes } = fake();
+  const dep = (id: string, createdAt: string) => ({ id, environment: "production", createdAt, commit: { oid: "c1" }, latestStatus: null });
+  // Page 1 reads into older deployments; page 2 (older than the hourly overlap) refuses its first node for three passes, then clears.
+  // The walk moves on to page 3 and ends, but page 2 keeps a replay cursor of its own.
+  let refused = true;
+  let asked: string | null = null;
+  const page = (after: string | null) => after === null
+    ? { pageInfo: { hasNextPage: true, endCursor: "p1" }, nodes: [dep("D1", "2026-11-20T00:00:00Z"), dep("D2", "2026-11-10T00:00:00Z")] }
+    : after === "p1"
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [dep("D4", "2026-11-05T00:00:00Z"), dep("D5", "2026-11-04T00:00:00Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [dep("D6", "2026-10-01T00:00:00Z")] };
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }),
+    deploys: (after) => { asked = after; return page(after); },
+    deployErrors: () => refused && asked === "p1" ? [{ type: "FORBIDDEN", path: ["r0", "deployments", "nodes", 0, "commit"], message: "Resource not accessible by integration" }] : [],
+  });
+  for (const n of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + n });
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3 * 3_600_000 });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.deployments.through).toBeDefined();
+  expect(state.deployments.redo["page:p1"]).toMatchObject({ after: "p1", history: true }); // the skipped page is kept
+  expect(tables.get("deployment")!.get("o/a/D6")).toMatchObject({ baseline: true }); // the walk went past it
+  // Once its wait passes, its cursor is read again and its skipped item lands, still as history.
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 });
+  const after = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(tables.get("deployment")!.get("o/a/D4")).toMatchObject({ baseline: true }); // the replay wrote it as history
+  expect(after.deployments.redo).toBeUndefined(); // read whole: the replay is done
+});
+
+it("velocity: a skipped live deployment page does not turn a new deployment into baseline", async () => {
+  const { store, tables } = fake();
+  const dep = (id: string, createdAt: string) => ({ id, environment: "production", createdAt, commit: { oid: "c1" }, latestStatus: null });
+  // Baseline completes with an old deployment; the hourly walk then skips one node, and a new deployment arrives before the skip clears.
+  const base = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("OLD", "2026-01-01T00:00:00Z")] }) });
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  expect(tables.get("deployment")!.get("o/a/OLD")).toMatchObject({ baseline: true });
+  let refused = true;
+  let nodes: any[] = [dep("OLD", "2026-01-01T00:00:00Z")];
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }),
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes }),
+    deployErrors: () => refused ? [{ type: "FORBIDDEN", path: ["r0", "deployments", "nodes", 0, "commit"], message: "Resource not accessible by integration" }] : [],
+  });
+  for (const at of [3_600_000, 1_800_000 + 3_600_000, 3_600_000 + 3_600_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  // Its tries ran out: the walk went past it, and a new deployment then arrives.
+  refused = false;
+  nodes = [dep("NEW", "2026-11-22T05:00:00Z")];
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3 * 3_600_000 + 1 });
+  expect(tables.get("deployment")!.get("o/a/NEW")!.baseline).toBe(false); // a live walk's new row is news, not history
+});
+
+it("velocity: a baseline PR the walk recorded as history stays history when the live queue retries it", async () => {
+  const { store, tables, scopes, issues } = fake();
+  let refused = true;
+  // The walk reads PR 31 but GitHub refuses its timeline: it is recorded, the rest of the page lands, and the walk finishes.
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(31, "2026-11-21T09:00:00Z", { state: "OPEN", mergedAt: null, closedAt: null })] }),
+    walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0, "timelineItems"], message: "Resource not accessible by integration" }],
+    queue: { 31: pr(31, "2026-11-21T09:00:00Z", { state: "OPEN", mergedAt: null, closedAt: null }) },
+  });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["31"]).toMatchObject({ history: true });
+  // An issue row for it exists (the issue sync saw it) and GitHub now gives it whole: the queue read must not mark it news.
+  issues.push({ repo: "o/a", number: 31, kind: "pr", source_updated_at: "2026-11-21T08:00:00Z" });
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  expect(tables.get("pr_stat")!.get("o/a/31")!.baseline).toBe(true);
+});
+
+it("velocity: a skipped live-window PR page keeps the window's start so its PR is read again and lands as news", async () => {
+  const { store, tables, scopes } = fake();
+  // The repo baselines with no PRs; the live window then returns a null node each pass, so after its tries the page is walked past.
+  const base = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  const liveStart = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.live;
+  let nulled = true;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  (g.gh as any).request = async (o: any, m: any, path: string, body: any) => {
+    if (path === "/graphql" && body.query.includes("pullRequests(first:")) {
+      return {
+        data: { repository: { pullRequests: { pageInfo: { hasNextPage: false }, nodes: [nulled ? null : pr(93, "2026-11-22T01:00:00Z")] } } },
+        ...(nulled ? { errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0], message: "Resource not accessible by integration" }] } : {}),
+      };
+    }
+    return base.gh.request(o, m, path, body);
+  };
+  const pass: any = {};
+  for (const n of [3_600_000, 7_200_000, 10_800_000]) await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + n, pass });
+  const skipped = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(skipped.live).toBe(liveStart); // the walked-past page is still inside the live window
+  expect(skipped.unread["page:start#0"]).toMatchObject({ tries: 3 });
+  // GitHub recovers: the next live pass reads that page again and the PR lands as news, not baseline history.
+  nulled = false;
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 14_400_000 });
+  expect(tables.get("pr_stat")!.get("o/a/93")).toMatchObject({ state: "merged", baseline: false });
+});
+
+it("velocity: page errors are scoped to their repository alias, so another repo's same-numbered PR stays whole", () => {
+  // A batch read `r0: repository{ p42: ... } r1: repository{ p42: ... }` and GitHub refused `r0`'s reviews only.
+  const errors = [{ type: "FORBIDDEN", path: ["r0", "p42", "reviews"], message: "Resource not accessible by integration" }];
+  const { items, byRepo } = pageErrors(errors, PR_SUBPAGE, true);
+  expect(byRepo.get("0")!.get(42)).toMatchObject({ rowSafe: true, fields: ["reviews"] });
+  expect(byRepo.get("1")?.get(42)).toBeUndefined(); // the healthy repo's PR 42 carries no error
+  expect(items.size).toBe(0);
 });
 
 it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {
