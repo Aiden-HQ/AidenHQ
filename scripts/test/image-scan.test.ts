@@ -1,7 +1,7 @@
 // The image-scan check (the product's CI and the app CI template). Its selection step, run for real on a scratch repo: a
 // Dockerfile a PR changes is always selected, whatever its FROM (a `FROM $X` it can't resolve fails the scan; it is never
 // skipped), a module.yaml-only service image re-pin selects that registry image, and a change that touches no image selects
-// nothing. And its Dockerfile reader (supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
+// nothing. And its Dockerfile reader (modules/ci/template/.github/supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
 // anything but a plain digest-pinned reference.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,7 +10,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../supply-chain/image-scan.ts";
+import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../../modules/ci/template/.github/supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
 // The product's CI: its `find` step (.github/ci/find-images.sh) selects the service images a module.yaml-only change re-pins (an app
@@ -31,9 +31,9 @@ const scratch = (t: { after: (f: () => void) => void }) => {
 
 test("image-changes selects a module.yaml-only service image re-pin, and never an agent-level image line", (t) => {
   const { dir, git, put, env } = scratch(t);
-  // The step reads services.run through the repository's own parser (scripts/supply-chain/pins.ts), as CI runs it.
-  put("scripts/supply-chain/pins.ts", readFileSync(join(root, "scripts/supply-chain/pins.ts"), "utf8"));
-  put("scripts/supply-chain/best-version.ts", readFileSync(join(root, "scripts/supply-chain/best-version.ts"), "utf8"));
+  // The step reads services.run through the repository's own parser (modules/ci/template/.github/supply-chain/pins.ts), as CI runs it.
+  put("modules/ci/template/.github/supply-chain/pins.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/pins.ts"), "utf8"));
+  put("modules/ci/template/.github/supply-chain/best-version.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/best-version.ts"), "utf8"));
   // The step reads the computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) from the checkout too.
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   put("services/computer/images/agent-base/Dockerfile", "FROM node:24\n");
@@ -88,7 +88,7 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
 
 test("a changed engineer or session computer Dockerfile emits its base chain's named contexts", (t) => {
   const { dir, git, put, env } = scratch(t);
-  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   // The chain as it is built: session FROM engineer, engineer FROM agent-base; agent-base carries the starter from a named context.
   const img = (name: string) => `services/computer/images/${name}/Dockerfile`;
@@ -146,7 +146,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   // The starter ships `Dockerfile.dockerignore` beside its `Dockerfile`: a Dockerfile-specific ignore file. The discovery glob
   // matches it as a Dockerfile (`[Dd]ockerfile*`), and the scanner aborts on it with `no FROM line`. A change to the ignore file
   // itself, or to the starter's root `.dockerignore` (its named build context's filter), must still scan the Dockerfile.
-  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   const starters = "modules/apps-platform/starter";
   put(`${starters}/Dockerfile`, "FROM node:24\n");

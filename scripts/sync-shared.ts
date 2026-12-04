@@ -70,11 +70,8 @@ export function sharedCopies(root = repo) {
   // The review core (the CI reviewer's codex runner, its brief and parse, and its read-only repo tools): CI's code-review job
   // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
   ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
-  // The supply-chain checks, version picker and image scan, for app repos (the app CI template is copied into each as it is).
-  "scripts/supply-chain/best-version.ts": ["modules/ci/template/.github/supply-chain/best-version.ts", "modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
-  "scripts/supply-chain/pins.ts": ["modules/ci/template/.github/supply-chain/pins.ts"],
-  "scripts/supply-chain/npm-age.ts": ["modules/ci/template/.github/supply-chain/npm-age.ts"],
-  "scripts/supply-chain/image-scan.ts": ["modules/ci/template/.github/supply-chain/image-scan.ts"],
+  // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
+  "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
   // opencode's curated plugin set: the session image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/images/session/plugins.json"],

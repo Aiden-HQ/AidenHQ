@@ -1,4 +1,4 @@
-# Runs what the product's CI runs, from copies the change can't edit: secret scan (gitleaks, base's .gitleaks.toml) and supply-chain checks (read-only scripts/supply-chain) before any install; then the repo's lint, tests and build.
+# Runs what the product's CI runs, from copies the change can't edit: secret scan (gitleaks, base's .gitleaks.toml) and supply-chain checks (read-only modules/ci/template/.github/supply-chain) before any install; then the repo's lint, tests and build.
 OUT=$(dirname "$(dirname "$(readlink -f "$0")")")
 . "$OUT/recipe/history.sh"
 status=0

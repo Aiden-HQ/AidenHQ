@@ -37,10 +37,10 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   kernel validates them strictly and decides who decides. The board keeps no approval store and only reads them.
 - **Supply chain:** unless it is a security fix, never adopt or upgrade to a dependency, library, package or image version
   published less than 7 days ago. Pin every dependency exactly (images by digest, actions by SHA, apt `pkg=version`,
-  global installs at a version, no `curl | sh`); pick versions with `scripts/supply-chain/best-version.ts`, and state the
-  release date of any pin you bump. Dependabot (cooldown 7), `scripts/supply-chain/npm-age.ts` and `pins.ts` (CI,
+  global installs at a version, no `curl | sh`); pick versions with `modules/ci/template/.github/supply-chain/best-version.ts`, and state the
+  release date of any pin you bump. Dependabot (cooldown 7), `modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts` (CI,
   exceptions in `.github/supply-chain-exceptions.yaml`, read from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it.
-  The app CI template carries copies in `modules/ci/template/.github/supply-chain/` (kept identical by `scripts/sync-shared.ts`).
+  The scripts live once, in the app CI template; `scripts/sync-shared.ts` copies `best-version.ts` to the engineering skill and the github service.
 - **Modules with modes.** A setting that changes how a module connects (connect or self-host, cloud or local) changes every
   surface it gives the owner: its board sign-in and Connect, status, setup help and secrets. Each mode gets one end-to-end test
   of the owner's setup from a fresh install to connected.
