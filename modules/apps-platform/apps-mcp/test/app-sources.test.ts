@@ -61,6 +61,15 @@ describe("apps read the sources they declare", () => {
     await expect(t.as("app_tracker", "SELECT 1 FROM src_meta.person")).rejects.toThrow(/permission denied/);
   });
 
+  it("a membership made with SET allowed (an earlier version) is tightened on the next tick", async () => {
+    const t = await setup();
+    t.set(appLogins([app("tracker", ["alpha"])], []));
+    await t.tick();
+    await t.pg.exec("GRANT src_alpha_read TO app_tracker WITH INHERIT TRUE, SET TRUE");
+    await t.tick();
+    expect((await t.pg.query(`SELECT set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'app_tracker' AND m.roleid = 'src_alpha_read'::regrole`)).rows).toEqual([{ set_option: false }]);
+  });
+
   it("removing the declaration, or the app, revokes within one tick", async () => {
     const t = await setup();
     t.set(appLogins([app("tracker", ["alpha", "beta"])], []));

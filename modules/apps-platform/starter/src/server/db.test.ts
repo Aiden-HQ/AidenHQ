@@ -66,5 +66,8 @@ test("a literal $1 inside a nested fragment stays literal; a migration that cont
   expect(q.values).toEqual(["x", 2])
   const dir = folder({ "001_tx.sql": "BEGIN; CREATE TABLE t (id int); COMMIT;" })
   await expect(migrate(on(new PGlite()), dir)).rejects.toThrow(/controls transactions itself/)
+  await expect(migrate(on(new PGlite()), folder({ "001_x.sql": "CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
+  // A function body with its own BEGIN is fine.
+  await migrate(on(new PGlite()), folder({ "001_f.sql": "-- BEGIN in a comment\nCREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $$\nBEGIN\n  RETURN 1;\nEND $$;" }))
   expect(view("github", "a_view_name_longer_than_thirty_one_characters").text).toContain("a_view_name_longer_than_thirty_one_characters")
 })

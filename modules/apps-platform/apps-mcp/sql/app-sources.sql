@@ -56,7 +56,10 @@ BEGIN
     FOR s IN SELECT jsonb_array_elements_text(a->'sources') LOOP
       rd := s || '_read';
       CONTINUE WHEN NOT EXISTS (SELECT FROM pg_roles WHERE rolname = rd AND NOT rolcanlogin);
-      IF NOT pg_has_role(a->>'role', rd, 'MEMBER') THEN EXECUTE format('GRANT %I TO %I WITH INHERIT TRUE, SET FALSE', rd, a->>'role'); END IF;
+      -- A membership an earlier version made (SET allowed) is re-granted with the options too.
+      IF NOT EXISTS (
+        SELECT FROM pg_auth_members am WHERE am.roleid = rd::regrole AND am.member = (a->>'role')::regrole AND am.inherit_option AND NOT am.set_option
+      ) THEN EXECUTE format('GRANT %I TO %I WITH INHERIT TRUE, SET FALSE', rd, a->>'role'); END IF;
     END LOOP;
   END LOOP;
 END $$;

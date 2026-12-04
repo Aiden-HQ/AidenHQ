@@ -1,6 +1,6 @@
 // useRows and the blocks bound to it: the rows come from the app's own API, loading and failure show in place, Try again reloads.
 import { afterEach, expect, test } from "bun:test"
-import { render, screen } from "@testing-library/react"
+import { act, render, screen } from "@testing-library/react"
 import userEvent from "@testing-library/user-event"
 import { BarListFromRows } from "@/components/blocks/charts"
 import { KpiFromRows } from "@/components/blocks/kpi"
@@ -41,7 +41,6 @@ test("an answer for an earlier path never replaces the current one", async () =>
   rerender(<KpiFromRows<{ n: number }> path="/api/b" label="Count" value={(rows) => `b:${rows.length}`} />)
   waiting["/api/b"]!(Response.json({ items: [{ n: 1 }] }))
   expect(await screen.findByText("b:1")).toBeTruthy()
-  waiting["/api/a"]!(Response.json({ items: [{ n: 1 }, { n: 2 }, { n: 3 }] })) // arrives last, for the old path
-  await new Promise((r) => setTimeout(r, 20))
+  await act(async () => waiting["/api/a"]!(Response.json({ items: [{ n: 1 }, { n: 2 }, { n: 3 }] }))) // arrives last, for the old path
   expect(screen.getByText("b:1")).toBeTruthy()
 })

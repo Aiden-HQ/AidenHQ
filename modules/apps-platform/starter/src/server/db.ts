@@ -61,8 +61,8 @@ export interface Queryable {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
 
-const LOCK = "pg_advisory_lock(hashtext(current_schema()))" // one migrator per app schema: its replicas wait, other apps never do
-const UNLOCK = "pg_advisory_unlock(hashtext(current_schema()))"
+/** The SQL with its comments, quoted strings and dollar-quoted bodies blanked, so statement boundaries can be read. */
+const blank = (s: string) => s.replace(/--[^\n]*|\/\*[\s\S]*?\*\/|\$([A-Za-z_]*)\$[\s\S]*?\$\1\$|'(?:[^']|'')*'|"(?:[^"]|"")*"/g, " ")
 
 /**
  * Applies each `*.sql` file in `dir` that hasn't run yet, in file-name order (`001_create_items.sql`, `002_...`), each in its own
@@ -72,14 +72,16 @@ const UNLOCK = "pg_advisory_unlock(hashtext(current_schema()))"
 export async function migrate(c: Queryable, dir = "migrations"): Promise<string[]> {
   const files = (await readdir(dir).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? [] : Promise.reject(e)))).filter((f) => f.endsWith(".sql")).sort()
   const applied: string[] = []
-  await c.query(`SELECT ${LOCK}`)
+  // One migrator per app schema (its replicas wait, other apps never do); the key is read once, so unlock always matches lock.
+  const key = ((await c.query("SELECT hashtext(current_schema()) AS k")).rows[0] as { k: number }).k
+  await c.query("SELECT pg_advisory_lock($1)", [key])
   try {
     await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
     const done = new Set(((await c.query("SELECT name FROM schema_migrations")).rows as { name: string }[]).map((r) => r.name))
     for (const f of files) {
       if (done.has(f)) continue
       const body = await readFile(join(dir, f), "utf8")
-      if (/^\s*(begin|commit|rollback|start\s+transaction)\b/im.test(body)) throw new Error(`migration ${f} controls transactions itself: the runner wraps each file in one`)
+      if (/(^|;)\s*(begin|commit|rollback|end|start\s+transaction)\b/i.test(blank(body))) throw new Error(`migration ${f} controls transactions itself: the runner wraps each file in one`)
       await c.query("BEGIN")
       try {
         await c.query(body)
@@ -92,7 +94,7 @@ export async function migrate(c: Queryable, dir = "migrations"): Promise<string[
       applied.push(f)
     }
   } finally {
-    await c.query(`SELECT ${UNLOCK}`)
+    await c.query("SELECT pg_advisory_unlock($1)", [key])
   }
   return applied
 }
