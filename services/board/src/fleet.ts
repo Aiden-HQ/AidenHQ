@@ -162,6 +162,7 @@ export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_00
 
 /** An app's newest screenshot (PNG bytes) from apps-mcp, or null when it has none yet. */
 export async function appShot(name: string): Promise<Buffer | null> {
+  // ignore: an unreachable apps-mcp is refused below
   const res = await fetch(`${APPS_URL}/internal/apps/${name}/shot`, { headers: { authorization: `Bearer ${appsToken()}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   if (!res) throw new Refused("apps-mcp is not reachable");
   if (res.status === 404) return null;

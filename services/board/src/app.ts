@@ -3093,6 +3093,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
             apps,
             // ignore: builds that can't be read show no build cards
             builds: await appsApi<unknown[]>("/internal/builds", { auth: true, timeoutMs: 5000 }).catch(() => []),
+            // ignore: an apps node that can't be read shows no sign-in link
             node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined),
           }),
           (e: Error) => ({ apps: [], error: e.message }),
