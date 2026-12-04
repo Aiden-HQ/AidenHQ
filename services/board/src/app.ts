@@ -4107,7 +4107,7 @@ function bearerMatches(header: string | undefined, token: string): boolean {
   return given.length === want.length && timingSafeEqual(given, want);
 }
 
-const ConnName = z.string().regex(/^[a-z][a-z0-9]{1,30}$/, "a name is 2 to 31 lower-case letters and digits, starting with a letter");
+const ConnName = z.string().regex(/^[a-z][a-z0-9_]{1,30}$/, "a name is 2 to 31 lower-case letters, digits and underscores, starting with a letter");
 /** The kernel's guide limit (parseDef): over it the docs are not dropped, the save is refused, so the form states the same limit. */
 const GUIDE_MAX = 20_000;
 /** A connection the connector serves: a form's name, or a compiled one's (a local module's `upstream:` may use `_`, or start with a digit). */

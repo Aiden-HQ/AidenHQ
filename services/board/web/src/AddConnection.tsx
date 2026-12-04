@@ -9,7 +9,7 @@ import { Banner, Button, Disclosure, Field, Input, Segmented, Switch } from "./u
 import { Page } from "./settings-ui";
 import "./listed-connections.css";
 
-const NAME = /^[a-z][a-z0-9]{1,30}$/;
+const NAME = /^[a-z][a-z0-9_]{1,30}$/;
 type Kind = "mcp" | "http";
 type Mode = "oauth" | "header" | "none";
 
@@ -75,7 +75,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   }, []);
 
   const clash = taken.some((c) => c.name === name);
-  const nameError = name && !NAME.test(name) ? "Use 2 to 31 lower-case letters and digits, starting with a letter." : clash ? "A connection with that name exists." : null;
+  const nameError = name && !NAME.test(name) ? "Use 2 to 31 lower-case letters, digits and underscores, starting with a letter." : clash ? "A connection with that name exists." : null;
   const urlOk = /^https?:\/\/[^\s/]+/.test(url.trim());
   // The docs are one field: over the kernel's limit the save is refused (a silently dropped guide is worse than a refusal).
   const docsOk = kind !== "http" || guideOf(purpose, docs).length <= GUIDE_MAX;
