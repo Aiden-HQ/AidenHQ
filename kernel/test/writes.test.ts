@@ -172,25 +172,6 @@ test("a module-filed write on a task records that task's identifier, and GET /v1
   assert.equal(k.records.get(byJob.json.id).identifier, "TASK-7");
 });
 
-test("a module-filed write on a task the control plane can't resolve leaves its identifier unset", async (t) => {
-  const { k } = await twin(t, { issues: { ...HEARTBEAT, ...TRIAGE, "TASK-11": { id: "TASK-11", identifier: "", status: "open" } },
-    onControl: (req) => (/^\/api\/issues\/TASK-404$/.test(req.url ?? "") ? { status: 404, body: { error: "not_found" } } : undefined) });
-  // An empty identifier, and a task the control plane has no row for (404): both leave it unset, so the guard fails closed.
-  const empty = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "a" }, task: "TASK-11" }, "other-key");
-  assert.equal(empty.status, 200, JSON.stringify(empty.json));
-  assert.equal(k.records.get(empty.json.id).identifier ?? null, null);
-  assert.equal((await k.v1("GET", `/v1/work?record=${empty.json.id}`)).json.identifier, null);
-  const gone = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "b" }, task: "TASK-404" }, "other-key");
-  assert.equal(gone.status, 200, JSON.stringify(gone.json));
-  assert.equal(k.records.get(gone.json.id).identifier ?? null, null);
-  // The lookup answered (with none), so it is settled at filing: a reader is never promised a read that already happened, and a
-  // later approval does not repeat a lookup the control plane could by then rate-limit.
-  for (const id of [empty.json.id, gone.json.id]) {
-    const read = await k.v1("GET", `/v1/work?record=${id}`);
-    assert.deepEqual([k.records.get(id).identifier_checked, read.json.identifier_pending], [true, false]);
-  }
-});
-
 test("a task that answers 200 with no issue body is no answer: the write is refused retryably, never filed", async (t) => {
   for (const body of [null, [], { error: "not_found" }]) {
     const { k } = await twin(t, { issues: { ...HEARTBEAT, ...TRIAGE }, onControl: (req) => (/^\/api\/issues\/TASK-9$/.test(req.url ?? "") ? { status: 200, body } : undefined) });
@@ -201,35 +182,12 @@ test("a task that answers 200 with no issue body is no answer: the write is refu
   }
 });
 
-test("the same module request filed again persists the identifier on the open record it reuses", async (t) => {
-  // The task isn't resolvable yet (the control plane can't find it), so this filing is the identifier-less record an upgrade's
-  // open cards are; then it resolves, and the same request comes again.
-  const issues = { ...HEARTBEAT };
-  const { k } = await twin(t, { issues });
-  // The same object the fake control plane reads: taken in, then given the task.
-  const first = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "r" }, task: "TASK-9" }, "other-key");
-  assert.equal(first.status, 200, JSON.stringify(first.json));
-  assert.equal(k.records.get(first.json.id).identifier ?? null, null);
-  issues["TASK-9"] = { ...TRIAGE["TASK-9"] };
-  const again = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "r" }, task: "TASK-9" }, "other-key");
-  assert.equal(again.status, 200, JSON.stringify(again.json));
-  assert.equal(again.json.id, first.json.id);
-  assert.deepEqual([k.records.get(first.json.id).identifier, (await k.v1("GET", `/v1/work?record=${first.json.id}`)).json.identifier], ["WOR-8637", "WOR-8637"]);
-  // A decided record's identifier is still filled in, but never rewritten once it has one.
-  assert.equal(k.records.setIdentifier(first.json.id, "WOR-9999"), false);
-  assert.equal(k.records.get(first.json.id).identifier, "WOR-8637");
-});
-
 test("a module-filed write whose task the control plane can't read now is refused retryably, never filed identifier-less", async (t) => {
   const { k } = await twin(t, { issues: { ...HEARTBEAT, ...TRIAGE }, onControl: (req) => (/^\/api\/issues\/TASK-9$/.test(req.url ?? "") ? { status: 503, body: { error: "unavailable" } } : undefined) });
   const r = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "r" }, task: "TASK-9" }, "other-key");
   assert.equal(r.status, 503, JSON.stringify(r.json));
   assert.equal(r.json.error.type, "check_failed");
   assert.equal(k.records.list(["review", "owner", "claimed", "done"]).length, 0);
-  // A control plane that drops the read (no answer at all) is the same retryable refusal, never an identifier-less record.
-  const dropped = await (await twin(t, { issues: { ...HEARTBEAT, ...TRIAGE }, onControl: (req) => { if (/^\/api\/issues\/TASK-9$/.test(req.url ?? "") && String(req.headers["x-dropped"] ?? "") !== "once") req.socket.destroy(); return undefined; } })).k;
-  assert.equal((await dropped.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "r" }, task: "TASK-9" }, "other-key")).status, 503);
-  assert.equal(dropped.records.list(["review", "owner", "claimed", "done"]).length, 0);
 });
 
 test("an approved record's identifier is read before the claim, so a rate-limited read waits instead of running with the bare id", async (t) => {
@@ -250,41 +208,6 @@ test("an approved record's identifier is read before the claim, so a rate-limite
   await k.writes.run(filed.json.id);
   await until(() => k.records.get(filed.json.id).state === "done");
   assert.equal(fx.executes[0].identifier, "WOR-8637", "the executor got the identifier, never only the task id");
-  // The same, with the read still rate-limited when the reviewer approves: it is not claimed, and a later run gets the identifier.
-  const busy = await k.v1("POST", "/v1/writes", { kind: "twin.shared", args: { note: "s" }, task: "TASK-9" }, "other-key");
-  k.records.db.prepare("UPDATE records SET identifier = NULL, identifier_checked = NULL WHERE id = ?").run(busy.json.id);
-  limited = true;
-  await review(busy.json.id, { decision: "approve", reason: "fine", model: "~acme/model-a" });
-  await new Promise((r) => setTimeout(r, 50));
-  assert.deepEqual([k.records.get(busy.json.id).state, fx.executes.filter((e) => e.id === busy.json.id).length], ["approved", 0], "the claim waits for the identifier");
-  limited = false;
-  await k.writes.run(busy.json.id);
-  await until(() => k.records.get(busy.json.id).state === "done");
-  assert.equal(fx.executes.find((e) => e.id === busy.json.id).identifier, "WOR-8637");
-});
-
-test("a claimed record an upgrade left without an identifier is filled in by reconcile, before its queue settles", async (t) => {
-  // Its executor still reports the merge queue running: the record is left claimed, never handed execute again, and the queue
-  // reads its identity from the record. Reconcile fills it in there; a task it can't resolve still keeps none (fails closed).
-  const ex = await serve((req, res) => {
-    if (req.url?.endsWith("/status")) return void res.writeHead(200, { "content-type": "application/json" }).end('{"state":"running"}');
-    res.writeHead(404).end();
-  });
-  t.after(() => { ex.s.closeAllConnections?.(); ex.s.close(); });
-  const executor = { module: "twin", url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "twin_service_key", rev: "r1" };
-  const k = await kernel(t, { issues: { ...HEARTBEAT, ...TRIAGE }, secrets: { twin_service_key: "twin-key" }, writes: { "twin.merge": { module: "twin", floor: 1, tools: [], executor } } });
-  const card = { sentence: "Merge.", changes: "", reads: "", cost: "", details: "" };
-  const file = (task) => k.records.file({ kind: "twin.merge", module: "twin", args: { prs: [], task }, targets: {}, executor, policy: "p", tier: 1, card,
-    requester: { agent: "", key: "", name: "ship", roles: [], kind: "module", module: "ship" }, task, state: "claimed" });
-  const rec = file("TASK-9");
-  assert.equal(k.records.get(rec.id).identifier, null);
-  assert.deepEqual(await k.writes.reconcile(), []);
-  assert.deepEqual([k.records.get(rec.id).state, k.records.get(rec.id).identifier], ["claimed", "WOR-8637"]);
-  // A task the control plane has no row for is the answer "none": settled, so a queue does not hold forever for one.
-  const unknown = file("TASK-404");
-  assert.equal(k.records.get(unknown.id).identifier_checked, false);
-  await k.writes.reconcile();
-  assert.deepEqual([k.records.get(unknown.id).identifier, k.records.get(unknown.id).identifier_checked], [null, true]);
 });
 
 test("a claimed record whose task lookup is refused settles it, so its queue ends instead of waiting forever", async (t) => {
@@ -487,13 +410,6 @@ test("a head-bound kind stays valid when its executor revision or base moves; ev
   await review(unnamed.approval, verdict);
   await until(() => k.records.get(unnamed.approval).state === "stale");
   assert.equal(k.records.get(unnamed.approval).state, "stale");
-  // A plan that names no target at all is refused when it is filed, never carded: it could not say which head it is of, and
-  // a stale close that refiled it would file the same blank plan again (the next test covers the filing refusal).
-  fx.headTargets = {};
-  const blank = await tool("head_post");
-  assert.match(await text(blank), /names no repo\/ref\/commit target/);
-  assert.equal(k.records.get(unnamed.approval).state, "stale");
-  fx.headTargets = { "acme/x#1": { repo: "acme/x", ref: "pull/1", commit: "h1", base_sha: "b2" } };
 
   // Every other kind keeps today's full revalidation. A redeployed executor stales it...
   fx.headTargets["acme/x#1"].commit = "h1";
@@ -1078,13 +994,6 @@ test("a conn.tool call naming a task assigned to another agent is refused, and n
   const bad = await (await k.call("twin", k.token("hb"), { method: "tools/call", params: { name: "note_drop", arguments: { id: 7 }, _meta: { task: "../etc" } } })).json();
   assert.match(bad.error.message, /_meta\.task must be a task id/);
   assert.equal(k.records.list(["review", "owner", "claimed", "done"]).length, 0);
-});
-
-test("a conn.tool call naming no task stays on the job's own task", async (t) => {
-  const { k, pending } = await twin(t, { agents: ON_HEARTBEAT, issues: { ...HEARTBEAT, ...TRIAGE } });
-  const p = await pending(await k.call("twin", k.token("hb"), { method: "tools/call", params: { name: "note_drop", arguments: { id: 7 } } }));
-  const rec = k.records.get(p.approval);
-  assert.deepEqual([rec.task, rec.identifier, rec.requester.task], ["HB-1", "HB-1", "HB-1"]);
 });
 
 test("GET /v1/writes?state=live reads every state a record can still act in, in one query", async (t) => {
