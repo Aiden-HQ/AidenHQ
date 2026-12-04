@@ -390,7 +390,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 const ReconcileSchema = z.object({ since: z.string().min(10).max(40).refine((v) => !Number.isNaN(Date.parse(v))), run: z.string().min(1).max(100) });
-const StartSchema = z.object({ account: z.string().email().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
+const StartSchema = z.object({ account: z.string().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
 // `error`: Google's own error from the redirect (the person refused, the project doesn't allow them), instead of a code.
 const PrimarySchema = z.object({ account: z.string().email().max(320) }).strict();
 const FinishSchema = z.object({ state: z.string().min(16).max(100), code: z.string().min(4).max(2000).optional(), error: z.string().max(100).optional() }).strict();
@@ -406,7 +406,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
   try {
     if (path === "/auth/start") {
       const a = StartSchema.parse(await readJson(req));
-      return [200, reconnect.start(a.account, a.redirect_uri)];
+      return [200, reconnect.start(a.account === "default" ? undefined : a.account, a.redirect_uri) /* a pre-multi-account file's lone sign-in: a fresh grant adds it under its email */];
     }
     if (path === "/auth/primary") {
       const a = PrimarySchema.parse(await readJson(req));
