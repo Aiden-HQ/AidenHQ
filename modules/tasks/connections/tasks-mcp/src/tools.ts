@@ -705,14 +705,17 @@ async function openSiblings(parent: Json, target: Json) {
   return (await childrenOf(parent, OPEN_STATUSES, [...ids])).filter((k) => ids.has(k.assigneeAgentId));
 }
 const keyOf = (a: Json) => (a.metadata?.setupKey ?? "").replace(/^aidenhq:/, "") || a.name;
-// One agent by key or name; a miss lists every key, so the caller picks right on its next call instead of guessing.
-const pickAgent = (all: Json[], wanted: unknown, skip?: string) => {
+// One agent by key or name. A miss lists the keys (or names the tool that lists the allowed ones), so the caller picks
+// right on its next call instead of guessing.
+const pickAgent = (all: Json[], wanted: unknown, { skip, see }: { skip?: string; see?: string } = {}) => {
   const want = String(wanted ?? "").trim().toLowerCase();
   const live = all.filter((a: Json) => a.status !== "terminated" && a.id !== skip);
   const hits = live.filter((a: Json) => [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
   if (hits.length === 1) return hits[0];
-  const keys = live.map((a: Json) => (keyOf(a) === a.name ? keyOf(a) : `${keyOf(a)} (${a.name})`)).join(", ");
-  throw new Error(`"${wanted}" ${hits.length ? "is ambiguous" : "is not an agent here"}: use one of these keys: ${keys}`);
+  const head = `"${wanted}" ${hits.length ? "is ambiguous" : "is not an agent here"}`;
+  if (see) throw new Error(`${head}: use a key from ${see}`);
+  const keys = live.slice(0, 60).map((a: Json) => (keyOf(a) === a.name ? keyOf(a) : `${keyOf(a)} (${a.name})`)).join(", ");
+  throw new Error(`${head}: use one of these keys: ${keys}${live.length > 60 ? ", … (the rest: fleet_catalog)" : ""}`);
 };
 const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
 
@@ -1371,7 +1374,7 @@ const TOOLS: Record<string, Tool> = {
       // Whom this agent may delegate to is the kernel's rule (outcomes.ts delegateIds); its refusal comes back as the error.
       const me = await api("GET", "/api/agents/me");
       const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
-      const out = await assignTask(me, pickAgent(all, agent, me.id), { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
+      const out = await assignTask(me, pickAgent(all, agent, { skip: me.id, see: "task_team" }), { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
       if (!wait) return out;
       // The current task waits on the new one: the kernel's unblock poll resumes it when the new one closes.
       const child = await api("GET", `/api/issues/${issueRef(out.identifier)}`);
