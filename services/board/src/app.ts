@@ -2892,7 +2892,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "GET", path: /^\/api\/model-catalog$/, handle: async (_m, _b, url) => { const models = await modelCatalog(opts.gateway, url.searchParams.get("provider") ?? undefined); if (!models) throw new HttpError(503, "The model list isn't available yet"); return { models, provider: modelCatalogProvider() ?? null }; } },
     // Module pages (module-views.ts): the Fleet sidebar's entries, a view's tool calls through the kernel, and the owner's Save of the
     // settings a view proposed (shown to him outside the view; only its own module's settings).
-    { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module }) => ({ id, title, icon, order, module })) }) },
+    { method: "GET", path: /^\/api\/pages$/, handle: async () => ({ pages: (opts.views?.pages() ?? []).map(({ id, title, icon, order, module, write_tools }) => ({ id, title, icon, order, module, write_tools: write_tools ?? [] })) }) },
     {
       method: "POST",
       path: /^\/api\/pages\/([a-z][a-z0-9-]{0,30})\/call$/,

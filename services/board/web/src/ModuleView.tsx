@@ -89,6 +89,18 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
+  // Each tool's newest refused call, by name, recorded as it lands inside the call Save awaits. If a write tool's landed after the
+  // newest accepted proposal, Save must not file that earlier one (the page's latest edit was refused), so flush is no proof the
+  // draft is whole. The class comes from the page's own declaration (`write_tools`, scripts/modules.ts modulePages): a write's
+  // refusal is a refused draft even on its first call, and a read's failure (a run's detail while the module restarts) never blocks
+  // an unrelated Save. A page compiled before write_tools existed knows no class, so any refusal there blocks: a stale save is worse.
+  const refused = useRef(new Map<string, number>());
+  // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
+  // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
+  // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
+  const asking = useRef(0);
+  const flushable = useRef(false);
+  const questions = useRef(new Map<string, (r: { result?: unknown; error?: { message?: string } }) => void>());
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
   // A page proposes from the settings as applied, so a proposal built while another change to the same settings is still under way
@@ -117,6 +129,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   useEffect(() => {
     loads.current = 0;
     started.current = false;
+    flushable.current = false;
   }, [id, attempt]);
   function loaded() {
     loads.current += 1;
@@ -151,8 +164,11 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (!frame.current || e.source !== frame.current.contentWindow || loads.current > 1) return;
       const m = e.data as Msg;
       if (m?.jsonrpc !== "2.0") return;
+      // The view's answer to a question this host asked it (ui/flush): hand it to the one waiting on it.
+      if (m.id !== undefined && !m.method) { questions.current.get(String(m.id))?.(m as { result?: unknown; error?: { message?: string } }); return; }
       if (m.method === "ui/initialize") {
         started.current = true;
+        flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
         if (!live || e.source !== frame.current?.contentWindow || loads.current > 1) return;
@@ -188,13 +204,18 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       // The calls run side by side, each numbered as it arrives: a proposal counts only if no later call's proposal has landed, so the
       // newest edit wins however the answers are ordered, and a Save waits for every call, answer applied, before it sends.
       const seq = ++calls.current;
+      const name = String(m.params?.name ?? "");
       const work = (async () => {
-        const res = (await api.viewCall(id!, String(m.params?.name ?? ""), m.params?.arguments).catch((err: Error) => {
+        const res = (await api.viewCall(id!, name, m.params?.arguments).catch((err: Error) => {
           if (err instanceof SignInRequired) onSignIn();
           return { error: { code: -32000, message: err.message } };
         })) as { result?: unknown; error?: { code?: number; message?: string } };
         // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it).
         const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
+        // A refusal comes either as a JSON-RPC error or, from the module itself, as a result with isError. Record it here, inside the
+        // promise Save awaits, so Save can't check the old sequence before the refusal lands.
+        const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
+        if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
           proposedSeq.current = seq;
           // An explicit empty proposal (every edit put back) clears the bar.
@@ -227,11 +248,29 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         <PageHeader title="No such page" sub="The module that declared it is off or removed." />
       </Page>
     );
+  /** Ask the view to settle its own draft (ui/flush): its debounced edits run and every proposal they queue is answered, so the bar
+   *  holds the page's latest value. False on a timeout or a refused answer, and a late answer is ignored: Save must not go on to
+   *  file a stale proposal. Only sent to a frame that advertised the capability at ui/initialize. */
+  function flushView(): Promise<boolean> {
+    const win = frame.current?.contentWindow;
+    if (!win) return Promise.resolve(false);
+    const id = `flush${++asking.current}`;
+    return new Promise((ok) => {
+      let timer: ReturnType<typeof setTimeout>;
+      const done = (r?: { error?: unknown }) => { clearTimeout(timer); questions.current.delete(id); ok(!r?.error); };
+      timer = setTimeout(() => done({ error: true }), 3_000);
+      questions.current.set(id, done);
+      win.postMessage({ jsonrpc: "2.0", id, method: "ui/flush" }, "*");
+    });
+  }
   async function save() {
     if (!proposal) return;
     setSaving(true);
     try {
+      if (flushable.current && !(await flushView())) return setSaid("Not saved: the page didn't finish preparing its draft. Try Save again.");
       await Promise.allSettled(inflight.current);
+      const writes = page?.write_tools;
+      if ([...refused.current].some(([name, seq]) => seq > proposedSeq.current && (!writes || writes.includes(name)))) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       const r = await api.viewSave(page!.id, latestProposal.changes);

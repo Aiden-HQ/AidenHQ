@@ -11,6 +11,14 @@ addEventListener("message", (e) => {
   if (e.source !== parent) return;
   // Host theme or visible slice changed: restyle; re-place an open picker while its trigger is in sight, close it once scrolled out.
   if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.keep?.(); return; }
+  // The host is about to save: settle the page's own draft first (its debounced edits run and the proposals they queue are answered).
+  // The flush runs on a timer, never inside the message dispatch: a page's own ui/flush listener (a field the kit doesn't debounce)
+  // has then run its edit and queued it, whatever order the listeners were added in.
+  if (e.data?.method === "ui/flush") {
+    const id = e.data.id;
+    setTimeout(() => flush().then(() => parent.postMessage({ jsonrpc: "2.0", id, result: {} }, "*"), (err) => parent.postMessage({ jsonrpc: "2.0", id, error: { code: -32000, message: String(err?.message ?? err) } }, "*")), 0);
+    return;
+  }
   const w = waiting.get(e.data?.id);
   if (!w) return;
   waiting.delete(e.data.id);
@@ -27,6 +35,20 @@ const say = (t, err) => { $("note").textContent = t; $("note").className = err ?
 // Proposal requests run one after another, so the last answer is the latest draft (the host shows each answer as the proposal).
 let queue = Promise.resolve();
 const inOrder = (fn) => (queue = queue.then(fn, fn));
+// A page's debounced edits, run by the host's ui/flush before it saves: later(fn, ms) replaces a pending run of the same fn, unlater(fn)
+// cancels it, and flush() runs them now, then resolves once the proposal queue behind them is drained. Pages that debounce their own
+// fields (a day number) call later() so a Save pressed as they type still carries what is on screen.
+const laterRuns = new Map();
+const later = (fn, ms) => { clearTimeout(laterRuns.get(fn)); laterRuns.set(fn, setTimeout(() => { laterRuns.delete(fn); fn(); }, ms)); };
+const unlater = (fn) => { clearTimeout(laterRuns.get(fn)); laterRuns.delete(fn); };
+const flush = async () => {
+  const runs = [...laterRuns];
+  laterRuns.clear();
+  for (const [fn, t] of runs) { clearTimeout(t); fn(); }
+  // A refused proposal says so on the page itself; allSettled waits for the queue either way, and the loop repeats if a run added more.
+  let settled;
+  do { settled = queue; await Promise.allSettled([settled]); } while (settled !== queue);
+};
 const proposed = (r) => say(`Changes are proposed; Save in the bar above applies them. ${(r.changes ?? []).join("; ")}.`);
 const setSwitch = (b, on) => b.setAttribute("aria-checked", String(!!on));
 const toggle = (on, label, fn) => { const b = h("button", { className: "sw", role: "switch", ariaLabel: label }); setSwitch(b, on); b.addEventListener("click", fn); return b; };
@@ -130,7 +152,8 @@ const editor = (k) => {
     inp.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); add([inp.value]); } else if (e.key === "Backspace" && !inp.value && items.length) put(items.slice(0, -1)); });
     inp.addEventListener("paste", (e) => { const t = e.clipboardData?.getData("text") ?? ""; if (!/[\n,]/.test(t)) return; e.preventDefault(); const all = inp.value.slice(0, inp.selectionStart) + t + inp.value.slice(inp.selectionEnd); add(k.dups ? all.split("\n") : splitList(all)); });
     // What is typed is proposed with the list as you type (no redraw, so the caret stays): Save always carries it, with or without Enter.
-    let typing; inp.addEventListener("input", () => { clearTimeout(typing); if (inp.value.trim() !== taken) taken = null; typing = setTimeout(() => { if (inp.isConnected) k.set(pending(), true); }, 200); });
+    const typing = () => { if (inp.isConnected) k.set(pending(), true); };
+    inp.addEventListener("input", () => { if (inp.value.trim() !== taken) taken = null; later(typing, 200); });
     // Removing a chip keeps what is typed but not yet added: it is a chip of the same draft, so a save after the click does not drop it,
     // and `taken` keeps a second removal or a late debounce from adding it again.
     return h("div", { className: "chips" }, ...items.map((x, i) => { const b = h("button", { type: "button", className: "x", ariaLabel: `Remove ${x}`, textContent: "\u00d7" }); b.addEventListener("click", () => { const v = inp.value.trim(), list = pending(); if (v && list.length > items.length) taken = v; put(list.filter((_, j) => j !== i)); }); return h("span", { className: "chip", title: x }, h("span", { textContent: x }), b); }), inp);
@@ -141,8 +164,9 @@ const editor = (k) => {
   el.dataset.f = k.f;
   // A text control proposes as you type (after a short pause, without a redraw, so the caret stays) and again on change, so the proposal the host shows is the latest by the time Save is pressed.
   const read = (quiet) => k.kind === "list" ? lines(el.value) : k.kind === "num" ? (el.value.trim() === "" ? null : Number.isInteger(Number(el.value)) && Number(el.value) >= 0 ? Number(el.value) : (quiet || say("Use a whole number, or leave it blank.", true), undefined)) : el.value;
-  let typing; if (k.kind !== "select") el.addEventListener("input", () => { clearTimeout(typing); typing = setTimeout(() => { const v = read(true); if (v !== undefined) k.set(v, true); }, 200); });
-  el.addEventListener("change", () => { clearTimeout(typing); const v = read(false); if (v !== undefined) k.set(v); });
+  const typing = () => { const v = read(true); if (v !== undefined) k.set(v, true); };
+  if (k.kind !== "select") el.addEventListener("input", () => later(typing, 200));
+  el.addEventListener("change", () => { unlater(typing); const v = read(false); if (v !== undefined) k.set(v); });
   return el;
 };
 const fld = (label, text, more, ed, ...meta) => h("div", { className: "fld" }, h("div", { className: "fl" }, help(label, text, more)), ed, h("div", { className: "meta" }, ...meta.filter((m) => m)));
@@ -284,7 +308,8 @@ const modelPicker = (k) => {
 };
 // Handshake with the host, then the page's own first load. The host context says where the page was opened (hostContext.route: the part of the address after the page's own).
 const start = async (name, load) => {
-  const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: {}, protocolVersion: "2026-01-26" });
+  // appCapabilities.flush: this kit answers the host's ui/flush, so the board that serves this page can settle the draft before Save.
+  const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: { flush: true }, protocolVersion: "2026-01-26" });
   hostContext(init.hostContext);
   notify("ui/notifications/initialized", {});
   load(init.hostContext);

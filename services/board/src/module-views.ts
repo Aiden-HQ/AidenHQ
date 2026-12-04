@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 
 /** One compiled page (modules/board/schemas/pages.json) and its module. */
 interface SecretMap { secret: string; keys_from: string; fields: { name: string; label: string; kind: "text" | "password" | "key" | "totp"; maxLength?: number }[] }
-export interface PagePoint { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMap[] }
+export interface PagePoint { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; /** Of `tools`, the writes: a page's settings drafts come from one of these (scripts/modules.ts modulePages). */ write_tools?: string[]; settings?: string[]; secret_maps?: SecretMap[] }
 
 /** Each setting's applied value: the compiled config (readSources) carries { value, set } per key. */
 export const appliedValues = (settings: Record<string, { value: unknown; set?: boolean }> | undefined): Record<string, unknown> => Object.fromEntries(Object.entries(settings ?? {}).map(([k, e]) => [k, e.value]));
