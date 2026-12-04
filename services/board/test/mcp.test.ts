@@ -166,6 +166,53 @@ describe("mcp end to end", () => {
     expect(records.settings.at(-1)!.credential, "the owner's MCP bearer goes to the kernel, which checks it and files the change as his save").toEqual({ mcp: { token, resource: "https://board.example.com/mcp" } });
   });
 
+  it("build_guide serves the product's own text bare and the instance's facts fenced, by kind; every tool description stays short", async () => {
+    process.env.BOARD_MODULES_DIR = join(import.meta.dir, "../../../modules");
+    const read = async (kind: string) => {
+      const texts: string[] = [];
+      let facts = "";
+      for (let cursor: string | null = "0"; cursor !== null;) {
+        const r: any = (await call("build_guide", { kind, cursor })).json.result;
+        expect(r.isError, JSON.stringify(r)).toBeFalsy();
+        expect(JSON.stringify(r).length, "a reply stays small").toBeLessThan(8000);
+        texts.push(r.content[0].text);
+        facts += JSON.stringify(r.structuredContent.facts ?? "");
+        expect(r.structuredContent.base).toBe("a".repeat(40));
+        cursor = r.structuredContent.next_cursor;
+      }
+      return { text: texts.join("\n"), facts };
+    };
+    const app = await read("app");
+    const team = await read("teammate");
+    expect(app.text).toContain("# Source: apps-platform/design-system/guidelines.md");
+    expect(app.text).toContain("# Source: engineering/skills/write-code/references/apps.md");
+    expect(app.text).toContain("propose_module");
+    expect(team.text).toContain("# Source: agent-builder/skills/design-doc/SKILL.md");
+    expect(team.text).not.toContain("# Source: apps-platform/design-system/guidelines.md");
+    expect(app.text, "the product's text is not fenced").not.toContain("<untrusted-data");
+    expect(app.facts, "the instance's facts are").toContain("<untrusted-data");
+    const kit = (await call("build_kit", { kind: "teammate" })).json.result.content[0].text as string;
+    expect(kit).toContain("template/triage-bot/");
+    expect(kit.split("\n").some((l) => l.startsWith("starter/")), "a teammate has no starter").toBe(false);
+    const listed = (await rpc("tools/list", {})).json.result.tools as { name: string; description: string }[];
+    for (const name of ["build_guide", "build_kit", "source_sample", "propose_module"]) expect(listed.find((t) => t.name === name)!.description.length, name).toBeLessThan(600);
+  });
+
+  it("propose_module forwards the module with the owner's bearer, once per content: the same proposal reuses its task", async () => {
+    const args = { name: "acme-tracker", base: "a".repeat(40), files: { "module.yaml": "name: acme-tracker\n" }, plan: "One page." };
+    const tasks = () => records.proposals.map((x) => x.task);
+    const res = await call("propose_module", args);
+    const first = res.json.result ?? (() => { throw new Error(JSON.stringify(res)); })();
+    expect(first.structuredContent).toMatchObject({ record: "k-00000000000000aa", state: "review", tier: 1 });
+    const made = issues.length;
+    await call("propose_module", args);
+    expect(tasks().at(-1), "the retry is on the same task").toBe(tasks().at(-2));
+    expect(issues.length).toBe(made);
+    expect(records.proposals.at(-1)!.credential).toEqual({ mcp: { token, resource: "https://board.example.com/mcp" } });
+    await call("propose_module", { ...args, plan: "A different page." });
+    expect(tasks().at(-1), "changed content is its own task").not.toBe(tasks().at(-2));
+  });
+
   it("decide returns one outcome per card: a card that changed fails alone", async () => {
     const { json } = await call("decide", { cards: [{ id: "k-0000000000000001", digest: "a".repeat(40), decision: "approve" }, { id: "k-0000000000000002", digest: "b".repeat(40), decision: "approve" }] });
     const { outcomes } = json.result.structuredContent;
@@ -289,4 +336,5 @@ describe("mcp end to end", () => {
     expect((await http("POST", `/api/accounts/mcp-clients/${other.slice(-8)}/revoke`, {}, { cookie, "x-aidenhq-board": "1", origin: "https://board.example.com" })).status).toBe(404);
     expect((await http("GET", "/api/accounts/mcp-clients", undefined, { cookie })).json.grants.map((g: { id: string }) => g.id)).not.toContain(grant);
   });
+
 });

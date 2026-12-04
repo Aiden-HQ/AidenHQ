@@ -144,7 +144,7 @@ function appsToken(): string {
 }
 
 /** apps-mcp's internal API on the compose network (reads only): `auth` sends the internal token, which the guarded reads need. */
-export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_000 } = {}): Promise<T> {
+export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_000, body }: { auth?: boolean; timeoutMs?: number; body?: unknown } = {}): Promise<T> {
   const headers: Record<string, string> = {};
   if (auth) {
     const token = appsToken();
@@ -152,7 +152,8 @@ export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_00
     headers.authorization = `Bearer ${token}`;
   }
   // ignore: an unreachable apps-mcp is refused below
-  const res = await fetch(`${APPS_URL}${path}`, { headers, signal: AbortSignal.timeout(timeoutMs) }).catch(() => undefined);
+  if (body !== undefined) headers["content-type"] = "application/json";
+  const res = await fetch(`${APPS_URL}${path}`, { headers, ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeoutMs) }).catch(() => undefined);
   if (!res) throw new Refused("apps-mcp is not reachable");
   const text = await res.text();
   if (!res.ok) throw new Refused(`apps-mcp: ${text.slice(0, 300)}`);

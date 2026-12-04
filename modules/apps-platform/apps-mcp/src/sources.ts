@@ -360,3 +360,35 @@ export async function findingVerdict(d: WarehouseDeps, agentName: string, scope:
   );
   return { finding_ids: ids, count: ids.length, verdict };
 }
+
+/** Every readable source view with its columns (through the read-only login), for the owner's Claude's build guide. */
+export async function sourceViews(d: Pick<WarehouseDeps, "pool">): Promise<{ source: string; about: string; views: { name: string; columns: string[] }[] }[]> {
+  const names = Object.keys(VIEWS);
+  if (!names.length) return [];
+  const r = await d.pool.query("SELECT table_schema || '.' || table_name AS v, column_name AS c, data_type AS t FROM information_schema.columns WHERE table_schema || '.' || table_name = ANY($1::text[]) ORDER BY table_schema, table_name, ordinal_position", [names]);
+  const cols = new Map<string, string[]>();
+  for (const x of r.rows as { v: string; c: string; t: string }[]) cols.set(x.v, [...(cols.get(x.v) ?? []), `${x.c} ${x.t}`]);
+  return SOURCES.map((s) => ({ source: s.schema.replace(/^src_/, ""), about: s.about, views: s.views.map((v) => ({ name: v.name, columns: cols.get(`${s.schema}.${v.name}`) ?? [] })) }));
+}
+
+const SAMPLE = { rows: 10, field: 300, bytes: 6000 };
+/** A few of a view's newest real rows, capped small (rows, field length, total bytes): the owner's Claude builds against real data. Rows are untrusted data. */
+export async function sourceSample(d: WarehouseDeps, source: string, view: string, limit: number): Promise<{ view: string; rows: Record<string, unknown>[]; truncated: boolean }> {
+  const schema = source.startsWith("src_") ? source : `src_${source}`;
+  const key = `${schema}.${view}`;
+  const v = VIEWS[key];
+  if (!v) throw new Error(`no readable view ${key}; views of ${schema}: ${SOURCES.filter((s) => s.schema === schema).flatMap((s) => s.views.map((x) => x.name)).join(", ") || "none (no such source)"}`);
+  const n = Math.max(1, Math.min(SAMPLE.rows, Math.trunc(limit) || 5));
+  const r = await warehouseQuery(d, `SELECT * FROM ${key}${v.skip ? ` WHERE ${v.skip}` : ""} ORDER BY ${v.time} DESC LIMIT ${n}`);
+  let truncated = r.truncated;
+  const clip = (x: unknown) => (typeof x === "string" && x.length > SAMPLE.field ? ((truncated = true), `${x.slice(0, SAMPLE.field)}…`) : x);
+  const rows: Record<string, unknown>[] = [];
+  let bytes = 0;
+  for (const row of r.rows.slice(0, n)) {
+    const out = Object.fromEntries(Object.entries(row).map(([k, x]) => [k, clip(x)]));
+    bytes += JSON.stringify(out).length;
+    if (bytes > SAMPLE.bytes) { truncated = true; break; }
+    rows.push(out);
+  }
+  return { view: key, rows, truncated };
+}

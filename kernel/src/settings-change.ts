@@ -23,6 +23,7 @@ import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
+import { branchNameOf, branchOf, checkProposal, ProposalRefused, proposalHash } from "./module-proposal.ts";
 import type { Requester } from "./records.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
@@ -522,6 +523,8 @@ type SettingsDeps = {
   filed: (task: string) => boolean;
   write: (w: Write) => Promise<{ sha: string }>;
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
+  /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
+  proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
   /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
@@ -530,6 +533,15 @@ type SettingsDeps = {
   providerModule?: (id: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 };
+
+/** Every file under `root` as paths relative to it; none when it isn't there. (The tree is checked out from git without symlinks, so a link never reaches a proposal's file list or is replaced.) */
+function filesUnder(root: string, rel = ""): string[] {
+  if (!existsSync(join(root, rel))) return [];
+  return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {
+    const at = rel ? `${rel}/${e.name}` : e.name;
+    return e.isDirectory() ? filesUnder(root, at) : [at];
+  });
+}
 
 /** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. */
 export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
@@ -645,6 +657,57 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("settings change filed", { task: issue.identifier, kinds: typed.map((c) => c.kind), record: r.id, tier: r.tier, ...(requester ? { agent: requester.key } : {}) });
     return { record: r.id, tier: r.tier, state: r.state, sha };
   }
+  /**
+   * The owner's own Claude proposes a local module (propose_module): a bounded set of text files under `modules/<name>/`, checked
+   * (module-proposal.ts), written on the instance's main at the base it names and compiled before and after, then filed as one
+   * kernel.apply the AI reviewer decides, like any local module. The sign-in is checked (a fresh authorization) but never decides
+   * the card. The same content again is the same card; different content closes the module's open card and files a new one.
+   * The plan is written into the module as PLAN.md, so the card, the reviewer and the owning agent all read it.
+   */
+  async function proposeModule(taskId: unknown, body: unknown, credential?: unknown) {
+    if (credential === undefined) refuse("sign in again: a module is proposed only in the owner's own sign-in");
+    const { issue } = await ownerTask(taskId, credential);
+    const lists = d.proposals ?? refuse("modules can't be proposed on this kernel");
+    let p;
+    try { p = checkProposal(body); } catch (e) { if (e instanceof ProposalRefused) refuse(e.message); throw e; }
+    if ("PLAN.md" in p.files) refuse("PLAN.md: written by the kernel from `plan`; leave it out");
+    const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
+    const branch = branchOf(p.name, proposalHash(p));
+    const earlier = lists.list().filter((r) => branchNameOf(r.branch) === p.name);
+    const again = earlier.find((r) => r.branch === branch && ["review", "owner", "approved", "claimed", "done"].includes(r.state));
+    if (again) return { record: again.id, tier: again.tier, state: again.state, sha: again.sha, existing: true };
+    const { base } = await d.main([]);
+    if (base !== p.base) refuse(`the instance's main is ${base}, not ${p.base}: read build_guide again and propose on that commit`);
+    const dir = mkdtempSync(join(tmpdir(), "aidenhq-module-"));
+    try {
+      await d.tree(base, dir);
+      const root = join(dir, "modules", p.name);
+      const had = filesUnder(root);
+      const compiledAt = (what: string) => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${what}: ${(e as Error).message}`); } };
+      const before = compiledAt(`the instance doesn't compile at ${base.slice(0, 12)}`);
+      const row = before.catalog.find((m: Dict) => m.name === p.name);
+      if (row && row.tier !== "local") refuse(`${p.name} is already ${row.tier === "official" ? "an official" : "a marketplace"} module: pick another name`);
+      let named: unknown;
+      try { named = YAML.parse(p.files["module.yaml"]!)?.name; } catch (e) { refuse(`module.yaml doesn't parse: ${(e as Error).message.split("\n")[0]}`); }
+      if (named !== p.name) refuse(`module.yaml's name is ${JSON.stringify(named)}, not ${p.name}`);
+      const files = new Map<string, string | null>(had.map((f) => [`modules/${p.name}/${f}`, null]));
+      for (const [rel, text] of Object.entries({ ...p.files, "PLAN.md": `${p.plan.trim()}\n` })) files.set(`modules/${p.name}/${rel}`, text);
+      for (const [f, t] of files) {
+        if (t === null) rmSync(join(dir, f), { force: true });
+        else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
+      }
+      compiledAt("it doesn't compile");
+      const ident = String(issue.identifier ?? taskId).toLowerCase();
+      const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `module: ${p.name} (${issue.identifier ?? taskId})\n\nProposed by the owner's own Claude (propose_module) on ${issue.identifier ?? taskId}; written by the kernel from the files it sent, which compile. The plan is modules/${p.name}/PLAN.md.` });
+      const r = await d.file({ repo, branch, sha }, taskId as string);
+      // The old card closes only once the new one stands, so a refused re-proposal leaves the old one to decide.
+      for (const o of earlier) if (["review", "owner"].includes(o.state) && lists.close(o.id, `superseded: ${p.name} was proposed again as ${r.id} (${ident})`)) d.log?.("module proposal superseded", { module: p.name, record: o.id, by: r.id });
+      d.log?.("module proposed", { task: issue.identifier, module: p.name, record: r.id, tier: r.tier });
+      return { record: r.id, tier: r.tier, state: r.state, sha };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   /** The Library's install plan of a catalog entry: the instance at main with the install written in, compiled as this host compiles it, and what it hands out, bound by a digest. `settings`: values for its settings with no default.
    * A marketplace module whose services build from its source: the plan names the exact source each builds from (its build folder's content hash at that commit), so a new builder or host rebuilds it with no save. */
   async function libraryPlan(entry: unknown, settings: unknown = {}) {
@@ -730,7 +793,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
   }
-  return Object.assign(apply, { asAgent, ownerTask, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
+  return Object.assign(apply, { asAgent, ownerTask, proposeModule, head: async () => (await d.main([])).base, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {

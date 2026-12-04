@@ -514,6 +514,13 @@ const settingsChange = createSettingsChanges({
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
+  // propose_module: the instance's own settings-filed applies, to find a retry's card and close a superseded one.
+  proposals: {
+    list: () => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 200, { kinds: ["kernel.apply"] })
+      .filter((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name)
+      .map((r) => ({ id: r.id, branch: String((r.args as { branch?: unknown }).branch ?? ""), state: r.state, tier: r.tier, sha: String((r.args as { sha?: unknown }).sha ?? "") })),
+    close: (id, text) => records.close(id, "cancelled", text),
+  },
   provider: () => gw.provider().provider,
   providerModule: providerModuleOf,
   credentialAccount: async (c) => {

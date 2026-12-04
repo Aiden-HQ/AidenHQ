@@ -35,7 +35,7 @@ import { notePrTask } from "./pr-tasks.ts";
 
 import { packBundle, type OpsContext } from "./ops.ts";
 import { copyBoxBundle, publishRef } from "@aidenhq/sdk/box-bundle";
-import { SETTINGS_PATHS } from "@aidenhq/sdk/instance-paths";
+import { MODULE_FILE, SETTINGS_PATHS } from "@aidenhq/sdk/instance-paths";
 import { noteKept } from "./tidy.ts";
 import * as setupWrite from "./setup.ts";
 import { digestOf, upsertMarketplace } from "./share.ts";
@@ -2091,7 +2091,9 @@ export function createService(o: Options) {
     if (!same(s.slug, o.instanceRepo)) throw fail(403, `a settings change writes only the instance repo (${o.instanceRepo ?? "not set"}), not ${s.slug}`);
     const files: Record<string, string | null> = b.files && typeof b.files === "object" && !Array.isArray(b.files) ? b.files : {};
     const paths = Object.keys(files);
-    if (!paths.length || paths.some((p) => !SETTINGS_PATHS.test(p) || (files[p] !== null && typeof files[p] !== "string"))) throw fail(400, "files: instance config paths, each a text or null");
+    // A settings change writes config paths; a module proposal (propose_module, branch module/<name>-<hash>) the files of one local module.
+    const allowed = String(b.branch ?? "").startsWith("module/") ? MODULE_FILE : SETTINGS_PATHS;
+    if (!paths.length || paths.some((p) => !allowed.test(p) || (files[p] !== null && typeof files[p] !== "string"))) throw fail(400, "files: instance config paths or a module's files, each a text or null");
     const message = String(b.message ?? "").slice(0, 2000);
     const sha = await commitOnHead(s.slug, "settings", message || "settings", async (_dir, head, def) => {
       if (head !== String(b.base ?? "")) throw fail(409, `the instance's ${def} moved on since the change was read; try again`);

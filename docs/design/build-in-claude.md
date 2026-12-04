@@ -1,0 +1,45 @@
+# Build in Claude, and New app
+
+Two ways to ask for an app or a teammate; both end as the same thing, a local module (`modules/<name>/` in the instance repo) that lands
+through one `kernel.apply` card the AI reviewer decides, and that the App builder (apps) or the hiring agent's normal ownership (teammates)
+keeps afterwards.
+
+- **New app** (Apps page) and **+ New agent** (hiring page) open the builder's page with the composer ready. The board finds the builder
+  by role, never by key (`/api/build/builders`: grants role `app-requests` for apps, `kernel.architect` for teammates). The App builder
+  writes a one-page plan (Primer when connected), gets the owner's one wireframe pick from the Designer, then delegates the module to
+  the Engineer.
+- **Build in Claude** (same two pages; an app's page has **Improve in Claude**) copies a short prompt the owner pastes into Claude Code
+  or Codex. The template is `modules/apps-platform/prompts/build-in-claude.md`; the board fills the owner's words (fenced, their
+  closing fence neutralised), the connect commands Settings › Connect your Claude shows (`web/src/build-in-claude.tsx`) and the kind.
+  claude.ai can design with the owner but not build: the guide tells it to hand the plan to the App builder with `ask`.
+
+## The owner MCP's build tools
+
+The prompt carries no rules; the instructions are served, so they always match the instance's version.
+
+- `build_guide(kind: app|teammate, cursor)`: pages under ~5k characters of the product's own text (the process and rules in
+  `modules/apps-platform/prompts/build-guide.md`, then look-first, the App builder's "A new app", write-code's `references/apps.md` and the
+  design-system guidelines and checklist for an app; the Architect's design-doc, design and definition skills, agent anatomy and the
+  templates README for a teammate), then this instance's facts as pages (sources with view columns, connection tools by read/write,
+  existing apps and teammates, design tokens). The product's text is the reply's text; the instance's facts are in `structuredContent`,
+  so they come back fenced as data. Every page names `base`, the instance main's commit.
+- `build_kit(kind, path?)`: the index of the starter files at the pinned product version (the app template and the starter's code, or
+  the agent templates), or one file's text. Files are listed from the product's folders.
+- `source_sample(source, view, limit)`: at most 10 newest rows of one readable view, long text cut, through apps-mcp's read-only
+  login (`/internal/source-sample`), fenced as untrusted.
+- `propose_module(name, base, files, plan)`: a write, so the board asks the kernel afresh about the bearer. The kernel
+  (`kernel/src/module-proposal.ts`, `settings-change.ts proposeModule`) checks the proposal (paths a local module's apply may land,
+  text only, bounded, no secret by `maskSecrets`), refuses an official module's name or a `base` that is not main's head, writes the
+  files (plus the plan as `PLAN.md`; a file the proposal leaves out is removed) on that base, compiles the instance before and
+  after, and files one `kernel.apply` the AI reviewer decides. The same content is the same card; changed content closes the module's
+  open card (cancelled) and files a new one. The code host's write accepts `module/<name>-<hash>` branches with a module's files.
+
+## Limits
+
+The apply card shows at most `DIFF_MAX` characters of changed text (lockfiles excluded), so a module proposed this way stays lean; an
+app's whole starter does not fit one card.
+
+## New installs
+
+Nothing is configured: the buttons need no module but the builders (the App builder is in `apps-platform`, the Architect in
+`agent-builder`); with none on the team, New app and New agent are not shown and Build in Claude is the one primary action.
