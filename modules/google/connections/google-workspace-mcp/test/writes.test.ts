@@ -347,6 +347,20 @@ describe("Gmail writes", () => {
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
   });
 
+  it("refuses when a lagging search still lists only the read ids but the thread resource already carries the reply", async () => {
+    // A reply arrived after the read: the search has not indexed it yet, the thread resource has it. The guard must not let a
+    // threads.modify reach that unseen reply.
+    const g = google({
+      ...listed("m1"),
+      [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },
+      [`POST ${GM}/threads/t1/modify`]: {},
+    });
+    const ws = new MultiWorkspace(creds(), "primary", g.impl);
+
+    await expect(ws.gmailUntrash("t1", ["m1"])).rejects.toThrow(/thread changed since you read it/);
+    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
+  });
+
   it("marks each reviewed message read or unread, never the live thread, leaving other labels alone", async () => {
     const g = google({
       ...listed("m2", "m1"),

@@ -799,14 +799,23 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
+  /** The thread resource's message ids, a second witness that can lag less than the search, or `undefined` when Gmail has no such thread. */
+  private async threadResourceIds(threadId: string): Promise<string[] | undefined> {
+    return this.g
+      .get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" })
+      .then((t) => (t.messages ?? []).map((m) => m.id))
+      .catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
+  }
+
   /**
    * Refuses when the thread no longer holds exactly `messageIds`, the ids the caller read: a message gained while the
-   * write waited for review would otherwise be archived or trashed unseen.
+   * write waited for review would otherwise be archived or trashed unseen. The search set settles membership, and the
+   * thread resource is a second witness: a reply it already carries but a lagging search has not indexed is a change too.
    */
   private async assertSameMessages(threadId: string, messageIds: string[]): Promise<void> {
-    const now = (await this.threadMessageIds(threadId)).sort();
-    const read = [...messageIds].sort();
-    if (now.length !== read.length || now.some((id, i) => id !== read[i])) {
+    const read = new Set(messageIds);
+    const [now, held] = await Promise.all([this.threadMessageIds(threadId), this.threadResourceIds(threadId)]);
+    if (held?.some((id) => !read.has(id)) || now.length !== read.size || now.some((id) => !read.has(id))) {
       throw new Error("the thread changed since you read it: re-read it and ask the owner again");
     }
   }
@@ -855,7 +864,8 @@ export class Workspace {
       return Promise.reject(err);
     });
     const read = new Set(messageIds);
-    const added = messages.filter((id) => !read.has(id));
+    const held = (await this.threadResourceIds(threadId).catch(() => undefined)) ?? [];
+    const added = [...messages, ...held].filter((id) => !read.has(id));
     if (added.length) throw new Error("the thread gained a message since you read it: re-read it and ask the owner again");
     const current = new Set(messages);
     for (const id of messageIds) {
