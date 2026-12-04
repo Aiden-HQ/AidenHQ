@@ -451,7 +451,7 @@ async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Pro
         if (!keptItems(it, ids)) continue;
         await put(ISSUE_CHANGE, {
           issue_key: key, entry_no: at + n, item_no: k, project, changed_at: e.created ?? null, author_id: e.author?.accountId ?? null, author: e.author?.displayName ?? null,
-          field: it.field ?? null, field_id: it.fieldId ?? null, from_id: it.from ?? null, from_value: capText(it.fromString ?? null, 1024).text, to_id: it.to ?? null, to_value: capText(it.toString ?? null, 1024).text,
+          field: it.field ?? null, field_id: it.fieldId ?? null, from_id: it.from ?? null, from_value: capText(it.fromString ?? null, 1024).text, to_id: it.to ?? null, to_value: capText(Object.hasOwn(it, "toString") ? it.toString : null, 1024).text, // own key: a missing one reads Object.prototype.toString
         }, true);
       }
     at += entries.length;
