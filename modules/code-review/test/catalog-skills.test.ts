@@ -226,7 +226,7 @@ test("a skill stopped at the skills' time limit keeps what it found: the restate
   const t0 = Date.now();
   // The restate is asked only for the skills that started; the runner says the rest never did.
   const f = fakeRun({ restate: ran(true), slow: true });
-  const r = await f.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.0056); // 3 turn allowances: 1 s
+  const r = await f.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.0167); // 3 turn allowances: 3 s, long enough for the fixture to emit its session first
   assert.ok(Date.now() - t0 < 10_000, "stopped at the limit, not after the skill's 30 s");
   assert.equal(r.cause, undefined);
   assert.equal(r.read, true);
@@ -234,7 +234,7 @@ test("a skill stopped at the skills' time limit keeps what it found: the restate
   assert.deepEqual(f.turns().map((t) => t.task!.slice(0, 11)), ["/p:one", "Now restate"], "the next skill never starts; the restate does");
   // A later skill stopped before it called any tool: the earlier one's findings are still restated and kept.
   const g = fakeRun({ restate: ran(true, false), stuckTwo: true });
-  const h = await g.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.0056);
+  const h = await g.run([{ skill: "/p:one", args: "" }, { skill: "/p:two", args: "" }], 0.0167);
   assert.equal(h.cause, undefined);
   assert.match(String(h.incomplete), /didn't review the code \(\/p:two: stopped at the skills' time limit\)/);
   assert.doesNotMatch(String(h.incomplete), /\/p:one/);

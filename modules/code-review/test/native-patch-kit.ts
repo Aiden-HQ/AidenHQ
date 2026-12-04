@@ -19,7 +19,12 @@ export function codexDir() {
     const mine = `${prefix}.${process.pid}`;
     mkdirSync(mine, { recursive: true });
     try { execFileSync("npm", ["i", "--silent", "--prefer-offline", "--fetch-retries=0", "--fetch-timeout=30000", "--prefix", mine, `@openai/codex@${PIN}`], { stdio: "inherit" }); } catch { rmSync(mine, { recursive: true, force: true }); return null; }
-    try { renameSync(mine, prefix); } catch { rmSync(mine, { recursive: true, force: true }); }
+    // Another file's rename may have won; an interrupted install's leftovers (no binary) are replaced.
+    try { renameSync(mine, prefix); } catch {
+      if (!existsSync(join(bin, "codex"))) { rmSync(prefix, { recursive: true, force: true }); try { renameSync(mine, prefix); } catch { /* lost the race again: checked below */ } }
+      rmSync(mine, { recursive: true, force: true });
+    }
+    if (!existsSync(join(bin, "codex"))) return null;
   }
   return bin;
 }
