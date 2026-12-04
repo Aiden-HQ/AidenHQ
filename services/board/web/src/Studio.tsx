@@ -155,7 +155,14 @@ function PlanPane({ build }: { build: BuildRow }) {
 }
 
 /** A design option's image: an address the board serves (a task's file), never another site. */
-const imageSrc = (src: string) => (src.startsWith("/") && !src.startsWith("//") ? src : undefined);
+const imageSrc = (src: string) => {
+  try {
+    const u = new URL(src, location.href);
+    return u.origin === location.origin ? u.pathname + u.search : undefined;
+  } catch {
+    return undefined;
+  }
+};
 
 function DesignPane({ build, chosen, choose }: { build: BuildRow; chosen?: string; choose: (n: string) => void }) {
   const designs = build.designs ?? [];

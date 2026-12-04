@@ -11,23 +11,21 @@ export const claudeCodeConnect = (origin: string) => `claude mcp add -s user --t
 export const codexConnect = (origin: string) => `codex mcp add aidenhq --url ${origin}/mcp`;
 
 /** The template with its brackets filled. The owner's text goes in last and with its closing fence line made harmless, so it can't end its own fence or fill another bracket. */
-export function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string; existing?: string }): string {
+export function buildPrompt(template: string, o: { kind: "app" | "teammate"; description: string; origin: string }): string {
   const connect = `   Claude Code: ${claudeCodeConnect(o.origin)}, then /mcp, choose aidenhq, Authenticate.\n   Codex CLI: ${codexConnect(o.origin)}`;
   const words = o.description.trim().slice(0, 4000).replaceAll(">>>", "> > >");
-  // An existing app is named apart from the owner's editable words, so editing them never turns the request into a new build.
-  const existing = o.existing ? `This is about my existing ${o.kind}, named \`${o.existing.replace(/[^a-z0-9-]/g, "")}\`: look it up (\`apps\`), improve it; don't build a new one.\n\n` : "";
-  return template.replaceAll("{{existing}}", existing).replaceAll("{{kind}}", o.kind).replaceAll("{{connect}}", connect).replace("{{description}}", () => words);
+  return template.replaceAll("{{kind}}", o.kind).replaceAll("{{connect}}", connect).replace("{{description}}", () => words);
 }
 
 /** Builds the prompt from what the owner typed (may be empty) and copies it; `panel` shows the three steps, with the prompt to copy by hand when the browser won't. */
 export function useBuildInClaude(kind: "app" | "teammate") {
   const [done, setDone] = useState<{ text: string; copied: boolean } | null>(null);
   const [error, setError] = useState("");
-  async function start(description = "", existing?: string) {
+  async function start(description = "") {
     setError("");
     try {
       const { template } = await api.buildPrompt();
-      const text = buildPrompt(template, { kind, description, origin: location.origin, existing });
+      const text = buildPrompt(template, { kind, description, origin: location.origin });
       const copied = (await navigator.clipboard?.writeText(text).then(() => true, () => false)) ?? false;
       setDone({ text, copied });
     } catch (e) {
