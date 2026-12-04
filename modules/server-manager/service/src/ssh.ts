@@ -1,4 +1,4 @@
-// The one transport to a server (spec §4): one SSH connection per run, a key named from the map, a pinned host key, batch mode and fixed timeouts. Nothing a caller wrote runs on a host: only the fixed
+// The one transport to a server: one SSH connection per run, a key named from the map, a pinned host key, batch mode and fixed timeouts. Nothing a caller wrote runs on a host: only the fixed
 // argument lists this module builds (apt.ts) with validated values.
 // A key is held only at connect time: written to a mode-0600 file in the container's tmpfs, named on the ssh command line by path (never value), unlinked in a finally; never logged, returned or recorded, and every error string is scrubbed of it.
 import { spawn } from "node:child_process";
@@ -6,7 +6,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writ
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
-/** The bounds §4 states: connect 15 s, read 120 s, install 1500 s, reboot wait 900 s. `lock` is for a call that may wait on the dpkg lock: it must outlast `flock` and apt's `DPkg::Lock::Timeout=600` or a patch would be killed for a lock it was told to wait out (§11.9). */
+/** The bounds: connect 15 s, read 120 s, install 1500 s, reboot wait 900 s. `lock` is for a call that may wait on the dpkg lock: it must outlast `flock` and apt's `DPkg::Lock::Timeout=600` or a patch would be killed for a lock it was told to wait out. */
 export const TIMEOUTS = { connect: 15, read: 120_000, lock: 660_000, install: 1_500_000, reboot: 900_000 };
 
 export class HostKeyChanged extends Error {
@@ -73,7 +73,7 @@ export const quoteWords = (argv: string[]) => argv.map(quote);
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
 
-/** What ssh is told for one host: batch, always (no password prompt, agent, X11, port forwarding or TTY), the pin file checked in `strict` mode, and the key only when one is given (§4). */
+/** What ssh is told for one host: batch, always (no password prompt, agent, X11, port forwarding or TTY), the pin file checked in `strict` mode, and the key only when one is given. */
 function sshBase(m: SshMachine, strict: "accept-new" | "yes", pinFile: string, keyFile?: string): string[] {
   const args = [
     "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
@@ -115,7 +115,7 @@ function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
   });
 }
 
-/** The key a host presents, read *without* authenticating: ssh records the host key before user authentication and `PreferredAuthentications=none` stops there, so a private key is never offered to an unchecked host (§4, §10). No `-i`: the scan holds no key. */
+/** The key a host presents, read *without* authenticating: ssh records the host key before user authentication and `PreferredAuthentications=none` stops there, so a private key is never offered to an unchecked host. No `-i`: the scan holds no key. */
 async function scanPresented(t: Transport, machine: SshMachine): Promise<{ fingerprints: string[]; knownHosts: string }> {
   const dir = mkdtempSync(join(t.config.tmpDir ?? tmpdir(), "sm-scan-"));
   chmodSync(dir, 0o700);
@@ -130,7 +130,7 @@ async function scanPresented(t: Transport, machine: SshMachine): Promise<{ finge
   }
 }
 
-/** The owner's re-pin (§10): the host's key as presented now, written to `<stateDir>/known_hosts/<machine>`. The fingerprint the owner was shown must be among the presented keys or nothing is written (a stale click cannot pin a third key). */
+/** The owner's re-pin: the host's key as presented now, written to `<stateDir>/known_hosts/<machine>`. The fingerprint the owner was shown must be among the presented keys or nothing is written (a stale click cannot pin a third key). */
 export async function repin(t: Transport, machine: SshMachine, expected: string): Promise<{ fingerprint: string }> {
   const { fingerprints: seen, knownHosts } = await scanPresented(t, machine);
   if (!seen.length) throw new Error(`${machine.name}: unreachable (the host presented no host key): nothing was re-pinned`);
@@ -149,7 +149,7 @@ export class Connection {
   readonly machine: SshMachine;
   private readonly t: Transport;
   readonly pinFile: string;
-  /** The pin this run verified, copied once at open: every later command checks this file, so an owner's re-pin mid-run cannot move the trust anchor under a write in flight (§4). */
+  /** The pin this run verified, copied once at open: every later command checks this file, so an owner's re-pin mid-run cannot move the trust anchor under a write in flight. */
   private runPin: string | null = null;
   private readonly secret: string;
 
@@ -163,7 +163,7 @@ export class Connection {
   }
 
   private baseArgs(strict: "accept-new" | "yes" = "yes", pinFile = this.runPin ?? this.pinFile): string[] {
-    // Every connection checks the pin: the first may record what the host presents, the rest must match it exactly (§4).
+    // Every connection checks the pin: the first may record what the host presents, the rest must match it exactly.
     return sshBase(this.machine, strict, pinFile, this.keyFile ?? undefined);
   }
 
@@ -183,7 +183,7 @@ export class Connection {
   }
 
   /**
-   * Opens the connection, deciding the host key before anything runs or authenticates (§4, §10): the first connection records what the host presents (trust-on-first-use) unless the entry names an
+   * Opens the connection, deciding the host key before anything runs or authenticates: the first connection records what the host presents (trust-on-first-use) unless the entry names an
    * `expected_fingerprint`, which must match or the run refuses with nothing pinned; a pinned machine must present a pinned key or the run refuses and only the owner's reset helps.
    * The key is read before authentication, so an unexpected key is never authenticated against and a refusal names the key presented.
    */
@@ -196,7 +196,7 @@ export class Connection {
     // The key is written only once the host key is known to be the expected one: never on a command line for an unchecked host.
     this.writeKey();
     const first = before.length === 0;
-    // `expected_fingerprint` checks only the *first* connection (§4); once pinned, the pin is the authority, or a rotated key the owner re-pinned (§10) could never connect (the module cannot rewrite an owner-only setting).
+    // `expected_fingerprint` checks only the *first* connection; once pinned, the pin is the authority, or a rotated key the owner re-pinned could never connect (the module cannot rewrite an owner-only setting).
     if ((first && this.machine.expected_fingerprint) || !first) {
       const expected = first && this.machine.expected_fingerprint ? [this.machine.expected_fingerprint] : before;
       if (!presented.some((f) => expected.includes(f))) {
@@ -238,7 +238,7 @@ export class Connection {
     return line.slice(0, 300);
   }
 
-  /** Runs one fixed argv and returns its output; the timeout is the caller's bound (§4). ssh hands the words to the host's shell, so every word is checked against a narrow charset and the command is refused if any falls outside. */
+  /** Runs one fixed argv and returns its output; the timeout is the caller's bound. ssh hands the words to the host's shell, so every word is checked against a narrow charset and the command is refused if any falls outside. */
   async exec(argv: string[], timeoutMs = TIMEOUTS.read): Promise<ExecResult> {
     if (!this.keyFile) throw new Error("the connection was not opened");
     for (const a of argv) if (!commandWordOk(a)) throw new Error(`${this.machine.name}: refused a command word outside the allowed characters`);

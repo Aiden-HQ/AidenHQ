@@ -1,12 +1,12 @@
-// One sanitized status row per server (spec §8), written at most once per run, after it, and never waited on: a failed publish is logged and skipped so patching works while the warehouse is down.
-// The row carries no key, address, user name or package list. The read half lives here too: the fixed argument lists run on a host to answer §5's four questions, and the pure function turning one read pass into a row; nothing a caller sends becomes argv.
+// One sanitized status row per server, written at most once per run, after it, and never waited on: a failed publish is logged and skipped so patching works while the warehouse is down.
+// The row carries no key, address, user name or package list. The read half lives here too: the fixed argument lists run on a host to answer the four status questions, and the pure function turning one read pass into a row; nothing a caller sends becomes argv.
 import { detect, parseAptConfig, parseOsRelease, parseSimulatedUpgrade, readoutFrom, unattendedUpgrades, type OsRelease, type Readout } from "./apt.ts";
 import type { Machine } from "./config.ts";
 import type { StatusRow } from "./status-store.ts";
 import type { Connection, ExecResult } from "./ssh.ts";
 import type { Table } from "@aidenhq/sdk/source-store";
 
-/** The read pass (§5). `apt-get -s upgrade` decides what would upgrade (a held package is not in it); `apt-cache policy` prints sources only when asked about names, so it is asked about exactly those (`policyArgs`). */
+/** The read pass. `apt-get -s upgrade` decides what would upgrade (a held package is not in it); `apt-cache policy` prints sources only when asked about names, so it is asked about exactly those (`policyArgs`). */
 export const READ = {
   osRelease: ["cat", "/etc/os-release"],
   simulatedUpgrade: ["apt-get", "-s", "upgrade"],
@@ -20,7 +20,7 @@ export const READ = {
   rebootPkgs: ["cat", "/var/run/reboot-required.pkgs"],
   unattendedUnit: ["systemctl", "is-enabled", "unattended-upgrades"],
   aptConfig: ["apt-config", "dump"],
-  // The ESM-apps packages the suite test cannot see (§5); not on every host, so a missing tool is simply no answer.
+  // The ESM-apps packages the suite test cannot see; not on every host, so a missing tool is simply no answer.
   securityStatus: ["ubuntu-security-status", "--format", "json"],
 } as const;
 
@@ -47,7 +47,7 @@ const FAILED = "failed";
 export function stateOfError(e: unknown): { state: string; detail: string } {
   const name = (e as { name?: string })?.name;
   if (name === "HostKeyChanged") {
-    // The presented key is carried as a field, not left to a regex over a truncated message: it is what §10's re-pin names.
+    // The presented key is carried as a field, not left to a regex over a truncated message: it is what the re-pin names.
     const seen = (e as { seen?: string }).seen;
     const detail = seen ? `the host presented ${seen}: nothing ran` : String((e as Error).message ?? e).slice(0, 300);
     return { state: "host-key-changed", detail };
@@ -73,7 +73,7 @@ export interface Facts {
 }
 
 export async function readFacts(c: Connection, o: { state: boolean }): Promise<Facts | { unsupported: string }> {
-  // os-release first, deciding the family before any family-specific command: a Fedora host has no apt-cache, so asking would report `failed` where the answer is `unsupported` (§5).
+  // os-release first, deciding the family before any family-specific command: a Fedora host has no apt-cache, so asking would report `failed` where the answer is `unsupported`.
   const os = parseOsRelease((await c.exec([...READ.osRelease])).stdout);
   const family = detect(os);
   if ("unsupported" in family) return family;
@@ -119,7 +119,7 @@ export async function readHost(c: Connection, pin?: { fingerprint: string; first
   try {
     const facts = await readFacts(c, { state: true });
     if ("unsupported" in facts) return { ok: false, state: "unsupported", detail: facts.unsupported };
-    // §4: every run reports the fingerprint it used, so a pin that is not the one the owner expected is visible in the report.
+    // Every run reports the fingerprint it used, so a pin that is not the one the owner expected is visible in the report.
     return { ok: true, readout: readoutOf(facts), ...(pin ? { fingerprint: pin.fingerprint, first_pinned: pin.firstPinned } : {}) };
   } catch (e) {
     const { state, detail } = stateOfError(e);
@@ -127,8 +127,8 @@ export async function readHost(c: Connection, pin?: { fingerprint: string; first
   }
 }
 
-/** The fingerprint a failed read saw when the host presented a different key (§10): the page offers a re-pin only with a key the owner was shown, never from an ssh message's text. */
-export function fingerprintOf(checked: { state: string; detail: string }): string | null {
+/** The fingerprint a failed read saw when the host presented a different key: the page offers a re-pin only with a key the owner was shown, never from an ssh message's text. */
+function fingerprintOf(checked: { state: string; detail: string }): string | null {
   if (checked.state !== "host-key-changed") return null;
   const m = /presented (SHA256:[A-Za-z0-9+/]{43})/.exec(checked.detail);
   return m ? m[1]! : null;
@@ -136,7 +136,7 @@ export function fingerprintOf(checked: { state: string; detail: string }): strin
 
 export function rowOf(machine: Machine, checked: Checked, at: string): StatusRow {
   if (!checked.ok) {
-    // A changed key's row keeps the presented fingerprint, which the page offers to re-pin (§10); without it the recovery has nothing safe to name.
+    // A changed key's row keeps the presented fingerprint, which the page offers to re-pin; without it the recovery has nothing safe to name.
     const seen = fingerprintOf(checked);
     return { name: machine.name, distro: null, state: checked.state, pending: null, security: null, security_known: null, reboot_needed: null, disk: null, ...(seen ? { fingerprint: seen } : {}), updated_at: at };
   }
@@ -154,7 +154,7 @@ export function rowOf(machine: Machine, checked: Checked, at: string): StatusRow
   };
 }
 
-export const SERVERS: Table = {
+const SERVERS: Table = {
   name: "server",
   key: ["name"],
   cols: {
@@ -208,7 +208,7 @@ COMMENT ON VIEW src_servers.fleet IS 'The whole fleet in one row: how many machi
 GRANT SELECT ON src_servers.servers, src_servers.fleet TO agents_open;`;
 
 export function publishRow(machine: Machine, checked: Checked, at: string): Record<string, unknown> {
-  // A failure publishes its controlled state only: the detail (ssh message, key name, connection detail) is for the owner's check response, never a row every agent with the warehouse may read (§8).
+  // A failure publishes its controlled state only: the detail (ssh message, key name, connection detail) is for the owner's check response, never a row every agent with the warehouse may read.
   const r = rowOf(machine, checked, at);
   const readout = checked.ok ? checked.readout : undefined;
   return {

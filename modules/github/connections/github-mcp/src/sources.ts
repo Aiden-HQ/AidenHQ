@@ -18,7 +18,7 @@ export const ISSUE: Table = {
   url: "url",
   search: ["title", "body"],
 };
-export const PROJECT: Table = {
+const PROJECT: Table = {
   name: "project",
   key: ["project"],
   cols: { project: "text", org: "text", number: "integer", title: "text", url: "text", closed: "boolean", source_updated_at: "timestamptz" },

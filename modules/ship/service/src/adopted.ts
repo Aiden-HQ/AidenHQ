@@ -13,7 +13,7 @@ import type { State } from "./state.ts";
 type Json = any;
 const HALF_HOUR = 30 * 60_000;
 type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
-export type AdoptedOptions = {
+type AdoptedOptions = {
   gh: Gh; state: State;
   settings(repo: string): ShipSettings | null; paused(): boolean;
   kernel: Kernel;

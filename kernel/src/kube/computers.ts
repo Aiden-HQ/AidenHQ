@@ -170,4 +170,3 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
     }) as BoxExec,
   };
 }
-export type KubeComputers = ReturnType<typeof kubeComputers>;

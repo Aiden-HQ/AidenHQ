@@ -1,4 +1,4 @@
-// A phone's task drawer (web/src/App.tsx, Drawer.tsx): #1866, the bottom tab bar painted over the drawer's composer and
+// A phone's task drawer (web/src/App.tsx, Drawer.tsx): the bottom tab bar painted over the drawer's composer and
 // the header wrapped Done onto a second row. The drawer's route takes the whole screen, so no bottom bar is drawn over it.
 import { afterEach, beforeEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";

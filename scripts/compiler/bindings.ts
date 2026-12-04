@@ -1,9 +1,9 @@
-// Virtual capabilities, conflicts and the binding table (spec §3.7, §5.7.1): dependents name a capability (`requires: [engine]`), implementations `provides` it, a single-provider one adds `conflicts` on the same name. An apply leaving any binding dangling is refused, so a replace or remove can't strand an agent's engine, grant, role or dependency.
+// Virtual capabilities, conflicts and the binding table: dependents name a capability (`requires: [engine]`), implementations `provides` it, a single-provider one adds `conflicts` on the same name. An apply leaving any binding dangling is refused, so a replace or remove can't strand an agent's engine, grant, role or dependency.
 
 type Dict = Record<string, unknown>;
-export type ModuleDef = Dict;
-export type InstanceDef = { reviewer?: unknown; writes?: unknown };
-export type Dangling = { binding: string; owner: string; missing: string };
+type ModuleDef = Dict;
+type InstanceDef = { reviewer?: unknown; writes?: unknown };
+type Dangling = { binding: string; owner: string; missing: string };
 
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 const map = (v: unknown): Dict => (isMap(v) ? v : {});
@@ -29,7 +29,7 @@ export function capabilityProblems(all: Record<string, ModuleDef>): string[] {
   return p;
 }
 
-export function virtualProviders(enabled: Record<string, ModuleDef>): Record<string, string[]> {
+function virtualProviders(enabled: Record<string, ModuleDef>): Record<string, string[]> {
   const out: Record<string, string[]> = {};
   for (const [name, def] of Object.entries(enabled)) for (const c of strs(def.provides)) (out[c] = Object.hasOwn(out, c) ? out[c]! : []).push(name);
   return out;
@@ -47,7 +47,7 @@ export function conflictProblems(enabled: Record<string, ModuleDef>): string[] {
   return p;
 }
 
-/** Every binding that names something no enabled module declares (spec §5.7.1's table). Empty is required to apply. */
+/** Every binding that names something no enabled module declares. Empty is required to apply. */
 export function danglingBindings(enabled: Record<string, ModuleDef>, instance: InstanceDef): Dangling[] {
   const out: Dangling[] = [];
   const all = Object.values(enabled);

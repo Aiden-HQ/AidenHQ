@@ -14,9 +14,9 @@ import { promisify } from "node:util";
 import { SAFE_GIT_ARGS } from "./service.ts";
 
 const run = promisify(execFile);
-export const REVIEWED_RETENTION_DAYS = 30;
+const REVIEWED_RETENTION_DAYS = 30;
 
-export const reviewedIndex = (cacheDir: string) => join(cacheDir, ".reviewed-refs.jsonl");
+const reviewedIndex = (cacheDir: string) => join(cacheDir, ".reviewed-refs.jsonl");
 export const noteKept = (cacheDir: string, { repo, ref, now = new Date() }: { repo: string; ref: string; now?: Date }) => appendFileSync(reviewedIndex(cacheDir), `${JSON.stringify({ repo, ref, at: now.toISOString() })}\n`);
 
 async function git(cacheDir: string, repo: string, args: string[]): Promise<string> {
@@ -35,7 +35,7 @@ const readNotes = (cacheDir: string): Note[] =>
     } catch { return []; }
   });
 
-export async function pruneReviewedRefs(cacheDir: string, { days = REVIEWED_RETENTION_DAYS, now = Date.now() } = {}): Promise<string[]> {
+async function pruneReviewedRefs(cacheDir: string, { days = REVIEWED_RETENTION_DAYS, now = Date.now() } = {}): Promise<string[]> {
   const cut = now - days * 86_400_000;
   const latest = new Map<string, Note>();
   for (const e of readNotes(cacheDir)) {

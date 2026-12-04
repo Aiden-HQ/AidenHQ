@@ -56,7 +56,7 @@ export function toolJson(r: Awaited<ReturnType<CallHubSpot>>, tool: string): any
   throw new Error(`unexpected ${tool} response: ${texts.join(" ").slice(0, 200)}`);
 }
 
-export function parseRecords(o: any): CrmRecord[] {
+function parseRecords(o: any): CrmRecord[] {
   const list = o?.results;
   if (!Array.isArray(list)) throw new Error(`unexpected CRM answer: ${JSON.stringify(o).slice(0, 200)}`);
   const template = typeof o.urlTemplate === "string" ? o.urlTemplate.split("?")[0] : undefined;
@@ -155,8 +155,8 @@ export async function ownerEmails(call: CallHubSpot, deadline = Infinity): Promi
   }
 }
 
-export interface DealPipeline { id: string; label: string; order: number | null }
-export interface DealStage { id: string; label: string; pipeline: string; order: number | null; probability: number | null; closed: boolean; won: boolean }
+interface DealPipeline { id: string; label: string; order: number | null }
+interface DealStage { id: string; label: string; pipeline: string; order: number | null; probability: number | null; closed: boolean; won: boolean }
 
 /** Deal pipelines and their stages, from HubSpot's pipelines API (discover_hubspot_schema GET_PIPELINES). A stage is closed when
     HubSpot says so (metadata.isClosed) or its win probability is 0 or 1, and won when it is closed at probability 1. */

@@ -2087,7 +2087,7 @@ function dropBlock(content: string, drop: { start: number; end: number }): strin
  * one block headed by the meeting's marker is dropped, and only when its text is still exactly what a
  * publish rendered (`generated`) — an entry the owner added to is generated text plus theirs, and stays.
  */
-export function removeGeneratedEntry(content: string, eventId: string, generated: string): string {
+function removeGeneratedEntry(content: string, eventId: string, generated: string): string {
   const target = markerBlocks(content, meetingMarker(eventId)).find((b) => normalCorrectedEntry(b.block) === normalCorrectedEntry(generated));
   return target ? dropBlock(content, target) : content;
 }
@@ -2108,7 +2108,7 @@ export function removeDuplicateEntries(content: string, marker: string, canonica
   return dropBlock(content, drop);
 }
 
-export function addFrontmatterTags(content: string, tags: string[]): string {
+function addFrontmatterTags(content: string, tags: string[]): string {
   if (!content.startsWith("---\n")) return content;
   const end = content.indexOf("\n---", 3);
   if (end < 0) return content;

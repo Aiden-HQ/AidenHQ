@@ -56,7 +56,7 @@ async function authorize(req: IncomingMessage, body: unknown): Promise<{ ok: tru
     return { ok: false, body: Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!) };
   }
 }
-// The owner's sign-in, and every GitHub call of this process through it (spec §1): one client, one rate limiter, typed needs;
+// The owner's sign-in, and every GitHub call of this process through it: one client, one rate limiter, typed needs;
 // a tool answers an owner-fixable need as needs_owner, which the kernel routes. The token stays in this process.
 const stateDir = process.env.GITHUB_STATE_DIR ?? "/state";
 const mcpUrl = process.env.GITHUB_MCP_URL || "https://api.githubcopilot.com/mcp/";
@@ -726,7 +726,7 @@ async function serve(req: IncomingMessage, res: ServerResponse) {
 }
 
 /** A need met outside a tool call, reported through the queue that keeps and retries what the kernel couldn't take. */
-export type ReportNeed = (need: { cause: "scope"; scope: string }, detail: string) => Promise<void>;
+type ReportNeed = (need: { cause: "scope"; scope: string }, detail: string) => Promise<void>;
 
 /**
  * Starts both connections (8086 AidenHQ's tools, 8087 GitHub's own MCP and the sign-in) and hands back the owner's access and the

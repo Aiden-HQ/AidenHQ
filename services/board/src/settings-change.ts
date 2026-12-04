@@ -48,6 +48,8 @@ export const ChangeSchema = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("marketplace"), op: z.enum(["add", "update", "remove"]), name: NAME, source: z.object({ source: z.literal("github"), repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/) }).strict().optional(), sha: SHA.optional() }).strict(),
   // An agent's tools on one connection (overrides.agents.<key>.connections.<id>); null resets it to the module's grant.
   z.object({ kind: z.literal("grants"), agent: AGENT, connection: KEY, tools: z.array(z.string().max(100)).max(200).nullable() }).strict(),
+  // The skills every agent gets (overrides.all.skills.add): add puts a skill on the list, remove takes it off.
+  z.object({ kind: z.literal("all_skills"), add: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/)).max(50).optional(), remove: z.array(z.string().regex(/^[a-z0-9][a-z0-9-]*\.[a-z0-9][a-z0-9-]*$/)).max(50).optional() }).strict(),
   // A local module shared to a public repo (docs/design/sharing.md): the owner's save of one preview, bound to its digest,
   // source commit, repo, ref and base tip. The kernel exports it again and files it as his own github.publish_module.
   z.object({ kind: z.literal("share"), module: NAME, repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), ref: z.string().regex(/^(?!-)(?!.*\.\.)[\w./-]{1,200}$/), source: SHA, base: SHA, digest: z.string().regex(/^[0-9a-f]{64}$/) }).strict(),
@@ -79,7 +81,7 @@ const isPlainMap = (v: unknown): v is Record<string, unknown> => !!v && typeof v
  * Why a structured setting's value is refused (kernel/src/settings-change.ts boundedValue is the gate; this is the owner's
  * feedback): at most 8 levels and 2000 values, keys of letters, digits, _ . - / or *, plain strings of at most 500 characters.
  */
-export function boundedProblem(v: unknown): string | undefined {
+function boundedProblem(v: unknown): string | undefined {
   let n = 0;
   const walk = (x: unknown, depth: number): string | undefined => {
     if (++n > 2000) return "too many values";
@@ -112,7 +114,7 @@ const plain = (s: string) => !/[\x00-\x1f\x7f$]/.test(s);
  * The catalog row a module change names (`name` or `name@marketplace`), by name and marketplace. A third-party module is named
  * with its marketplace; turning one on whose bare name is already installed from elsewhere is refused (one module per name).
  */
-export function catalogModule(catalog: Catalog[], id: string, on = true): Catalog {
+function catalogModule(catalog: Catalog[], id: string, on = true): Catalog {
   const [bare, mkt] = id.split("@") as [string, string | undefined];
   const from = (x: Catalog) => x.marketplace ?? "aidenhq";
   const m = catalog.find((x) => x.name === bare && from(x) === (mkt ?? "aidenhq")) ?? catalog.find((x) => x.name === bare && !mkt && from(x) === "local");
@@ -204,6 +206,12 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     if (ch.op === "add" ? !ch.source || !ch.sha : ch.op === "update" ? !ch.sha || ch.source : ch.source || ch.sha) throw new ChangeRefused(ch.op === "add" ? "adding a marketplace names its GitHub owner/repo and a commit" : ch.op === "update" ? "updating a marketplace names only its new commit" : "removing a marketplace names only it");
     return ch;
   }
+  if (ch.kind === "all_skills") {
+    if (!(ch.add?.length || ch.remove?.length)) throw new ChangeRefused("add or remove at least one skill");
+    const unknown = (ch.add ?? []).find((id) => !compiled.skills?.[id]);
+    if (unknown) throw new ChangeRefused(`there is no skill ${unknown}`);
+    return ch;
+  }
   if (ch.kind === "routine") {
     if (!compiled.routines?.[ch.routine]) throw new ChangeRefused(`there is no routine ${ch.routine}`);
     return ch;
@@ -261,6 +269,7 @@ export function describe(ch: Change | InstallChange, compiled: Compiled | null):
   if (ch.kind === "marketplace") return `${ch.op} the ${ch.name} marketplace${ch.source ? ` (${ch.source.repo})` : ""}${ch.sha ? ` at ${ch.sha.slice(0, 12)}` : ""}`;
   if (ch.kind === "share") return `share the ${ch.module} module to ${ch.repo} (${ch.ref})`;
   if (ch.kind === "install") return `install ${ch.entry} from the Library`;
+  if (ch.kind === "all_skills") return `${[...(ch.add ?? []).map((id) => `every agent gets ${id}`), ...(ch.remove ?? []).map((id) => `${id} off the every-agent list`)].join("; ")}`;
   if (ch.kind === "routine") return `routine ${compiled?.routines?.[ch.routine]?.title ?? ch.routine}: ${ch.field} → ${ch.field === "schedules" ? ch.value.map((x) => x.label ?? x.schedule).join(", ") || "none" : ch.value ?? "the agent's model"}`;
   const name = compiled?.agents?.[ch.agent]?.name ?? ch.agent;
   if (ch.kind === "rules") return `${name}'s rules${ch.text.trim() ? "" : " cleared"}`;

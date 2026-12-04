@@ -19,10 +19,10 @@ const MAX_SUMMARIES = 20;
 const MODEL_INPUT_CHARS = 60_000;
 /** How long one summaries pass may run: the refresh is every 15 minutes and this leaves the drive pass its own room. */
 const SUMMARY_BUDGET_MS = 10 * 60_000;
-export const PROMPT_VERSION = "docs-summary-v1";
+const PROMPT_VERSION = "docs-summary-v1";
 
 /** A 400, 413 or 422 the provider pinned to this document's input or output (the request's own fields unnamed); a shared field's rejection is not. */
-export function isDocumentRefusal(err: unknown): boolean {
+function isDocumentRefusal(err: unknown): boolean {
   if (err instanceof ModelError) return err.kind === "other" && [400, 413, 422].includes(err.status) && !SHARED_FIELD.test(String(err.param ?? ""));
   return /^the summary was cut off/.test(String((err as Error)?.message ?? err));
 }

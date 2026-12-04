@@ -24,7 +24,7 @@ export const CHAT: Table = {
   tracked: ["title", "muted"],
   scope: "chat_id",
 };
-export const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols: { chat_id: "text", message_id: "text", reactions: "jsonb" }, tracked: ["reactions"], scope: "chat_id" };
+const REACTION: Table = { name: "reaction", key: ["chat_id", "message_id"], cols: { chat_id: "text", message_id: "text", reactions: "jsonb" }, tracked: ["reactions"], scope: "chat_id" };
 
 export const DDL = `${tableDdl("src_telegram", MESSAGE)}
 ${tableDdl("src_telegram", CHAT)}

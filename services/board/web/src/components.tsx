@@ -50,7 +50,7 @@ export function CrewAvatar({ member, assignee, size }: { member: Pick<CrewMember
 export const memberIssue = (m: CrewMember) => (m.issues.find((i) => i.state === m.state) ?? m.issues[0])!.identifier;
 
 /** The line under a card's title: the most urgent crew member, in words. */
-export function crewLine(crew: CrewMember[], assignees: Assignee[]): { text: string; tone: CrewState } | undefined {
+function crewLine(crew: CrewMember[], assignees: Assignee[]): { text: string; tone: CrewState } | undefined {
   const order: CrewState[] = ["needs", "failed", "working", "queued"];
   for (const state of order) {
     const m = crew.find((x) => x.state === state);
@@ -102,7 +102,7 @@ export function Plan({ items }: { items: PlanItem[] }) {
 }
 
 /** An agent working on the task right now (pulsing), or the runner holding it in its queue. */
-export function WorkingBadge({ working }: { working: Working }) {
+function WorkingBadge({ working }: { working: Working }) {
   const who = agentShort(working.agent);
   const title = working.queued ? `${working.agent}: queued, waiting for a free slot` : `${working.agent} is working on this${working.since ? ` (started ${new Date(working.since).toLocaleTimeString(undefined, { ...clockOpts(), second: "2-digit" })})` : ""}`;
   return (
@@ -492,18 +492,18 @@ export const CheckIcon = () => (
     <path d="M3.5 8.5l3 3 6-7" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-export const MoveIcon = () => (
+const MoveIcon = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
     <path d="M3 8h9M9 4.5L12.5 8 9 11.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-export const ClockIcon = () => (
+const ClockIcon = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
     <circle cx="8" cy="8" r="5.6" fill="none" stroke="currentColor" strokeWidth="1.5" />
     <path d="M8 5v3.2l2.2 1.4" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
 );
-export const MergeIcon = () => (
+const MergeIcon = () => (
   <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden>
     <path d="M4 2.5v2c0 2.5 4 3.2 4 6v3M12 2.5v2c0 2.5-4 3.2-4 6M5.8 11.4L8 13.6l2.2-2.2" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" />
   </svg>
@@ -520,7 +520,7 @@ export const PlusIcon = () => (
 );
 
 /** A small "Powered by AidenHQ" credit with a link to the project, shown by default. */
-export const AIDENHQ_REPO = "https://github.com/Aiden-HQ/AidenHQ";
+const AIDENHQ_REPO = "https://github.com/Aiden-HQ/AidenHQ";
 export function PoweredBy() {
   return (
     <p className="powered-by">

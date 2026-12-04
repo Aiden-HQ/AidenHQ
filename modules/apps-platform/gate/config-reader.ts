@@ -8,7 +8,7 @@
 import { readFileSync, statSync } from "node:fs";
 import type { GateConfig } from "./gate.ts";
 
-export interface ConfigReaderDeps {
+interface ConfigReaderDeps {
   stat?: (file: string) => { mtimeMs: number };
   read?: (file: string, encoding: "utf8") => string;
   now?: () => number;

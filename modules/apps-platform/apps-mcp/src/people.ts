@@ -5,7 +5,7 @@
 // (person_identity_decide) is the librarian's, by role, and records who and why.
 import { SOURCES as ALL, type WarehouseDeps } from "./sources.js";
 
-export interface SourceUser { source: string; user_id: string; email: string | null; display_name: string | null; is_bot: boolean | null }
+interface SourceUser { source: string; user_id: string; email: string | null; display_name: string | null; is_bot: boolean | null }
 export interface Linked { source: string; source_user_id: string; person_id: number }
 export interface Proposal { email: string; display_name: string | null; person_id: number | null; members: { source: string; user_id: string; display_name: string | null }[] }
 
@@ -39,7 +39,7 @@ export function proposals(users: SourceUser[], linked: Linked[]): Proposal[] {
 }
 
 /** One pass: reads every source's users (sources not set up are skipped) and writes the new proposals. Returns how many links. */
-export async function proposeIdentities(d: WarehouseDeps): Promise<number> {
+async function proposeIdentities(d: WarehouseDeps): Promise<number> {
   const users: SourceUser[] = [];
   for (const s of SOURCES) {
     const exists = await d.pool.query("SELECT to_regclass($1) IS NOT NULL AS ok", [`src_${s}.users`]);

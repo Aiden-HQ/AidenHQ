@@ -16,7 +16,7 @@ export type Hit = {
  * state yet). `recent` and `done` hits carry their crew: the agents on their subtasks (other than the assignee), as Agent work
  * counts it.
  */
-export type SearchAnswer = { ids: string[]; recent?: (Hit & { crew: string[] })[]; done: (Hit & { crew: string[] })[]; next: string | null; semantic: boolean };
+type SearchAnswer = { ids: string[]; recent?: (Hit & { crew: string[] })[]; done: (Hit & { crew: string[] })[]; next: string | null; semantic: boolean };
 export type TaskSearch = { search(q: string, page: { closedBefore: string; after?: string; keyword?: boolean; limit: number }): Promise<SearchAnswer> };
 
 export function kernelSearch(k: { url: string; token: string }): TaskSearch {

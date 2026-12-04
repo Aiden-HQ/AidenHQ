@@ -41,7 +41,7 @@ const permanent = (e: unknown) => [400, 403, 404, 409, 422].includes(Number((e a
 const id = (v: unknown) => (typeof v === "string" && ID.test(v) ? v : undefined);
 export const COALESCE_MS = 5 * 60_000;
 
-export function createdIds(text: string): string[] {
+function createdIds(text: string): string[] {
   const out = new Set<string>();
   const walk = (v: unknown, key = ""): void => {
     if (Array.isArray(v)) return v.forEach((x) => walk(x, key));
@@ -59,7 +59,7 @@ export function createdIds(text: string): string[] {
 const by = (owner: boolean) => (owner ? "by the owner" : "by someone else");
 export const notice = (doc: string, thread: string | undefined, comment: string, pending: number, owner = false) =>
   `New comment ${by(owner)} on Primer document ${doc} (thread ${thread ?? "unknown"}, comment ${comment}; ${pending} comment${pending === 1 ? "" : "s"} not yet addressed). Read the open threads with the Primer tools and handle them as the primer-docs skill says.`;
-export const editNotice = (doc: string, version: string, owner: boolean) =>
+const editNotice = (doc: string, version: string, owner: boolean) =>
   `Primer document ${doc} was edited directly ${by(owner)} (checkpoint version ${version}). Read it and handle it as the primer-docs skill says.`;
 const followUp = (doc: string, pending: number) =>
   `More happened on Primer document ${doc} since your last wake (${pending} comment${pending === 1 ? "" : "s"} not yet addressed, or direct edits). Read it and its open threads and handle them as the primer-docs skill says.`;

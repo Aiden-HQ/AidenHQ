@@ -10,7 +10,7 @@ type Gh = (method: string, path: string, body?: unknown, o?: { deadline?: number
 const permanentRefusal = (status: number) => [401, 403, 404].includes(status);
 /** A not-completed check run's finished job is re-run only once the completion is this old: a fresh job's check run can lag by seconds. */
 const WEDGED_GRACE_MS = 3 * 60_000;
-export const WEDGED_REPORT_MS = 20 * 60_000;
+const WEDGED_REPORT_MS = 20 * 60_000;
 /** Actions job reads one PR may spend per pass, serially, so one busy head never holds the others. */
 const PROBES_PER_PASS = 10;
 const PROBE_DEADLINE_MS = 5_000;

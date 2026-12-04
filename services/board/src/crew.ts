@@ -19,7 +19,7 @@ export interface CrewMember {
 
 /** What needs the user most, first: an agent waiting on them, then one that's stuck, then one to approve. */
 const URGENCY: CrewState[] = ["needs", "failed", "working", "queued", "waiting", "done"];
-export const mostUrgent = (states: CrewState[]): CrewState => URGENCY.find((s) => states.includes(s)) ?? "done";
+const mostUrgent = (states: CrewState[]): CrewState => URGENCY.find((s) => states.includes(s)) ?? "done";
 
 export interface CrewInput {
   assignees: Assignee[];

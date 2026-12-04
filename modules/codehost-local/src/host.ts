@@ -18,10 +18,10 @@ export { LOCAL_KINDS } from "./kinds.ts";
 export const LOCAL_ORG = "local";
 const ZERO = "0".repeat(40);
 const IDENT = /^[A-Za-z][A-Za-z0-9]*-\d+$/;
-export const changeUrl = (repo: string, n: number) => `codehost:${repo}/change/${n}`;
+const changeUrl = (repo: string, n: number) => `codehost:${repo}/change/${n}`;
 
 /** Each change's checks as plan.ts reads them ({ ok, pending }): the kernel's `change` check job on (repo, head, base). `retry` runs again a check that couldn't run (a new request); otherwise the one asked for before. `summary` is its receipt's. */
-export type ChangeChecks = (repo: string, head: string, base: string, retry?: boolean) => Promise<{ ok: boolean; pending: boolean; missing?: boolean; summary?: string }[]>;
+type ChangeChecks = (repo: string, head: string, base: string, retry?: boolean) => Promise<{ ok: boolean; pending: boolean; missing?: boolean; summary?: string }[]>;
 
 export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRepo, productRepo, checks, fact = () => {}, waitMs = 30 * 60_000 }: {
   /** <data dir>/codehost: the org folders. */ root: string;
@@ -344,4 +344,3 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
     },
   };
 }
-export type LocalHost = ReturnType<typeof localHost>;

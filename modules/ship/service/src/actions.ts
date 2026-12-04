@@ -10,7 +10,7 @@ export type Stage = (typeof STAGES)[number];
 export interface ActionRun { stage: Stage; head: string; step: number; at: string; run?: number; outcome?: "ok" | "failed"; why?: string; made?: string; steps?: string }
 
 /** As long as ship's own repair job may run (module.yaml `ship-repair`). */
-export const STEP_WAIT_MS = 30 * 60_000;
+const STEP_WAIT_MS = 30 * 60_000;
 
 export function stageOf(v: string, dirty?: boolean): Stage | undefined {
   return v === "repair" ? (dirty ? "conflict" : "behind") : v === "merge" || v === "enqueue" ? "before_merge" : undefined;

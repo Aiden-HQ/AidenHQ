@@ -33,11 +33,11 @@ export interface LibraryRow {
 
 /** "stale-pr-nudge" → "Stale PR nudge": sentence case, with the short words people write in capitals (PR, CI, CRM). */
 export const titleOf = (name: string) => cap(name.replace(/-/g, " ")).replace(/\b(prs?|ai|ci|crm|cto|ceo|api)\b/gi, (m) => m.toUpperCase());
-export const needTitle = (n: Pick<LibraryNeed, "module" | "title">) => n.title ?? titleOf(n.module);
+const needTitle = (n: Pick<LibraryNeed, "module" | "title">) => n.title ?? titleOf(n.module);
 
 // ------------------------------------------------------------------ Scheduled
 
-export interface ScheduledLast {
+interface ScheduledLast {
   at: string | null;
   /** null: no verdict (still running, stopped, or a repeat's run, whose outcome the kernel doesn't tie to the routine). */
   ok: boolean | null;
@@ -109,7 +109,7 @@ export function fitting(rows: LibraryRow[], module?: string): LibraryRow[] {
   );
 }
 
-export interface SuggestDeps {
+interface SuggestDeps {
   rows: () => Promise<LibraryRow[]>;
   /** Records `library_suggested:<recipe>` once, ever: true only for the caller that recorded it. */
   claim: (key: string) => boolean;

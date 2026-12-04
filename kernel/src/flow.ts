@@ -1,4 +1,4 @@
-// Flow's views (docs/design/flow.md §5), derived from the fact log (facts.ts) on a read-only connection, so a definition can
+// Flow's views, derived from the fact log (facts.ts) on a read-only connection, so a definition can
 // change without re-instrumenting:
 //   task(id) / item(id)   the waterfall: every stage occurrence (start, end, actor), the facts, and every idle period with its reason
 //   summary({since, to, by, scope})  per stage work and wait (p50/p75, wait by reason), DORA, churn and the fleet metrics
@@ -21,7 +21,7 @@ import { link, type Change, type Text } from "../sdk/src/quality.ts";
 import { buildItems, insights, listItems, type AuthorKind, type Built, type Dora, type Journey, type Sort } from "./journeys.ts";
 import { minOf } from "./extent.ts";
 
-export type Occurrence = { name: string; label: string; module: string; from: string; start: string; end: string | null; actor: string; task: string; subject: string; module_fact: boolean };
+type Occurrence = { name: string; label: string; module: string; from: string; start: string; end: string | null; actor: string; task: string; subject: string; module_fact: boolean };
 export type Idle = { task: string; start: string; end: string | null; reason: string; blocked_on?: string; note?: string; holder: string };
 export type Waterfall = { task: string; root: string; facts: FactRow[]; stages: Occurrence[]; idle: Idle[]; truncated: boolean };
 export type By = "stage" | "agent" | "module" | "repo" | "model";
@@ -545,7 +545,7 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
       cost_per_outcome: ratio(cost(ended), done.size),
       wasted_cost: cost(ended.filter((f) => f.data.acted === false || (f.task && lastStatus(f.task) === "cancelled"))),
     };
-    // insights: the asked journey's, else the first declared one with items (flow-insights.md §3)
+    // insights: the asked journey's, else the first declared one with items
     const j = journey ? journeys().find((j) => j.name === journey) : journeys().find((j) => c.built.get(j.name)?.length);
     const idleNow = (b: Built) => b.tasks.map((t) => idleFor(t).at(-1)).find((i) => i && i.end === null)?.reason ?? null;
     const insight = j ? insights(j, c.built.get(j.name) ?? [], { t0, t1, now: t1, previous: !truncated && t1 - t0 <= 90 * DAY, dora: c.dora, idleNow }) : null;

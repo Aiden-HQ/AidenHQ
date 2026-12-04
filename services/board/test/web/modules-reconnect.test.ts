@@ -1,5 +1,5 @@
 // The Modules list and a module's page (web/src/Modules.tsx, ModulePage.tsx): a connected module sign-in shows Reconnect in
-// its action slot beside the on/off switch, and on its page, while the module still reads On (issue #2584); where its service
+// its action slot beside the on/off switch, and on its page, while the module still reads On; where its service
 // offers scopes the control reads Change access.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";

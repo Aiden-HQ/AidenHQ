@@ -1,7 +1,7 @@
 import { basename, extname } from "node:path";
 import { localParts, zonedToEpoch } from "../util/time.js";
 
-export interface FilenameHints {
+interface FilenameHints {
   title?: string;
   startMs?: number;
   date?: string;
@@ -33,7 +33,7 @@ export function parseFilename(path: string, patterns: string[], tz: string): Fil
   return { title: humanizeTitle(stem) };
 }
 
-export function humanizeTitle(raw: string): string {
+function humanizeTitle(raw: string): string {
   return raw.replace(/[-_]+/g, " ").replace(/\s+/g, " ").trim();
 }
 

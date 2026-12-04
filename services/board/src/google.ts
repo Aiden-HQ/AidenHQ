@@ -7,7 +7,7 @@ export interface Redo {
   link: string;
 }
 
-export interface GoogleAccountStatus {
+interface GoogleAccountStatus {
   email: string;
   primary: boolean;
   state: "unknown" | "ok" | "expired" | "error";

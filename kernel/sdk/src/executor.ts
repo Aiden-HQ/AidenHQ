@@ -1,4 +1,4 @@
-// executor@1, the module side (spec §3.3.2): the kernel calls a module's write kinds here, with the module's own service key.
+// executor@1, the module side: the kernel calls a module's write kinds here, with the module's own service key.
 //   POST <path>/plan     { kind, args, requester, task, evidence?, revalidate? } → { args, targets?, facts?, raise?, card?, satisfied? }
 //   POST <path>/execute  { id, kind, args, digest, idempotency_key, task, tier, review }  → { accepted: true } at once; the outcome follows to the
 //                        kernel's POST /v1/writes/:id/outcome. Once per id: a repeat is accepted and runs nothing.
@@ -37,7 +37,7 @@ export interface ExecuteRequest {
 }
 export interface Executor {
   plan(req: PlanRequest): Promise<PlanResult>;
-  /** Runs the write; its result is the outcome the kernel records. Throwing is a failed outcome. `objects`: GitHub object refs it made (`github:o/r#12`, `github:o/r@<sha40>`, `…#12/comment/<id>`), kept by the kernel. */
+  /** Runs the write; its result is the outcome the kernel records. Throwing is a failed outcome. `objects`: GitHub object refs it made (`github:o/r#<n>`, `github:o/r@<sha40>`, `…#<n>/comment/<id>`), kept by the kernel. */
   execute(rec: ExecuteRequest): Promise<{ ok: boolean; text: string; objects?: string[] }>;
 }
 

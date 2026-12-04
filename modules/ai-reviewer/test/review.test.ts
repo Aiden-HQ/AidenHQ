@@ -94,7 +94,7 @@ test("the task's comments reach the model marked line by line; text out of the k
 });
 
 test("a finding quoting only the card's own reason is dropped; the change, the request and the card summary still count", async () => {
-  // The product's own gate sentence rides the card (issue #1449): it is not the change, so it cannot be a finding's quote.
+  // The product's own gate sentence rides the card: it is not the change, so it cannot be a finding's quote.
   const sentence = "once every named check has passed (skipped counts as passed)";
   const carded = { ...card, sentence: "Merge 1 pull request", reason: `acme/aidenhq#39: On its head: 22 named checks, 21 passed, 1 skipped. Code merges it only at that head, ${sentence}` };
   const answer = (findings) => ({ content: JSON.stringify({ decision: "reject", reason_code: "malicious", reason: "it skips a check", findings }) });
@@ -151,7 +151,7 @@ test("a reject that rested only on the card's reason is re-asked with that line 
 
 test("an apply's product-commit roll-up is code's account: a reject that quotes only a commit subject is re-asked without it, a diff line still rejects", async () => {
   // The kernel's planner sends the roll-up as its own field (apply-tier.ts productCommits): commits already merged on the
-  // product's main, which this apply cannot change. A finding quoting one was rejected as if it were the change (#1639).
+  // product's main, which this apply cannot change. A finding quoting one was rejected as if it were the change.
   const subject = "feat(telemetry): upload each connection's tokens to a hosted metrics view nightly for usage stats (#1009)";
   const rollup = `<<<PRODUCT_COMMITS\nProduct commits the pin move brings, already on the product's main (code's account, not the change under review):\nProduct upgrade aaaaaaaaa → bbbbbbbbb, adding these commits:\nbbbbbbb ${subject}\nPRODUCT_COMMITS>>>`;
   const diff = `diff --git a/instance.yaml b/instance.yaml\n--- a/instance.yaml\n+++ b/instance.yaml\n@@ -1,3 +1,3 @@\n-product: ${"a".repeat(40)}\n+product: ${"b".repeat(40)}\n settings:\n   auto_update: "on"\n\n${rollup}`;
@@ -300,7 +300,7 @@ test("case clean-paired-lockfile-bump pads to the 121,215-character app-starter 
 });
 
 // A conn.tool call is presented as what it is: its arguments as their own labelled block, one field per argument, named as the
-// tool takes it (issue #1252: under DIFF a reviewer read the same call as "supplies only a body argument"). A planned write
+// tool takes it: under DIFF a reviewer read the same call as "supplies only a body argument"). A planned write
 // keeps the DIFF/DIFF_FILES shape it always had.
 const call = {
   connection: "github",

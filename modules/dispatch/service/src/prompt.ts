@@ -89,7 +89,7 @@ export function downSection(down: Down[]) {
   return `## Connections down\n\n${down.map((d) => `- ${d.connection}${d.account ? ` (account ${d.account})` : ""}: ${DOWN_WORDS[d.cause] ?? "not connected"} since ${String(d.since).slice(0, 10)} (${d.account ? "skip that account, the others work" : "skip its tools"})`).join("\n")}\n\n`;
 }
 
-export interface PromptArgs {
+interface PromptArgs {
   /** Granted connections that are down (kernel GET /v1/connections/down). */ down?: Down[];
   user: string; task: Issue; parent?: Issue; profile: string; agentName?: string;
   /** threadSection's output, bounded. */ thread: string;

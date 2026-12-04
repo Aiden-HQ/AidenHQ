@@ -153,7 +153,7 @@ export interface Board {
 }
 
 /** A sign-in through an MCP proxy (Glean, Grafana, ClickHouse, Jira). */
-export interface SignInStatus {
+interface SignInStatus {
   login?: string;
   /** `time`: an ISO instant shown after `value` in the viewer's local time. An action's `href` is the vendor's https page or a
    * board path (`#/...`); anything else isn't rendered. */
@@ -166,7 +166,7 @@ export interface SignInStatus {
   detail?: string;
 }
 
-export interface GoogleAccount {
+interface GoogleAccount {
   email: string;
   primary: boolean;
   state: "unknown" | "ok" | "expired" | "error";
@@ -345,7 +345,7 @@ export interface CostLedger {
   series: { t: string; model: string; usd: number; calls: number }[];
   insights: LedgerInsights;
 }
-export interface LedgerInsights {
+interface LedgerInsights {
   forecast: { projected: number | null; perDay: number | null; daysLeft: number; monthToDate: number; partialMonth: boolean };
   cache: { hit: number | null; cached: number; input: number; savedUsd: number | null };
   departments: (LedgerMetrics & { id: string; name: string; agents: number })[];
@@ -483,7 +483,7 @@ export interface ChatDetail {
   /** Questions an agent this chat handed work to is asking the owner; answered on that agent's task (`identifier`). */
   asks: { id: string; at: string; text: string; questions: Question[]; waitSince: string; identifier: string; agent: string }[];
 }
-export interface RunLink {
+interface RunLink {
   id: string;
   agent: string;
   status: string;
@@ -530,6 +530,7 @@ export type SettingChange =
   | { kind: "pin"; name: string; sha: string | null }
   | { kind: "marketplace"; op: "add" | "update" | "remove"; name: string; source?: { source: "github"; repo: string }; sha?: string }
   | { kind: "grants"; agent: string; connection: string; tools: string[] | null }
+  | { kind: "all_skills"; add?: string[]; remove?: string[] }
   | { kind: "share"; module: string; repo: string; ref: string; source: string; base: string; digest: string };
 /** POST /api/modules/share/preview (kernel/src/module-share.ts): exactly what a share would send, where, and what blocks it. */
 export interface SharePreview {
@@ -630,6 +631,8 @@ export interface SettingsData {
   settings: SettingRow[];
   agents: AgentSettings[];
   choices: { heartbeatHours: number[]; models: string[] };
+  /** Every skill an agent can have, and the ones every agent gets (instance.yaml overrides.all.skills.add). */
+  skills: { available: { id: string; description: string }[]; everyAgent: string[] };
   approvals: { pending: number };
   /** Release updates (services/board/src/settings.ts UpdatesView); null when the instance pins its product by hand. */
   updates: UpdatesData | null;
@@ -735,11 +738,11 @@ export type NeedRow =
   | { id: string; kind: "answer"; teammate: FaceRef; since: string; task: { identifier: string; title: string }; question: string; detail?: string; options: string[]; questions: Question[]; waitSince: string; about?: About }
   | { id: string; kind: "approval"; teammate: FaceRef; since: string; task: { identifier: string; title: string } | null; question: string; card: Approval; about?: About }
   | { id: string; kind: "open"; teammate: FaceRef; since: string; task: { identifier: string; title: string }; question: string; reply?: { person: string | null; source: "slack" | "gmail" | null }; about?: About };
-export type WorldBlock = {
+type WorldBlock = {
   waiting_on: Waiting[] | null;
   today: { timezone: string; events: { id: string; start: string; title: string; all_day: boolean; url?: string; prep?: string }[] } | null;
 };
-export type TeamNews = { teammate: FaceRef; line: string };
+type TeamNews = { teammate: FaceRef; line: string };
 export type Home = {
   as_of: string;
   since_from: string;

@@ -5,12 +5,12 @@ import { build, type Message } from "./payload.js";
 import type { Store, Subscription } from "./store.js";
 
 /** The kernel's card, which also carries the target and full request a generic write shows beside Approve (the SDK's Card type omits them). */
-export type CardKernel = { card: (id: string) => Promise<(Partial<Card> & { target?: string; details?: string }) | null> };
+type CardKernel = { card: (id: string) => Promise<(Partial<Card> & { target?: string; details?: string }) | null> };
 
 export interface Vapid { publicKey: string; privateKey: string; subject: string }
 export type Push = (sub: Subscription, body: string, o: { ttl: number; urgency: "high" | "normal" }) => Promise<unknown>;
 
-export const TTL_SECONDS = 86400;
+const TTL_SECONDS = 86400;
 const PUSH_TIMEOUT_MS = 10_000; // each device, so one slow push service never holds the rest past the router's 30 s
 export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency, timeout: PUSH_TIMEOUT_MS });
 

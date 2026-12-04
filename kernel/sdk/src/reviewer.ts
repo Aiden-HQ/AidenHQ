@@ -1,4 +1,4 @@
-// reviewer@1 (spec §3.3.3): the AI reviewer is a module the kernel calls; a requester never runs it in its own process.
+// reviewer@1: the AI reviewer is a module the kernel calls; a requester never runs it in its own process.
 //   requester → kernel  POST /v1/reviews { request } (the runner's reviewer key) → the verdict, once the module sends it
 //   kernel → module     POST <url>/review { id, token, model_token, request } (the module's service key) → { accepted: true }
 //                       (and, when it names one, `instance`: this service's id; the kernel fails the reviews a service that

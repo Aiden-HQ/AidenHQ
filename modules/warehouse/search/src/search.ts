@@ -7,7 +7,7 @@ import { buildDoc, contentHash, embedHash, embedText, headLine, keywordTerms, ke
 import { fence } from "@aidenhq/sdk/fence";
 import { respond } from "@aidenhq/sdk/responses";
 
-export type Sql = { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> };
+type Sql = { query(text: string, params?: unknown[]): Promise<{ rows: any[] }> };
 
 export type Issue = {
   id: string; companyId?: string; identifier?: string; title?: string; description?: string | null; status?: string; priority?: string;
@@ -39,7 +39,7 @@ const TSV = (a: string, b: string, c: string) => `setweight(to_tsvector('simple'
 // A model OpenRouter serves under ZDR for this account (every call carries provider.zdr): the Google endpoints stopped qualifying 2026-12-01 and every call answered 404. The threshold sits above the highest cosine twelve off-topic queries reached (0.24) over this model's task documents.
 export const SEARCH_MODEL = "openai/text-embedding-3-large";
 /** The fixed text every health check embeds: always valid input, so failing it means the model is down, not the input. */
-export const EMBED_PROBE = "task search embedding health probe";
+const EMBED_PROBE = "task search embedding health probe";
 export const SEARCH_THRESHOLD = 0.3;
 const QUIET_MS = 20_000;
 /** Rebuilds in flight at once: 8 reaches the whole corpus (~11k tasks) in about an hour at 2-3 s a task. */
@@ -68,7 +68,7 @@ export type Models = {
   summarize?: (text: string) => Promise<{ summary: string; tags: string[] }>;
 };
 
-export type FactLog = (since?: number) => Promise<{ facts: { seq: number; type: string; task: string | null }[]; tail: number }>;
+type FactLog = (since?: number) => Promise<{ facts: { seq: number; type: string; task: string | null }[]; tail: number }>;
 
 export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, agentName, projectName, models, record, log = () => {}, now = Date.now, reconcileTimeoutMs = RECONCILE_TIMEOUT_MS }: {
   db: DatabaseSync;

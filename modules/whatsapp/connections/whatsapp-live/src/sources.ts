@@ -20,7 +20,7 @@ export const CHAT: Table = {
   cols: { chat_jid: "text", type: "text", name: "text", muted: "boolean", archived: "boolean", member_count: "integer" },
   tracked: ["name", "muted"],
 };
-export const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "reactor"], cols: { chat_jid: "text", message_id: "text", reactor: "text", emoji: "text" }, tracked: ["emoji"], scope: "chat_jid" };
+const REACTION: Table = { name: "reaction", key: ["chat_jid", "message_id", "reactor"], cols: { chat_jid: "text", message_id: "text", reactor: "text", emoji: "text" }, tracked: ["emoji"], scope: "chat_jid" };
 
 export const DDL = `${tableDdl("src_whatsapp", MESSAGE)}
 ${tableDdl("src_whatsapp", CHAT)}

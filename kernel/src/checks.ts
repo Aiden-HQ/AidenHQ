@@ -1,4 +1,4 @@
-// The finish gate and the modules' rubric checks (spec §3.5). Every move to `done` passes the gate, an agent's own (a module acting
+// The finish gate and the modules' rubric checks. Every move to `done` passes the gate, an agent's own (a module acting
 // for it) through /v1/cp/agent (cp.ts) and a job's posted outcome (outcomes.ts). The gate refuses a close only for what would
 // be lost by it: an approval card still undecided (claimed on a closed task, its write would be dropped) or the task's own change
 // request on this server still open (not shipped). Otherwise the task closes; nothing holds it.

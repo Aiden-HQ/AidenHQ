@@ -1,4 +1,4 @@
-// The judgment queue (spec §3): items the rules left to the agent, durable until the agent's outcome commits.
+// The judgment queue: items the rules left to the agent, durable until the agent's outcome commits.
 //   1. Queued rows wait until their conversation has been quiet for COALESCE_MS, then go out in batches of at most
 //      BATCH_ITEMS items or BATCH_BYTES (a conversation's rows stay together).
 //   2. Each batch is announced by one small wake event on Intake's own connection (`intake`, resource `queue`, kind
@@ -11,8 +11,10 @@ import { keysOf, type Ev } from "./rules.ts";
 import type { Pending, Store } from "./store.ts";
 import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 
-export const COALESCE_MS = 120_000, BATCH_ITEMS = 20, BATCH_BYTES = 40_000, REANNOUNCE_MS = 2 * 3600_000, LOG_KEEP_MS = 3 * 864e5;
-export const DIGEST_PENDING = 2000, DIGEST_AGE_MS = 24 * 3600_000, DIGEST_LOW_MS = 12 * 3600_000;
+const BATCH_BYTES = 40_000;
+export const COALESCE_MS = 120_000, BATCH_ITEMS = 20, REANNOUNCE_MS = 2 * 3600_000, LOG_KEEP_MS = 3 * 864e5;
+const DIGEST_PENDING = 2000, DIGEST_AGE_MS = 24 * 3600_000;
+export const DIGEST_LOW_MS = 12 * 3600_000;
 const PAGE_CHARS = 6000;
 export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note"] as const;
 export type Decision = { item: string; outcome: (typeof OUTCOMES)[number]; agent?: string; task?: string };

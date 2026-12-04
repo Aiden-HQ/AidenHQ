@@ -2,7 +2,7 @@
 // Per agent: Paperclip id and name, chat task (its tool calls cross the kernel as that agent, so its grants apply), `chat:` model settings, handbook, lane tools (by connection name) and its own Telegram bot token if any.
 import { readFileSync, statSync } from "node:fs";
 
-export interface LaneTool { connection: string; name: string }
+interface LaneTool { connection: string; name: string }
 export interface LaneAgent {
   key: string;
   id: string;
@@ -19,7 +19,7 @@ export interface LaneAgent {
 const str = (v: unknown) => (typeof v === "string" ? v : "");
 
 /** The file's agents by key; malformed entries are skipped (an apply never takes the lane down). */
-export function parseLaneConfig(text: string): Record<string, LaneAgent> {
+function parseLaneConfig(text: string): Record<string, LaneAgent> {
   if (!text.trim()) return {};
   const raw = (JSON.parse(text) as { agents?: Record<string, Record<string, unknown>> }).agents ?? {};
   const out: Record<string, LaneAgent> = {};

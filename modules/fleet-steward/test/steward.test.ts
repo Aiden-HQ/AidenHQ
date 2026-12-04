@@ -968,7 +968,7 @@ test("the owner-task recheck does not cancel a reopened review task on a PR that
   assert.equal(row.close, undefined);
 });
 
-// The dispatch page fires once per incident (AidenHQ#2684): never a 1-2 h retrigger through a recovery blip, and a real
+// The dispatch page fires once per incident: never a 1-2 h retrigger through a recovery blip, and a real
 // recovery starts the next incident's page.
 test("dispatch pages once per incident: no retrigger on a blip inside a longer stall, and a new page after a real recovery", async () => {
   const MIN = 60_000;
@@ -1010,7 +1010,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   await run(healthy, ago(0.1), 180);
   await run(healthy, ago(0.1), 220); // past the 30-minute recovery window
   // A genuinely new stall whose OLDEST WAITING WAKE IS UNCHANGED (it outlived the healthy spell): its router key must still differ,
-  // or the router drops the page as a duplicate inside its hour and `announce` records it as told (AidenHQ#2684 review).
+  // or the router drops the page as a duplicate inside its hour and `announce` records it as told.
   await run(stalled, ago(2), 220);
   assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
   assert.match(sent[0], /3 wakes wait \(oldest: comment\); held: 2 capacity, 1 no claim recorded\./);
@@ -1019,7 +1019,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
 });
 
 // A flag filed to a task is heard already, so it is never counted unheard; a recovered flag loses its mark with its open entry,
-// so a genuinely new incident is told again (AidenHQ#2684).
+// so a genuinely new incident is told again.
 test("a filed flag is not counted unheard, and a recovery clears its mark so the next incident tells again", async () => {
   const old = new Date(NOW - 2 * 86_400_000).toISOString();
   const fired = { reason: "r", at: old, fired: true };

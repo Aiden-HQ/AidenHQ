@@ -86,6 +86,7 @@ export function changeLines(ch: SettingChange, was: unknown): { path: string; fr
   if (ch.kind === "agent") return { path: `overrides.agents.${ch.agent}.${ch.field}`, from: yamlValue(was), to: yamlValue(ch.value) };
   if (ch.kind === "pin") return { path: `modules.${ch.name}`, from: yamlValue(was), to: ch.sha ?? "(follows its marketplace)" };
   if (ch.kind === "grants") return { path: `overrides.agents.${ch.agent}.connections.${ch.connection}`, from: yamlValue(was), to: ch.tools === null ? "(the module's)" : yamlValue(ch.tools) };
+  if (ch.kind === "all_skills") return { path: "overrides.all.skills.add", from: yamlValue(was), to: [...(ch.add ?? []).map((id) => `+ ${id}`), ...(ch.remove ?? []).map((id) => `- ${id}`)].join(", ") };
   if (ch.kind === "marketplace") return { path: `marketplaces.${ch.name}`, from: yamlValue(was), to: ch.op };
   if (ch.kind === "share") return { path: `${ch.repo} ${ch.ref}`, from: ch.base.slice(0, 12), to: `+ ${ch.module}/` };
   if (ch.kind === "unfork") return { path: `overrides.agents.${ch.agent}.handbook_fork`, from: "(own copy)", to: "(the module's handbook)" };

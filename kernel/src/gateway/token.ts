@@ -8,11 +8,11 @@ import { safeEqual } from "../http.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 /** A token's payload (kind, agent, task, component, expiry). */
-export interface TokenPayload { k: string; a: string | null; i: string | null; c: string | null; x: number; id?: string }
+interface TokenPayload { k: string; a: string | null; i: string | null; c: string | null; x: number; id?: string }
 /** The payload of a genuine, unexpired token: only verifyToken() makes one, after the HMAC and expiry checks. */
-export type VerifiedToken = Brand<TokenPayload, "VerifiedToken">;
+type VerifiedToken = Brand<TokenPayload, "VerifiedToken">;
 
-export const JOB_TOKEN_PREFIX = "ahqj_";
+const JOB_TOKEN_PREFIX = "ahqj_";
 /** The largest model request the gateway takes, and the most a computer launcher holds of one to send again. */
 export const MODEL_BODY_MAX = 32 * 1024 * 1024;
 /** What the kernel mints; a verified token may also be a lane's (agent), which only the gateway's lane check accepts. */

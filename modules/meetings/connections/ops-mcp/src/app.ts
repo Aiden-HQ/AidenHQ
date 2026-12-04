@@ -28,7 +28,7 @@ export interface App {
   log: Logger;
 }
 
-export function paperclipFromConfig(cfg: Config, log: Logger): PaperclipApi | undefined {
+function paperclipFromConfig(cfg: Config, log: Logger): PaperclipApi | undefined {
   const { company_id, api_key_file, base_url } = cfg.paperclip;
   if (!company_id || !api_key_file) {
     log.warn("paperclip.company_id / api_key_file not set: tasks are queued locally until configured");

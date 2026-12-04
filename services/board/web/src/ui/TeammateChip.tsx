@@ -2,7 +2,7 @@
 import type { RosterAgent, RosterTeammate } from "../types";
 
 /** What the chip reads: a roster entry, or Home's FaceRef shaped as one ({key, name, teammate: {job, face}}). */
-export type ChipAgent = Pick<RosterAgent, "name"> & { key?: string; id?: string; state?: RosterAgent["state"]; teammate?: Pick<RosterTeammate, "job" | "face"> };
+type ChipAgent = Pick<RosterAgent, "name"> & { key?: string; id?: string; state?: RosterAgent["state"]; teammate?: Pick<RosterTeammate, "job" | "face"> };
 import { Face, faceProps } from "./Face";
 import type { FaceState } from "./face-kit";
 

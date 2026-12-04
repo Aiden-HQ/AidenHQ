@@ -15,12 +15,12 @@ export type DocInput = {
 };
 
 const DESCRIPTION = 4000, COMMENTS = 4000, FINAL = 2000, PATHS = 60;
-export const EMBED_CHARS = 8000;
+const EMBED_CHARS = 8000;
 
 const head = (s: string, n: number) => (s.length <= n ? s : [...s].slice(0, n).join(""));
 const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).join(""));
 
-/** Keyword-only terms (never embedded): the status, each path's segments and basenames without extension (Postgres' parser keeps `kernel/src/jobs.ts` as one token), and the identifier's bare number (`WOR-10795` tokenizes as `wor`, `-10795`). */
+/** Keyword-only terms (never embedded): the status, each path's segments and basenames without extension (Postgres' parser keeps `kernel/src/jobs.ts` as one token), and the identifier's bare number (`ABC-12` tokenizes as `abc`, `-12`). */
 export function keywordTerms(d: Pick<DocInput, "identifier" | "paths"> & { status?: string }): string {
   const out = new Set<string>(d.status ? [d.status] : []);
   for (const p of d.paths.slice(0, PATHS)) {

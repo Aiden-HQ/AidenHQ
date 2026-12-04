@@ -17,7 +17,7 @@ const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|ed|s)$/, "") : w)
 const wordsOf = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter((w) => !STOP.has(w)).map(stem));
 
 /** The agent whose routing description shares the most words with the task's title, a hint, never a decision. */
-export function suggestFor(title: string, agents: Assignee[]): { agent: Assignee } | undefined {
+function suggestFor(title: string, agents: Assignee[]): { agent: Assignee } | undefined {
   const t = wordsOf(title);
   let best: { agent: Assignee; n: number } | undefined;
   for (const agent of agents) {

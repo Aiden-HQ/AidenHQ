@@ -107,7 +107,7 @@ GRANT SELECT ON src_hubspot.contacts, src_hubspot.companies, src_hubspot.deals, 
 const LATE_WINDOW_MS = 2 * 3_600_000;
 export const DAY = 86_400_000;
 /** A pass stops starting new work after this long (shared across the types); the next pass resumes from each type's cursor. */
-export const PASS_BUDGET_MS = 5 * 60_000;
+const PASS_BUDGET_MS = 5 * 60_000;
 const REFERENCE_BUDGET_MS = 60_000;
 /** A short page while HubSpot's total says more is left is usually a search index lagging a bulk edit: re-issue it this many
  * times, this long apart, before treating the shortfall as real. */
@@ -138,7 +138,7 @@ const headcount = (v: unknown) => {
   return n == null || Math.abs(n) > 2_147_483_647 ? null : n;
 };
 
-export function contactRow(r: CrmRecord): Row {
+function contactRow(r: CrmRecord): Row {
   const p = r.properties;
   return {
     contact_id: r.id, email: p.email ?? null, first_name: p.firstname ?? null, last_name: p.lastname ?? null, job_title: p.jobtitle ?? null,
@@ -146,7 +146,7 @@ export function contactRow(r: CrmRecord): Row {
     created_at_src: isoOf(p.createdate), source_updated_at: isoOf(p.lastmodifieddate), url: r.url ?? null,
   };
 }
-export function companyRow(r: CrmRecord): Row {
+function companyRow(r: CrmRecord): Row {
   const p = r.properties;
   return {
     company_id: r.id, name: p.name ?? null, domain: p.domain ?? null, industry: p.industry ?? null, lifecycle_stage: p.lifecyclestage ?? null, owner_id: p.hubspot_owner_id ?? null,
@@ -154,7 +154,7 @@ export function companyRow(r: CrmRecord): Row {
     created_at_src: isoOf(p.createdate), source_updated_at: isoOf(p.hs_lastmodifieddate), url: r.url ?? null,
   };
 }
-export function dealRow(r: CrmRecord): Row {
+function dealRow(r: CrmRecord): Row {
   const p = r.properties;
   return {
     deal_id: r.id, name: text(p.dealname).text, pipeline: p.pipeline ?? null, stage: p.dealstage ?? null, amount: num(p.amount), currency: p.deal_currency_code ?? null,
@@ -169,7 +169,7 @@ const ACTIVITY_PROPS: Record<string, { subject?: string; body: string; direction
   notes: { body: "hs_note_body" },
   tasks: { subject: "hs_task_subject", body: "hs_task_body", status: "hs_task_status" },
 };
-export function activityRow(type: string, r: CrmRecord): Row {
+function activityRow(type: string, r: CrmRecord): Row {
   const p = r.properties;
   const k = ACTIVITY_PROPS[type]!;
   const b = text(p[k.body]);

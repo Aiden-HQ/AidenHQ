@@ -7,9 +7,9 @@ import { sha256 } from "./http.ts";
 import { authorityDiff } from "../../scripts/compiler/authority.ts";
 
 type Dict = Record<string, any>;
-export type LineClass = "serious" | "notable" | "plain";
+type LineClass = "serious" | "notable" | "plain";
 export type Line = { text: string; class: LineClass };
-export type LibraryRoutine = { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> };
+type LibraryRoutine = { key: string; title: string; agent: string; schedule: string; tools: Record<string, string[]> };
 export type LibraryAuthority = { lines: Line[]; agents: string[]; services: string[]; secrets: string[]; writes: string[]; routines: LibraryRoutine[] };
 export type Tuple = { url: string; path: string; sha: string };
 

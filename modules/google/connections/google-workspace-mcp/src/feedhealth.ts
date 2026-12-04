@@ -6,10 +6,10 @@
 // plenty, while a row on every poll would add over a million rows a day to a table nothing prunes (`reach.ts` keeps the last write
 // per `<source>\0<account>` in the durable state, so a restart neither bursts nor waits an interval to refresh).
 // With no warehouse store both are no-ops, as every sources call is in this module.
-export type HealthWrites = { gap(source: string, scope: string, why: string): Promise<void>; run(source: string, scope: string, fn: () => Promise<number>): Promise<number> };
-export type HealthState = { lastPass(key: string): number | undefined; gapOpen(key: string): boolean; markGap(key: string): void; markPass(key: string, at: number): void };
+type HealthWrites = { gap(source: string, scope: string, why: string): Promise<void>; run(source: string, scope: string, fn: () => Promise<number>): Promise<number> };
+type HealthState = { lastPass(key: string): number | undefined; gapOpen(key: string): boolean; markGap(key: string): void; markPass(key: string, at: number): void };
 
-export const HEALTH_EVERY_MS = 5 * 60_000;
+const HEALTH_EVERY_MS = 5 * 60_000;
 const keyOf = (source: string, account: string) => `${source}\0${account}`;
 
 export function feedHealth(o: { sources?: HealthWrites; state: HealthState; log: { warn: (o: object, msg: string) => void }; now?: () => number; everyMs?: number }) {

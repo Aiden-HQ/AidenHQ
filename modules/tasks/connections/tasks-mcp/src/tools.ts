@@ -27,7 +27,7 @@ const fileSecret = (f: Json) => {
 };
 export const SERVICE_KEY = process.env.MCP_TOKEN || fileSecret(process.env.MCP_TOKEN_FILE);
 
-export const als = new AsyncLocalStorage<Ctx>();
+const als = new AsyncLocalStorage<Ctx>();
 interface Dir { agents: Record<string, Json>; log_tasks: string[]; repos?: { instance?: string }; board_origin?: string }
 interface Ctx { caller: Caller; assertion: string; dir: Dir; company?: string; memo: Map<string, Json> }
 const cx = () => {
@@ -68,7 +68,7 @@ export function forget() {
 
 // An agent's company never changes: cached per agent id across calls.
 const companies = new Map();
-export async function companyOf(agentId: string) {
+async function companyOf(agentId: string) {
   if (!companies.has(agentId)) {
     const me = await api("GET", "/api/agents/me");
     if (me.id !== agentId) throw new Error("the control plane answered for another agent");

@@ -59,7 +59,7 @@ async function polite(route: any) {
   return route.continue();
 }
 
-export type ShotOptions = { width: number; theme?: "light" | "dark"; height?: number };
+type ShotOptions = { width: number; theme?: "light" | "dark"; height?: number };
 
 export async function open(url: string, o: ShotOptions) {
   const ctx = await (await launch()).newContext({ viewport: { width: o.width, height: o.height ?? 900 }, colorScheme: o.theme ?? "light", serviceWorkers: "block" });

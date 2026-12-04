@@ -6,7 +6,7 @@ const now = Date.now();
 const ahead = (min: number) => new Date(now + min * 60_000).toISOString();
 const ago = (min: number) => new Date(now - min * 60_000).toISOString();
 
-export const libraryMock = { stage: "", install: "ok", plan: "ok", empty: false, moved: false, installed: new Map<string, number>() };
+const libraryMock = { stage: "", install: "ok", plan: "ok", empty: false, moved: false, installed: new Map<string, number>() };
 export function libraryFlags(p: URLSearchParams) {
   for (const f of p.getAll("library")) {
     const [k, v = ""] = f.split(":");
@@ -71,7 +71,7 @@ const PLANS: Record<string, { lines: { text: string; class: string }[]; settings
   "twin@acme": { lines: [{ text: "Adds 1 agent that reads your calendar and Drive.", class: "notable" }, { text: "Sends email as you.", class: "serious" }], source: "https://github.com/acme-labs/twin/tree/0011223344556677889900112233445566778899" },
   "design-studio": { lines: [{ text: "Adds 2 agents: UI Designer and UI Reviewer.", class: "notable" }, { text: "Pushes code to your repositories after your approval.", class: "serious" }] },
 };
-export const SCHEDULED = [
+const SCHEDULED = [
   { id: "r-inbox", kind: "recipe", title: "inbox-zero", ref: "inbox-zero", routine: "11111111-1111-1111-1111-111111111111", crons: ["0 9,16 * * 1-5"], timezone: "Asia/Dubai", nextRunAt: ahead(640), paused: false, last: { at: ago(300), ok: false, summary: "Couldn't read your mail: the Google sign-in expired.", fix: { label: "Reconnect Google", href: "#/setup/google?return=scheduled" } } },
   { id: "r-weekly", kind: "recipe", title: "weekly-review", ref: "weekly-review", routine: "22222222-2222-2222-2222-222222222222", crons: ["0 16 * * 5"], timezone: "Asia/Dubai", nextRunAt: ahead(3200), paused: false, last: { at: ago(9000), ok: true, summary: "Nothing needed your attention." } },
   { id: "w-812", kind: "repeat", title: "Summarise my GitHub PRs", ref: "WOR-812", routine: "33333333-3333-3333-3333-333333333333", words: "Mon–Fri at 8:00 AM", timezone: "Asia/Dubai", nextRunAt: ahead(620), paused: false, last: { at: ago(1000), ok: null, summary: "Ran" } },

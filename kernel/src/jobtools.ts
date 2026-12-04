@@ -13,13 +13,13 @@ import type { Whoami } from "./identity.ts";
 import type { Resolver } from "./net.ts";
 import { ensureColumns } from "./schema.ts";
 
-export const JOB_TOOLS = ["reset", "engine", "cleanup"] as const;
+const JOB_TOOLS = ["reset", "engine", "cleanup"] as const;
 /** A job's prechecks (`aidenhq review`): each is a reviewer call. */
 export const PRECHECKS = 3;
 /** A reviewer call's failures (reviews.ts) before any reviewer took the request: none installed, no key, its module refused or
  * unreachable. A timeout or a failed review may have spent: never refunded. */
 const NOT_REVIEWED = ["no_reviewer", "no_service_key", "bad_reviewer"];
-export type NextTurn = { job: string; fresh: boolean; engine: { kind: string; model?: string } | null; cleanup: boolean };
+type NextTurn = { job: string; fresh: boolean; engine: { kind: string; model?: string } | null; cleanup: boolean };
 
 export class JobToolError extends Error {
   status: number;
@@ -190,7 +190,7 @@ export type JobTools = ReturnType<typeof createJobTools>;
 /** A module's job tools (module.yaml providers.jobtools, compiled into modules.json `jobtools`). */
 export type ModuleJobToolsDecl = { url: string; auth_secret: string; ops: string[] };
 /** The caller a module's job tool hears: the kernel's own reading of the job and its task, never the box's. */
-export type JobToolCaller = { agent: string; roles: string[]; task: string; task_module: string | null; task_source: string | null };
+type JobToolCaller = { agent: string; roles: string[]; task: string; task_module: string | null; task_source: string | null };
 /** The `tool` claim of a module job tool's caller assertion: it never equals a connection's `<connection>.<tool>`. */
 export const JOBTOOL_CLAIM = (module: string, op: string) => `jobtool:${module}/${op}`;
 const OP = /^[a-z][a-z0-9-]{0,40}$/;

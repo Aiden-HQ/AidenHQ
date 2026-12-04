@@ -123,7 +123,7 @@ export function createResolver(fetchFn: typeof fetch, now: () => number = Date.n
 const repoOf = (url?: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(url ?? "")?.[1];
 
 /** Whether `head` is ahead of `base` (GitHub's compare): false when it is behind, diverged or unreadable. */
-export type Descends = (repo: string, base: string, head: string) => Promise<boolean>;
+type Descends = (repo: string, base: string, head: string) => Promise<boolean>;
 export const createDescends = (fetchFn: typeof fetch): Descends => async (repo, base, head) => {
   // ignore: an unreachable compare reads as not ahead
   const res = await fetchFn(`https://api.github.com/repos/${repo}/compare/${base}...${head}`, { headers: { accept: "application/vnd.github+json", "user-agent": "aidenhq-board" } }).catch(() => null);

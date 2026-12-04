@@ -1,4 +1,4 @@
-// Connect on first use (spec 2026-11-20 §2): a connection that answers needs_owner (sdk/src/vendor/needs.ts) is recorded as
+// Connect on first use: a connection that answers needs_owner (sdk/src/vendor/needs.ts) is recorded as
 // down, by connection (connection_state, keyed `<connection>:<cause>[:<org>|:<scope>|:account:<a>]`; its `module` column holds the
 // connection's name, so a user sign-in that expired never marks a sibling connection of the same module down), and decides who hears it:
 // - the owner asked for the work (the task chain's root, walked by parent links, holds the owner's
@@ -26,7 +26,7 @@ import { ensureColumns } from "./schema.ts";
 
 export type Down = { connection: string; module: string; cause: Cause; account?: string; since: string };
 /** The wake cause ok() opens; dispatch's RESUME words it. */
-export const CONNECTED_CAUSE = "connected";
+const CONNECTED_CAUSE = "connected";
 
 type Issue = { id: string; identifier?: string; title?: string; parentId?: string | null; assigneeAgentId?: string | null; description?: unknown; createdAt?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown };
 type Comment = Parameters<typeof ownerWroteAt>[1][number] & Parameters<typeof ownerVia>[1][number];
@@ -62,7 +62,7 @@ export const isLoopback = (url: string): boolean => {
   }
 };
 /** Next to a loopback link: it opens on the host or through the SSH tunnel, and this is how the install gets a real address. */
-export const LOOPBACK_CAVEAT = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, on the server, in the folder AidenHQ was installed to, run: sudo ops/setup.sh --unattended --exposure public)";
+const LOOPBACK_CAVEAT = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, on the server, in the folder AidenHQ was installed to, run: sudo ops/setup.sh --unattended --exposure public)";
 
 const verb = (n: { cause: Cause; scope?: string; org?: string }) =>
   ({ not_connected: "connect it", expired: "reconnect it", scope: `grant the ${n.scope ?? "missing"} permission`, sso: `authorize SSO for ${n.org ?? "the organization"}`, restricted: `request access for ${n.org ?? "the organization"}` })[n.cause];

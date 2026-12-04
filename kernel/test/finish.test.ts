@@ -105,7 +105,7 @@ test("a cross-task close is refused", async (t) => {
 });
 
 test("the reported ordering: a task whose own local change is open cannot reach done, green-but-unmerged most of all; a merged or closed change lets it", async (t) => {
-  // The reported sequence (AidenHQ#709): the task was marked done at once, the merge was never asked for, and the merge card
+  // The reported sequence: the task was marked done at once, the merge was never asked for, and the merge card
   // approved later was dropped as "the task is closed". The finish gate refuses first, whatever the checks say.
   let open = [{ url: "codehost:local/hello/change/1", checks: [{ ok: true, pending: false }] }];
   const s = await setup(t, { localChanges: async ({ id, identifier }) => (id === TASK || identifier === "WOR-1" ? open : []) });

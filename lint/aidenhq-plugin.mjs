@@ -43,7 +43,7 @@ const rules = {
     ...["VariableDeclarator > Identifier.id", "FunctionDeclaration > Identifier.id", "MethodDefinition > Identifier.key", "PropertyDefinition > Identifier.key", "Property > Identifier.key", "TSPropertySignature > Identifier.key", "TSTypeAliasDeclaration > Identifier.id", "TSInterfaceDeclaration > Identifier.id"]
       .map((where) => ({ selector: `${where}[name=${legacyName}]`, message: "A name with legacy, compat, fallback or until marks a second path or a transition: delete the old path (one way), or name what the code does." })),
   ]),
-  // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError (bug #2284).
+  // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError.
   "no-spread-args": restricted([
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement > ArrayExpression > SpreadElement", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },
@@ -82,6 +82,26 @@ const rules = {
         }
       },
     }),
+  },
+  // History (which issue or PR changed this) belongs in the decision logs and git; a comment keeps only the why. Tests may name
+  // fixture tasks and PRs but not a real issue or spec section.
+  "no-ticket-refs": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const isTest = /(\.test\.[a-z]+|\/test\/|\/fixtures\/)/.test(context.filename);
+      // A test names fixture tasks and PRs (a short task id, a PR number after "PR"), so there only a real-looking reference counts: a long task number, an
+      // issue or bug number, a bare hash number, or a spec section.
+      const real = isTest ? /\b(?:issue|bug|fix(?:es)?) #\d+|\bWOR-\d{4,}|(?<!PR )(?<![\w/])#\d{3,}|§\s?\d|\w[\w.-]*#\d{2,}/i : /(^|[^\w/])#\d{2,}|§\s?\d|\w[\w.-]*#\d{2,}|\bWOR-\d+|\bPRs? \d+|\b(?:issue|bug) #\d/i;
+      return {
+        Program() {
+          for (const comment of context.sourceCode.getAllComments()) {
+            // Syntax examples, not references: placeholder owner/repo#n, an HTML entity, an RFC section.
+            const text = comment.value.replace(/\b(?:owner|acme|o)\/[\w.-]+#\d+|&(?:amp;)?#\d+;?|RFC \d+ §[\d.]+/g, "");
+            if (real.test(text)) context.report({ loc: comment.loc, message: "Drop the issue, PR or section number and keep the non-obvious why: history belongs in git and the decision logs." });
+          }
+        },
+      };
+    },
   },
 }
 

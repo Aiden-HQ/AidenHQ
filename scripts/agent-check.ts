@@ -17,7 +17,7 @@ import { ROLE_ID } from "../kernel/sdk/src/provider.ts";
 const MODEL_ID = /^(openrouter\/)?~?[a-z0-9][a-z0-9-]*\/[A-Za-z0-9][\w.:-]*$/;
 const DONE = /\b(close|closes|finish|finishes|task_finish|done when|done once)\b/i;
 
-export interface AgentCfg { model?: unknown; models?: unknown[]; enabled_tools?: Record<string, string[]>; instructions?: string; instructions_extra?: string; mcp_servers?: string[] }
+interface AgentCfg { model?: unknown; models?: unknown[]; enabled_tools?: Record<string, string[]>; instructions?: string; instructions_extra?: string; mcp_servers?: string[] }
 export interface Cfg { mcp_servers?: Record<string, any>; routines?: Record<string, { agent?: string; model?: unknown; description?: unknown }>; agents?: Record<string, AgentCfg> }
 interface Health { ok: boolean; state?: string; detail?: string; idle?: boolean }
 
@@ -45,13 +45,13 @@ export function staticCheck(cfg: Cfg, { read = readText }: { read?: (f?: string)
 }
 
 /** Each agent's connections granted since `prev`; without one (first install) nothing is new, so every finding is a warning. */
-export function newGrants(cfg: Cfg, prev?: Cfg) {
+function newGrants(cfg: Cfg, prev?: Cfg) {
   if (!prev) return new Map();
   return new Map(Object.entries(cfg.agents ?? {}).map(([k, a]) => [k, new Set((a.mcp_servers ?? []).filter((c) => !(prev?.agents?.[k]?.mcp_servers ?? []).includes(c)))]));
 }
 
 /** The live verdict from each connection's health: errors where newly granted (`fresh`), warnings otherwise, notes for ones nobody set up (`state: "missing"` or `idle`: service not compiled in). */
-export function liveVerdict(cfg: Cfg, health: Record<string, Health>, fresh: Map<string, Set<string>>) {
+function liveVerdict(cfg: Cfg, health: Record<string, Health>, fresh: Map<string, Set<string>>) {
   const errors: string[] = [];
   const warnings: string[] = [];
   const notes: string[] = [];
@@ -70,7 +70,7 @@ export function liveVerdict(cfg: Cfg, health: Record<string, Health>, fresh: Map
 }
 
 /** Service names the compiled compose defines: a connection whose host isn't one has no container by design. Undefined without a compiled compose. */
-export function definedServices(repo: string) {
+function definedServices(repo: string) {
   const files = ["compose.yaml", "compose.modules.yaml"].map((f) => resolve(repo, f));
   if (!files.every(existsSync)) return undefined;
   const names = new Set<string>();

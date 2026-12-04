@@ -1,4 +1,4 @@
-// The kernel's own write kinds (spec §5.2): kernel.apply (a fleet apply: a commit landed on the instance repo and applied,
+// The kernel's own write kinds: kernel.apply (a fleet apply: a commit landed on the instance repo and applied,
 // with the module changes it brings; planned by apply-tier.ts) and kernel.fleet_op (the Fleet Steward's operations,
 // fleet-ops.ts). Their args schemas are strict.
 import type { Card } from "./records.ts";
@@ -57,7 +57,7 @@ export function repoKey(v: unknown): string | undefined {
  * declares a kernel.* role or a role named after a write kind (compile refuses both). kernel.security-fixes marks the security
  * agent rather than opening anything: work rooted in it pushes and opens PRs only where the owner allowed (security-prs.ts).
  */
-export type KernelRole = { holder: "module" | "agent"; product?: true };
+type KernelRole = { holder: "module" | "agent"; product?: true };
 const M = (product?: true): KernelRole => ({ holder: "module", ...(product ? { product } : {}) });
 const A = (product?: true): KernelRole => ({ holder: "agent", ...(product ? { product } : {}) });
 export const KERNEL_ROLES: Record<string, KernelRole> = {

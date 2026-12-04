@@ -50,8 +50,8 @@ export async function healthTick(p: Platform, log: Log, now: () => number = Date
 
 /** The post-deploy watch (watchRollback): its window after a healthy auto-deploy, and how much failing it takes. */
 export const WATCH_MS = 30 * 60_000;
-export const WATCH_FAILS = 3;
-export const WATCH_SPAN_MS = 5 * 60_000;
+const WATCH_FAILS = 3;
+const WATCH_SPAN_MS = 5 * 60_000;
 type Streak = { deploy: string; first: number; count: number; why: string };
 const streaks = new Map<string, Streak>(); // each app's consecutive failed probes with app-side evidence, at one deploy
 

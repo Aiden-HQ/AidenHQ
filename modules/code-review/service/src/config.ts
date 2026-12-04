@@ -23,7 +23,7 @@ export type Engine = keyof typeof ENGINES;
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges (the merge queue merges a PR only when its mandatory combos reviewed its head and none of their important findings is open). */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
 export const MOMENTS = ["on_open", "on_push"] as const;
-export type TierCfg = {
+type TierCfg = {
   on_open: Combo[]; on_push: Combo[];
   /** How many pushes of a PR in this tier get an on_push review (a round: a pushed head whose on_push review completed); later heads
    * are gated like a tier with no mandatory on_push (engine.ts openOnlyPr). null: every push. */
@@ -71,7 +71,7 @@ export const PRESETS = {
   },
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;
-export const REPO_DEFAULTS = { preset: "standard" as Preset, repo_class: "standard" as RepoClass, drafts: false, forks: "manual" as const, ignore: [] as string[], max_nits: 5 };
+const REPO_DEFAULTS = { preset: "standard" as Preset, repo_class: "standard" as RepoClass, drafts: false, forks: "manual" as const, ignore: [] as string[], max_nits: 5 };
 
 export const tierCfg = (e: Entry, tier: Tier): Repo => ({ repo: e.repo, drafts: e.drafts, forks: e.forks, ignore: e.ignore, max_nits: e.max_nits, tier, ...e.tiers[tier] });
 export const gated = (t: Pick<TierCfg, "on_open" | "on_push">) => [...t.on_open, ...t.on_push].some((c) => c.mandatory);
@@ -83,7 +83,7 @@ export const gatesAny = (e: Entry) => selectable(e.rules).some((t) => gated(e.ti
  * it for ship, which binds its approval to it; reviews never reset on it (engine.ts: a PR keeps its reviews across a change). */
 export const policyOf = (e: Entry, tier: Tier, base_ref: string) => createHash("sha256").update(JSON.stringify([
   MOMENTS.flatMap((k) => e.tiers[tier][k].filter((c) => c.mandatory).map((c) => [k, c.engine, c.model, c.effort])), base_ref, e.ignore])).digest("hex").slice(0, 16);
-export const MAX_COMBOS = 4;
+const MAX_COMBOS = 4;
 
 const SLUG = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
 /** A model id: an OpenRouter id, a role (the provider's own pick: `role:checker`), or a plan's own bare id (`sonnet`, `gpt-6-luna`). */

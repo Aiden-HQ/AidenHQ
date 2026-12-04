@@ -129,7 +129,7 @@ export function aboutTask(i: Issue, parent: Issue | undefined, holder: string | 
 }
 
 /** The text inside the ledger's ``` fence (owner-channel fences what agents wrote), first line, as one plain line. */
-export const toldLine = (t: string) => oneLine((/^(`{3,})\n([\s\S]*)\n\1$/.exec(t)?.[2] ?? t).split("\n").find((l) => l.trim()) ?? "");
+const toldLine = (t: string) => oneLine((/^(`{3,})\n([\s\S]*)\n\1$/.exec(t)?.[2] ?? t).split("\n").find((l) => l.trim()) ?? "");
 
 /** 08:00 on `date` (YYYY-MM-DD) in `tz`, as an instant: a Home snooze's end (the day it comes back). */
 export function eightOn(date: string, tz: string): string {

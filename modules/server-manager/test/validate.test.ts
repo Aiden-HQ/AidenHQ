@@ -1,4 +1,4 @@
-// The module's validate hook (spec §7, §9): a settings change is checked entry by entry, and a clear of one key of the servers_keys
+// The module's validate hook: a settings change is checked entry by entry, and a clear of one key of the servers_keys
 // map is refused while a machine still names it. A key's VALUE never reaches this function's answers; a clear carries only the name.
 import { test } from "node:test";
 import assert from "node:assert/strict";

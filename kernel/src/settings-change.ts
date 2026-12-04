@@ -51,7 +51,7 @@ type Sources = {
   self?: { key: string; roles: string[] };
   skillModule?: (name: string) => string | undefined;
 };
-export const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
+const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
 const LIBRARY = "modules/library/module.yaml";
 const LIBRARY_TEXT = "name: library\ndescription: The agents' own skills and routines.\n";
 const PROFILE_MAX = 20_000;
@@ -251,6 +251,16 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule }
       if (![...(c.add ?? []), ...(c.remove ?? [])].length) refuse("skills: add or remove at least one skill");
       return;
     }
+    case "all_skills": {
+      // The owner's every-agent list (overrides.all.skills.add); compile fails a skill some agent lacks the grants for, and the planner's card lists each agent that newly gets it.
+      if (self) refuse("all_skills is the owner's change");
+      only(c, ["kind", "add", "remove"]);
+      const ids = (v: unknown) => v == null || (Array.isArray(v) && v.length <= 50 && v.every((id) => typeof id === "string" && SKILL_ID.test(id))) || refuse("add and remove are lists of skill ids (<module>.<name>)");
+      ids(c.add), ids(c.remove);
+      if (![...(c.add ?? []), ...(c.remove ?? [])].length) refuse("all_skills: add or remove at least one skill");
+      for (const id of c.add ?? []) has(compiled?.skills, id) || refuse(`there is no skill ${id}`);
+      return;
+    }
     case "routine_def": {
       agentsOwn();
       only(c, ["kind", "key", "routine", "delete"]);
@@ -340,12 +350,13 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   rules: (ch, localOf) => [localOf(ch.agent) ? `modules/${localOf(ch.agent)}/agents/${ch.agent}/AGENTS.md` : `agents/${ch.agent}.md`],
   skill: (ch) => [`modules/library/skills/${ch.name}/SKILL.md`, LIBRARY],
   skills: () => ["instance.yaml"],
+  all_skills: () => ["instance.yaml"],
   routine_def: () => [LIBRARY],
   profile: () => ["owner/profile.md"],
   handbook: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
   unfork: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
 };
-export const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
+const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
 
 const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
@@ -477,6 +488,16 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
         else drop(at);
         break;
       }
+      case "all_skills": {
+        const at = ["overrides", "all", "skills", "add"];
+        const was = ((doc.getIn(at) as YAML.YAMLSeq | undefined)?.toJSON?.() ?? []) as string[];
+        const next = [...new Set([...was, ...(ch.add ?? [])])].filter((id) => !(ch.remove ?? []).includes(id));
+        // An empty section (`overrides:` with nothing under it) is a null node a path can't pass through: replace it.
+        for (let n = 1; n < at.length; n++) if (doc.hasIn(at.slice(0, n)) && !YAML.isCollection(doc.getIn(at.slice(0, n), true))) doc.deleteIn(at.slice(0, n));
+        if (next.length) set(at, next);
+        else drop(at);
+        break;
+      }
       case "routine_def": {
         const libText = current(LIBRARY) ?? LIBRARY_TEXT;
         const lib = YAML.parseDocument(libText);
@@ -512,7 +533,7 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
   return out;
 }
 
-export type SettingsDeps = {
+type SettingsDeps = {
   product: string; configDir: string;
   instanceRepo: () => string | undefined;
   main: (paths: string[]) => Promise<{ base: string; texts: Map<string, string> }>;
@@ -786,7 +807,7 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
 }
 
 /** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
-export const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
+const CONFIG_MAX_BYTES = 2 * 1024 * 1024;
 function treeSize(files: { path: string; size: number }[], verb: "is" | "would be") {
   const sum = (l: typeof files) => l.reduce((n, e) => n + e.size, 0);
   if (sum(files.filter((e) => !MODULE_FILE.test(e.path) || SETTINGS_PATHS.test(e.path))) > CONFIG_MAX_BYTES) refuse(`the instance's config ${verb} over 2 MB: remove or shorten a file first`);
@@ -796,7 +817,7 @@ function treeSize(files: { path: string; size: number }[], verb: "is" | "would b
 /** The instance tree a compile reads, written into an empty folder: regular files only, bounded (checked before anything is written).
  * A local module's code is staged whole: compile hashes it and checks the files its manifest names. */
 /** The most a staged instance tree holds: its config and its local modules' code. */
-export const TREE_MAX = 32 * 1024 * 1024;
+const TREE_MAX = 32 * 1024 * 1024;
 export function checkoutTree(dir: string) {
   const git = (args: string[]) => new Promise<string>((ok, no) => execFile("git", ["-C", dir, ...args], { timeout: 60_000, maxBuffer: 8 * 1024 * 1024 }, (e, out) => (e ? no(e) : ok(String(out)))));
   return async (base: string, to: string) => {

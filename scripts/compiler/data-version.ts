@@ -1,4 +1,4 @@
-// A module's data_version (spec §6.4.1): code never starts on data newer than it. Each module with a data dir declares an integer data_version (default 0) and migrates its own data forward only; the marker data/modules/<module>/.data_version lives inside the dir so a snapshot restore brings it back.
+// A module's data_version: code never starts on data newer than it. Each module with a data dir declares an integer data_version (default 0) and migrates its own data forward only; the marker data/modules/<module>/.data_version lives inside the dir so a snapshot restore brings it back.
 import { lstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 

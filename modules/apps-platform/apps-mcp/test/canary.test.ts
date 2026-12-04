@@ -183,7 +183,7 @@ describe("app_page_canary", () => {
       canaryFindField: (snap: () => Promise<{ tree: unknown[] }>, click: (entry: { role: string; name: string; ref: string }) => Promise<boolean | void>, back?: () => Promise<void>) => Promise<{ role: string; name: string; ref: string } | null>;
       canarySubmit: (controls: unknown[], inForm: boolean) => { tag: string; type: string; word: string } | null;
     };
-    // The page as roadmap-keeper's /?intake=feedback renders it (WOR-11418): a banner button, the page's own display-name box,
+    // The page as roadmap-keeper's /?intake=feedback renders it: a banner button, the page's own display-name box,
     // and the feedback dialog the button opens.
     const LANDING = `
 - banner

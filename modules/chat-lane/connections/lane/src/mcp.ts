@@ -13,7 +13,7 @@ export interface Caller {
 }
 
 /** The fast chat lane's side of the tools (wake_at, chat_send). `taskIsClosed` (the kernel's read of the control plane) feeds the wake cap: a wake on finished work isn't one the agent still needs. */
-export interface LaneTools {
+interface LaneTools {
   store: LaneStore;
   lane: Lane;
   agents: () => Record<string, LaneAgent>;

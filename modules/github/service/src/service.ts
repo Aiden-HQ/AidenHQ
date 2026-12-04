@@ -41,7 +41,7 @@ import * as setupWrite from "./setup.ts";
 import { digestOf, upsertMarketplace } from "./share.ts";
 
 /** The requester of a planned write (the kernel's record of who asked; execute carries none), by a digest of its kind and args: recovers the asker of a held write after a restart, and the task a merge queue's record is for (its already-merged evidence). */
-export const askerKey = (kind: string, args: unknown) => createHash("sha256").update(JSON.stringify([kind, args ?? {}])).digest("hex");
+const askerKey = (kind: string, args: unknown) => createHash("sha256").update(JSON.stringify([kind, args ?? {}])).digest("hex");
 
 const run = promisify(execFile);
 
@@ -74,7 +74,7 @@ const holdOf = (v: unknown): { hold: ShipHold } | undefined => {
   return { hold: { kind: typeof kind === "string" && kind ? kind : "unknown", ...(typeof reason === "string" ? { reason: reason.slice(0, 300) } : {}) } };
 };
 /** Ship's final tier check before a write (docs/design/code-review.md, Risk tiers): what is about to happen and the PR as GitHub has it now. */
-export type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The PR's live label names: ship ends the write on its repo's stop label. */ labels?: string[]; /** The policy an approval was filed under. */ policy?: string };
+type ShipCheck = { do: "approve" | "merge"; head: string; base: string; association: string; /** The PR's live label names: ship ends the write on its repo's stop label. */ labels?: string[]; /** The policy an approval was filed under. */ policy?: string };
 export function shipAdoptions(o: { url: string; key: () => string; fetchFn?: typeof fetch }): ShipAdoptions {
   const fetchFn = o.fetchFn ?? fetch;
   return {
@@ -124,7 +124,7 @@ const WORKFLOW_NEED: { cause: "scope"; scope: string } = { cause: "scope", scope
 export const workflowRefusal = (e: unknown) => /create or update workflow[\s\S]*without [`'"]?workflow[`'"]? scope/i.test(String((e as { message?: unknown } | undefined)?.message ?? e));
 export const workflowNeedError = () => Object.assign(fail(403, WORKFLOW_MESSAGE), { need: WORKFLOW_NEED });
 const INTERNAL = /aidenhq|paperclip|\/home\/|~\/|\bworktree\b|\bopencode\b|\bopenrouter\b|claude code|\bcodex\b/i;
-export const leakIn = (text: unknown) => String(text ?? "").match(INTERNAL)?.[0];
+const leakIn = (text: unknown) => String(text ?? "").match(INTERNAL)?.[0];
 const slugOf = (repo: unknown) => {
   const m = SLUG.exec(String(repo ?? ""));
   if (!m || m[2]!.endsWith(".git") || m.slice(1).some((p) => /^\.+$/.test(p))) throw fail(400, `${String(repo)} is not owner/name`);
@@ -533,7 +533,7 @@ export function createService(o: Options) {
       // Outside our own repos the PR text and commit messages name none of our tooling; commits land where the PR's head lives (a contributor's fork is outside whatever its base).
       const receiver = onto?.pr?.head?.repo?.full_name ? String(onto.pr.head.repo.full_name) : s.slug;
       if (!ownRepo(s.slug, o.fleetOrg, o.productRepo) || !ownRepo(receiver, o.fleetOrg, o.productRepo)) {
-        // The AidenHQ trailer (attribution, spec §4) is the one internal name these may carry.
+        // The AidenHQ trailer (attribution) is the one internal name these may carry.
         const messages = (await git(dir, ["log", "--format=%B%x1e", mb ? `${mb}..${b.sha}` : b.sha])).split("\x1e").map((m) => m.split("\n").filter((l) => !hasTrailer(l)).join("\n"));
         const leak = kind.endsWith(".pr") ? leakIn(`${a.text?.title ?? ""}\n${a.text?.body ?? ""}`) : undefined;
         if (leak) throw fail(422, `Not done: the PR title or description mentions "${leak}". ${s.slug}'s reviewers mustn't see internal names, tools or local paths; reword it and ask again.`);
@@ -634,7 +634,7 @@ export function createService(o: Options) {
     const onBranch: any[] = byOwner && Array.isArray(got) ? got : [];
     const open = (Array.isArray(got) ? got : []).filter((p: { html_url?: string; base?: { ref?: string } }) =>
       (!byOwner || String(p.base?.ref ?? "") === targetBase) && (!byOwner || prTasks()[String(p.html_url ?? "").toLowerCase()]?.task));
-    // The PR's text is signed by the agent that asked for it (spec §4).
+    // The PR's text is signed by the agent that asked for it.
     const asker = askerOf(rec.kind, rec.args);
     // A republish that names no text, or only blank text, keeps the PR as it is: a PATCH replaces the whole description,
     // so a blank body must never be sent (it would leave the footer alone). A real body still replaces it, once footered.
@@ -691,7 +691,7 @@ export function createService(o: Options) {
     }
     flow.checksStarted(s.slug, n, sha, undefined, a.workspace);
   }
-  /** The write itself; `objects` names what it made on GitHub for the kernel's records (spec §5). */
+  /** The write itself; `objects` names what it made on GitHub for the kernel's records. */
   async function run1(rec: { id: string; kind: string; args: any; task?: string; identifier?: string; tier?: number }): Promise<{ ok: boolean; text: string; objects?: string[] }> {
     {
       const a = rec.args ?? {};
@@ -1796,7 +1796,7 @@ export function createService(o: Options) {
     },
     // An already-merged PR's other link to its task: with no pr-tasks.json row (the push refused before the PR write noted it),
     // the task's own planned write naming this repo and this exact commit is the attribution. Any state counts (`failed` is the
-    // #1281 push). A failed read throws, so the queue retries it rather than treating it as "no binding".
+    // push). A failed read throws, so the queue retries it rather than treating it as "no binding".
     prBound: async (task, pr) => {
       // A 4xx is the kernel's answer (a task it no longer holds): no binding, so the queue settles rather than retrying a
       // permanent refusal forever. Any other failure is transient (the kernel restarting) and is retried by the next poll.
@@ -1984,7 +1984,7 @@ export function createService(o: Options) {
     const { dir, sha: head } = await fetchRemote(s, def, "ws");
     const edits = await files(dir, head, def);
     const date = await git(dir, ["log", "-1", "--format=%cI", head]);
-    // The owner's, with the AidenHQ trailer naming the writer (spec §4).
+    // The owner's, with the AidenHQ trailer naming the writer.
     const who = identityEnv(await access.identity());
     const index = join(mkdtempSync(join(o.cacheDir, "scratch-")), "index");
     try {

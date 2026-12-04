@@ -11,9 +11,9 @@ const DEVICE_MS = 15 * 60_000; // Codex CLI's limit on a device code
  * What the owner does when device-code sign-in is off. No deep link: the settings URL was a guess nobody could verify through
  * Cloudflare, and on a Business workspace the toggle is a workspace admin's, not the member's. The path is named instead.
  */
-export const DEVICE_HELP = { label: "Turn on device code sign-in", hint: "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions." };
+const DEVICE_HELP = { label: "Turn on device code sign-in", hint: "Turn on device code sign-in in ChatGPT's settings (Settings → Security); on a Business workspace, ask an admin to grant Workspace permissions." };
 /** A link that exists: OpenAI's Codex auth page documents device-code sign-in and where it is enabled (personal settings or workspace permissions). */
-export const CODEX_AUTH_DOC = { label: DEVICE_HELP.label, href: "https://developers.openai.com/codex/auth" };
+const CODEX_AUTH_DOC = { label: DEVICE_HELP.label, href: "https://developers.openai.com/codex/auth" };
 
 export function createSignin(s: Store, o: Opts = {}): Signin {
   const issuer = o.issuer ?? ISSUER;

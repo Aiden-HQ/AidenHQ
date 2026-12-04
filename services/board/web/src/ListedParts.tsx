@@ -7,7 +7,7 @@ import "./listed-connections.css";
 export interface ToolRow { name: string; class: ToolClass; on: boolean; description?: string; isNew?: boolean; /** The schema the vendor sent at the test that made this row: a re-test compares it, so an unchanged tool keeps the owner's switches. */ inputSchema?: unknown }
 
 /** More than this many tools on one connection cost every agent that has it context, so the form says so. */
-export const MANY_TOOLS = 20;
+const MANY_TOOLS = 20;
 
 const CLASSES: readonly (readonly [ToolClass, string])[] = [
   ["read", "Read"],

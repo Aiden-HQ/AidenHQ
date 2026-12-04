@@ -27,7 +27,7 @@ export interface Change {
 }
 
 /** The setting after a change, from the setting as it is (raw in instance.yaml, defaults not merged in). Throws the owner-readable reason when the result wouldn't validate. */
-export function applyChange(raw: Dict, ch: Change): { value: Dict; summary: string[] } {
+function applyChange(raw: Dict, ch: Change): { value: Dict; summary: string[] } {
   const value: Dict = { repos: [...((raw.repos as Dict[]) ?? [])] };
   let repos = value.repos as Dict[];
   const summary: string[] = [];
@@ -81,14 +81,14 @@ export function applyChange(raw: Dict, ch: Change): { value: Dict; summary: stri
 const watchedCombos = (repos: () => unknown) => ((repos() as { repos?: { tiers?: Record<string, { on_open?: unknown[]; on_push?: unknown[] }> }[] })?.repos ?? []).flatMap((r) => Object.values(r.tiers ?? {}).flatMap((t) => [...(t.on_open ?? []), ...(t.on_push ?? [])])) as Combo[];
 
 /** A repo review's model for an agent: one an engine offers or a watched repo's combos already run; any other is the owner's, from the board. */
-export function agentRepoModel(combo: unknown, repos: () => unknown) {
+function agentRepoModel(combo: unknown, repos: () => unknown) {
   const model = (combo as { model?: unknown } | undefined)?.model;
   if (combo === undefined || model === undefined) return;
   const offered = [...Object.values(ENGINES).flatMap((e) => e.models as readonly string[]), ...watchedCombos(repos).map((c) => c.model)];
   if (!offered.includes(String(model))) throw new Error(`${String(model).slice(0, 100)} is the owner's to choose: they start it from the board's Reviews page, or ask for a model an engine offers`);
 }
 
-export function agentCombos(raw: unknown, repos: () => unknown) {
+function agentCombos(raw: unknown, repos: () => unknown) {
   if (raw === undefined) return;
   const list = combos(raw, "combos");
   if ("error" in list) throw new Error(list.error);

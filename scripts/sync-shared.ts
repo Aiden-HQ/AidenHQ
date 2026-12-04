@@ -31,7 +31,7 @@ export const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
  * The canonicals and their copies under `root` (a product checkout). The whole-tree entries depend on which modules are
  * materialised there, so it is computed per root: the product's own, or a scratch checkout at a new modules pin.
  */
-export function sharedCopies(root = repo) {
+function sharedCopies(root = repo) {
   const files = {
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
@@ -53,7 +53,7 @@ export function sharedCopies(root = repo) {
   // Risk tiers: code review's service (the compiler and the kernel import its config.ts from the checkout, which has no service install) and its
   // recipe (no install step; the engineer image builds from that folder); the CI template classifies an app repo's PR itself.
   "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "modules/ci/template/.github/tiers.ts"],
-  // The judges' shared library (design §4.4): the reviewer and the grader keep their own contracts and credentials.
+  // The judges' shared library: the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
   // The one Responses reader and the provider's words (roles, error kinds): every other first-party model caller imports @aidenhq/sdk.
   ...Object.fromEntries(["responses.ts", "provider.ts"].map((f) => [`kernel/sdk/src/${f}`, [
@@ -103,7 +103,7 @@ export function listFiles(dir: string, sub = ""): string[] {
 }
 
 /** Copy every canonical to its places under `root`; returns how many files were written. */
-export function syncShared(root = repo, copies = sharedCopies(root)) {
+function syncShared(root = repo, copies = sharedCopies(root)) {
   let n = 0;
   for (const [canonical, places] of Object.entries(copies.files))
     for (const c of places) (mkdirSync(dirname(join(root, c)), { recursive: true }), copyFileSync(join(root, canonical), join(root, c)), n++);

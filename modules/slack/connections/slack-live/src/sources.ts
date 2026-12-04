@@ -70,11 +70,11 @@ const str = (v: unknown): string | undefined => (typeof v === "string" && v.leng
 const rec = (v: unknown): Record<string, any> | undefined => (v && typeof v === "object" && !Array.isArray(v) ? (v as Record<string, any>) : undefined);
 const tsDate = (ts: unknown): Date | null => (str(ts) && Number.isFinite(Number(ts)) ? new Date(Math.round(Number(ts) * 1000)) : null);
 
-export function channelType(t: unknown): string | undefined {
+function channelType(t: unknown): string | undefined {
   return ({ channel: "public", group: "private", im: "im", mpim: "mpim" } as Record<string, string>)[String(t)];
 }
 /** A conversation from users.conversations / conversations.info as our channel_type (fails closed to private). */
-export const conversationType = (c: Record<string, any>): string => (c.is_im ? "im" : c.is_mpim ? "mpim" : c.is_private || c.is_group ? "private" : c.is_channel ? "public" : "private");
+const conversationType = (c: Record<string, any>): string => (c.is_im ? "im" : c.is_mpim ? "mpim" : c.is_private || c.is_group ? "private" : c.is_channel ? "public" : "private");
 
 export function fullText(m: Record<string, any>): string {
   const parts = [str(m.text)];
@@ -124,7 +124,7 @@ export function eventWrite(body: unknown, team: Team): { table: Table; row: Row 
 }
 
 /** Writes one message row; a tombstone also blanks the message's earlier revisions in the change log, so deleted content stays readable nowhere. */
-export async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, history = false): Promise<"new" | "changed" | "same"> {
+async function writeMessage(store: SourceStore, t: Table, row: Row, baseline: boolean, history = false): Promise<"new" | "changed" | "same"> {
   // A history read can be older than a delete the live feed already recorded; Slack never undeletes, so it never revives the row.
   if (history && !row.deleted && (await store.pool.query(`SELECT 1 FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND ts = $3 AND deleted`, [row.team_id, row.channel_id, row.ts])).rowCount) return "same";
   const r = await store.upsert(t, row, { baseline });
@@ -141,7 +141,7 @@ async function legacyStore(store: SourceStore): Promise<boolean> {
 
 /** The scope row keeping the legacy store's workspace, written when first verified, so a later primary never labels rows of a workspace since disconnected. */
 const LEGACY_HOME = "legacy-team";
-export type LegacyHome = { team: string; domain?: string };
+type LegacyHome = { team: string; domain?: string };
 export async function rememberLegacy(store: SourceStore, home: LegacyHome | undefined): Promise<void> {
   if (!home) return;
   if (!(await store.scope(LEGACY_HOME)).cursor) await store.saveScope(LEGACY_HOME, JSON.stringify(home), true);
@@ -196,7 +196,7 @@ export async function ready(store: SourceStore, home: LegacyHome | undefined): P
   if (!legacy) await rememberLegacy(store, home);
   readied.add(store);
 }
-export function isReady(store: SourceStore): boolean {
+function isReady(store: SourceStore): boolean {
   return readied.has(store);
 }
 
@@ -280,7 +280,7 @@ const THREAD_SWEEP = 200;
 // The channels each store's live workspace has checked since this process started.
 const sweptLive = new WeakMap<SourceStore, Set<string>>();
 const RESTART_GAP_MS = 30 * 60_000;
-export const PASS_BUDGET_MS = 10 * 60_000;
+const PASS_BUDGET_MS = 10 * 60_000;
 const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|access_denied/;
 // A thread Slack can't resolve doesn't make its channel unreadable: it is skipped, counted, and left out of the reconcile tombstones so its replies aren't taken for deleted.
 const GONE_THREAD = /thread_not_found/;
@@ -316,13 +316,12 @@ export function kernelQueue(db: DatabaseSync, kv: Kv, attest: (e: SourceEvent) =
     },
   };
 }
-export type KernelQueue = ReturnType<typeof kernelQueue>;
 
 
 /** The workspace with the live feed: the one slack-live's own bot token verified (`bot`), else what slack-mcp holds for it, else the primary. */
 export const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
 /** `w` as an extra workspace, or undefined for the bot's (the primary when there is no bot). Throws while slack-mcp doesn't know its domain (no link is guessed). */
-export const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | undefined => (homeOf(ws, bot) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
+const extraOf = (ws: Workspaces, w: Workspace, bot?: string): Extra | undefined => (homeOf(ws, bot) === w.team_id ? undefined : { ...teamOf(w), ...(w.name ? { name: w.name } : {}), ...(w.user_id ? { owner: w.user_id } : {}) });
 
 /** A workspace without the live feed (the bot lives elsewhere): the gap pass is its only reader. Its events are namespaced by team (`<team>:<channel>`, `<team>:<channel>:<ts>`), so no id collides with another workspace's or the primary's, and only what needs the owner is posted (a DM, a group DM, a mention of them: `data.catch_up`), not every channel's chatter. `owner`: the owner's user id there, to see mentions. */
 export type Extra = { team: string; domain: string; name?: string; owner?: string };

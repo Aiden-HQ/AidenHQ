@@ -1,6 +1,6 @@
 // A fixture-backed stand-in for the board's API, for working on the web UI without a kernel or Paperclip:
 //   node web/dev/mock-api.ts & bun run dev:web     (vite proxies /api to :3120)
-// Neutral sample data only. Writes answer ok and change nothing (an answer to WOR-821 is refused 409, the "already answered" case). GET /__mock?welcome=1|0 starts or ends a fresh install
+// Neutral sample data only. Writes answer ok and change nothing (an answer to one task is refused 409, the "already answered" case). GET /__mock?welcome=1|0 starts or ends a fresh install
 // (only Aiden on the team; hiring's writes are kept in memory, a module change goes live in 5 s, a trial finds 4 tasks in 3 s,
 // none with ?empty=1); ?gs=fresh|mid|wait|look|done|off sets Home's Get started (a fresh install with no model; a model done;
 // the start queued for a model; the first look running; everything done; off: an install that finished the old onboarding);
@@ -284,7 +284,7 @@ const chatDetail = (ref: string) => {
 };
 
 const kid = (n: number, title: string, agent: string, state: ReturnType<typeof st>, o: Record<string, unknown> = {}) => ({ identifier: `WOR-${n}`, title, agent, model: "deepseek-flash high", state: named(`WOR-${n}`, state), latest: { text: "Working through the export tests.", at: ago(4) }, tokens: 182_000, usd: 0.42, startedAt: ago(90), endedAt: state.kind === "done" ? ago(30) : null, children: [], approvals: [], ...o });
-// The task drawer's rubric by ref: WOR-798 no rubric row, WOR-795 grading down, WOR-796 failed check, WOR-797 open (checked after close), WOR-799 met, else unmet.
+// The task drawer's rubric by ref: one task has no rubric row, one grading down, one a failed check, one open (checked after close), one met, else unmet.
 const gradeFor = (ref: string) =>
   ref === "WOR-798" ? { state: "none", rubric: [] }
   : ref === "WOR-795" ? { state: "unavailable", rubric: [] }
@@ -461,7 +461,7 @@ const settingsData = () => ({
       { title: "Repeats: WOR-812", task: "WOR-812", summary: "Every Monday 09:00", paused: false, next: ahead(2000) },
       { title: "Repeats: WOR-790", task: "WOR-790", summary: "Every 2 weeks on Friday 17:00", paused: true },
     ],
-  }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, approvals: { pending: 2 },
+  }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, skills: { available: [], everyAgent: [] }, approvals: { pending: 2 },
   updates: homeMock.updates === "diverged"
     ? { current: { name: "2026.11.29.4", product: "9f3c1a7e5b20d4c8a1f6e2b9d7c3a5e8f1b4d6c2" }, running: { name: null, product: "c71d08b4e92f3a6c5d1e8b7f2a4c9d0e6b3f5a17", generation: 412 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.29.4", outcome: "failed", why: "the health check failed", at: ago(150), by: "auto-update" } }
     : { current: { name: "2026.11.19", product: "9c1496b" }, running: { name: "2026.11.19", product: "9c1496b", generation: 410 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },
@@ -924,7 +924,7 @@ function route(method: string, url: URL): [number, unknown] {
   if ((x = m(/^\/api\/issues\/([^/]+)\/lineage$/))) return [200, lineage(decodeURIComponent(x[1]!))];
   if ((x = m(/^\/api\/issues\/([^/]+)$/))) {
     const ref = decodeURIComponent(x![1]!);
-    // A crew part of WOR-790: the Engineer's issue, opened from that task's agent tab.
+    // A crew part of a task: the Engineer's issue, opened from that task's agent tab.
     if (ref === "WOR-791") return [200, { ...card(791, "Add CSV export"), parent: { identifier: "WOR-790", title: "Ship the invoices app's export" }, assignee: "engineer", editable: true, labelIds: [], replyTarget: "The Engineer reads replies here and continues the coding job.", scheduled: null, recurring: null, comments: [], files: [], crew: [], grade: gradeFor("WOR-790"), milestones: [] }];
     const c = Object.values(board().buckets).flat().find((k) => k.identifier === ref || k.id === ref) ?? card(790, "Ship the invoices app's export");
     const crew = (c as { crew?: { agent: string }[] }).crew ?? [];

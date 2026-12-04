@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 
 /** One compiled page (modules/board/schemas/pages.json) and its module. */
-export interface SecretMap { secret: string; keys_from: string; fields: { name: string; label: string; kind: "text" | "password" | "key" | "totp"; maxLength?: number }[] }
+interface SecretMap { secret: string; keys_from: string; fields: { name: string; label: string; kind: "text" | "password" | "key" | "totp"; maxLength?: number }[] }
 export interface PagePoint { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMap[] }
 
 /** Each setting's applied value: the compiled config (readSources) carries { value, set } per key. */
@@ -32,7 +32,7 @@ export const FRAME_TYPE = "text/html; charset=utf-8";
 export const FRAME_CSP = "sandbox allow-scripts allow-forms; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; connect-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'";
 
 /** One compiled board read (modules/board/schemas/reads.json): a read tool the board calls for the owner's own view, by id. */
-export interface ReadPoint { id: string; module: string; connection: string; tool: string }
+interface ReadPoint { id: string; module: string; connection: string; tool: string }
 
 export function readPoints(file: string): ReadPoint[] {
   return existsSync(file) ? (JSON.parse(readFileSync(file, "utf8")).reads ?? []) : [];

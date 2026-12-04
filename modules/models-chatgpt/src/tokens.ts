@@ -11,7 +11,7 @@ export const TOKENS = "chatgpt_tokens";
 export const ISSUER = "https://auth.openai.com";
 /** Codex CLI's public OAuth client (codex-rs login; Hermes auth_constants.CODEX_OAUTH_CLIENT_ID). */
 export const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
-export const TOKEN_URL = `${ISSUER}/oauth/token`;
+const TOKEN_URL = `${ISSUER}/oauth/token`;
 export const API = "https://chatgpt.com/backend-api/codex";
 
 export type TokenSet = {

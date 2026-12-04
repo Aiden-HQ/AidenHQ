@@ -8,7 +8,7 @@ export const CHANGED_PCT = 0.1, CHANGED_PX = 1000;
 
 export const readReport = (dir: string): Report | null => existsSync(join(dir, "report.json")) ? (JSON.parse(readFileSync(join(dir, "report.json"), "utf8")) as Report) : null;
 
-export type RunInfo = { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: string[]; states: string[]; baseline?: string };
+type RunInfo = { base: string; commit?: string; tree?: string; frozenAt: string; pages: Page[]; widths: number[]; themes: string[]; states: string[]; baseline?: string };
 export const readRun = (dir: string): RunInfo | null => existsSync(join(dir, "run.json")) ? (JSON.parse(readFileSync(join(dir, "run.json"), "utf8")) as RunInfo) : null;
 
 export function splitPreexisting(found: string[], baseFound?: string[]) {

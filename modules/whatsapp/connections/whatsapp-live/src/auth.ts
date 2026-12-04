@@ -9,7 +9,7 @@ import { WaError, type WaClient, type WaEvent } from "./wa.js";
 
 export type Line = { label: string; value: string; state: "ok" | "warn" | "error" };
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string; lines?: Line[] };
-export type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string };
+type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string };
 
 export class AuthInputError extends Error {
   status = 400;

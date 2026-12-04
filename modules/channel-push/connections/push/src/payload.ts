@@ -7,7 +7,7 @@ import type { Tokens } from "./store.js";
 
 export type Message = { kind: string; text: string; head?: { agent: string; task: string; issue: string }; actions?: string[]; asks?: boolean;
   card?: { id: string; identifier: string; sentence: string; url: string }; inert?: string[] };
-export type Payload = {
+type Payload = {
   title: string; body: string; url: string; tag: string; silent: boolean;
   actions?: { action: "approve" | "reject"; title: string }[]; tokens?: Tokens;
 };

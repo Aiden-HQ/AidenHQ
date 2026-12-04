@@ -24,7 +24,7 @@ export interface Row {
   updatedAt: string;
 }
 
-export const MAX_TRIES = 3;
+const MAX_TRIES = 3;
 export const KINDS = ["pr", "app", "apply", "file", "report", "issue"];
 
 export class Invalid extends Error {}

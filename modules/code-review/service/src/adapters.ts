@@ -16,10 +16,10 @@ import { withoutInstanceDetails } from "@aidenhq/sdk/instance-details";
 import type { Executor } from "@aidenhq/sdk/executor";
 import type { CodeHost, Permission, Posted, Poster, PrSource, PullRequest, Review, ReviewRunner, ReviewSpec, RunResult, Status, Thread } from "./seams.ts";
 
-export const POST_KIND = "code-review.post";
-export const ACK_KIND = "code-review.notice";
-export const STATUS_KIND = "code-review.status";
-export const REPLY_KIND = "code-review.reply";
+const POST_KIND = "code-review.post";
+const ACK_KIND = "code-review.notice";
+const STATUS_KIND = "code-review.status";
+const REPLY_KIND = "code-review.reply";
 /** The only files a deepsec setup PR may hold: what deepsec means to be committed (recipe/deepsec.ts setupPath; module.yaml codehost.setup lists the same paths). */
 export const SETUP_PATH = /^\.deepsec\/(\.gitignore|deepsec\.config\.ts|generated-matchers\.ts|package\.json|package-lock\.json|pnpm-lock\.yaml|yarn\.lock|data\/[A-Za-z0-9_.-]+\/INFO\.md)$/;
 export const ROLE = "reviewer-manager";

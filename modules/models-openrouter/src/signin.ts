@@ -14,7 +14,7 @@ const b64url = (b: Buffer) => b.toString("base64url");
 const site = (upstream: string) => upstream.replace(/\/api\/v1\/?$/, "");
 
 // The verifier stays server-side.
-export function startPkce(callback: string, o: { upstream?: string; state?: string } = {}): { url: string; verifier: string } {
+function startPkce(callback: string, o: { upstream?: string; state?: string } = {}): { url: string; verifier: string } {
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const q = new URLSearchParams({ callback_url: callback, code_challenge: challenge, code_challenge_method: "S256", key_label: "AidenHQ", ...(o.state ? { state: o.state } : {}) });
@@ -40,7 +40,7 @@ export async function exchange(code: string, verifier: string, fetchImpl: typeof
 }
 
 // no_credit is a 402; error is a refused key or anything else.
-export async function checkModel(key: string, o: { model: string; upstream?: string; fetchImpl?: typeof fetch }): Promise<"ok" | "no_credit" | "error"> {
+async function checkModel(key: string, o: { model: string; upstream?: string; fetchImpl?: typeof fetch }): Promise<"ok" | "no_credit" | "error"> {
   const r = await (o.fetchImpl ?? fetch)(`${o.upstream ?? UPSTREAM}/responses`, {
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${key}` },

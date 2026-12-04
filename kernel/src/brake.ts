@@ -1,4 +1,4 @@
-// The notify brake (POST /v1/brake/notify; spec §2.5, lean-core 2f): an agent may send at most NOTIFY_LIMIT notify messages
+// The notify brake (POST /v1/brake/notify): an agent may send at most NOTIFY_LIMIT notify messages
 // about one task since the owner last wrote there (and the owner's midnight), so a looping agent can't flood the owner. A decision is
 // never held back (it still counts). The owner's router (owner-channel) asks before it sends. The owner's last message is
 // read as the owner (the board key); unreadable, nothing is limited (fail open).
@@ -7,10 +7,10 @@ import type { Api } from "./channels.ts";
 import { dayStart, ownerDay } from "../sdk/src/owner-day.ts";
 import { maxOf } from "./extent.ts";
 
-export const NOTIFY_LIMIT = 5;
+const NOTIFY_LIMIT = 5;
 
 /** The owner's own words: not an agent's, and no AidenHQ marker, except the board passing on what the owner wrote elsewhere. */
-export const isOwnerComment = (c: { body?: string; authorType?: string | null; authorAgentId?: string | null }) =>
+const isOwnerComment = (c: { body?: string; authorType?: string | null; authorAgentId?: string | null }) =>
   !(c.authorType === "agent" || c.authorAgentId) && (!String(c.body ?? "").includes("<!-- aidenhq-") || String(c.body).includes("<!-- aidenhq-from:"));
 
 export function createBrake({ db, owner, timezone, now = Date.now }: { db: DatabaseSync; owner: Api; /** The owner's timezone: the limit counts from the owner's midnight. */ timezone?: () => unknown; now?: () => number }) {

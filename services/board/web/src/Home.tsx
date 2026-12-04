@@ -38,7 +38,7 @@ const HOME_ROWS = 10;
 
 const WORDS = ["Nothing", "One thing", "Two things", "Three things", "Four things", "Five things", "Six things", "Seven things", "Eight things", "Nine things", "Ten things"];
 /** "Three things need you; the rest is handled." Empty when nothing does: Needs you only counts what teammates ask, so "nothing" would overclaim. */
-export function needsLine(n: number): string {
+function needsLine(n: number): string {
   if (!n) return "";
   return `${WORDS[n] ?? `${n} things`} need${n === 1 ? "s" : ""} you; the rest is handled.`;
 }
@@ -483,7 +483,7 @@ const waited = (iso: string) => {
 };
 /** An http(s) address as a link that opens in a new tab, a date as a date; any other value as text. */
 const value = (v: string) => (/^https?:\/\/\S+$/i.test(v) ? <a href={safeHref(v)} target="_blank" rel="noopener noreferrer">{v}</a> : (sourceDate(v) ?? v));
-/** A task's board prefix ("WOR" of "WOR-841"): Markdown links that board's references. */
+/** A task's board prefix (the part before the dash): Markdown links that board's references. */
 const boardOf = (identifier: string) => identifier.replace(/-\d+$/, "");
 const taskLink = (t: { identifier: string; title: string }) => <a href={`#/t/${t.identifier}`}><span className="home-ident">{t.identifier}</span> {t.title}</a>;
 

@@ -82,7 +82,7 @@ it("a report from a crew agent passes at once, with no buttons", async () => {
 });
 
 // `owner` is the kernel's own digest-type notice: an agent picking it would look caller-less and pass a channel it should wait
-// for. The tool's schema leaves it out while the kernel's queue still accepts it (AidenHQ#2684 review nit).
+// for. The tool's schema leaves it out while the kernel's queue still accepts it.
 it("an agent's notify tool does not offer the kernel-only owner kind", async () => {
   const d: Deps = { store: openStore(":memory:"), transports: [], send: async () => ({ sent: true }) };
   const server = buildServer(d, { id: "w", name: "Worker", key: "worker", assertion: "j", roles: [] });
@@ -141,7 +141,7 @@ it("a digest appends the kernel's confirmed connection needs, and says so when i
 });
 
 // A release found after the 9:00 digest installs that night, before the next digest: the availability notice still queued is
-// superseded by the install, so the owner is never told it will install tonight and that it already has (AidenHQ#2684).
+// superseded by the install, so the owner is never told it will install tonight and that it already has.
 it("an install notice drops the same release's queued availability line", async () => {
   const cfg = { timezone: "UTC" };
   const store = openStore(":memory:");
@@ -157,7 +157,7 @@ it("an install notice drops the same release's queued availability line", async 
 });
 
 // A failed connection read is not "no needs": the day's slot stays open, so a kernel restart at 9:00 doesn't cost the owner that
-// day's reconnect link until tomorrow (AidenHQ#2684 review).
+// day's reconnect link until tomorrow.
 it("a failed connection read leaves the day's slot open, so the next tick retries it", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -222,7 +222,7 @@ it("a connection line keeps its whole reconnect link in the digest (d5305a6e)", 
 });
 
 // A connection need the kernel queues is a decision: decisions never wait for the digest, so its loopback caveat (next to
-// the /connect link) reaches the owner whole, never through the digest line's 300-character clip (AidenHQ#1755).
+// the /connect link) reaches the owner whole, never through the digest line's 300-character clip.
 it("a connection decision reaches the owner whole on a channel, caveat included, and is never digested", async () => {
   const store = openStore(":memory:");
   const caveat = "(this link only opens on the server itself, or through the SSH tunnel from setup; to give AidenHQ a web address you can open anywhere, on the server, in the folder AidenHQ was installed to, run: sudo ops/setup.sh --unattended --exposure public)";
@@ -238,7 +238,7 @@ it("a connection decision reaches the owner whole on a channel, caveat included,
 });
 
 // A connection's need line carries its state: a line already in a recent digest is not re-listed while its state is unchanged,
-// and is listed again once the state changes or a day has passed (AidenHQ#2684).
+// and is listed again once the state changes or a day has passed.
 it("an unchanged connection line is not re-listed until its state changes or a day passes", async () => {
   const cfg = { timezone: "UTC" };
   const need = { key: "lightdash:not_connected:", line: "Lightdash isn't connected (not connected): http://board/connect/lightdash" };
@@ -263,7 +263,7 @@ it("an unchanged connection line is not re-listed until its state changes or a d
   expect(state.sent.at(-1)).toContain("sign-in expired");
 });
 
-// A day of routine notices is delivered whole: the queue is not capped (AidenHQ#2684).
+// A day of routine notices is delivered whole: the queue is not capped.
 it("a day of digest items is kept, however many", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -276,7 +276,7 @@ it("a day of digest items is kept, however many", async () => {
 });
 
 // An undelivered item is not shed: it was acknowledged to the kernel and is in no told ledger, so only one already on the
-// owner's chat (`told`) is dropped after a day (AidenHQ#2684).
+// owner's chat (`told`) is dropped after a day.
 it("an undelivered digest item waits for a channel past a day; a told one is shed after a day", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -322,7 +322,7 @@ it("an unchanged connection line returns on the next local day across a DST chan
 });
 
 // A caller-less kernel notice is routine now, but it keeps its whole text: a release notice's notes and its "Every change" link
-// are not clipped to an agent line's 300 characters (AidenHQ#2684).
+// are not clipped to an agent line's 300 characters.
 it("a long kernel notice keeps its whole text in the digest", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -338,7 +338,7 @@ it("a long kernel notice keeps its whole text in the digest", async () => {
 });
 
 // The phone app's notification body is cut at 300 (payload.ts): when it is the channel a digest reaches (the chat channels off or
-// down), the digest is split under that cap, so every notice lands, not just the head of a truncated body (AidenHQ#2684).
+// down), the digest is split under that cap, so every notice lands, not just the head of a truncated body.
 it("a digest the phone app takes is split under its 300-character body", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -356,7 +356,7 @@ it("a digest the phone app takes is split under its 300-character body", async (
 });
 
 // The splitter measures code points, like the phone app's clip: a two-unit emoji just before the break must not push a part past
-// 300 and have its tail clipped away while the batch is marked delivered (AidenHQ#2684 review).
+// 300 and have its tail clipped away while the batch is marked delivered.
 it("the phone-app split never runs a part past 300 code points when an emoji sits at the break", async () => {
   const text = `${"a".repeat(298)}🚀 ${"c".repeat(300)} END`;
   const sent: { to: string; m: { text: string } }[] = [];
@@ -369,7 +369,7 @@ it("the phone-app split never runs a part past 300 code points when an emoji sit
 });
 
 // A fragment that is only Markdown control characters (a `***` divider landing at the split) renders an empty push body, which the
-// phone app reports as not sent: the splitter drops it instead of holding the whole batch forever (AidenHQ#2684 review).
+// phone app reports as not sent: the splitter drops it instead of holding the whole batch forever.
 it("the phone-app split drops a fragment that renders empty, so a divider cannot wedge the batch", async () => {
   const inner = `Digest: 1 update\n\n- Worker: ${"x".repeat(270)}\n***`;
   const store = openStore(":memory:");
@@ -386,7 +386,7 @@ it("the phone-app split drops a fragment that renders empty, so a divider cannot
 });
 
 // A caller-less notice is kept whole, so one can run past a chat channel's per-message ceiling: it must be split for the chat too
-// rather than refused for size every tick, which would stall every later digest item behind it (AidenHQ#2684 review).
+// rather than refused for size every tick, which would stall every later digest item behind it.
 it("a chat digest splits a whole notice longer than the channel's ceiling, so it cannot block the rest", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -405,7 +405,7 @@ it("a chat digest splits a whole notice longer than the channel's ceiling, so it
 });
 
 // Task IDs become links before the split measures: a digest of short task updates that fits unlinked can run past a chat's
-// ceiling once linked and be clipped while the batch is marked delivered (AidenHQ#2684 review).
+// ceiling once linked and be clipped while the batch is marked delivered.
 it("a chat digest is measured after task links, so linked updates cannot overflow the channel", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);

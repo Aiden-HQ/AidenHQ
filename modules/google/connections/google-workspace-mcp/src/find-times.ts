@@ -41,13 +41,13 @@ export interface FindTimesArgs {
 
 export type Tier = "best" | "ok" | "last_resort";
 export type AttendeeFreebusy = "used" | "not_granted" | "not_visible";
-export type PersonStatus = "free" | "busy" | "unknown";
-export type PersonTier = "core" | "stretch" | "outside" | "unknown";
-export interface PersonSlot { email: string; status: PersonStatus; tier: PersonTier }
-export interface FoundSlot { start: string; end: string; tier: Tier; timezone: string; people: PersonSlot[]; optional_free: number }
-export type HoursSource = "given" | "inferred" | "default";
+type PersonStatus = "free" | "busy" | "unknown";
+type PersonTier = "core" | "stretch" | "outside" | "unknown";
+interface PersonSlot { email: string; status: PersonStatus; tier: PersonTier }
+interface FoundSlot { start: string; end: string; tier: Tier; timezone: string; people: PersonSlot[]; optional_free: number }
+type HoursSource = "given" | "inferred" | "default";
 export interface PersonInput { email: string; required: boolean; busy?: { start: string; end: string }[]; zone?: string; core?: [number, number]; stretch?: [number, number] }
-export interface CheckedCandidate { start: string; end: string; owner_conflicts: { event_id: string; title: string }[]; people: PersonSlot[] }
+interface CheckedCandidate { start: string; end: string; owner_conflicts: { event_id: string; title: string }[]; people: PersonSlot[] }
 export interface AttendeeStatus { email: string; freebusy: AttendeeFreebusy; timezone_known: boolean; hours?: { core: [string, string]; source: HoursSource }; optional?: true }
 export interface FoundTimes { slots: FoundSlot[]; attendee_freebusy: AttendeeFreebusy; attendees: AttendeeStatus[] }
 export interface PersonView { email: string; freebusy: AttendeeFreebusy; busy?: { start: string; end: string }[]; timezone?: string; hours?: { core: [string, string]; stretch: [string, string]; source: HoursSource } }
@@ -102,7 +102,7 @@ export function blocksOf(events: GEvent[], zone: string, except?: string): Block
 export const conflictWith = (blocks: Block[], start: number, end: number) => blocks.find((b) => start < b.end && end > b.start);
 
 /** The owner's zone on `date`: the arrival zone of the latest flight (organised or accepted by the owner) that left by noon and landed within 14 days; else the zone of a covering stay or working location; else `home`. An entry without a known zone changes nothing. */
-export function zoneOn(date: string, home: string, events: GEvent[], calendarZone = home): string {
+function zoneOn(date: string, home: string, events: GEvent[], calendarZone = home): string {
   const noon = wallOn(date, 12 * 60, home)!;
   const dayStart = wallOn(date, 0, home) ?? noon - 12 * 3_600_000;
   const dayEnd = dayStart + DAY_MS;

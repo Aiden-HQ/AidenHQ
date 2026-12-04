@@ -51,7 +51,7 @@ export interface Finished {
   tasks: TaskRef[];
 }
 
-export interface AgentsView {
+interface AgentsView {
   sessions: Session[];
   finished: Finished[];
   /** Every live agent, for the Agents page (only with the past runs). */

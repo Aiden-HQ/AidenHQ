@@ -1,4 +1,4 @@
-// Channels (spec §2.5, §3.3.4, §5.5; lean-core 2f): the routes a `speaks-as-owner` channel module uses, and the decision
+// Channels: the routes a `speaks-as-owner` channel module uses, and the decision
 // tokens behind them. For every pending card a channel is sent, the kernel mints one approve and one reject token (32
 // random bytes, stored only as sha256, bound to {card, digest, channel, decision}); POST /v1/channel/decide spends one
 // against the card's current digest, decides it, stamps who and where from the channel (never from the body), and burns
@@ -27,14 +27,14 @@ import { ensureColumns } from "./schema.ts";
 import { maxOf } from "./extent.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
-export type ModuleInfo = { label?: string; roles?: string[]; state?: boolean; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, Selector>; summon?: SummonDecl };
+type ModuleInfo = { label?: string; roles?: string[]; state?: boolean; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, Selector>; summon?: SummonDecl };
 /** `code_review`: the module's setting as compiled (the switch dialog reads the saved recipes it would swap). */
 export type ModulesFile = { login?: { issuer: string; client_id: string; owner_subject: string; redirect_uri: string; require_mfa?: boolean }; code_review?: unknown; modules?: Record<string, ModuleInfo>; teammates?: Teammate[]; summon?: { on?: boolean }; signature?: string; owner?: { name?: string; email?: string; timezone?: string }; commit_domain?: string; repos?: { orgs?: string[]; listed?: string[]; security_prs?: Record<string, boolean>; fleet_org?: string } };
 export type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 type OwnerWords = { text?: unknown; voice?: unknown; forward?: unknown; task?: unknown; agent?: unknown; note?: unknown; key?: unknown; file?: unknown };
 /** The largest file an owner message may carry: Paperclip's attachment limit (the board's files.ts), so a file it would refuse never reaches it. */
-export const OWNER_FILE_MAX = 10 * 1024 * 1024;
+const OWNER_FILE_MAX = 10 * 1024 * 1024;
 /** How long a channel's repeat of an owner message or decision gets the first result back, before it is written again. */
 const ONCE_MS = 7 * 86_400_000;
 
@@ -43,7 +43,7 @@ const KERNEL_ID = /^k-[0-9a-f]{16}$/;
 const zone = (tz: unknown): string => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: String(tz || "UTC") }).resolvedOptions().timeZone; } catch { return "UTC"; } };
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
 /** A channel's short name: channel-telegram → telegram. Its label on owner messages and its `via` on decisions. */
-export const channelId = (module: string) => module.replace(/^channel-/, "");
+const channelId = (module: string) => module.replace(/^channel-/, "");
 
 /**
  * What a channel's own decide setting (`<channel>_decide`: all | standard | none; all when unset) lets it decide. The channel

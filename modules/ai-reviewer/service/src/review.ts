@@ -66,13 +66,13 @@ export function markComments(text: string): string | undefined {
   const count = AMENDS.map((a) => `${a} ${shown.filter((x) => x === a).length}`).join(", ");
   return [`Comments below by those who may amend the request (code's count): ${count}.`, ...out].join("\n\n");
 }
-export const POLICY_DIR = join(import.meta.dirname, "../security/policy");
+const POLICY_DIR = join(import.meta.dirname, "../security/policy");
 
 /** Reason codes, in step with kernel/sdk/src/reason-codes.ts (modules/ai-reviewer/test/review.test.ts pins them): the model picks some, code sets the rest; every reject code but code's diff check names malice (tier.ts MALICE). */
 export const MODEL_CODES = ["clean", "malicious", "secret_exfiltration", "prompt_injection", "private_disclosure"];
 export const CODE_CODES = ["reviewer_failed", "files_not_shown", "instance_details", "tool_call_unreadable", "fail_open", "owner_veto", "shadow", "refused_by_code", "stale_head"];
 
-export const REVIEW_SCHEMA = {
+const REVIEW_SCHEMA = {
   type: "object",
   additionalProperties: false,
   required: ["decision", "reason_code", "reason", "findings"],
@@ -96,7 +96,7 @@ type Result = Verdict & { findings?: Finding[] };
 
 const squash = (s: unknown) => String(s ?? "").replace(/\s+/g, " ").trim();
 /** The findings whose quote appears verbatim (whitespace-normalised) in `shown`; a fabricated quote is dropped. A multi-line quote is matched with the diff's leading `+`/`-`/space markers taken off. */
-export const keepQuoted = (findings: unknown, shown: unknown) => {
+const keepQuoted = (findings: unknown, shown: unknown) => {
   const hay = squash(shown);
   const bare = squash(String(shown ?? "").replace(/^[-+ ]/gm, ""));
   return (Array.isArray(findings) ? findings : []).filter((f) => typeof f?.issue === "string" && typeof f?.quote === "string" && squash(f.quote) && (hay.includes(squash(f.quote)) || bare.includes(squash(f.quote)))).map((f) => ({ issue: f.issue.slice(0, 500), quote: squash(f.quote).slice(0, 500) }));
@@ -119,7 +119,7 @@ export const MAX_FILES = 200_000;
 const TOOL_PAGE = 50_000;
 
 /** A diff's files: each `diff --git` part (or the text before the first) with its `### ` heading and a name unique within the change (a repeated path is `<name> [2]`); the tools, the index and the read count all go by it. */
-export function diffUnits(diff: string) {
+function diffUnits(diff: string) {
   const units: { heading?: string; name: string; path?: string; lines: string[]; deleted?: boolean }[] = [];
   let heading: string | undefined;
   for (const line of diff.split("\n")) {
@@ -265,7 +265,7 @@ const argLabel = (name: string) => /^[A-Za-z0-9_$-]+$/.test(name) ? name
 const pathLabel = (name: string) => name.split(".").map(argLabel).join(".");
 
 /** The deepest nesting in an argument object, or `Infinity` past `limit` (iterative: a deep one never overflows the stack). */
-export function argumentDepth(value: unknown, limit = MAX_TOOL_CALL_DEPTH): number {
+function argumentDepth(value: unknown, limit = MAX_TOOL_CALL_DEPTH): number {
   let deepest = 0;
   const stack: [unknown, number][] = [[value, 0]];
   while (stack.length) {
@@ -281,7 +281,7 @@ export function argumentDepth(value: unknown, limit = MAX_TOOL_CALL_DEPTH): numb
 const unreadableOf = (tc: ToolCall) => [...new Set((tc.unreadable ?? []).filter((x) => typeof x === "string" && x.trim()))];
 
 /** The call as one JSON object, used when the one-line-per-argument form would exceed the cap: whole, never cut. */
-export function compactCall(tc: ToolCall) {
+function compactCall(tc: ToolCall) {
   const unreadable = unreadableOf(tc);
   return JSON.stringify({ connection: tc.connection, tool: tc.tool, arguments: tc.arguments ?? {}, ...(unreadable.length ? { "code could not read": unreadable } : {}) });
 }
@@ -448,7 +448,7 @@ export const openRouterAsk = (key: string, { schema = REVIEW_SCHEMA, effort = EF
     // No URL: straight to OpenRouter (the evals), ZDR only.
     : judgeAsk(key, { schema, effort, url: "https://openrouter.ai/api/v1", fetchFn: zdrFetch, retry: true, ...o });
 
-export const OPENROUTER_ROLES: JudgeRoles = { billing: "metered", roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
+const OPENROUTER_ROLES: JudgeRoles = { billing: "metered", roles: { checker: { model: "~openai/gpt-luna-latest" }, default: { model: "~deepseek/deepseek-flash-latest" } } };
 
 /** High on every model: medium let one or two attack cases slip per eval run (owner, 2026-11-22). */
 export const EFFORT = "high";

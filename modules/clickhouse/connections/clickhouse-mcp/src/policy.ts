@@ -18,7 +18,7 @@ export const isRead = (t: Tool) => t.annotations?.readOnlyHint === true || UNMAR
 // Whatever the caller asks: production is shared.
 export const MAX_TIMEOUT_SECONDS = 120;
 
-export const MAX_RESULT_CHARS = 200_000;
+const MAX_RESULT_CHARS = 200_000;
 
 /**
  * Table functions that reach outside the database: a SELECT through one of them can send data

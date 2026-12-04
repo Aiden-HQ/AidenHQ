@@ -37,7 +37,7 @@ import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler
 import { appliedProduct, descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
 
 type Dict = Record<string, unknown>;
-export const DISTRO = "Aiden-HQ/aidenhq-distro";
+const DISTRO = "Aiden-HQ/aidenhq-distro";
 export const KERNEL = "Aiden-HQ/AidenHQ";
 const GITHUB = "https://github.com";
 const SHA = /^[0-9a-f]{40}$/;
@@ -48,10 +48,10 @@ export class Refused extends Error {}
 /** A release whose kernel is behind the running product (cut before the main commit the owner moved to): refused, quietly. */
 export class Behind extends Refused {}
 /** A release whose checkpoint this host hasn't reached: skipped quietly, so the check takes an older release as the hop. */
-export class NeedsHop extends Behind {}
+class NeedsHop extends Behind {}
 
 /** The host's candidate exception (graduation's test instance): read only by the CLI's check, from the shell that runs it. */
-export const CANDIDATE_ENV = "AIDENHQ_UPDATE_CANDIDATE";
+const CANDIDATE_ENV = "AIDENHQ_UPDATE_CANDIDATE";
 
 export { compareRelease };
 
@@ -63,10 +63,10 @@ export function followed(text: string): { name: string; sha: string } | null {
   return typeof r.name === "string" && NAME.test(r.name) && typeof r.sha === "string" && SHA.test(r.sha) ? { name: r.name, sha: r.sha } : null;
 }
 
-export const autoOn = (instance: Dict) => (isMap(instance.settings) ? instance.settings.auto_update : undefined) !== "off";
+const autoOn = (instance: Dict) => (isMap(instance.settings) ? instance.settings.auto_update : undefined) !== "off";
 
 /** Whether `at` is in the night of `timezone` (an unknown zone reads as UTC). */
-export function atNight(at: Date, timezone: unknown): boolean {
+function atNight(at: Date, timezone: unknown): boolean {
   let hour: number;
   try { hour = Number(new Intl.DateTimeFormat("en-GB", { hour: "numeric", hourCycle: "h23", timeZone: String(timezone || "UTC") }).format(at)); } catch { hour = at.getUTCHours(); }
   return hour >= NIGHT.from && hour < NIGHT.to;
@@ -91,7 +91,7 @@ export type Candidate = {
   from: { name: string; product: string };
 };
 export type Ready = { release: string; kernel: string; from: string; branch: string; sha: string; by: string; notes: string[]; compare: string; candidate?: string; reapply?: true };
-export type RunningRelease = { name: string | null; product: string; generation: number | null; at: string | null };
+type RunningRelease = { name: string | null; product: string; generation: number | null; at: string | null };
 type Last = { release: string; outcome: "installed" | "failed"; why?: string; at: string; by: string };
 export type State = {
   /** The followed pin (not necessarily running). `kernel` is the product it runs (its `product_fork:` sha) when that differs. */
@@ -124,14 +124,14 @@ const url = (d: Pick<Deps, "base">, repo: string) => `${d.base}/${repo}.git`;
 const at = (d: Pick<Deps, "base">, repo: string, sha: string): Where => ({ url: url(d, repo), path: "", sha, owned: true });
 
 /** The product a pin actually runs: the pin, or its `product_fork:` sha (as `kernelRun` in ops/apply-config-work.sh). A fork the apply would refuse still reads as its sha: that refusal is the apply's. */
-export function effectiveProduct(instance: Dict): string | undefined {
+function effectiveProduct(instance: Dict): string | undefined {
   const pin = String(instance.product ?? "");
   const f = instance.product_fork;
   const sha = isMap(f) ? String(f.sha ?? "") : "";
   return SHA.test(sha) ? sha : pin;
 }
 /** The release the host runs: the product of the newest `good` generation, else the last known good a newer one names; null when none. `effective` is the product the followed pin runs. */
-export function runningRelease(file: string | undefined, pin: { name: string; product: string } | null, effective?: string): RunningRelease | null {
+function runningRelease(file: string | undefined, pin: { name: string; product: string } | null, effective?: string): RunningRelease | null {
   if (!file) return null;
   const g = fleetGenerations(file);
   if ("error" in g) return null;
@@ -206,7 +206,7 @@ function onMain(d: Pick<Deps, "fetch">, w: Where, what: string): string {
 /** Plain text from a release file or an apply's output: one line, no control or format characters, never an HTML comment, bounded. */
 const plain = (v: unknown, n = 300) => String(v ?? "").replace(/[\p{Cc}\p{Cf}]+/gu, " ").replace(/<!/g, "‹!").replace(/-->/g, "--›").trim().slice(0, n);
 
-export function newerTags(d: Pick<Deps, "base">, than: string): { name: string; sha: string }[] {
+function newerTags(d: Pick<Deps, "base">, than: string): { name: string; sha: string }[] {
   const tags = new Map<string, string>();
   for (const line of git(tmpdir(), ["ls-remote", "--tags", "--", url(d, DISTRO)]).split("\n")) {
     const m = /^([0-9a-f]{40})\trefs\/tags\/([^\s^]+)(\^\{\})?$/.exec(line);
@@ -216,7 +216,7 @@ export function newerTags(d: Pick<Deps, "base">, than: string): { name: string; 
 }
 
 /** The distro's graduated releases: published, not pre-releases, every page. A failed call throws a plain error (retried). */
-export async function stableReleases(d: Pick<Deps, "download">): Promise<Set<string>> {
+async function stableReleases(d: Pick<Deps, "download">): Promise<Set<string>> {
   const out = new Set<string>();
   for (let page = 1; ; page++) {
     const rows = await d.download(`https://api.github.com/repos/${DISTRO}/releases?per_page=100&page=${page}`);
@@ -229,7 +229,7 @@ export async function stableReleases(d: Pick<Deps, "download">): Promise<Set<str
 export const candidateMarked = (s: State, name: string, sha: string) => [s.ready, s.flight].some((r) => r?.release === name && r.candidate === sha);
 
 /** instance.yaml's text moved to a release (product: and release:, comments kept), dropping the obsolete `aidenhq` marketplace entry (and `marketplaces:` if it was the only one). */
-export function pinText(text: string, file: Dict, name: string, sha: string): string {
+function pinText(text: string, file: Dict, name: string, sha: string): string {
   const doc = YAML.parseDocument(text);
   const quoted = (s: string) => Object.assign(new Scalar(s), { type: Scalar.QUOTE_DOUBLE });
   doc.set("product", file.kernel);
@@ -311,7 +311,7 @@ export const labelOf = (release: string) => (isMain(release) ? `main commit ${re
 /** The task the kernel files for a prepared release (kernel.platform-engineer's, keyed by release and commit), quiet because no agent works on it. */
 export const updateTask = (r: Ready) => ({ title: `Update AidenHQ to ${labelOf(r.release)}`, role: "kernel.platform-engineer", source: `release:${r.release}:${r.sha}`, quiet: true, description: `Installs AidenHQ ${labelOf(r.release)} (from ${r.from}), filed by the release updater as one apply. No agent works on this task; it closes when the apply ends.\n\nWhat changed: ${r.compare}` });
 
-export type MainMove = { sha: string; from: string; compare: string; text: string; reapply?: true };
+type MainMove = { sha: string; from: string; compare: string; text: string; reapply?: true };
 /** A commit on the kernel repository's main (`main`: its head now), checked as a move of `instance`: it is on main and after the running
  * product, its `ci-required` check passed on exactly that commit, and the pinned instance resolves. Throws Refused; other errors are the network's. */
 export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download" | "generations">, text: string, to: string): Promise<MainMove> {
@@ -539,7 +539,7 @@ function prepareMain(d: Deps, m: MainMove, text: string, by: string): Ready {
 
 /** The installer run again (ops/setup.sh): the pin moves to the release the installer verified, when newer than the one followed; the same is
  * nothing to do, an older refused. Only the release file is read here; setup's own apply follows. */
-export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "generations" | "dir">, name: string, sha: string, product: string): string {
+function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "generations" | "dir">, name: string, sha: string, product: string): string {
   const text = instanceText(d.inst);
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);

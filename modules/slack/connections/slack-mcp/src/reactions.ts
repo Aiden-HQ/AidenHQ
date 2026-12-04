@@ -29,7 +29,7 @@ const MODIFIER = /^-?(?:in|from|to|with|creator|is|has|hasmy|before|after|on|dur
 // The search tool's own options: each is reproduced by this path or refused with a reason; an unknown option is refused too, so a narrowing or ordering the scan can't repeat is never silently dropped.
 const KNOWN_OPTIONS = new Set(["query", "keywords", "natural_language_query", "filters", "limit", "cursor", "channel_types", "content_types", "after", "before", "sort", "response_format", "include_context"]);
 
-export interface ReactionMessage {
+interface ReactionMessage {
   channel: string;
   ts: string;
   thread_ts?: string;
@@ -39,13 +39,13 @@ export interface ReactionMessage {
 }
 
 /** What to do with a search call: `pass` sends it upstream; `mine` answers it from `reactions.list`; `unsupported` is a filters-only reaction search this path can't compute (answers an error). */
-export type ReactionPlan =
+type ReactionPlan =
   | { kind: "pass" }
   | { kind: "mine"; emoji: string; filter: string; publicOnly: boolean; limit?: number; cursor?: string }
   | { kind: "unsupported"; filter: string; reason: string };
 
-export type ChannelKind = "public" | "private" | "im" | "mpim";
-export const SEARCH_SCOPE: Record<ChannelKind, string> = { public: "search:read.public", private: "search:read.private", im: "search:read.im", mpim: "search:read.mpim" };
+type ChannelKind = "public" | "private" | "im" | "mpim";
+const SEARCH_SCOPE: Record<ChannelKind, string> = { public: "search:read.public", private: "search:read.private", im: "search:read.im", mpim: "search:read.mpim" };
 
 const text = (v: unknown): string => (typeof v === "string" ? v.trim() : "");
 const boundText = (v: unknown): string => (typeof v === "number" && Number.isFinite(v) ? String(v) : text(v));
@@ -110,19 +110,19 @@ export function planReactionSearch(name: string, args: Record<string, unknown>):
   return { kind: "mine", emoji: match[2]!, filter: only, publicOnly, ...(limit ? { limit } : {}), ...(cursor ? { cursor } : {}) };
 }
 
-export type StoredSignIn = { user_id?: unknown; scope?: unknown } | undefined;
+type StoredSignIn = { user_id?: unknown; scope?: unknown } | undefined;
 
 export const userIdOf = (t: StoredSignIn): string | undefined => (typeof t?.user_id === "string" && t.user_id ? t.user_id : undefined);
 
-export const scopesOf = (t: StoredSignIn): Set<string> | undefined => (typeof t?.scope === "string" ? new Set(t.scope.split(/[,\s]+/).filter(Boolean)) : undefined);
+const scopesOf = (t: StoredSignIn): Set<string> | undefined => (typeof t?.scope === "string" ? new Set(t.scope.split(/[,\s]+/).filter(Boolean)) : undefined);
 
-export interface ReactionSignIn {
+interface ReactionSignIn {
   token: StoredSignIn;
   headers: () => Promise<Record<string, string>>;
   state: string;
 }
 
-export function channelKind(c: Record<string, any>): ChannelKind | undefined {
+function channelKind(c: Record<string, any>): ChannelKind | undefined {
   if (c.is_im === true) return "im";
   if (c.is_mpim === true) return "mpim";
   if (c.is_private === true || c.is_group === true) return "private";
@@ -132,7 +132,7 @@ export function channelKind(c: Record<string, any>): ChannelKind | undefined {
 
 /** The kind a `missing_scope` answer names (from Slack's `needed` field): a sign-in without `im:read` can't describe a DM but can still say it is one, enough to keep it out of a public-only search. More than one kind is ambiguous: unknown. */
 const KIND_SCOPE: Record<string, ChannelKind> = { "channels:read": "public", "groups:read": "private", "im:read": "im", "mpim:read": "mpim" };
-export function kindFromNeeded(needed: unknown): ChannelKind | undefined {
+function kindFromNeeded(needed: unknown): ChannelKind | undefined {
   const scopes = (typeof needed === "string" ? needed : Array.isArray(needed) ? needed.filter((s): s is string => typeof s === "string").join(",") : "").split(/[,\s]+/).filter(Boolean);
   const kinds = new Set<ChannelKind>();
   for (const scope of scopes) {
@@ -142,7 +142,7 @@ export function kindFromNeeded(needed: unknown): ChannelKind | undefined {
   return kinds.size === 1 ? [...kinds][0] : undefined;
 }
 
-export interface ScanOptions {
+interface ScanOptions {
   fetchImpl?: typeof fetch;
   sleep?: (ms: number) => Promise<void>;
   maxPages?: number;
@@ -151,7 +151,7 @@ export interface ScanOptions {
   budget?: number;
 }
 
-export type ScanResult =
+type ScanResult =
   | { ok: true; messages: ReactionMessage[]; nextCursor: string | null }
   // `messages` rides along only when matches were verified before the failure: the answer reports them as an incomplete set.
   | { ok: false; detail: string; error?: string; needed?: unknown; method?: string; messages?: ReactionMessage[] };
@@ -355,11 +355,11 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
 }
 
 /** The search tool's result shape, with the end-of-set marker the scan reads: `next_cursor: null` only when complete. */
-export function reactionResult(scan: { messages: ReactionMessage[]; nextCursor: string | null }): CallToolResult {
+function reactionResult(scan: { messages: ReactionMessage[]; nextCursor: string | null }): CallToolResult {
   return signedIn({ content: [{ type: "text", text: JSON.stringify({ messages: scan.messages, next_cursor: scan.nextCursor }) }] });
 }
 
-export function reactionError(error: string, detail: string, extra: Record<string, unknown> = {}): CallToolResult {
+function reactionError(error: string, detail: string, extra: Record<string, unknown> = {}): CallToolResult {
   return { isError: true, content: [{ type: "text", text: JSON.stringify({ error, set: "unknown", detail, ...extra }) }] };
 }
 
@@ -444,7 +444,7 @@ function peekJson(req: IncomingMessage, limit: number): Promise<Peeked> {
   });
 }
 
-export interface InterceptOptions {
+interface InterceptOptions {
   signIn: (workspace: string | undefined) => ReactionSignIn | undefined;
   several?: () => boolean;
   /** Whether the proxy admits `name` on the endpoint the call came to (`readOnly`) for the call's workspace: the proxy's own rule, asked of that workspace's session, so a healthy workspace is never refused because another's sign-in failed. Undefined: the session couldn't say (a retry). */

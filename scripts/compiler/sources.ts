@@ -1,4 +1,4 @@
-// Module sources and third-party marketplaces (spec §6.2-§6.5): a module comes from a marketplace at a pinned 40-char sha, never a ref. Git fetches the sha into a cache (credential helper passed per command, never into a checkout's config), checks it is that commit, refuses symlinks and submodules, extracts the tree; nothing is built or run on the host.
+// Module sources and third-party marketplaces: a module comes from a marketplace at a pinned 40-char sha, never a ref. Git fetches the sha into a cache (credential helper passed per command, never into a checkout's config), checks it is that commit, refuses symlinks and submodules, extracts the tree; nothing is built or run on the host.
 // The tier is computed, never claimed: official (the `aidenhq` marketplace, whose contract kit runs in CI); verified or community (listed in the library index at exactly the running tuple); unlisted (anything else).
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -21,7 +21,7 @@ export const OFFICIAL = "aidenhq";
 export const LIBRARY = "library";
 export const LIBRARY_URL = "https://github.com/Aiden-HQ/aidenhq-distro.git";
 export const LIBRARY_PATH = "library";
-export const isLibrary = (w: Where) => w.url === LIBRARY_URL && w.path === LIBRARY_PATH;
+const isLibrary = (w: Where) => w.url === LIBRARY_URL && w.path === LIBRARY_PATH;
 
 /** The instance as module readers see it: the product's default library marketplace (modules/library.json at the product sha) first, unless the instance lists `library` itself. */
 export function withLibrary(instance: Dict, libraryJson: string | undefined): Dict {
@@ -116,7 +116,7 @@ export function marketplacesOf(instance: Dict): { name: string; at: Where }[] {
 /** The official modules repository: an `aidenhq` entry pointing anywhere else is the owner's (marketplaceChanges). */
 export const OFFICIAL_URL = "https://github.com/Aiden-HQ/aidenhq-modules.git";
 
-/** A carry-your-patch fork (spec §6.9b): `product_fork:` or a module's `fork:`. Only the sha resolves; `branch` and `upstream_pr` are for the switch-back routine and the card. Fetched over https anonymously (no credential helper, local path or file protocol); content is untrusted (quoted on cards, nothing run). */
+/** A carry-your-patch fork: `product_fork:` or a module's `fork:`. Only the sha resolves; `branch` and `upstream_pr` are for the switch-back routine and the card. Fetched over https anonymously (no credential helper, local path or file protocol); content is untrusted (quoted on cards, nothing run). */
 export type Fork = { target: string; at: Where; branch?: string; upstream_pr?: string };
 const PR = /^https:\/\/[\w.-]+\/[\w.-]+\/[\w.-]+\/pull\/\d{1,9}$/;
 function forkEntry(v: unknown, target: string, where: string, pr: unknown): Fork {
@@ -178,7 +178,7 @@ export function forkBase(instance: Dict, fork: Fork, product: string, f: Fetch &
   return { ...w, path: posix.join(w.path, fork.target) };
 }
 
-/** Each official module's module.yaml and folder tree id on both sides of an apply: the instance's `aidenhq` marketplace entry, else the modules repository commit the product pins (modules-pin.json), else the product's own ./modules at that side's sha. An equal folder tree id is unchanged whatever repository or sha it comes from (git filter-repo keeps tree ids, spec §8.7); otherwise its changed files: a git diff within one repository, the whole folder across two. */
+/** Each official module's module.yaml and folder tree id on both sides of an apply: the instance's `aidenhq` marketplace entry, else the modules repository commit the product pins (modules-pin.json), else the product's own ./modules at that side's sha. An equal folder tree id is unchanged whatever repository or sha it comes from (git filter-repo keeps tree ids); otherwise its changed files: a git diff within one repository, the whole folder across two. */
 export function officialSides(baseInstance: Dict, headInstance: Dict, from: string, to: string, product: string, f: Fetch & { parse: (s: string) => unknown}) {
   const local = (args: string[]) => execFileSync("git", ["-C", product, ...args], { maxBuffer: 256 << 20, stdio: ["ignore", "pipe", "pipe"] }).toString();
   const side = (instance: Dict, sha: string) => {
@@ -189,7 +189,7 @@ export function officialSides(baseInstance: Dict, headInstance: Dict, from: stri
     const top = (() => { try { return run(["ls-tree", "-z", at(".")]); } catch { return ""; } })();
     const trees = Object.fromEntries(top.split("\0").map((e) => /^040000 tree ([0-9a-f]{40})\t([a-z0-9][a-z0-9-]*)$/.exec(e)).filter((m) => m && run(["ls-tree", at(m[2]!), "module.yaml"])).map((m) => [m![2]!, m![1]!]));
     const defs = Object.fromEntries(Object.keys(trees).map((m) => [m, (f.parse(run(["show", at(`${m}/module.yaml`)])) ?? {}) as Dict]));
-    // A forked official module (§6.9b) is the fork's tree on its official folder, at a computed tier that is never official.
+    // A forked official module is the fork's tree on its official folder, at a computed tier that is never official.
     const forks: Record<string, { at: Where; origin: string }> = {};
     for (const p of pinsOf(instance).filter((x) => x.marketplace === OFFICIAL && trees[x.name])) {
       const pw = { ...w, path: posix.join(w.path, p.name), sha: p.sha };
@@ -268,7 +268,7 @@ export function checkout(w: Where, f: Fetch, deadline?: number): string {
 }
 
 /** Files that differ between two checkouts of a module, for the authority diff's code check; a different repository or folder is a move: everything changed. */
-export function changedFiles(a: Where, b: Where, f: Fetch): string[] {
+function changedFiles(a: Where, b: Where, f: Fetch): string[] {
   if (a.sha === b.sha && a.url === b.url && a.path === b.path) return [];
   if (a.path !== b.path) return ["(source moved)"];
   // Across two repositories (a fork and what it is on top of): diffed in the fetched one that holds both commits.
@@ -326,7 +326,7 @@ function wantedRemote(instance: Dict): Map<string, string[]> {
   return out;
 }
 
-/** The modules instance.yaml installs from third-party marketplaces, fetched and read; `parse` is the compiler's YAML parser. Such a module is `untrusted` unless its manifest says otherwise (spec §4.1), which is new authority (the authority diff). */
+/** The modules instance.yaml installs from third-party marketplaces, fetched and read; `parse` is the compiler's YAML parser. Such a module is `untrusted` unless its manifest says otherwise, which is new authority (the authority diff). */
 export function remoteModules(instance: Dict, f: Fetch & { parse: (s: string) => unknown }, withForks = true): Remote[] {
   const mkts = new Map(marketplacesOf(instance).map((m) => [m.name, m.at]));
   const forks = withForks ? forksOf(instance) : [];
@@ -378,9 +378,9 @@ function pinnedAt(pin: Required<Pin>, market: Where, where: string): Where {
   return sourceOf(pin.source.path ? { source: "git-subdir", url: pin.source.url, path: pin.source.path } : { source: "url", url: pin.source.url }, where, undefined, pin.sha);
 }
 
-export type BrowseTeammate = { key: string; name: string; job: string; sample: string; description: string; department: string; first?: number; face?: unknown };
+type BrowseTeammate = { key: string; name: string; job: string; sample: string; description: string; department: string; first?: number; face?: unknown };
 /** A third-party module the instance doesn't install, listed for browsing and hiring (metadata only). `at`: the tuple it would install; `tier`/`author` as the library index lists them (else unlisted); recipe fields from its module.yaml. */
-export type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
+type BrowseEntry = { name: string; marketplace: string; description: string; requires: string[]; agents: string[]; teammates: BrowseTeammate[]; revision: string; source: { url: string; path: string };
   at: Where; tier: Tier; author?: string; kind?: "recipe"; needs?: string[]; group?: string; sample?: string; schedule?: string;
   /** Settings' titles, whether each has a default, and the declared shape the install plan checks a value against (type, bounds, values, pattern). */
   settings?: Record<string, { title: string; default?: unknown; required?: true; type?: string; min?: number; max?: number; whole?: true; exclusiveMin?: true; values?: unknown[]; pattern?: string }> };

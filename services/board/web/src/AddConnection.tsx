@@ -17,9 +17,9 @@ type Mode = "oauth" | "header" | "none";
 export const guideOf = (purpose: string, docs: string) => [purpose.trim(), docs.trim()].filter(Boolean).join("\n\n");
 
 /** The tools an HTTP connection serves: one read and one write, by method (the kernel's classes decide the rest). */
-export const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "write" as ToolClass, on: true }];
+const HTTP_TOOLS = [{ name: "get", class: "read" as ToolClass, on: true }, { name: "request", class: "write" as ToolClass, on: true }];
 /** The kernel's guide limit (listed-connections.ts parseDef): longer docs are refused, never dropped. */
-export const GUIDE_MAX = 20_000;
+const GUIDE_MAX = 20_000;
 
 /** What the sign-in section of a draft sends: a value only when one was typed (never a stored one back). */
 export function authOf(mode: Mode, f: { header: string; value: string; clientId: string; clientSecret: string }): DraftAuth {

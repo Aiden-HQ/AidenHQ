@@ -11,7 +11,7 @@ const CODE = /^[A-Za-z0-9_-]{22}$/; // randomBytes(16) as base64url
 const hash = (code: string): string => createHash("sha256").update(code).digest("hex");
 
 /** A message that is shaped like a pairing code: a live credential, so it is never stored or forwarded as chat. */
-export const isCodeShaped = (text: string | undefined): boolean => CODE.test(text?.trim() ?? "");
+const isCodeShaped = (text: string | undefined): boolean => CODE.test(text?.trim() ?? "");
 
 /** Does a Slack message carry a pairing code? An edit (`message_changed`) keeps the new text under `message.text` and the outer `text` empty: check both, or an edited DM would store the code in plaintext. */
 export const carriesCode = (m: Record<string, unknown> | undefined): boolean => {
@@ -113,7 +113,7 @@ async function botDm(b: Body, channel: string, botToken: string, doFetch: typeof
   return transient();
 }
 
-export interface PairingDeps {
+interface PairingDeps {
   /** The bot token: the DM channel is looked up with it, so a code pasted into a two-person DM pairs nobody. */
   botToken?: string;
   fetch?: typeof fetch;

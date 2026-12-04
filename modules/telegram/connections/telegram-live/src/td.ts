@@ -36,7 +36,7 @@ export const READ_STATE_METHODS: ReadonlySet<string> = new Set([
   "openMessageContent",
 ]);
 
-export function refuseReadState(method: string): void {
+function refuseReadState(method: string): void {
   if (READ_STATE_METHODS.has(method)) throw new TdError(400, `refused: ${method} would change the account's read state`);
 }
 

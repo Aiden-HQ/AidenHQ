@@ -12,7 +12,7 @@ interface Pr { title: string; body?: string | null; user?: { type?: string }; he
 const strip = (body?: string | null) => (body ?? "").replace(/<!--[\s\S]*?-->/g, "");
 
 // The CLA box is the signature (CLA.md): ticked in the PR body.
-export const claTicked = (body?: string | null) => /^\s*[-*]\s*\[[xX]\][^\n]*CLA\.md/m.test(strip(body));
+const claTicked = (body?: string | null) => /^\s*[-*]\s*\[[xX]\][^\n]*CLA\.md/m.test(strip(body));
 
 // Maintainers (same-repo branches, write access) and bots sign nothing here.
 export const exempt = (pr: Pr, base: string) => pr.user?.type === "Bot" || pr.head.repo?.full_name === base;
@@ -22,7 +22,7 @@ export const section = (body: string | null | undefined, name: string) => {
   return (m?.[1] ?? "").trim();
 };
 
-export function triageComment({ pr, files }: { pr: Pr; files: string[] }) {
+function triageComment({ pr, files }: { pr: Pr; files: string[] }) {
   const body = pr.body ?? "";
   const gate = files.filter((f: string) => GATE.some((re) => re.test(f)));
   const rows = [

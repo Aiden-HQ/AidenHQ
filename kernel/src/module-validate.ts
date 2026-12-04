@@ -15,7 +15,7 @@ import { gateMode } from "./gates.ts";
 import type { Resolver } from "./net.ts";
 import type { Check } from "./checks.ts";
 
-export type FieldError = { field: string; message: string };
+type FieldError = { field: string; message: string };
 export type Validation = { ok: true; unchecked?: string } | { ok: false; errors: FieldError[] };
 export type ValidateInput = {
   settings?: Record<string, unknown>;

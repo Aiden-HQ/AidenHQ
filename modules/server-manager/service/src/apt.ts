@@ -1,11 +1,11 @@
-// The one distro adapter (spec §5): Ubuntu LTS and Debian stable only. One read pass answers: what is upgradable, which are security updates, is a reboot needed, which services run.
+// The one distro adapter: Ubuntu LTS and Debian stable only. One read pass answers: what is upgradable, which are security updates, is a reboot needed, which services run.
 // Read-only until `install`; every answer is parsed from recorded text, so the logic is tested on fixtures.
 // A package is a security update when the *candidate's* suite ends `-security` (jammy-security, bookworm-security): apt's Origin is `Ubuntu`/`Debian` and never ends that way.
 // Cross-checked with `ubuntu-security-status --format json` where present (it also reports ESM-apps packages). Limit, said in every report: a fix backported into a normal archive is not flagged.
 import { createHash } from "node:crypto";
 
 /** The families this build speaks. Anything else is `unsupported`, with no probing and no best-effort. */
-export type Family = "ubuntu-lts" | "debian-stable";
+type Family = "ubuntu-lts" | "debian-stable";
 
 export interface OsRelease {
   ID: string;
@@ -24,7 +24,7 @@ export function parseOsRelease(text: string): OsRelease {
   return { ID: out.ID ?? "", VERSION_ID: out.VERSION_ID, VERSION_CODENAME: out.VERSION_CODENAME, PRETTY_NAME: out.PRETTY_NAME };
 }
 
-/** Debian's released stable codenames (a new stable adds its name and fixture). `forky` is testing, refused like any testing or unstable host (§5). */
+/** Debian's released stable codenames (a new stable adds its name and fixture). `forky` is testing, refused like any testing or unstable host. */
 const DEBIAN_STABLE = new Set(["bookworm", "trixie"]);
 
 /** The family a host is, or why not: Ubuntu must be an even-year `.04` LTS, Debian a released stable by codename (`VERSION_ID` alone says `12` for what a stable names today). */
@@ -44,7 +44,7 @@ export function detect(os: OsRelease): { family: Family } | { unsupported: strin
   return { unsupported: `${os.PRETTY_NAME || os.ID || "this host"}: only Ubuntu LTS and Debian stable are supported` };
 }
 
-export interface Upgradable {
+interface Upgradable {
   name: string;
   version: string;
   suite: string;
@@ -123,7 +123,7 @@ export function parseAptConfig(text: string): Map<string, string> {
   return out;
 }
 
-export type UnattendedUpgrades = "on" | "off" | "unknown";
+type UnattendedUpgrades = "on" | "off" | "unknown";
 
 /**
  * Whether unattended upgrades are on. The effective APT setting decides (`APT::Periodic::Unattended-Upgrade "0"` is off even with the unit enabled); the unit's state is the fallback when `apt-config dump` lacks the key.
@@ -205,14 +205,12 @@ export function readoutFrom(i: { os: OsRelease; policy: string; simulated?: stri
   };
 }
 
-// ---- The write half (§5 `plan`/`install`, §11): an exact `name=version` list, its hash, the simulation proving the list is the whole change, and the safety reads around it. Every value comes from a host read; nothing a request wrote reaches an argument list.
+// ---- The write half: an exact `name=version` list, its hash, the simulation proving the list is the whole change, and the safety reads around it. Every value comes from a host read; nothing a request wrote reaches an argument list.
 
 export interface Planned {
   name: string;
   version: string;
 }
-
-export const PACKAGE_WORD = /^[a-z0-9][a-z0-9+.-]{0,199}=[A-Za-z0-9.+~:-]{1,200}$/;
 
 export const word = (p: Planned) => `${p.name}=${p.version}`;
 
@@ -242,15 +240,15 @@ function aptInstallArgv(list: string[], mode?: "-s" | "--print-uris"): string[] 
 export const installArgv = (list: string[], simulate = false) => aptInstallArgv(list, simulate ? "-s" : undefined);
 
 /**
- * The download estimate's words (§11.3): `--print-uris` in place of `-s`, because `apt-get -s` prints no `Need to get … of archives.` line (apt 2.8.4, 3.3.6); `-s` proves the plan, this answers the space and changes nothing.
+ * The download estimate's words: `--print-uris` in place of `-s`, because `apt-get -s` prints no `Need to get … of archives.` line (apt 2.8.4, 3.3.6); `-s` proves the plan, this answers the space and changes nothing.
  * `C` is part of the environment: apt localizes `Need to get`, and a host whose locale the SSH session doesn't carry would print another language. `LANG` and `LANGUAGE` too: `LANGUAGE` with `LC_ALL=C` still routes through gettext on some builds.
  */
 export const estimateArgv = (list: string[]) => aptInstallArgv(list, "--print-uris");
 
-/** The two lock guards (§11.9): apt waits for the dpkg lock up to its timeout and `flock -w 600` holds the lock file, so a concurrent unattended-upgrades run is waited out, never raced; past the bound it fails as a lock timeout. */
+/** The two lock guards: apt waits for the dpkg lock up to its timeout and `flock -w 600` holds the lock file, so a concurrent unattended-upgrades run is waited out, never raced; past the bound it fails as a lock timeout. */
 export const LOCKED = ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"];
 
-/** `sudo -n` (never a prompt: no passwordless sudo fails as no-passwordless-sudo, §4), then `flock` on the dpkg lock (§11.9), then the non-interactive environment (§11.2). `sudo` precedes `flock`: the lock file is root's. */
+/** `sudo -n` (never a prompt: no passwordless sudo fails as no-passwordless-sudo), then `flock` on the dpkg lock, then the non-interactive environment. `sudo` precedes `flock`: the lock file is root's. */
 export const installCommand = (list: string[], simulate = false) => ["sudo", "-n", ...LOCKED, "env", "DEBIAN_FRONTEND=noninteractive", ...installArgv(list, simulate)];
 
 /**
@@ -259,10 +257,10 @@ export const installCommand = (list: string[], simulate = false) => ["sudo", "-n
  */
 export const estimateCommand = (list: string[]) => ["sudo", "-n", "env", "LC_ALL=C", "LANG=C", "LANGUAGE=C", "DEBIAN_FRONTEND=noninteractive", ...estimateArgv(list)];
 
-/** `apt-get update`, the same two lock guards as the install so a concurrent unattended-upgrades run is waited out (§11.9). */
+/** `apt-get update`, the same two lock guards as the install so a concurrent unattended-upgrades run is waited out. */
 export const UPDATE_ARGV = ["sudo", "-n", ...LOCKED, "apt-get", "update", "-o", "DPkg::Lock::Timeout=600"];
 
-export interface SimLine {
+interface SimLine {
   action: "install" | "upgrade" | "downgrade" | "remove";
   name: string;
   version?: string;
@@ -301,7 +299,7 @@ export function parseSimulation(text: string): SimLine[] {
   return out;
 }
 
-/** What the simulation does outside the approved list (§11.1): any install, removal or downgrade, and any upgrade not in the list or at another version. Empty means the list is the whole change. */
+/** What the simulation does outside the approved list: any install, removal or downgrade, and any upgrade not in the list or at another version. Empty means the list is the whole change. */
 export function simulationProblems(lines: SimLine[], list: string[]): string[] {
   const want = new Map(list.map((w) => { const i = w.indexOf("="); return [w.slice(0, i), w.slice(i + 1)]; }));
   const out = new Set<string>();
@@ -316,7 +314,7 @@ export function simulationProblems(lines: SimLine[], list: string[]): string[] {
 }
 
 /**
- * `Need to get 12.3 MB of archives.` as bytes, or `null` with no estimate (§11.3: unavailable is not zero). With a partly cached list the line is `0 B/2069 kB`: the space needed is the archives' total
+ * `Need to get 12.3 MB of archives.` as bytes, or `null` with no estimate. With a partly cached list the line is `0 B/2069 kB`: the space needed is the archives' total
  * (the figure after the slash), since unpacking a cached package fills the disk the same; reading the remaining-download half would pass a host with no room for a fully cached upgrade.
  */
 export function downloadEstimate(text: string): number | null {
@@ -332,7 +330,7 @@ export function downloadEstimate(text: string): number | null {
 
 export const neededGb = (downloadBytes: number) => Math.max(1, (downloadBytes / 1024 ** 3) * 2);
 
-/** §11.3, both mounts: free space on `/` and on `/boot` must each be at least `needed`. A mount the host did not answer (`/boot` inside `/` on most cloud images) is not a refusal. Returns the numbers for the refusal message. */
+/** The disk guard, both mounts: free space on `/` and on `/boot` must each be at least `needed`. A mount the host did not answer (`/boot` inside `/` on most cloud images) is not a refusal. Returns the numbers for the refusal message. */
 export function diskVerdict(disk: { root_free_gb: number | null; boot_free_gb: number | null }, downloadBytes: number): { ok: true; needed: number } | { ok: false; needed: number; reason: string } {
   const needed = neededGb(downloadBytes);
   const low = (["root", "boot"] as const).filter((k) => { const v = disk[`${k}_free_gb`]; return v != null && v < needed; });
@@ -341,7 +339,7 @@ export function diskVerdict(disk: { root_free_gb: number | null; boot_free_gb: n
   return { ok: false, needed, reason: `not enough space: ${said}, and this run needs ${Math.round(needed * 100) / 100} GB (the larger of 1 GB and twice the ${Math.round((downloadBytes / 1024 ** 2) * 10) / 10} MB download)` };
 }
 
-/** §11.6, the release guard: a `libc6` major.minor or `base-files` leading-version change is a codename jump, not a patch, so the run stops and reports. `installed` is from the policy table. */
+/** The release guard: a `libc6` major.minor or `base-files` leading-version change is a codename jump, not a patch, so the run stops and reports. `installed` is from the policy table. */
 export function releaseJumps(list: Planned[], installed: Map<string, string | undefined>): string[] {
   const out: string[] = [];
   for (const p of list) {
