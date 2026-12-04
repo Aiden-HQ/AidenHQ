@@ -519,7 +519,7 @@ jobs:
         run: |
           now=$(gh api "repos/$REPO/pulls/$PR" --jq .head.sha) || exit 0
           # A newer run on the same head (a retarget or edit replaced this one) superseded it too.
-          newer=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request" --jq "[.workflow_runs[] | select(.id > $RUN_ID)] | length") || exit 0
+          newer=$(gh api "repos/$REPO/actions/workflows/ci.yml/runs?head_sha=$HEAD_SHA&event=pull_request" --jq "[.workflow_runs[] | select(.id > $RUN_ID and any(.pull_requests[]; .number == $PR))] | length") || exit 0
           [ "$now" != "$HEAD_SHA" ] || [ "$newer" != 0 ] || exit 0
           gh run cancel "$RUN_ID" -R "$REPO" || exit 0
           sleep 60 # the cancel ends this job
