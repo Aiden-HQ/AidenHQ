@@ -64,10 +64,15 @@ test("a literal $1 inside a nested fragment stays literal; a migration that cont
   const q = sql`SELECT ${sql`'$1' AS lit, ${"x"} AS v`}, ${2} AS w`
   expect(q.text).toBe("SELECT '$1' AS lit, $1 AS v, $2 AS w")
   expect(q.values).toEqual(["x", 2])
-  const dir = folder({ "001_tx.sql": "BEGIN; CREATE TABLE t (id int); COMMIT;" })
-  await expect(migrate(on(new PGlite()), dir)).rejects.toThrow(/controls transactions itself/)
-  await expect(migrate(on(new PGlite()), folder({ "001_x.sql": "CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
-  // A function body with its own BEGIN is fine.
-  await migrate(on(new PGlite()), folder({ "001_f.sql": "-- BEGIN in a comment\nCREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body1$\nBEGIN\n  RETURN 1;\nEND $body1$;" }))
+  // The statement check needs no database: a connection that records what it is sent is enough.
+  const sent: string[] = []
+  const fake: Queryable = { query: async (text) => (sent.push(text), { rows: text.includes("hashtext") ? [{ k: 1 }] : [] }) }
+  await expect(migrate(fake, folder({ "001_tx.sql": "BEGIN; CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
+  await expect(migrate(fake, folder({ "001_x.sql": "CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
+  expect(sent.some((t) => t.includes("CREATE TABLE t"))).toBe(false) // refused before it ran
+  // A function body with its own BEGIN, in a tag with digits, is fine.
+  const fn = "-- BEGIN in a comment\nCREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body1$\nBEGIN\n  RETURN 1;\nEND $body1$;"
+  await migrate(fake, folder({ "001_f.sql": fn }))
+  expect(sent).toContain(fn)
   expect(view("github", "a_view_name_longer_than_thirty_one_characters").text).toContain("a_view_name_longer_than_thirty_one_characters")
 })
