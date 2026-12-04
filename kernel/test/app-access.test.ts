@@ -67,10 +67,11 @@ test("an access request wakes the App builder; feedback signals coalesce into on
   // Each signal names the open item's one event id (the log keeps one): a lost first send is sent again by the next.
   assert.deepEqual(got, [[APP, r.id, "access"], [APP, f1.id, "feedback"], [APP, f1.id, "feedback"]]);
   assert.deepEqual(a.open(APP).map((x) => [x.kind, x.text]), [["access", "make me an editor"], ["feedback", "2"]]);
-  a.reply(APP, f1.id, "done", "read both");
+  // Once its agent has listed the item, what comes after opens a new one with its own wake.
   const f3 = await a.request(APP, "ann@example.com", { kind: "feedback" });
   assert.notEqual(f3.id, f1.id);
   assert.deepEqual(got.at(-1), [APP, f3.id, "feedback"]);
+  a.reply(APP, f1.id, "done", "read both");
 });
 
 // Role changes for a request still need its requester to be an admin of the app now.

@@ -142,7 +142,8 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
           throw e;
         });
         const { requests } = got as { requests: { id: string; kind: "access" | "feedback"; email: string; role: string; text: string; context: string | null; at: string }[] };
-        for (const r of requests) out.push(`request ${r.id} · ${r.kind} · app ${a.name} · from ${r.email} (role when asked: ${r.role}) · ${r.at}\n${fenced(`${r.text}${r.context ? `\n\n(context: ${r.context})` : ""}`)}`);
+        // A feedback item is its owning agent's to read and close; the App builder handles access requests.
+        for (const r of requests.filter((x) => x.kind === "access" || caller.key === a.owner)) out.push(`request ${r.id} · ${r.kind} · app ${a.name} · from ${r.email} (role when asked: ${r.role}) · ${r.at}\n${fenced(`${r.text}${r.context && r.kind === "access" ? `\n\n(context: ${r.context})` : ""}`)}`);
       }
       return out.length ? out.join("\n\n") : `No open requests${name ? ` on ${name}` : ""}.`;
     },
@@ -152,7 +153,14 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     "Answer an in-app request: status done (you did it), declined (you won't; say why) or answered (a reply only), and one line the requester reads through the app. Say exactly what changed.",
     { name, id: z.string().max(40), status: z.enum(["done", "declined", "answered"]), reply: z.string().min(1).max(300) },
     true,
-    async ({ name, id, status, reply }) => toBoard("reply", { app: requestsOf(name).name, id, status, reply }),
+    async ({ name, id, status, reply }) => {
+      const a = requestsOf(name);
+      if (caller.key !== a.owner) {
+        const { requests } = (await toBoard("requests", { app: a.name })) as { requests: { id: string; kind: string }[] };
+        if (requests.find((r) => r.id === id)?.kind === "feedback") throw new Error(`${id} is ${name}'s feedback: its owning agent ${a.owner} reads and closes it`);
+      }
+      return toBoard("reply", { app: a.name, id, status, reply });
+    },
   );
   tool(
     "app_roles",

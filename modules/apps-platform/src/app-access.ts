@@ -349,7 +349,8 @@ export function createAppAccess(d: AppAccessDeps) {
       if (role === "blocked") throw new AccessError(403, "this app isn't shared with you");
       if (r.kind === "feedback") {
         log.info({ app, email: who }, "app feedback notice"); // who sent it, for abuse
-        const cur = db.prepare("SELECT id, text FROM app_requests WHERE app = ? AND kind = 'feedback' AND status = 'open'").get(app) as { id: string; text: string } | undefined;
+        // An item its agent has already listed (context `read`) takes no more: what comes after its read opens a new one, with a new wake.
+        const cur = db.prepare("SELECT id, text FROM app_requests WHERE app = ? AND kind = 'feedback' AND status = 'open' AND context IS NULL").get(app) as { id: string; text: string } | undefined;
         if (cur) {
           db.prepare("UPDATE app_requests SET text = ? WHERE id = ?").run(String(Math.min((Number(cur.text) || 1) + 1, 1000)), cur.id);
           d.requested?.(app, cur.id, "feedback"); // the same event id: the log keeps one, and one that never got there is sent now
@@ -407,6 +408,7 @@ export function createAppAccess(d: AppAccessDeps) {
     /** The app's open access and feedback items, oldest first, for its maintaining agent (asks and actions are its lane's). */
     open(app: string) {
       appOf(app);
+      db.prepare("UPDATE app_requests SET context = 'read' WHERE app = ? AND kind = 'feedback' AND status = 'open'").run(app);
       return db.prepare("SELECT id, kind, email, role, text, context, at FROM app_requests WHERE app = ? AND status = 'open' AND kind IN ('access', 'feedback') ORDER BY at, rowid LIMIT 50").all(app) as { id: string; kind: RequestKind; email: string; role: string; text: string; context: string | null; at: string }[];
     },
 
