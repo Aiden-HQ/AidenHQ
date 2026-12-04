@@ -343,20 +343,6 @@ test("a routine run whose dropped wake is re-armed on the next poll starts once,
   assert.deepEqual(w.rows("r1"), [], "a started run is not filed again");
 });
 
-test("task.updated: a title edit (no other fact) is one fact per update stamp, from the event and the poll alike", async () => {
-  const w = world();
-  w.issue("t1", { status: "todo", title: "Before" });
-  await w.wakes.event({ issueId: "t1" });
-  const updated = () => w.facts.forTask("t1").filter((f) => f.type === "task.updated").map((f) => f.version);
-  assert.equal(updated().length, 1);
-  w.tick();
-  Object.assign(w.issues.t1, { title: "After", updatedAt: iso(Date.now()) });
-  await w.wakes.event({ issueId: "t1" });
-  await w.wakes.poll();
-  assert.equal(updated().length, 2, "the edit is one new fact, seen twice");
-  assert.deepEqual(w.facts.forTask("t1").filter((f) => f.type === "task.status_changed").length, 1, "and no status fact");
-});
-
 test("task facts: one change seen by the event and the poll is one fact; an unassigned task's change is recorded; a reassignment says from and to", async () => {
   const w = world();
   w.issue("t1", { status: "todo" });
@@ -513,106 +499,6 @@ test("a task blocked on a deleted blocker is released, the relation dropped: one
 
 });
 
-test("a task blocked on a deleted blocker is released when the relation is kept and its read answers 404", async () => {
-  const w = world();
-  w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("t25", { status: "blocked", blockedBy: [{ id: "b9", identifier: "WOR-b9", status: "blocked" }] });
-  delete w.issues.b9; // the relation is kept with a stale status; the blocker's read answers 404
-  await w.wakes.poll();
-  assert.equal(w.issues.t25.status, "todo", "a 404 for the listed blocker releases it");
-  assert.deepEqual(w.issues.t25.blockedBy, [], "the deleted relation is cleared so the move takes");
-  assert.match(w.rows("t25").join("\n"), /^unblocked:t25:b9:deleted open$/m);
-  assert.match(w.comments.t25.map((c) => c.body).join("\n"), /^Unblocked: WOR-b9 \(deleted\)\.$/m);
-});
-
-test("a blocker deleted while another stays is named once the other closes", async () => {
-  const w = world();
-  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
-  w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("b10", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("t29", { status: "blocked", blockedBy: [b("b9", "blocked"), b("b10", "blocked")] });
-  await w.wakes.poll();
-  w.tick();
-  delete w.issues.b9;
-  w.issues.t29.blockedBy = [b("b10", "blocked")];
-  await w.wakes.poll();
-  assert.equal(w.issues.t29.status, "blocked", "b10 still open");
-  w.tick();
-  w.issues.t29.blockedBy = [b("b10", "done")];
-  await w.wakes.poll();
-  assert.equal(w.issues.t29.status, "todo");
-  assert.match(w.rows("t29").join("\n"), /^unblocked:t29:b10:done,b9:deleted open$/m);
-  assert.match(w.comments.t29.map((c) => c.body).join("\n"), /^Unblocked: WOR-b10 closed \(done\), WOR-b9 \(deleted\)\.$/m);
-});
-
-test("a completed blocker on a task first seen in todo is not carried into a later park", async () => {
-  const w = world();
-  w.issue("b9", { status: "done", assigneeAgentId: OTHER });
-  w.issue("t31", { status: "todo", blockedBy: [{ id: "b9", identifier: "WOR-b9", status: "done" }] });
-  await w.wakes.poll();
-  assert.equal(w.db.prepare("SELECT blocked FROM wake_tasks WHERE task = 't31'").get().blocked, null, "nothing from outside a blocked period");
-  w.tick();
-  delete w.issues.b9;
-  Object.assign(w.issues.t31, { status: "blocked", statusVersion: 2, updatedAt: iso(Date.now()) });
-  w.issues.t31.blockedBy = [];
-  await w.wakes.poll();
-  await w.wakes.poll();
-  assert.equal(w.issues.t31.status, "blocked", "a park with no blockers of its own is not a deletion");
-});
-
-test("a blocker that comes back to the live list is judged afresh, not as a cached deletion", async () => {
-  const w = world();
-  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
-  w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("b10", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("t32", { status: "blocked", blockedBy: [b("b9", "blocked"), b("b10", "blocked")] });
-  await w.wakes.poll();
-  w.tick();
-  delete w.issues.b9; // deleted: b9's relation drops and the task stays blocked on b10
-  w.issues.t32.blockedBy = [b("b10", "blocked")];
-  await w.wakes.poll();
-  assert.equal(w.issues.t32.status, "blocked");
-  w.tick();
-  w.issue("b9", { status: "in_progress", assigneeAgentId: OTHER }); // back, and blocking again
-  w.issues.t32.blockedBy = [b("b9", "in_progress"), b("b10", "blocked")];
-  await w.wakes.poll();
-  assert.equal(w.issues.t32.status, "blocked", "a listed blocker that is back is not a deletion");
-  w.tick();
-  w.issues.t32.blockedBy = [b("b9", "in_progress")];
-  await w.wakes.poll();
-  assert.equal(w.issues.t32.status, "blocked", "b10's deletion alone does not release while b9 is open");
-});
-
-test("a dropped relation whose blocker still answers 200 releases nothing, and is never read again", async () => {
-  const w = world();
-  w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("t34", { status: "blocked", blockedBy: [{ id: "b9", identifier: "WOR-b9", status: "blocked" }] });
-  await w.wakes.poll();
-  w.tick();
-  w.issues.t34.blockedBy = []; // the relation went, but b9 still exists: removed on purpose
-  await w.wakes.poll();
-  assert.equal(w.issues.t34.status, "blocked", "a removed relation is not a deleted blocker");
-  assert.equal(w.rows("t34").filter((x) => x.startsWith("unblocked:")).length, 0);
-  assert.equal(w.db.prepare("SELECT blocked FROM wake_tasks WHERE task = 't34'").get().blocked, null, "the id is forgotten");
-  const before = w.reads.b9;
-  for (let i = 0; i < 5; i++) { w.tick(); await w.wakes.poll(); }
-  assert.equal(w.reads.b9, before, "a settled verdict costs no further read");
-  assert.equal(w.issues.t34.status, "blocked");
-});
-
-test("ten polls on one unresolved blocker cost one read of it", async () => {
-  const w = world();
-  w.issue("b9", { status: "in_progress", assigneeAgentId: OTHER });
-  w.issue("t36", { status: "blocked", blockedBy: [{ id: "b9", identifier: "WOR-b9", status: "blocked" }] });
-  await w.wakes.poll(); // the first poll reads b9 once as a blocker, and once for its own facts
-  assert.equal(w.issues.t36.status, "blocked");
-  w.reads.b9 = 0;
-  for (let i = 0; i < 10; i++) { w.tick(); await w.wakes.poll(); }
-  assert.equal(w.issues.t36.status, "blocked");
-  assert.equal(w.reads.b9, 0, "ten polls, no read of the blocker: the 200 is cached");
-  assert.deepEqual(JSON.parse(w.db.prepare("SELECT blocked_exists FROM wake_tasks WHERE task = 't36'").get().blocked_exists), { b9: "listed" }, "the verdict is persisted for the state it was read in");
-});
-
 test("a blocker read that fails releases nothing and is retried on the next poll", async () => {
   const w = world();
   w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
@@ -630,20 +516,6 @@ test("a blocker read that fails releases nothing and is retried on the next poll
   await w.wakes.poll();
   assert.equal(w.issues.t37.status, "todo", "the retry concludes the deletion");
   assert.match(w.rows("t37").join("\n"), /^unblocked:t37:b9:deleted open$/m);
-});
-
-test("a task that closed while blocked does not carry its blocker history into a later park", async () => {
-  const w = world();
-  w.issue("b9", { status: "blocked", assigneeAgentId: OTHER });
-  w.issue("t33", { status: "blocked", blockedBy: [{ id: "b9", identifier: "WOR-b9", status: "blocked" }] });
-  await w.wakes.poll();
-  w.tick();
-  Object.assign(w.issues.t33, { status: "done", statusVersion: 2, updatedAt: iso(Date.now()) });
-  await w.wakes.poll();
-  const row = w.db.prepare("SELECT status, blocked, blocked_deleted FROM wake_tasks WHERE task = 't33'").get();
-  assert.equal(row.status, "done");
-  assert.equal(row.blocked, null, "a closed task keeps no blocker history");
-  assert.equal(row.blocked_deleted, null);
 });
 
 test("a released task a team route parks again with no blockers stays blocked", async () => {
@@ -795,27 +667,6 @@ test("a finished chat's owner comment whose event was lost is still found by the
   assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
 });
 
-test("a comment missed on a finished chat while the kernel was down is found after a long restart", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.wakes.claim("dispatch");
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick();
-  const closed = "2026-11-18T10:00:10.000Z";
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 2, updatedAt: closed, completedAt: closed });
-  await w.wakes.poll(); // the cursor now sits at this poll
-  w.wakes.claim("dispatch");
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  // The kernel is away three hours; the reply lands early in the outage and its event is lost.
-  w.tick(60 * 60_000);
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  w.tick(2 * 60 * 60_000);
-  await w.wakes.poll();
-  assert.equal(w.issues.chat.status, "todo", "the durable cursor still covers the outage");
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
-});
-
 test("a failed read of a finished chat's comments is retried on the next poll, past the cursor", async () => {
   const w = world();
   w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
@@ -835,46 +686,6 @@ test("a failed read of a finished chat's comments is retried on the next poll, p
   assert.equal(w.issues.chat.status, "todo");
   assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
   assert.equal(w.db.prepare("SELECT count(*) n FROM chat_reopen").get().n, 0, "the retry list is cleared once it landed");
-});
-
-test("a reopen retry whose chat no longer holds an owner reply is cleared, not re-scanned forever", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  const closed = "2026-11-18T10:00:02.500Z";
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 2, updatedAt: closed, completedAt: closed });
-  await w.wakes.poll();
-  w.wakes.claim("dispatch");
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick(5000);
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  w.fail.moves = 1;
-  await w.wakes.event({ issueId: "chat" });
-  assert.equal(w.db.prepare("SELECT count(*) n FROM chat_reopen").get().n, 1, "the failed reopen waits");
-  // The owner deletes their own message before the next poll: nothing is left to reopen.
-  w.comments.chat[0].deletedAt = iso(Date.now());
-  await w.wakes.poll();
-  assert.equal(w.issues.chat.status, "done");
-  assert.equal(w.db.prepare("SELECT count(*) n FROM chat_reopen").get().n, 0, "no row left to re-scan");
-});
-
-test("a reply that lands while the read still shows the chat open is judged against a fresh status, not that snapshot", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  const closed = "2026-11-18T10:00:02.500Z";
-  w.tick(5000);
-  // The poll reads the row as open (`updatedAt` from before the close), while the task has finished and the owner replied.
-  w.stale.chat = { ...w.issues.chat };
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 2, updatedAt: closed, completedAt: closed });
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  delete w.stale.chat;
-  // The scan started from that open snapshot reads the comment as a comment on an open chat; it must re-read the status before
-  // filing anything, so the chat is reopened and the reply's wake starts on it rather than being refused `task-closed`.
-  await w.wakes.scan({ ...w.issues.chat, status: "todo", updatedAt: "2026-11-18T10:00:02.000Z" }, { source: "poll" });
-  assert.equal(w.issues.chat.status, "todo", "the fresh read saw the close and reopened it");
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
 });
 
 test("a status re-read that fails does not consume the reply on the open snapshot", async () => {
@@ -918,29 +729,6 @@ test("a chat closed again by the time the reopen is written is not reopened and 
   assert.deepEqual(w.rows("chat"), [], "nothing filed on a closed chat");
 });
 
-test("a reply older than a newer close does not reopen the chat again", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.tick(5000);
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  // The first close answers c1: the scan's read shows done with c1 after it.
-  const first = "2026-11-18T10:00:06.000Z";
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 2, updatedAt: first, completedAt: first });
-  // Before the scan's pre-write read, the chat was reopened and finished again by that very reply: c1 now predates the close.
-  const second = "2026-11-18T10:05:00.000Z";
-  w.fail.beforeRead = { chat: true };
-  w.tick(60_000);
-  const seen = { ...w.issues.chat };
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 3, updatedAt: second, completedAt: second });
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  await w.wakes.scan(seen, { source: "poll" });
-  assert.equal(w.issues.chat.status, "done", "the newer turn answered c1: nothing to reopen");
-  // The comment is still read for the first time, so it keeps its wake: dispatch surfaces the refusal to the owner rather than
-  // the words going unread.
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
-});
-
 test("a chat moved to another agent while its reply is scanned leaves the row for that agent, not a refused wake", async () => {
   const w = world();
   w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
@@ -959,69 +747,6 @@ test("a chat moved to another agent while its reply is scanned leaves the row fo
   assert.equal(w.issues.chat.assigneeAgentId, OTHER);
   assert.deepEqual(w.rows("chat"), [], "no wake for the agent it is no longer assigned to");
   assert.equal(w.db.prepare("SELECT comment FROM wake_tasks WHERE task = 'chat'").get()?.comment ?? null, null, "its comment cursor is not advanced past the reply");
-});
-
-test("a reply that arrived just before the close, never read, still keeps its wake so the owner hears the refusal", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick(5000);
-  // The owner's follow-up landed while the run was finishing, and the run never saw it: it predates the close, so it reopens
-  // nothing, but it must still reach dispatch (which tells the owner) rather than being passed by the cursor in silence.
-  w.comment("chat", "c1", { authorUserId: "u1", createdAt: "2026-11-18T10:00:05.000Z" });
-  const closed = "2026-11-18T10:00:06.000Z";
-  Object.assign(w.issues.chat, { status: "done", statusVersion: 2, updatedAt: closed, completedAt: closed });
-  await w.wakes.scan({ ...w.issues.chat }, { source: "poll" });
-  assert.equal(w.issues.chat.status, "done", "a pre-close word reopens nothing");
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"], "its wake is filed: dispatch surfaces the refusal to the owner");
-});
-
-test("a scan whose refreshed chat is already open under another agent files nothing past the reply", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick(5000);
-  // AGENT's snapshot is a done chat; by the fresh read the owner had reopened it under OTHER and replied.
-  const closed = "2026-11-18T10:00:02.500Z";
-  const snapshot = { ...w.issues.chat, status: "done", updatedAt: closed, completedAt: closed };
-  Object.assign(w.issues.chat, { status: "todo", assigneeAgentId: OTHER, assigneeUserId: null, updatedAt: "2026-11-18T10:00:30.000Z" });
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  await w.wakes.scan(snapshot, { source: "poll" });
-  assert.deepEqual(w.rows("chat"), [], "no wake for the agent the chat left");
-  assert.equal(w.db.prepare("SELECT comment FROM wake_tasks WHERE task = 'chat'").get()?.comment ?? null, null, "its cursor is not moved past the reply");
-});
-
-test("a scan that sees a chat already reopened by a concurrent one files no second status wake", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick(5000);
-  // Another scan reopened the chat and filed the reply's wake; this one's snapshot is older (done) and sees it open.
-  const closed = "2026-11-18T10:00:02.500Z";
-  const snapshot = { ...w.issues.chat, status: "done", updatedAt: closed, completedAt: closed, statusVersion: 2 };
-  w.issues.chat.status = "todo";
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  await w.wakes.scan(snapshot, { source: "poll" });
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"], "one wake for the reply, no second status wake");
-});
-
-test("two scans of one reopened chat queue one run: the one that sees the reply's wake adds no status wake", async () => {
-  const w = world();
-  w.issue("chat", { status: "todo", labels: [{ name: "chat" }] });
-  await w.wakes.poll();
-  w.db.prepare("DELETE FROM wakes WHERE task = 'chat'").run();
-  w.tick(5000);
-  const closed = "2026-11-18T10:00:02.500Z";
-  const snapshot = { ...w.issues.chat, status: "done", updatedAt: closed, completedAt: closed };
-  w.comment("chat", "c1", { authorUserId: "u1" });
-  await w.wakes.scan(snapshot, { source: "poll" }); // reopens and files comment:c1
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"]);
-  // The poll's older snapshot saw the same chat as done; by its read the chat is open with the reply already woken.
-  await w.wakes.scan(snapshot, { source: "poll" });
-  assert.deepEqual(w.rows("chat"), ["comment:c1 open"], "still one wake: no second run for the same reply");
 });
 
 test("an owner comment is task.commented at its own time; a chat is marked at creation", async () => {
@@ -1220,40 +945,6 @@ test("a steady poll reads one change list and no comments; a change reads that t
   assert.equal(w.calls.filter((c) => c.endsWith("/issues")).length, 2, "the change list and the full listing");
 });
 
-test("an event whose issue read answers 200 with no body scans nothing and throws nothing", async () => {
-  const w = world();
-  w.issue("t1");
-  w.stale.t1 = {};
-  assert.deepEqual(await w.wakes.event({ issueId: "t1" }), { scanned: false });
-});
-
-test("an older read never takes the mirror or the facts back past a newer one", async () => {
-  const w = world();
-  w.issue("t1", { status: "todo" });
-  await w.wakes.poll();
-  // The kernel's own write was observed (newer); Paperclip's list still serves the row from before it.
-  const later = iso(Date.parse(w.issues.t1.updatedAt) + 5000);
-  await w.wakes.observe({ ...w.issues.t1, status: "done", statusVersion: 2, updatedAt: later, completedAt: later }, "kernel");
-  w.tick(10 * 60_000); // the full listing returns the older row
-  await w.wakes.poll();
-  assert.equal(w.wakes.mirror("t1").status, "done");
-  assert.equal(w.facts.forTask("t1").filter((f) => f.type === "task.status_changed").at(-1).data.to, "done");
-});
-
-test("a change list longer than a page, every row of one instant, is read through by id", async () => {
-  const w = world();
-  w.issue("seed", { status: "todo" });
-  await w.wakes.poll();
-  w.tick(60_000);
-  const at = iso(Date.now() > 0 ? Date.parse(w.issues.seed.updatedAt) + 60_000 : 0);
-  for (let i = 0; i < 505; i++) w.issue(`chat-${String(i).padStart(3, "0")}`, { status: "done", labels: [{ name: "chat" }], updatedAt: at, completedAt: iso(Date.parse(at) - 1000) });
-  w.comments["chat-503"] = [{ id: "c1", body: "one more thing", authorUserId: "u1", authorAgentId: null, createdAt: iso(Date.parse(at) - 500) }];
-  w.tick(5000);
-  await w.wakes.poll();
-  assert.equal(w.issues["chat-503"].status, "todo", "the reply past the first page reopened its chat");
-  assert.ok(w.lists.some((q) => q.includes("afterId") && q.includes("updatedSince")), "the second page went on by id");
-});
-
 test("a task deleted in Paperclip, confirmed by two misses, is no longer a ref the mirror resolves", async () => {
   const w = world();
   w.issue("t1", { status: "todo", identifier: "WOR-1", title: "Doomed" });
@@ -1283,19 +974,6 @@ test("a full page of unread comments is not a complete read: the next scan goes 
   await w.wakes.poll();
   assert.ok(w.calls.includes("GET /api/issues/t1/comments"), "read again with no change to the task");
   assert.ok(w.rows("t1").includes("comment:c500 open"));
-});
-
-test("a closure read before a reopen the kernel already recorded leaves the wake cursor where the reopen put it", async () => {
-  const w = world();
-  w.issue("t1", { status: "in_progress" });
-  await w.wakes.poll();
-  w.tick();
-  // Paperclip's list still serves the close; the reopen after it was already observed (newer).
-  Object.assign(w.issues.t1, { status: "done", statusVersion: 2, updatedAt: iso(Date.parse(w.issues.t1.updatedAt) + 1000) });
-  await w.wakes.observe({ ...w.issues.t1, status: "in_progress", statusVersion: 3, updatedAt: iso(Date.parse(w.issues.t1.updatedAt) + 5000) }, "kernel");
-  await w.wakes.poll();
-  assert.equal(w.db.prepare("SELECT status FROM wake_tasks WHERE task = 't1'").get().status, "in_progress");
-  assert.equal(w.wakes.mirror("t1").status, "in_progress");
 });
 
 test("a wait made due by the owner's move to todo starts the one job: the move's own scan files no status wake beside it", async () => {

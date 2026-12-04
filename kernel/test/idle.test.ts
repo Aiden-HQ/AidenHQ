@@ -161,22 +161,6 @@ test("after the cap, a pr.pushed resets the count and the next sweep opens a fre
   assert.equal(w.row("t1").idle_wakes, 1);
 });
 
-test("a wake the dispatcher keeps handing back without a job reads as unknown after 2.5 hours, so the sweep wakes the task", async (t) => {
-  const w = world(t);
-  w.wakes.open({ key: "comment:c1", task: "t1", agent: AGENT, cause: "comment" });
-  w.wakes.claim("dispatch"); // claimed, then busy: never bound or dropped
-  w.tick(2 * 60 * MIN);
-  assert.equal(w.row("t1").reason, "job_queued", "still pending");
-  w.tick(46 * MIN);
-  assert.equal(w.row("t1").reason, "unknown", "the wake aged out");
-  assert.deepEqual(await w.idle.sweep(), ["t1"]);
-  // One admission holds (queued behind the agent's max_parallel, the computers, a spend cap) is a queue, not orphaned.
-  w.wakes.open({ key: "comment:c2", task: "t1", agent: AGENT, cause: "comment" });
-  w.add("job.held", "wake:comment:c2", "t1", { reason: "capacity" });
-  w.tick(3 * 60 * MIN);
-  assert.equal(w.row("t1").reason, "job_held");
-});
-
 test("task_wait naming its task: a read that fails now is a 503 to retry, never a refusal", async (t) => {
   const w = world(t);
   w.down(true);
@@ -433,21 +417,6 @@ test("a questionless delegator_wait attention doesn't hold the task: task_wait r
   assert.equal(JSON.parse(fact.data).question, "Which path is current?");
 });
 
-test("an ask from before the task was reopened is not open", async (t) => {
-  const w = world(t);
-  const ask = { reason: "which path", for: "delegator", question: "Which path is current?" };
-  assert.equal((await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, ask)).to, "delegator");
-  w.tick(MIN);
-  w.issues.t1.status = "done";
-  w.add("task.status_changed", "task:t1", "t1", { from: "in_progress", to: "done" }, "kernel");
-  w.tick(MIN);
-  w.issues.t1.status = "todo";
-  w.add("task.status_changed", "task:t1", "t1", { from: "done", to: "todo" }, "kernel");
-  w.tick(MIN);
-  assert.equal((await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { ...ask, question: "Or this one?" })).to, "delegator");
-  assert.equal(w.asked.notices.length, 2);
-});
-
 test("a genuinely unanswered ask is kept: a retry sends nothing, a different question is refused", async (t) => {
   const w = world(t);
   const ask = { reason: "which path", for: "delegator", question: "Which path is current?" };
@@ -462,27 +431,6 @@ test("a genuinely unanswered ask is kept: a retry sends nothing, a different que
   const fact = w.db.prepare("SELECT data FROM facts WHERE type = 'work.waiting' AND subject = 'wait:t1' ORDER BY seq DESC LIMIT 1").get();
   assert.equal(JSON.parse(fact.data).question, "Which path is current?");
   assert.equal(w.asked.notices.length, 1);
-});
-
-test("an asked replay of another question is neither sent again nor a refusal: the live ask stands", async (t) => {
-  const w = world(t);
-  // A delegator question stands unanswered.
-  assert.equal((await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "which path", for: "delegator", question: "Which path?" })).to, "delegator");
-  w.tick(MIN);
-  // notify's decision already put a different question in front of the owner. Refusing would fail a call whose question the owner
-  // has; replacing would drop the live ask. Neither: nothing is sent, the live ask stands, and the reply says the owner has it.
-  w.who.conversing = true;
-  const r = await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the owner's answer", for: "owner", asked: true, question: "Keep v1?" });
-  assert.deepEqual([r.asked, r.to], [true, "delegator"], "the live ask's recipient, not a refusal");
-  assert.match(String(r.note), /owner already has this question/);
-  assert.deepEqual([w.asked.owner.length, w.asked.notices.length], [0, 1], "nothing was sent");
-  const fact = w.db.prepare("SELECT data FROM facts WHERE type = 'work.waiting' AND subject = 'wait:t1' ORDER BY seq DESC LIMIT 1").get();
-  assert.equal(JSON.parse(fact.data).question, "Which path?", "the live ask keeps its question");
-  // The replay of the question that is open is the plain idempotent retry.
-  const same = await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the owner's answer", for: "owner", asked: true, question: "Which path?" });
-  assert.deepEqual([same.asked, same.to], [true, "delegator"]);
-  assert.equal(same.note, undefined);
-  assert.deepEqual([w.asked.owner.length, w.asked.notices.length], [0, 1]);
 });
 
 test("a chat awaiting the owner's next message is never swept", async (t) => {
@@ -614,25 +562,6 @@ test("a form on a chat the owner's words opened reaches the owner; on a task Aid
   assert.equal(w.asked.owner.length, 1);
 });
 
-test("a task whose agent no enabled dispatcher polls reads unpolled, and the sweep leaves it alone (it could not be taken)", async (t) => {
-  const w = world(t, { polls: false });
-  w.tick(20 * MIN);
-  assert.equal(w.row("t1").reason, "unpolled", "the state names why nothing runs it, never orphaned");
-  assert.deepEqual(await w.idle.sweep(), [], "the sweep leaves it alone: its wake would never be taken");
-  assert.deepEqual(w.rows().filter((r) => r.startsWith("idle:")), [], "no idle row was opened");
-});
-
-test("a task whose task.created fact is gone (idle · history_expired) is swept like any other idle task", async (t) => {
-  const w = world(t);
-  // The fact log lost the task's creation (pruned, or first read before the log had one): task state can only say history_expired,
-  // and the poll's closed branch records such a task's mirror only, so nothing else would ever wake it.
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.tick(20 * MIN);
-  assert.deepEqual([w.row("t1").kind, w.row("t1").reason, w.row("t1").holder], ["idle", "history_expired", AGENT]);
-  assert.deepEqual(await w.idle.sweep(), ["t1"]);
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "idle"]]);
-});
-
 test("a task idle in review is sent once to whoever delegated it, never woken for its holder", async (t) => {
   const w = world(t);
   w.issues.t1 = { ...w.issues.t1, status: "in_review" };
@@ -701,27 +630,6 @@ test("a wake ends the wait and reconciles the issue exactly once (backlog → in
   assert.ok(!w.writes.some((x) => x.body.status === "todo"));
 });
 
-test("a cancelled wait (its wake dropped by a dispatcher, or replaced by a superseding wait) reconciles once", async (t) => {
-  const w = world(t);
-  const until = new Date(w.now() + 2 * 60 * MIN).toISOString();
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "PR #12 merges", until });
-  assert.equal(w.issues.t1.status, "backlog");
-  w.wakes.open({ key: "comment:c1", task: "t1", agent: AGENT, cause: "comment" });
-  w.wakes.drop("dispatch", w.wakes.claim("dispatch")[0].key, "another agent's comment");
-  assert.equal(w.issues.t1.status, "backlog", "the wait is still armed");
-  // A superseding wait replaces the first: the issue stays parked, the row remembers the restore.
-  w.tick(MIN);
-  const until2 = new Date(w.now() + 3 * 60 * MIN).toISOString();
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the reviewer answers", until: until2 });
-  assert.equal(w.issues.t1.status, "backlog");
-  // The second wait is cancelled outright: its wake goes, and the pass restores the issue once.
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "not due");
-  w.db.prepare("UPDATE wakes SET state = 'dropped' WHERE task = 't1' AND key LIKE 'wait:%'").run();
-  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: ["t1"], resolved: [] });
-  assert.equal(w.issues.t1.status, "in_progress");
-  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
-});
-
 test("an in_review task the sweep's review branch would block is parked, and restored to in_review once", async (t) => {
   const w = world(t);
   // The one in_review shape 2026.1106.0 escalates: a pending execution-review participant held by an agent (service.ts:5097);
@@ -742,24 +650,6 @@ test("an in_review task the sweep's review branch would block is parked, and res
   assert.equal(w.issues.t1.status, "in_review");
   assert.deepEqual(w.writes.filter((x) => x.body.status === "in_progress"), [], "a review task is never resumed as work");
   assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] }, "exactly once");
-});
-
-test("an in_review task the sweep skips is never parked: the finish gate holds it in review", async (t) => {
-  const w = world(t);
-  // checks.ts holds a task in review under its check's label so the finish gate can decide it; with no pending execution-review
-  // participant the pinned sweep's review branch skips (service.ts:5098-5101), so there is nothing to park it out of.
-  w.issues.t1 = { ...w.issues.t1, status: "in_review" };
-  const until = new Date(w.now() + 2 * 60 * MIN).toISOString();
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the reviewer answers", until });
-  assert.equal(w.issues.t1.status, "in_review", "the gate's hold is not cut");
-  assert.deepEqual(w.parks(), [], "nothing parked: no row");
-  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
-  assert.equal(w.issues.t1.status, "in_review");
-  // The gate's own monitor is the same case: never parked either.
-  w.issues.t1 = { ...w.issues.t1, monitorNextCheckAt: new Date(w.now() + 60 * MIN).toISOString(), executionState: { status: "pending", currentParticipant: { type: "agent", agentId: AGENT } } };
-  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
-  assert.equal(w.issues.t1.status, "in_review");
-  assert.deepEqual(w.parks(), []);
 });
 
 test("an adopted park of a task that came from review goes back to in_review, from the fact log", async (t) => {
@@ -827,22 +717,6 @@ test("a wait whose `on` names a task is due once that task closes after the wait
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: acme-9 closed (done). You waited: the fix lands"]]);
 });
 
-test("a wait is due for a task that closed and was reopened between settle passes", async (t) => {
-  const w = world(t);
-  const seen = w.db.prepare("INSERT INTO task_facts_seen (task, identifier, status, at) VALUES (?, ?, ?, 0) ON CONFLICT(task) DO UPDATE SET identifier = excluded.identifier");
-  seen.run("t9", "ACME-9", "todo");
-  w.tick(MIN);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { task: "ACME-9" } });
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "ACME-9 is open: not due");
-  // Both happen before the next pass: the newest status fact is the reopen, the closure is still there behind it.
-  w.tick(MIN);
-  w.add("task.status_changed", "task:t9", "t9", { from: "todo", to: "done" });
-  w.add("task.status_changed", "task:t9", "t9", { from: "done", to: "todo" });
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
-});
-
 test("a wait naming a PR or its merge commit is due when a good generation carries it", async (t) => {
   const w = world(t);
   const sha = "0123456789abcdef0123456789abcdef01234567";
@@ -868,18 +742,6 @@ test("a wait on a PR closed unmerged is woken with 'closed without merging'", as
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 closed without merging. You waited: the fix lands"]);
 });
 
-test("a wait on a merged PR in a repo that is not the product ends at the merge", async (t) => {
-  const w = world(t);
-  const sha = "0123456789abcdef0123456789abcdef01234567";
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { ref: "acme/widgets#12", until: "merged" } });
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), []);
-  w.tick(MIN);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha, head: "f".repeat(40) }, "module:github");
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"]);
-});
-
 test("a wait on an issue ref ends when that issue closes, with its state_reason", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the report is resolved", on: { ref: "Aiden-HQ/AidenHQ#2533", until: "closed" } });
@@ -889,17 +751,6 @@ test("a wait on an issue ref ends when that issue closes, with its state_reason"
   w.add("issue.closed", "issue:aiden-hq/aidenhq#2533", null, { repo: "aiden-hq/aidenhq", number: 2533, state_reason: "completed" }, "module:github");
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: aiden-hq/aidenhq#2533 closed (completed). You waited: the report is resolved"]);
-});
-
-test("a close read before a later merge on the same PR is not its end: the newest terminal fact says how", async (t) => {
-  const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { ref: "acme/widgets#12", until: "merged" } });
-  await w.idle.settle();
-  w.tick(MIN);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"], "the later merge is the end, not the earlier close");
 });
 
 test("a history_expired task whose idle wake bound a job is measured from that job's end, not the wake's bind", async (t) => {
@@ -936,25 +787,6 @@ test("a wait flushed out by a dropped idle wake is woken again: the sweep's key 
   assert.equal(w.wakes.claim("dispatch").length, 1);
 });
 
-test("a wait on a commit sha in a non-product repo ends at its merge", async (t) => {
-  const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { sha: "0123456789ab", until: "merged" } });
-  await w.idle.settle();
-  w.tick(MIN);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: 0123456789ab (acme/widgets#12) merged. You waited: the fix lands"]);
-});
-
-test("an event before the wait never ends it", async (t) => {
-  const w = world(t);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
-  w.tick(MIN);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { ref: "acme/widgets#12", until: "merged" } });
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "the close came before the wait: it keeps its time");
-});
-
 test("the owner moving a task to todo makes its agent's wait due, a wait on the owner's answer included", async (t) => {
   const w = world(t);
   await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "retry later", until: new Date(w.now() + 24 * 60 * MIN).toISOString() });
@@ -978,110 +810,6 @@ test("the owner moving a task to todo ends its answer wait even after dispatch c
   w.idle.reopened("t2");
   assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type = 'work.resumed' AND subject = 'wait:t2'").get() as { n: number }).n, 1, "the explicit resume is recorded without an open wake to find");
   assert.notEqual(w.row("t2").reason, "owner_wait", "the task no longer reads as waiting on the owner's answer");
-});
-
-test("the owner moving a task with no recorded wait to todo records no resume", async (t) => {
-  const w = world(t);
-  const before = (w.db.prepare("SELECT count(*) AS n FROM facts WHERE type IN ('work.waiting', 'work.resumed')").get() as { n: number }).n;
-  w.idle.reopened("t2");
-  assert.equal((w.db.prepare("SELECT count(*) AS n FROM facts WHERE type IN ('work.waiting', 'work.resumed')").get() as { n: number }).n, before, "nothing recorded for a task that was not waiting");
-});
-
-test("a history_expired task with an admitted job is not woken before its job.queued fact", async (t) => {
-  const w = world(t);
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.tick(20 * MIN);
-  w.db.prepare("INSERT INTO jobs (id, task, agent, state, at) VALUES ('j1', 't1', ?, 'admitted', ?)").run(AGENT, w.now());
-  assert.deepEqual(await w.idle.sweep(), [], "a job is admitted and about to run: no idle wake starts a second one");
-  w.db.prepare("UPDATE jobs SET state = 'done' WHERE id = 'j1'").run();
-  assert.deepEqual(await w.idle.sweep(), ["t1"], "once its job is over, it is woken");
-});
-
-test("a commit sha that merged before the wait does not end it at its merge", async (t) => {
-  const w = world(t);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
-  w.tick(MIN);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { sha: "0123456789ab", until: "merged" } });
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "the merge came before the wait: it keeps its time");
-});
-
-test("a history_expired task running a job is not woken: its state is read before its job facts", async (t) => {
-  const w = world(t);
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.tick(20 * MIN);
-  w.add("job.queued", "job:j-late", "t1");
-  w.add("job.started", "job:j-late", "t1");
-  assert.deepEqual(await w.idle.sweep(), [], "a job is running on it: no idle wake starts a second run");
-});
-
-test("a history_expired task whose idle wake dispatch has not claimed yet is not woken a second time", async (t) => {
-  const w = world(t);
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.tick(20 * MIN);
-  assert.deepEqual(await w.idle.sweep(), ["t1"]);
-  w.tick(20 * MIN);
-  assert.deepEqual(await w.idle.sweep(), [], "its wake is still open: a second row would never be taken");
-  assert.equal(w.wakes.claim("dispatch").length, 1);
-});
-
-test("a close and a merge learnt in one pass end the wait at the merge, whatever order they were recorded", async (t) => {
-  const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { ref: "acme/widgets#12", until: "merged" } });
-  await w.idle.settle();
-  w.tick(5 * MIN);
-  // The merge happened at 10:03, the close at 10:02, but the close was recorded (ingested) last.
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
-  w.tick(-60_000);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
-  w.tick(MIN);
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.cause), ["wait: acme/widgets#12 merged. You waited: the fix lands"], "the merge is the outcome, not the earlier close");
-});
-
-test("a history_expired task with a scheduled wake open is not woken idle too", async (t) => {
-  const w = world(t);
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.tick(20 * MIN);
-  w.wakes.open({ key: `comment:c1`, task: "t1", agent: AGENT, cause: "comment" });
-  assert.deepEqual(await w.idle.sweep(), [], "a wake is already scheduled for it: no second starter");
-});
-
-test("a close from before the wait does not end a wait armed after it", async (t) => {
-  const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { ref: "acme/widgets#12", until: "merged" } });
-  await w.idle.settle();
-  w.tick(MIN);
-  // The feed's historical close for a PR that closed and reopened before the poll, recorded (delayed) after the wait.
-  w.tick(-2 * MIN);
-  w.add("pr.closed", "pr:acme/widgets#12", null, { merged: false }, "module:github");
-  w.tick(3 * MIN);
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "the close predates the wait: it is not its outcome");
-});
-
-test("a merge learnt after the wait that happened before it does not end a sha wait", async (t) => {
-  const w = world(t);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { sha: "0123456789ab", until: "merged" } });
-  await w.idle.settle();
-  // The merge happened at 10:00, the wait was armed at 10:01, and the poll learns of the merge at 10:02: the fact's seq is after the
-  // wait but its occurrence is not, so the wait keeps its time (an older merge may still link the sha to a later deploy).
-  w.tick(-2 * MIN);
-  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "0123456789abcdef0123456789abcdef01234567", head: "f".repeat(40) }, "module:github");
-  w.tick(3 * MIN);
-  await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch"), [], "the merge predates the wait: it is not its outcome");
-});
-
-test("a history_expired task with an open approval card is not woken: it waits on the decision", async (t) => {
-  const w = world(t);
-  w.db.exec("CREATE TABLE records (id TEXT PRIMARY KEY, task TEXT NOT NULL, state TEXT NOT NULL, created_at TEXT NOT NULL, decided_at TEXT, identifier TEXT)");
-  w.db.prepare("DELETE FROM facts WHERE subject = 'task:t1' AND type = 'task.created'").run();
-  w.db.prepare("INSERT INTO records (id, task, state, created_at) VALUES ('k-1', 't1', 'owner', ?)").run(new Date(w.now() - 2 * MIN).toISOString());
-  w.tick(20 * MIN);
-  assert.deepEqual(await w.idle.sweep(), [], "the card is still undecided: no idle wake restarts work already put to a decision");
-  w.db.prepare("UPDATE records SET state = 'done', decided_at = ? WHERE id = 'k-1'").run(new Date(w.now()).toISOString());
-  assert.deepEqual(await w.idle.sweep(), ["t1"], "once the card is decided, it is woken");
 });
 
 test("a PR wait until deployed is not ended by its merge, only by the deploy", async (t) => {

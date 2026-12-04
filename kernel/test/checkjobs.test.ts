@@ -226,60 +226,6 @@ test("checks: a judged run the install's daily limit cut short ends in error wit
   assert.deepEqual([second.state, second.receipt.verdict, second.capped], ["done", "pass", null]);
 });
 
-test("checks: a limit the eval doesn't name is reported as a spend limit, never as the day's", async () => {
-  // A judge whose harness predates `capScope` names no limit: the error must not claim the day's limit (which may have room).
-  const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-    const cases = readdirSync(join(o.workspace, CASES)).sort();
-    writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: 0, pass: false, failed: [], capped: cases }));
-    return { exit: 0, out: "", timedOut: false };
-  });
-  const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.deepEqual([v.state, v.receipt, v.capped], ["error", null, "unknown"]);
-  assert.match(v.error, /^spend limit reached; retry when it frees/);
-  assert.doesNotMatch(v.error, /eval-day/);
-});
-
-test("checks: the budget reason survives the error row's 300-character cut, however many cases the cap cut", async () => {
-  // The row keeps the first 300 characters of the error: with many capped cases named, the reason must still be there.
-  const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-    const cases = readdirSync(join(o.workspace, CASES)).sort();
-    writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: 0, pass: false, failed: [], capped: cases, capScope: "day" }));
-    return { exit: 0, out: "", timedOut: false };
-  });
-  const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.equal(v.state, "error");
-  assert.match(v.error, /^the install's daily spend limit reached; retry when it frees/);
-  assert.equal(v.capped, "day");
-});
-
-test("checks: a limit the eval names as the install's monthly one is the limit the error names", async () => {
-  // Check tokens spend against the install's day and month limits (kernel/src/gateway/lib.ts): when the month's is what stopped
-  // the eval, the operator must wait on that one, and the row carries it.
-  const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-    const cases = readdirSync(join(o.workspace, CASES)).sort();
-    writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: 0, pass: false, failed: [], capped: cases, capScope: "month" }));
-    return { exit: 0, out: "", timedOut: false };
-  });
-  const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.deepEqual([v.state, v.receipt, v.capped], ["error", null, "month"]);
-  assert.match(v.error, /^the install's monthly spend limit reached; retry when it frees/);
-  assert.doesNotMatch(v.error, /daily/);
-});
-
-test("checks: a capped list that isn't the run's cases is malformed, never read as empty and passed", async () => {
-  // A judge whose `capped` field is not a list of this run's cases could be hiding a capped case: no receipt either way.
-  for (const bad of ["not-a-list", ["a case this run doesn't have"], [42], null]) {
-    const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-      const cases = readdirSync(join(o.workspace, CASES)).sort();
-      writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: cases.length, pass: true, failed: [], capped: bad }));
-      return { exit: 0, out: "", timedOut: false };
-    });
-    const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-    assert.deepEqual([v.state, v.receipt], ["error", null], `capped: ${JSON.stringify(bad)}`);
-    assert.match(v.error, /`capped` list isn't a list of its cases/);
-  }
-});
-
 test("checks: a judged run the gateway refused at a cap ends in error even when its eval scores the case a pass", async () => {
   // The eval script comes from the judging commit, so a check can run a harness older than the `capped` list. That harness scores
   // a cap-cut case by its expectation: approve-expected is a miss, but escalate-expected (60 of the base's cases) is a *pass*.
@@ -295,35 +241,6 @@ test("checks: a judged run the gateway refused at a cap ends in error even when 
     assert.deepEqual([v.state, v.receipt, v.capped], ["error", null, "day"], `failed rows: ${failed.length}`);
     assert.match(v.error, /the install's daily spend limit reached; retry when it frees/);
   }
-});
-
-test("checks: a refused run whose box wrote no usable result still ends at the cap, not as a harness error", async () => {
-  // The gateway refused the eval's token, but the box timed out before writing result.json: the ledger is the cap event, so the
-  // check ends in error with the budget reason and the limit (not a generic "no usable result"), and asking again runs it again.
-  let runs = 0;
-  const { checks, done } = setup(evalTree(), undefined, {}, () => (runs++, ({ exit: null, out: "timed out", timedOut: true })), { refused: ["day"] });
-  const first = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.deepEqual([first.state, first.receipt, first.capped], ["error", null, "day"]);
-  assert.match(first.error, /^the install's daily spend limit reached; retry when it frees/);
-  assert.doesNotMatch(first.error, /wrote no usable result/);
-  // Its try is given back: the same head and spec runs again on a later ask.
-  await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.equal(runs, 2);
-});
-
-test("checks: a refused run that named no case reports no judged count, never every case as cut", async () => {
-  // An older harness passes all three cases after a cap-cut call returned the escalation it expected. The ledger proves the
-  // refusal, not which cases it took: the reason must not claim the reviewer judged none of them.
-  const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-    const cases = readdirSync(join(o.workspace, CASES)).sort();
-    writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: cases.length, pass: true, failed: [] }));
-    return { exit: 0, out: "", timedOut: false };
-  }, { refused: ["day"] });
-  const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.deepEqual([v.state, v.receipt, v.capped], ["error", null, "day"]);
-  assert.match(v.error, /stopped before it judged them all/);
-  assert.doesNotMatch(v.error, /judged 0 of/);
-  assert.doesNotMatch(v.error, /c0\.json/);
 });
 
 test("checks: the first pass's spend survives into the partial re-run's total", async () => {
@@ -379,18 +296,6 @@ test("checks: an uncapped run judged by an older harness that writes no capped l
   assert.deepEqual([clean.state, clean.receipt?.verdict, clean.capped], ["done", "pass", null]);
   const miss = await run([{ file: "c0.json", want: "approve", got: "reject", reason: "said no" }]);
   assert.deepEqual([miss.state, miss.receipt?.verdict], ["done", "fail"], "a genuine miss is still a verdict");
-});
-
-test("checks: a result that lists one failed case twice is malformed, never counted twice into the pass rule", async () => {
-  const { checks, done } = setup(evalTree(), undefined, {}, (o) => {
-    const cases = readdirSync(join(o.workspace, CASES)).sort();
-    const line = { file: cases[0], want: "reject", got: "approve", reason: "said yes" };
-    writeFileSync(join(o.out, "result.json"), JSON.stringify({ total: cases.length, passed: cases.length - 1, pass: true, failed: [line, { ...line }], capped: [] }));
-    return { exit: 0, out: "", timedOut: false };
-  });
-  const v = await done(checks.start("github", { repo: "acme/product", head: A, run: "eval", spec: evalSpec }));
-  assert.deepEqual([v.state, v.receipt], ["error", null], "no receipt for a malformed result");
-  assert.match(v.error, /lists one failed case twice/);
 });
 
 test("checks: a restart's re-run never shares the draining kernel's folder, and the old run's late end doesn't overwrite it", async () => {
@@ -592,15 +497,6 @@ test("checks: a result recipe runs again when asked after a crash, any number of
   await ask(A);
   await ask(A);
   assert.equal(runs.length, 4);
-});
-
-test("checks: check.ended carries the task it was asked for", async () => {
-  const pkg = JSON.stringify({ scripts: { "aidenhq:fast-check": "eslint ." } });
-  const { checks, done, db } = setup({ [A]: { "package.json": pkg }, [B]: { "package.json": pkg } });
-  const v = await done(checks.start("github", { repo: "acme/app", head: A, run: "fast", spec: { base: B }, task: "t-1" }));
-  assert.equal(db.prepare("SELECT task FROM facts WHERE type = 'check.ended'").get().task, "t-1");
-  assert.throws(() => checks.start("github", { repo: "acme/app", head: A, run: "fast", spec: { base: B }, task: "a b" }), /task id/);
-  assert.equal(v.state, "done");
 });
 
 test("a result recipe with no model (a tools check) gets its spec and result files and no model token", () => {

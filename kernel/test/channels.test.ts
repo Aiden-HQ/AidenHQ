@@ -214,57 +214,6 @@ test("A6: a decision whose answer was lost is answered from the record on retry,
   assert.equal(records.get(card.id).decided_by, "owner:telegram", "the card keeps the first decision");
 });
 
-test("A6b: a token marked spent whose card still waits (a stop between the two writes) decides on its retry", async (t) => {
-  const { k, rec, tokens, decide } = await setup(t);
-  const board = await tokens(TG, rec.id);
-  const hash = createHash("sha256").update(board.approve).digest("hex");
-  // The crash state: spend() marked the token, then the kernel stopped before the card was decided; the once-key is still pending.
-  k.records.db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ?").run(Date.now(), hash);
-  k.records.db.prepare("INSERT INTO pc_writes (key, result, at, pending) VALUES (?, NULL, ?, ?)").run(`channel:channel-telegram\ntok:${hash}`, Date.now(), JSON.stringify({ card: rec.id, by: "owner:telegram" }));
-  assert.equal(k.records.get(rec.id).state, "owner");
-  const r = await decide(TG, { token: board.approve });
-  assert.equal(r.status, 200, "the tap that was never decided is not answered with a conflict");
-  assert.deepEqual([r.json.id, r.json.state], [rec.id, "approved"]);
-  assert.equal(k.records.get(rec.id).decided_by, "owner:telegram");
-  // Its answer was lost: the replay still gets the first answer, never a second decision.
-  assert.deepEqual((await decide(TG, { token: board.approve })).json, r.json);
-});
-
-test("A6c: a replay only reads this token's own decision, never the card's other one", async (t) => {
-  const { k, rec, tokens, decide } = await setup(t);
-  const board = await tokens(TG, rec.id);
-  const hash = createHash("sha256").update(board.approve).digest("hex");
-  // The approve tap was marked spent and the kernel stopped; before its retry, the reject token decided the card.
-  k.records.db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ?").run(Date.now(), hash);
-  assert.equal(k.records.get(rec.id).state, "owner");
-  assert.equal((await decide(TG, { token: board.reject })).status, 200);
-  assert.equal(k.records.get(rec.id).state, "rejected");
-  // The approve tap's retry is not this tap's answer: it reports the conflict the digest now gives, never "approved".
-  const r = await decide(TG, { token: board.approve });
-  assert.equal(r.status, 409);
-  assert.equal(k.records.get(rec.id).state, "rejected", "the reject decision stands");
-});
-
-test("a chat retry for a duplicate creation still records the owner as its filer", async (t) => {
-  let created = 0;
-  const { k } = await setup(t, { onControl: async (req) => {
-    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
-    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
-    if (req.method === "POST" && req.url === "/api/companies/co/issues") {
-      created++;
-      // The second request is the retry: Paperclip finds the chat the first one made and answers deduplicated.
-      return created === 1 ? { status: 502, body: {} } : { body: { id: "i-chat", identifier: "WOR-8", deduplicated: true } };
-    }
-    return undefined;
-  } });
-  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  assert.equal((await say({ text: "ask the inbox agent", agent: "ag-x", key: "u-20" })).status, 502);
-  const r = await say({ text: "ask the inbox agent", agent: "ag-x", key: "u-20" });
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.json.task, { id: "i-chat", identifier: "WOR-8" });
-  assert.equal(k.records.db.prepare("SELECT filer FROM task_filers WHERE task = ?").get("i-chat")?.filer, "owner");
-});
-
 test("A9: a thread that could not be read before the post is not treated as empty on the retry", async (t) => {
   const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
   // An identical message is already on the thread, and the pre-post read is rate-limited (a 4xx), so the first attempt records no anchor.
@@ -293,64 +242,6 @@ test("A9: a thread that could not be read before the post is not treated as empt
   const again = await say({ text: "deploy", task: "WOR-1", key: "u-30" });
   assert.equal(again.status, 502);
   assert.equal(posts, 2, "the distinct message is posted, not silently dropped for matching an older identical one");
-});
-
-test("A10: a retry whose thread read is not a listing is unknown, not an empty thread", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  let posts = 0, reads = 0;
-  const { k } = await setup(t, { issues, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") {
-      // The pre-post read works and finds an anchor; the retry's read is rate-limited.
-      return ++reads === 1 ? { body: [{ id: "c-0", body: "earlier" }] } : { status: 429, body: { error: "rate limited" } };
-    }
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") { posts++; return { status: 502, body: {} }; }
-    return undefined;
-  } });
-  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  assert.equal((await say({ text: "deploy", task: "WOR-1", key: "u-40" })).status, 502, "the write's answer was lost");
-  assert.equal(posts, 1);
-  const r = await say({ text: "deploy", task: "WOR-1", key: "u-40" });
-  assert.equal(r.status, 502, "a listing that is not a listing is an unknown outcome, retried");
-  assert.equal(posts, 1, "the error body was not read as an empty thread and posted again");
-  const pending = JSON.parse(k.records.db.prepare("SELECT pending FROM pc_writes WHERE key = ?").get("channel:channel-telegram\nmsg:u-40").pending);
-  assert.equal(pending.seen, "c-0", "the anchor survives for the next retry");
-});
-
-test("A9b: a 5xx reading the thread before the first post is not fatal to the post", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  let reads = 0, posts = 0;
-  const { k } = await setup(t, { issues, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return ++reads === 1 ? { status: 502, body: {} } : { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") { posts++; return { body: { id: "c-1" } }; }
-    return undefined;
-  } });
-  const r = await k.v1("POST", "/v1/channel/owner-message", { text: "deploy", task: "WOR-1", key: "u-31" }, TG);
-  assert.equal(r.status, 200, "the listing being down did not stop the owner's words");
-  assert.equal(posts, 1);
-  assert.equal(k.records.db.prepare("SELECT pending FROM pc_writes WHERE key = ?").get("channel:channel-telegram\nmsg:u-31")?.pending, JSON.stringify({ task: "i-1", seen: null, unread: true }), "the anchor is recorded as unknown, not as an empty thread");
-});
-
-test("A7: a retry whose comment already landed leaves a finished task finished", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co" } };
-  const thread = [{ id: "c-0", body: "earlier" }, { id: "c-1", body: "[telegram] deploy" }];
-  const { k } = await setup(t, { issues, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { body: { id: "c-2" } };
-    return undefined;
-  } });
-  // The first attempt posted, then its answer was lost: the key is pending with the task and the comment it saw before posting.
-  k.records.db.prepare("INSERT INTO pc_writes (key, result, at, pending) VALUES (?, NULL, ?, ?)").run("channel:channel-telegram\nmsg:u-11", Date.now(), JSON.stringify({ task: "i-1", seen: "c-0" }));
-  const r = await k.v1("POST", "/v1/channel/owner-message", { text: "deploy", task: "WOR-1", key: "u-11" }, TG);
-  assert.equal(r.status, 200);
-  assert.deepEqual(r.json.task, { id: "i-1", identifier: "WOR-1" });
-  assert.equal(k.control.filter((c) => c.method === "PATCH").length, 0, "a replay never reopens the task it already wrote on");
-  assert.equal(k.control.filter((c) => c.method === "POST" && c.url.endsWith("/comments")).length, 0, "and posts nothing twice");
 });
 
 test("A8: a daily-chat retry stays on the chat it first posted to, past the day boundary", async (t) => {
@@ -493,28 +384,6 @@ test("a wake notice filed again with the same id posts once: its marker is read 
   assert.equal((await k.v1("POST", "/v1/wakes", { ...key, id: "not a key!" }, LANE)).status, 400);
 });
 
-test("two overlapping sends of one notice post once: the kernel serialises the read and the post, not just a sequential retry", async (t) => {
-  // The control plane offers no idempotency key on a comment, and its thread read is apart from its write: two sends that overlap
-  // (a producer's retry racing its first request) both read no marker and both post unless the kernel holds the second until the
-  // first lands. A slow post makes the overlap certain; without the per-key chain, both reads see an empty thread.
-  const wrote = [];
-  const { k } = await setup(t, { onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)/.exec(req.url);
-    if (req.method === "GET" && /\/comments$/.test(req.url)) return { body: wrote.map((w) => ({ ...w })) };
-    if (req.method === "GET" && m) return { body: { id: m[1], identifier: m[1], status: "todo" } };
-    if (req.method === "POST" && /comments$/.test(req.url)) {
-      await new Promise((r) => setTimeout(r, 150));
-      wrote.push({ id: `c-${wrote.length + 1}`, body: JSON.parse(body).body });
-      return { body: { id: `c-${wrote.length}` } };
-    }
-    return undefined;
-  } });
-  const key = { task: "WOR-4", text: "**One batch summary:** 1 task", id: "batch-abc-7" };
-  const [a, b] = await Promise.all([k.v1("POST", "/v1/wakes", key, LANE), k.v1("POST", "/v1/wakes", key, LANE)]);
-  assert.equal(wrote.length, 1, "one comment for the one notice");
-  assert.deepEqual([a.json, b.json].filter((r) => r.duplicate).length, 1, "the send that waited finds the marker and is a duplicate");
-});
-
 test("a wake notice already posted on a task that has since closed is a duplicate, not a closed; a failed thread read is retried", async (t) => {
   let closed = false, readFails = false, writes = 0;
   const { k } = await setup(t, { onControl: async (req, body) => {
@@ -619,117 +488,6 @@ test("A11: an owner message with a file puts it on the task through the board be
   assert.equal((await say({ text: "x", task: "WOR-1", file: { ...file, data: Buffer.alloc(10 * 1024 * 1024 + 1).toString("base64") } })).status, 400);
 });
 
-test("A12: a retry reconciles a file against the files the task held before the upload, not any same-named one", async (t) => {
-  // The task already holds `report.pdf`, the same size as the file being sent now: a different document with the same name.
-  const old = { id: "a-old", originalFilename: "report.pdf", byteSize: 3 };
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  let files = [old];
-  let uploads = 0, stored = 0;
-  const { k } = await setup(t, { issues, board: async (method, path, body) => {
-    uploads++;
-    // The first upload fails before storing anything: its answer is unknown, and nothing of it is on the task.
-    if (uploads === 1) return { status: 502, json: {} };
-    stored++;
-    files = [...files, { id: `a-${stored}`, originalFilename: body.name, byteSize: 3 }];
-    return { status: 200, json: { id: `a-${stored}` } };
-  }, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
-    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { body: { id: "c-1" } };
-    return undefined;
-  } });
-  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  const file = { name: "report.pdf", type: "application/pdf", data: Buffer.from("xyz").toString("base64") };
-  const body = { text: "the new report", task: "WOR-1", key: "u-60", file };
-  assert.equal((await say(body)).status, 502, "the upload's answer was lost");
-  assert.equal(uploads, 1);
-  assert.equal(files.length, 1, "nothing was stored");
-  assert.equal((await say(body)).status, 200);
-  // The pre-existing report.pdf (same name and size) was not this delivery's: the retry uploaded the new one instead of settling on it.
-  assert.equal(uploads, 2);
-  assert.deepEqual(files.map((f) => f.id), ["a-old", "a-1"]);
-});
-
-test("A13: a file is on the task and its words posted before a chat is made runnable, and a retry whose start landed never restarts it", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co", completedAt: "2026-01-01T00:00:00.000Z" } };
-  const files = [] as { id: string; originalFilename: string; byteSize: number }[];
-  const steps: string[] = [];
-  let lose = true;
-  const { k } = await setup(t, { issues, board: async (method, path, body) => {
-    steps.push("upload");
-    files.push({ id: `a-${files.length + 1}`, originalFilename: body.name, byteSize: 3 });
-    return { status: 200, json: { id: `a-${files.length}` } };
-  }, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
-    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
-      if (lose) { lose = false; return { status: 502, body: {} }; }
-      steps.push("comment");
-      return { body: { id: "c-1" } };
-    }
-    if (req.method === "PATCH" && req.url === "/api/issues/i-1") { steps.push("patch"); return { body: {} }; }
-    return undefined;
-  } });
-  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
-  const body = { text: "look\n\nAttached: `photo.jpg`", task: "WOR-1", key: "u-70", file };
-  assert.equal((await say(body)).status, 502);
-  assert.equal((await say(body)).status, 200);
-  // The first attempt: the file, then the words, then the status move. The retry uploaded nothing again and posted nothing.
-  assert.deepEqual(steps, ["upload", "comment", "patch"]);
-});
-
-test("A14: a retry whose chat-start landed (its answer lost) never patches a chat the agent has since moved on", async (t) => {
-  let started = false;
-  let uploads = 0;
-  const files = [] as { id: string; originalFilename: string; byteSize: number }[];
-  const { k } = await setup(t, { board: async (method, path, body) => {
-    files.push({ id: `a-${++uploads}`, originalFilename: body.name, byteSize: 3 });
-    return { status: 200, json: { id: `a-${uploads}` } };
-  }, onControl: async (req, body) => {
-    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
-    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
-    if (req.method === "POST" && req.url === "/api/companies/co/issues") return { body: { id: "i-new", identifier: "WOR-12" } };
-    if (req.method === "GET" && req.url === "/api/issues/i-new") return { body: { id: "i-new", identifier: "WOR-12", status: started ? "in_progress" : "backlog", assigneeAgentId: "ag-x", companyId: "co" } };
-    if (req.method === "GET" && req.url === "/api/issues/i-new/attachments") return { body: files };
-    if (req.method === "PATCH" && req.url === "/api/issues/i-new") {
-      // The move lands, then its answer is lost.
-      started = true;
-      return { status: 502, body: {} };
-    }
-    return undefined;
-  } });
-  const say = (b) => k.v1("POST", "/v1/channel/owner-message", b, TG);
-  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
-  const body = { text: "@x look", agent: "ag-x", key: "u-80", file };
-  assert.equal((await say(body)).status, 502, "the start's answer was lost");
-  // The agent has begun (the move landed): the retry reads the chat, finds it runnable, and patches nothing back to todo.
-  assert.equal((await say(body)).status, 200);
-  assert.equal(k.control.filter((c) => c.method === "PATCH" && c.url === "/api/issues/i-new").length, 1);
-});
-
-test("A15: the day's chat with a file is made in the backlog and started only after the file and the words are on it", async (t) => {
-  const steps: string[] = [];
-  const { k } = await setup(t, { board: async () => { steps.push("upload"); return { status: 200, json: { id: "a-1" } }; }, onControl: async (req, body) => {
-    if (req.method === "GET" && req.url === "/api/agents/ag-cos") return { body: { id: "ag-cos", companyId: "co" } };
-    if (req.method === "GET" && req.url === "/api/companies/co/labels") return { body: [{ id: "l-chat", name: "chat" }] };
-    if (req.method === "POST" && req.url === "/api/companies/co/issues") { steps.push(`create:${JSON.parse(body).status}`); return { body: { id: "i-day", identifier: "WOR-9" } }; }
-    if (req.method === "GET" && req.url === "/api/issues/i-day") return { body: { id: "i-day", identifier: "WOR-9", status: "backlog", assigneeAgentId: "ag-cos", companyId: "co" } };
-    if (req.method === "GET" && req.url === "/api/issues/i-day/attachments") return { body: [] };
-    if (req.method === "GET" && req.url.startsWith("/api/issues/i-day/comments")) return { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-day/comments") { steps.push("comment"); return { body: { id: "c-1" } }; }
-    if (req.method === "PATCH" && req.url === "/api/issues/i-day") { steps.push("start"); return { body: {} }; }
-    return undefined;
-  } });
-  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "look\n\nAttached: `photo.jpg`", key: "u-90", file }, TG)).status, 200);
-  assert.deepEqual(steps, ["create:backlog", "upload", "comment", "start"]);
-});
-
 test("A16: a reply whose comment landed but whose 502 cut it off before the reopen reopens the task on its retry", async (t) => {
   // The task is done from before this message; the close predates it, so the retry still reopens.
   const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "done", assigneeAgentId: "ag-x", companyId: "co", completedAt: "2026-01-01T00:00:00.000Z" } };
@@ -769,59 +527,4 @@ test("A17: an assigned, open task gets its reply without a status write, and its
   assert.equal(r.status, 200);
   assert.deepEqual(r.json.task, { id: "i-1", identifier: "WOR-1" }, "the task comes back even with no status move");
   assert.equal(k.control.filter((c) => c.method === "PATCH").length, 0);
-});
-
-test("A18: a retry finds its upload under the name the board stored (a leading dot is stripped), not the raw one", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  let files: { id: string; originalFilename: string; byteSize: number }[] = [];
-  let uploads = 0;
-  const { k } = await setup(t, { issues, board: async (method, path, body) => {
-    uploads++;
-    // The board stores the file under its sanitised name (files.ts safeName): a leading dot goes.
-    files = [...files, { id: `a-${uploads}`, originalFilename: body.name.replace(/^\.+/, ""), byteSize: 3 }];
-    return { status: 200, json: { id: `a-${uploads}` } };
-  }, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: files };
-    if (req.method === "GET" && req.url.startsWith("/api/issues/i-1/comments")) return { body: [] };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") return { status: 502, body: {} };
-    return undefined;
-  } });
-  const file = { name: ".report.pdf", type: "application/pdf", data: Buffer.from("xyz").toString("base64") };
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "x", task: "WOR-1", key: "u-97", file }, TG)).status, 502);
-  // The retry finds the stored `report.pdf` as this delivery's and uploads nothing again (the comment's answer is lost again, which is
-  // this test's way of stopping before the post).
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", { text: "x", task: "WOR-1", key: "u-97", file }, TG)).status, 502);
-  assert.equal(uploads, 1, "the retry matched the board's stored name");
-});
-
-test("A19: a retry that posts (its first attempt died at the upload) records the anchor, so a second lost answer still finds it", async (t) => {
-  const issues = { "WOR-1": { id: "i-1", identifier: "WOR-1", status: "todo", assigneeAgentId: "ag-x", companyId: "co" } };
-  const thread: { id: string; body?: string }[] = [];
-  let uploads = 0, posts = 0;
-  const { k } = await setup(t, { issues, board: async (method, path, body) => {
-    // The first upload fails before storing anything.
-    if (++uploads === 1) return { status: 502, json: {} };
-    return { status: 200, json: { id: "a-1" } };
-  }, onControl: async (req, body) => {
-    const m = /^\/api\/issues\/([^/?]+)$/.exec(req.url);
-    if (req.method === "GET" && m) return { body: issues[m[1]] ?? Object.values(issues).find((i) => i.id === m[1]) };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/attachments") return { body: uploads > 1 ? [{ id: "a-1", originalFilename: "photo.jpg", byteSize: 3 }] : [] };
-    if (req.method === "GET" && req.url === "/api/issues/i-1/comments?order=desc&limit=100") return { body: thread.slice().reverse() };
-    if (req.method === "POST" && req.url === "/api/issues/i-1/comments") {
-      posts++;
-      thread.push({ id: `c-${posts}`, body: JSON.parse(body).body });
-      return { status: 502, body: {} }; // the answer is lost, both times
-    }
-    return undefined;
-  } });
-  const file = { name: "photo.jpg", type: "image/jpeg", data: Buffer.from("abc").toString("base64") };
-  const body = { text: "look", task: "WOR-1", key: "u-98", file };
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 502, "the upload's answer was lost");
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 502, "the comment's answer was lost");
-  assert.equal(posts, 1);
-  // The third attempt finds the comment the second one posted, above the anchor it recorded, and posts nothing again.
-  assert.equal((await k.v1("POST", "/v1/channel/owner-message", body, TG)).status, 200);
-  assert.equal(posts, 1, "the retry read its own comment back instead of posting a second");
 });

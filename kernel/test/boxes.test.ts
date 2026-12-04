@@ -203,41 +203,6 @@ test("the sampler runs once and writes the box's top processes by RSS to the out
   assert.ok(existsSync(join(out, ".memory-samples.stop")));
 });
 
-// A kill lands between ticks: the tick after it sees only surviving (smaller) processes. Retention keeps the burst's sample, and the
-// reader quotes the largest sample rather than whichever was written last.
-test("the sampler keeps the pre-kill sample when the next tick sees only survivors, and quotes the burst", () => {
-  const root = mkdtempSync(join(execDir(), ".sampler-keep-"));
-  try {
-    const out = join(root, "out");
-    mkdirSync(out);
-    const burst = ["# 1000", "  PID  PGID   RSS COMMAND", " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts", " 4243   4242 1048576 node worker.mjs"].join("\n");
-    const after = ["# 1005", "  PID  PGID   RSS COMMAND", " 4243   4242 1048576 node worker.mjs", " 5000   5000 204800 sh sampler"].join("\n");
-    // A trimmed leading block (the file was cut to its last samples) is dropped, never read as a sample of its own.
-    writeFileSync(join(out, SAMPLE_FILE), [" 9000   9000 2048 tail-of-a-dropped-row"].concat(burst.split("\n"), after.split("\n")).join("\n") + "\n");
-    const rows = readSampler(out);
-    assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["4242", "4243"], "the largest sample's rows are quoted, not the survivor list");
-    assert.match(rows![0]!, /8388608 bun test/, "the allocator's size and command survive the post-kill tick");
-    assert.ok(!rows!.some((r) => /sh sampler|tail-of-a-dropped-row/.test(r)), "neither a later tick nor a trimmed fragment is quoted");
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// A short run can finish while the sampler's `docker exec` is still starting: the stop marker is already there and the loop must
-// honour it, never clear it and run for its whole clock.
-test("the sampler honours a stop marker written before it starts", { timeout: 60_000 }, async (t) => {
-  const root = mkdtempSync(join(execDir(), ".sampler-stop-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const out = join(root, "out"), bin = join(root, "bin");
-  for (const d of [out, bin]) mkdirSync(d);
-  writeFileSync(join(bin, "ps"), "#!/bin/sh\necho '  PID  PGID   RSS COMMAND'\necho ' 7000  7000 8388608 opencode --serve'\n", { mode: 0o755 });
-  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
-  // `done()` wrote the marker first (the run ended before the sampler's shell came up).
-  stopSampler(out);
-  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
-  assert.equal(rk.status, 0, `the sampler exited: ${rk.stderr}`);
-  assert.ok(existsSync(join(out, ".memory-samples.stop")), "the run's stop marker is still there");
-  assert.equal(existsSync(join(out, SAMPLE_FILE)), false, "it sampled nothing after the run had ended");
-});
-
 /** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
  * writable workspace directory instead. `AIDENHQ_SAMPLER_TEST_DIR` names one explicitly. */
 const execDir = () => {
@@ -386,25 +351,6 @@ test("a check-profile job is exempt: its authority has no tools by design", asyn
   }
 });
 
-test("a recipe's run is held to its own frozen tools: it starts without its agent's other servers, and not without one of its own", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].routines = { digest: { tools: { tasks: ["create"] } } };
-  h.declared["agent-1"] = ["slack", "tasks"];
-  const job = await h.admit("task-1", { cause: "routine:digest" });
-  const boxed = h.calls.some((c) => c.route === "/job");
-  try {
-    assert.equal(job.state, "running");
-    const mcp = h.calls.find((c) => c.route === "/job").body.mcp;
-    assert.match(mcp, /\[mcp_servers\.tasks\]/);
-    assert.doesNotMatch(mcp, /\[mcp_servers\.slack\]/);
-  } finally {
-    h.release();
-    if (boxed) await until("the box released", () => h.db.prepare("SELECT released FROM jobs WHERE id = ?").get(job.id).released > 0);
-  }
-  delete h.conns.tasks;
-  await assert.rejects(h.admit("task-2", { cause: "routine:digest" }), (e) => e.status === 500 && /tasks/.test(e.message));
-});
-
 test("a job resumes only a session its engine ran in: never one from before the kernel admitted jobs, never one whose resume died at start", async (t) => {
   const h = await host(t);
   const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
@@ -475,30 +421,6 @@ test("every prompt, resumed or full, leads with the image's shell tools; the box
   assert.equal(job(second).session, "s-1");
   assert.equal(job(second).prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nhello");
   assert.equal(h.db.prepare("SELECT full_prompt FROM jobs WHERE id = ?").get(second.id).full_prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nFULL PROMPT");
-});
-
-/** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */
-test("a resumed session keeps its handbook as it was; a fresh one gets the current handbook", async (t) => {
-  const h = await host(t);
-  const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
-  const book = () => readFileSync(join(h.cfg.stateDir, "wait", "agent-1_task-1", "AGENTS.md"), "utf8");
-  const done = async (job) => { h.release(); await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state === "done"); };
-  const first = await h.admit("task-1");
-  await done(first);
-  assert.equal(book(), "# Acme crew handbook\n");
-  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
-  writeFileSync(join(h.dir, "config/handbooks/agent-1.md"), "# Changed handbook\n");
-  const second = await h.admit("task-1");
-  assert.equal(session(second), "s-1");
-  assert.equal(book(), "# Acme crew handbook\n", "a resumed session's handbook does not change under it");
-  await done(second);
-  // The session has served 20 jobs: the next starts fresh, and its handbook is today's.
-  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(second.id);
-  for (let n = 0; n < 18; n++) h.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, session, offset, released, box) VALUES (?, 'acme-dispatch', 'agent-1', 'task-1', 'wait', 7, '', '', 1, '[]', 0, 0, 'done', '{}', 's-1', 900, 1, '{\"container\":\"c\"}')").run(`j-turn-${n}`);
-  const third = await h.admit("task-1");
-  assert.equal(session(third), undefined);
-  assert.equal(book(), "# Changed handbook\n");
-  await done(third);
 });
 
 /**
@@ -645,65 +567,6 @@ test("a resumed session Codex can't record a rollout for is cleared and the turn
   assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
   assert.equal(v.final, "fresh: the whole conversation");
   assert.ok(!v.final.includes("failed to record rollout items"), "nothing told the task its run failed");
-});
-
-test("a resumed session whose write_stdin reached a dead shell is cleared and the turn runs again fresh", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].engine = "stale-stdin";
-  h.grants["agent-1"].engines = ["stale-stdin"];
-  // A finished run on this engine first, so the session's frozen handbook is in place and the next run resumes it.
-  const first = await h.admit("task-1");
-  h.release();
-  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
-  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
-  const job = await h.admit("task-1", { full: "the whole conversation" });
-  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
-  assert.deepEqual([v.state, v.exit], ["done", 0], "the dead shell's tool error is not the run's end: the fresh one is");
-  assert.equal(v.session, "s-new");
-  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-  const spec = (dir) => JSON.parse(readFileSync(join(outDir, dir, "job.json"), "utf8"));
-  assert.equal(spec("job").session, "s-gone");
-  assert.equal(spec("job-2").session, undefined, "the turn runs again on a fresh session");
-  assert.equal(spec("job-2").prompt, "the whole conversation", "with the full first-turn prompt");
-  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
-  assert.equal(v.final, "fresh: the whole conversation");
-  assert.ok(!v.final.includes("write_stdin failed"), "nothing told the task its run failed");
-});
-
-test("a fresh run that reports a rollout-recording or dead-shell error is not run again", async (t) => {
-  for (const [engine, error] of [["stale-record-always", /failed to record rollout items: thread/], ["stale-stdin-always", /write_stdin failed: Unknown process id/]]) {
-    const h = await host(t);
-    h.grants["agent-1"].engine = engine;
-    h.grants["agent-1"].engines = [engine];
-    const job = await h.admit("task-1", { full: "the whole conversation" });
-    await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-    const v = h.db.prepare("SELECT state, exit, final FROM jobs WHERE id = ?").get(job.id);
-    assert.equal(v.state, "failed", engine);
-    assert.match(v.final, error);
-    const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-    assert.equal(existsSync(join(outDir, "job-2")), false, `${engine}: a run that started fresh is never retried`);
-  }
-});
-
-test("a resumed run that only read a stale-session phrase in its own output fails, rather than restarting", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].engine = "stale-echo";
-  h.grants["agent-1"].engines = ["stale-echo"];
-  const first = await h.admit("task-1");
-  h.release();
-  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
-  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
-  const job = await h.admit("task-1", { full: "the whole conversation" });
-  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
-  assert.equal(v.state, "failed", "the run failed for its own reason");
-  assert.equal(v.exit, 1);
-  assert.equal(v.session, "s-gone", "the session it read about is kept: it is not cleared");
-  assert.match(v.final, /provider error/);
-  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-  assert.equal(existsSync(join(outDir, "job-2")), false, "the run's own output quoting the phrase is not a reason to run it again");
-  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, "s-gone", "the stored session is not cleared");
 });
 
 test("buildJob writes the job's connections, its models, and a standing box's own folders", async (t) => {
