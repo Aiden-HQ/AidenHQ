@@ -335,9 +335,15 @@ test("a checkpoint: an install before it hops through it by itself, and compile 
   writeFileSync(join(failedDir, "state.json"), JSON.stringify({ ...f, ready: undefined }));
   f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
   assert.equal(f.ready, undefined, "once per newest release");
-  // Installed (landed on main, running): the next check takes the newest.
+  // Landed but its apply failed (the host still runs K1): the night re-applies the landed pin, once per newest release.
   git(join(w.root, "inst.git"), "update-ref", "refs/heads/main", s.ready.sha);
-  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n${JSON.stringify({ n: 2, product: w.K2, health: "good" })}\n`);
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n`);
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ failed: ["2026.11.3"] }));
+  f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.deepEqual([f.ready?.release, f.ready?.reapply, f.hopRetry], [w.K2, true, "2026.11.3>2026.11.4"]);
+  // Installed (running): the next check takes the newest.
+  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n${JSON.stringify({ n: 2, product: w.K2, health: "good" })}\n`, { flag: "w" });
   s = await check({ ...w.d, dir: join(w.root, "state", "after"), now: () => NIGHT });
   assert.deepEqual([s.current.name, s.ready.release], ["2026.11.3", "2026.11.4"]);
   // Compile's guard on the newest good generation: K1 is older than the checkpoint, K2 is not; no ledger is a fresh install.

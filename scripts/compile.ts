@@ -31,7 +31,7 @@ try {
   // Both what last ran well (a failed apply leaves data/applied-product ahead of it) and what the data was last applied with
   // (a restored backup brings back its own): either one older than the checkpoint refuses.
   const floor = parseFloor(readFileSync(join(repo, FLOOR_FILE), "utf8"));
-  for (const ran of [goodProduct(env("AIDENHQ_STATE_DIR")), appliedProduct(resolve(repo, env("AIDENHQ_DATA_DIR") ?? "data"))]) {
+  if (floor) for (const ran of [goodProduct(env("AIDENHQ_STATE_DIR")), appliedProduct(resolve(repo, env("AIDENHQ_DATA_DIR") ?? "data"))]) {
     const why = floorRefusal(floor, ["-C", repo], ran);
     if (why) die(why);
   }

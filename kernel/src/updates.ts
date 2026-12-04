@@ -568,7 +568,7 @@ export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "gen
   if (file.kernel !== product) throw new Refused(`${name}'s kernel is ${String(file.kernel).slice(0, 12)}, but this checkout is at ${product.slice(0, 12)}`);
   // Before main moves (compile refuses it anyway, but a failed revert would leave the pin there).
   const floor = parseFloor(readFileSync(join(d.product, FLOOR_FILE), "utf8"));
-  for (const ran of [d.generations ? goodProduct(dirname(d.generations)) : null, appliedProduct(dirname(d.dir))]) {
+  if (floor) for (const ran of [d.generations ? goodProduct(dirname(d.generations)) : null, appliedProduct(dirname(d.dir))]) {
     const hop = floorRefusal(floor, ["-C", d.product], ran);
     if (hop) throw new Refused(hop);
   }
