@@ -140,7 +140,7 @@ async function main() {
     if (rec.units?.length) {
       // reset-failed before start: a drain's stop races Restart=always, and five starts in ten seconds hit systemd's start limit (unit stays failed and pages the fleet); a non-failed unit isn't an error.
       sh("systemctl", ["--user", "reset-failed", ...rec.units]);
-      try { execFileSync("systemctl", ["--user", "start", ...rec.units], { stdio: "inherit" }); } catch { /* each unit is checked below */ }
+      try { execFileSync("systemctl", ["--user", "start", ...rec.units], { stdio: "inherit" }); } catch { /* ignore: each unit is checked below */ }
       // "activating" is a runner waiting for its next job (Restart=always), which is up; only failed/inactive is down.
       const down = rec.units.filter((u: string) => !["active", "activating"].includes(sh("systemctl", ["--user", "is-active", u]).trim()));
       if (down.length) { failed += down.length; console.error(`not running after start: ${down.join(", ")}`); }

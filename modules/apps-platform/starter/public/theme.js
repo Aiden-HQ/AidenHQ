@@ -9,6 +9,7 @@
   var dark = matchMedia("(prefers-color-scheme: dark)");
   function apply() {
     var saved = null;
+    // ignore: no storage: the system theme applies
     try { saved = localStorage.getItem("theme"); } catch (e) {}
     var mode = q.get("mode") || saved || "system";
     root.setAttribute("data-theme", mode === "dark" || (mode !== "light" && dark.matches) ? "dark" : "light");

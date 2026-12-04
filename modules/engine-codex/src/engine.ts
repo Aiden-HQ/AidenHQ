@@ -26,7 +26,9 @@ const queue: { text: string; comment?: string }[] = [], steered: { text: string;
 const pendingFile = env.CODEX_HOME ? join(env.CODEX_HOME, "pending.json") : "";
 const saved = () => [...steered, ...queue].map((c) => c.text);
 const save = () => { if (pendingFile) writeFileSync(`${pendingFile}.tmp`, JSON.stringify(saved())), renameSync(`${pendingFile}.tmp`, pendingFile); };
+// ignore: an unreadable or malformed file reads as none
 try { queue.push(...(JSON.parse(readFileSync(pendingFile, "utf8")) as string[]).filter((t) => typeof t === "string").map((text) => ({ text }))); } catch {}
+// ignore: the pending file is best effort; a failed save leaves the in-memory queue
 const keepUnread = () => { try { for (const c of io.drain()) queue.push({ text: c.text, ...(typeof c.comment === "string" ? { comment: c.comment } : {}) }); save(); } catch {} };
 
 let stopping = false;
@@ -195,6 +197,7 @@ async function stop() {
   stopping = true;
   keepUnread();
   // App-server may already be going: the interrupt is bounded well under the kernel's SIGKILL.
+  // ignore: an interrupt that fails is not waited on past 3 s
   if (active && turnId && child.exitCode === null && !child.signalCode) await Promise.race([call("turn/interrupt", { threadId: thread, turnId }).catch(() => {}), new Promise((r) => setTimeout(r, 3000))]);
   if (active) io.emit({ t: "turn", busy: false });
   keepUnread();

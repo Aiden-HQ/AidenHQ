@@ -60,6 +60,7 @@ export function summon(o: { relay?: Relay; store: Pick<Kv, "get" | "set" | "del"
   // Attestation is the paired owner's, the calls are made with the sign-in's token: one account, or nothing is done.
   const same = async () => {
     if (!o.relay || !o.signedIn) throw new SummonError(503, "owner summoning needs the relay key (RELAY_KEY)");
+    // ignore: a failed read reads as none
     const me = await o.signedIn().catch(() => null);
     if (!me || !o.owner() || me !== o.owner()) throw new SummonError(409, "the Slack sign-in is not the paired owner's account: Connect Slack as the account that paired the bot");
   };

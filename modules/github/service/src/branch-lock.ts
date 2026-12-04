@@ -13,6 +13,7 @@ export async function withBranch<T>(repo: string, branch: string, fn: () => Prom
   const gate = new Promise<void>((done) => (release = done));
   const chained = prior.then(() => gate); // the next caller waits for this one, however this one ends
   held.set(key, chained);
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   await prior.catch(() => undefined);
   const held2 = new Set(mine ?? []);
   held2.add(key);

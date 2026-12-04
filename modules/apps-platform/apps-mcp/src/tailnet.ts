@@ -70,6 +70,7 @@ export function writeServeConfig(dir: string, targets: EdgeTarget[]): boolean {
   const next = `${JSON.stringify(serveConfig(targets), null, 1)}\n`;
   try {
     if (readFileSync(file, "utf8") === next) return false;
+  // ignore: an unreadable file is simply rewritten
   } catch {}
   writeFileSync(`${file}.tmp`, next, { mode: 0o644 });
   renameSync(`${file}.tmp`, file);

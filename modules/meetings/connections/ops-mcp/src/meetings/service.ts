@@ -195,7 +195,7 @@ export class MeetingService {
       const parsed = JSON.parse(raw) as { first_seen_at?: unknown; id?: unknown };
       if (typeof parsed.first_seen_at === "string" && typeof parsed.id === "string") return { first_seen_at: parsed.first_seen_at, id: parsed.id };
     } catch {
-      // A cursor from an older format: start from the beginning rather than fail the scan.
+      // ignore: A cursor from an older format: start from the beginning rather than fail the scan.
     }
     return undefined;
   }
@@ -340,6 +340,7 @@ export class MeetingService {
     const deadline = Date.now() + IMPORT_DEADLINE_MS;
     // One import of a file at a time: a slower read that started first can never store after a newer one.
     const prior = this.driveImports.get(input.file_id) ?? Promise.resolve();
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     const run = prior.catch(() => undefined).then(async () => {
       let doc: DriveDocument;
       try {

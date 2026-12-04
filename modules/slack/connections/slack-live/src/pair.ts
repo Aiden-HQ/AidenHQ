@@ -100,6 +100,7 @@ async function botDm(b: Body, channel: string, botToken: string, doFetch: typeof
     return transient();
   }
   if (res.status >= 500 || res.status === 429) return transient();
+  // ignore: a failed read reads as none
   const j = (await res.json().catch(() => undefined)) as { ok?: boolean; channel?: { is_im?: boolean }; error?: string; needed?: string } | undefined;
   if (!j) return transient();
   if (j.ok) return j.channel?.is_im === true ? "bot" : "other";
@@ -139,17 +140,21 @@ export async function handlePairingDm(
   if (dm === "other") return false;
   // The bot token is missing or Slack rejected it: no retry can fix that, so say so and leave it for the owner to set up.
   if (dm === "refused") {
+    // ignore: the ack is best effort; Slack redelivers an unacked event
     await deps.ack?.().catch(() => undefined);
+    // ignore: a reply is best effort; the outcome is already recorded
     await say(ev.channel, "This bot can't be used yet (its token is missing or was rejected). Fix it on the AidenHQ board's Slack setup page.").catch(() => undefined);
     return true;
   }
   // The lookup could not say whether the bot sees this DM. The code is a pairing credential, so it still must not reach
   // ingestion, but nothing was decided: leave it unacked so Slack redelivers and the lookup is retried, not swallowed.
   if (dm === "unknown") {
+    // ignore: a reply is best effort; the outcome is already recorded
     await say(ev.channel, "I couldn't check that DM with the bot. Try again in a moment.").catch(() => undefined);
     return true;
   }
   if (events.event && pairing.eventHandled(events.event)) {
+    // ignore: the ack is best effort; Slack redelivers an unacked event
     await deps.ack?.().catch(() => undefined);
     return true;
   }
@@ -157,14 +162,18 @@ export async function handlePairingDm(
   const r = pairing.redeem(code, ev.user, ev.channel);
   if (events.event) pairing.noteEventHandled(events.event);
   // The decision is durable now; ack before posting, so a slow reply never makes Slack redeliver it.
+  // ignore: the ack is best effort; Slack redelivers an unacked event
   await deps.ack?.().catch(() => undefined);
   if (!r.ok) {
     deps.onRejected?.();
+    // ignore: a reply is best effort; the outcome is already recorded
     await say(ev.channel, "That code didn't work. Make a new one on the AidenHQ board.").catch(() => undefined);
     return true;
   }
   onPaired({ user: ev.user, channel: ev.channel });
+  // ignore: a reply is best effort; the outcome is already recorded
   await say(ev.channel, "Paired. Say hi to Aiden.").catch(() => undefined);
+  // ignore: a reply is best effort; the outcome is already recorded
   if (r.previous) await say(r.previous.channel || r.previous.user, "This Slack account is no longer paired with AidenHQ.").catch(() => undefined);
   return true;
 }

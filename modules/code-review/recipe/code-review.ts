@@ -274,6 +274,7 @@ export async function runCodex({ prompt, home, cwd, out, key, minutes = 40 }: { 
   clearTimeout(timer);
   const events: CodexEvent[] = stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter(Boolean);
   let message = "";
+  // ignore: a missing or unreadable file reads as none
   try { message = readFileSync(out, "utf8"); } catch {}
   return { code, events, message, stderr, timedOut };
 }
@@ -290,9 +291,11 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const effort = process.env.EFFORT || "high"; // already the tier's (and an addressed PR's) effort: codegenie-tier.ts
   const url = (process.env.CI_REVIEW_URL || "https://openrouter.ai/api/v1").replace(/\/$/, "");
   let rules = "", agents = "";
+  // ignore: a missing or unreadable file reads as none
   try { rules = process.env.RULES ? readFileSync(process.env.RULES, "utf8") : ""; } catch {}
   // Trusted inputs come from TRUSTED_BASE (the PR's base commit), never from `base`: in a delta review that is a commit on
   // the PR's own branch, which the PR wrote.
+  // ignore: no trusted AGENTS.md at that commit: none is read
   if (/^[0-9a-f]{40}$/.test(process.env.TRUSTED_BASE ?? "")) try { agents = git("show", `${process.env.TRUSTED_BASE}:AGENTS.md`).slice(0, 20_000); } catch {}
   let locks;
   try { locks = lockSummary(lockfiles(git, base, head)).slice(0, 8_000); } catch { locks = "A package-lock.json in this PR isn't valid JSON."; }

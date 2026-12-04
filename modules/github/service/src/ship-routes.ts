@@ -70,6 +70,7 @@ export function shipRoutes(o: {
   const send = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body ?? null));
   /** The head branch of a PR on a repo the fleet works (a close's lock is keyed by it), or undefined when unreadable: the call then runs unlocked (a failed read must not hold a cleanup that closes nothing). */
   const prBranch = async (repo: string, number: number) => {
+    // ignore: a failed read reads as none
     const r = await o.gh("GET", `/repos/${repo}/pulls/${number}`, undefined, { background: true }).catch(() => undefined);
     return r && r.status < 300 ? String(r.body?.head?.ref ?? "") || undefined : undefined;
   };

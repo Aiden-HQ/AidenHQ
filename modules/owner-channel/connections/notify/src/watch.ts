@@ -24,7 +24,9 @@ export async function tick(d: WatchDeps): Promise<void> {
   const { recent } = await d.work();
   const failed = recent.filter((j) => FAILED.includes(j.state) && now - t(j.ended_at) <= 15 * MIN);
   const name = async (j: Job) => {
+    // ignore: a failed read reads as none
     const agent = await d.api(`/api/agents/${encodeURIComponent(j.agent)}`).catch(() => null);
+    // ignore: a failed read reads as none
     const issue = await d.api(`/api/issues/${encodeURIComponent(j.task)}`).catch(() => null);
     return `${agent?.name ?? "agent"}/${issue?.identifier ?? "no task"}`;
   };

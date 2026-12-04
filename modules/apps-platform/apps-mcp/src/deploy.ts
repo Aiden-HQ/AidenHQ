@@ -239,6 +239,7 @@ export function createEngine(d: Deps) {
       // recorded healthy. Nothing else proves what is up, whatever the history says. The edge is re-read right here, so no
       // caller has to remember to: until the next reconcile tick a route would otherwise keep serving what `down` missed.
       // A repeated failure on an already-withheld app changes nothing on the edge, so it is not read again.
+      // ignore: the edge is reconciled again on the next tick
       if (d.store.withhold(app.name, TEARDOWN_FAILED)) await d.expose?.(app).catch(() => {});
       return TEARDOWN_FAILED;
     }
@@ -267,6 +268,7 @@ export function createEngine(d: Deps) {
     if (!why) return undefined;
     const left = await halt(app);
     for (const g of good) if (g.sha === sha) left ? d.store.disqualify(g.id, `${why}; ${left}`) : d.store.markRolledBack(g.id, `${why}${note}`);
+    // ignore: the edge is reconciled again on the next tick
     if (!left) await d.expose?.(app).catch(() => {});
     return left ? `${why}; ${left}` : why;
   }
@@ -275,6 +277,7 @@ export function createEngine(d: Deps) {
     const id = d.store.addDeploy({ app: app.name, sha: r.sha, images_json: JSON.stringify(r.images), by, at: now(), status: r.status, detail });
     // A healthy record is the proof that what is up is the commit that was checked: serve it again, and re-read the edge
     // now, so a rollback that lifts an earlier teardown hold reports a URL that works rather than one that waits a tick.
+    // ignore: the edge is reconciled again on the next tick
     if (r.status === "healthy" && d.store.unwithhold(app.name)) await d.expose?.(app).catch(() => {});
     return id;
   };
@@ -320,6 +323,7 @@ export function createEngine(d: Deps) {
       if (next.ok) {
         const r: Result = { sha: next.sha, status: "healthy", images: next.images, checks };
         const id = await record(app, r, o.by, summary(checks!));
+        // ignore: the post-deploy hook is best effort; the deploy is already recorded
         await d.deployed?.(app, { id, sha: r.sha }).catch(() => {});
         // Redeploying the commit a failed deploy rolled back to is not the fix: that incident waits for another commit.
         if (!(next.sha === prev?.sha && d.store.openIncident(app.name)?.kind === "deploy_failed")) d.store.closeIncident(app.name);
@@ -374,6 +378,7 @@ export function createEngine(d: Deps) {
       if (!o.sha || running !== o.sha) throw new Error(`${app.name} runs ${running?.slice(0, 8) ?? "nothing"}, not ${o.sha.slice(0, 8)}`);
       // Every attempt re-reads the edge (a retry too): the hold, not an earlier sync, is what closes the routes.
       d.store.withhold(app.name, ANONYMOUS_PENDING);
+      // ignore: the edge is reconciled again on the next tick
       await d.expose?.(app).catch(() => {});
       const next = await apply(app, o.sha);
       const checks = next.built ? await verify(app, next.ok, next.declared) : undefined;

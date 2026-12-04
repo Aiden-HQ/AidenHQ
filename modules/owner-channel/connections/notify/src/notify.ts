@@ -194,6 +194,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     }
     // The task is an open one the calling agent holds (its job's, or another: a sweep's part of the owner's task): only then its
     // name heads the message, the reply lands there and goes where the owner wrote. (The kernel's, the board's and the runner's messages carry the task in their text.)
+    // ignore: a failed read reads as none
     const resolved = a.task && caller && d.resolveTask ? await d.resolveTask(a.task).catch(() => undefined) : undefined;
     const found: Found | undefined = a.relay ? { issueId: a.relay.issueId, agentId: "", agentName: a.relay.agentName, ownerVia: a.relay.via } : a.head && !caller ? { issueId: a.head.issueId, agentId: "", agentName: a.head.agentName } : resolved?.agentId === caller?.id ? resolved : undefined;
     // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A report is not listed: it always passes.

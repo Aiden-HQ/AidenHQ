@@ -75,6 +75,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       p.next = Date.now() + p.interval;
       const r = await post("/api/accounts/deviceauth/token", { device_auth_id: p.id, user_code: p.code }).catch((e: Error) => { s.log("chatgpt device poll failed", { err: String(e.message).slice(0, 200) }); return undefined; });
       if (r && r.status !== (p as { last?: number }).last) { (p as { last?: number }).last = r.status; s.log("chatgpt device poll", { status: r.status }); }
+      // ignore: the body is only being freed
       if (!r || r.status === 403 || r.status === 404 || r.status === 429 || r.status >= 500) { await r?.body?.cancel().catch(() => {}); return "pending"; } // not approved yet, or a passing fault
       if (!r.ok) { pending.delete(account); return { ok: false, why: `OpenAI refused the sign-in (${r.status}). Device code sign-in may be off for your account. ${DEVICE_HELP.hint}`, link: CODEX_AUTH_DOC }; }
       const c = (await r.json().catch(() => ({}))) as Record<string, unknown>;
@@ -83,6 +84,7 @@ export function createSignin(s: Store, o: Opts = {}): Signin {
       const gen = ++generation[0]!;
       if (typeof c.authorization_code !== "string" || typeof c.code_verifier !== "string") return { ok: false, why: "OpenAI's answer was incomplete. Start again." };
       // The exchange (Codex server.rs exchange_code_for_tokens; Hermes _codex_exchange_authorization_code).
+      // ignore: a failed token exchange reads as not yet authorised
       const x = await post("/oauth/token", { grant_type: "authorization_code", code: c.authorization_code, redirect_uri: `${issuer}/deviceauth/callback`, client_id: CLIENT_ID, code_verifier: c.code_verifier }, true).catch(() => undefined);
       const t = x?.ok ? tokenSet((await x.json().catch(() => ({}))) as Record<string, unknown>, s.now()) : undefined;
       if (!t) return { ok: false, why: x ? `OpenAI didn't accept the sign-in (${x.status}). Start again.` : "OpenAI couldn't be reached. Start again." };

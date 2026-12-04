@@ -105,6 +105,7 @@ export async function answerUnpaired(
   log.info({ chatId }, "unpaired chat messaged the bot; told how to pair");
   // Released however the send ends, or a failed one would hold a slot for good.
   try {
+    // ignore: the notice is best effort
     await send(chatId, UNPAIRED_NOTICE).catch(() => undefined);
   } finally {
     limiter.inflight--;
@@ -147,6 +148,7 @@ export function makeChat(cfg: ChatConfig, store: Store, kernel: Pick<Kernel, "ow
     const body = { sender: "owner", text, ...(m.file ? { file: m.file } : {}), ...(m.voice ? { voice: true as const } : {}), ...(m.forward ? { forward: m.forward } : {}), ...(m.key ? { key: m.key } : {}) };
     if (route.kind === "reply") {
       // The chat's recorded agent takes it back if nobody holds it now (the kernel reassigns only an unassigned chat).
+      // ignore: a failed read reads as none
       const issue = await kernel.read(`/api/issues/${encodeURIComponent(route.issueId)}`).catch(() => null);
       const agent = issue && !issue.assigneeAgentId ? chatAgentOf(issue.description) : undefined;
       task = (await kernel.ownerMessage({ ...body, task: route.issueId, ...(agent ? { agent } : {}) })).task?.id ?? route.issueId;
@@ -184,6 +186,7 @@ export async function pressAnswer(a: AnswerPress, kernel: Pick<Kernel, "claimAns
   // The delivery key goes with the claim so a retry of this very update (a restart after the claim, before the post) resumes it instead
   // of being told `taken` and acknowledged without ever answering.
   const claimed = await kernel.claimAnswer(a.task, a.since, delivery);
+  // ignore: the release is best effort; the delivery error is rethrown
   if (claimed === "ok") await deliver({ ...a.message, task: a.task }).catch(async (err) => { await kernel.releaseAnswer(a.task, a.since, delivery).catch(() => {}); throw err; });
   if (claimed !== "taken") store.setKv(`ans:${a.data}`, "");
   return claimed === "ok" ? "sent" : claimed;
@@ -226,6 +229,7 @@ export async function downloadFile(token: string, a: NonNullable<ChatMessage["at
 export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: (m: ChatMessage) => Promise<void>, log: Logger, extras?: TelegramExtras, signal?: AbortSignal): Promise<void> {
   const base = `https://api.telegram.org/bot${cfg.telegramToken}`;
   const tg = (method: string, body: unknown) =>
+    // ignore: a failed Telegram call reads as no answer
     fetch(`${base}/${method}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(15_000) }).catch(() => null);
   log.info("telegram polling started");
   const unpaired = { sent: new Map<string, number>(), inflight: 0, recent: [] as number[] };
@@ -335,6 +339,7 @@ export async function startTelegramPoll(cfg: ChatConfig, store: Store, deliver: 
         store.setKv("tg_offset", String(handling + 1));
         for (const k of ["msg", "heard", "echoed"]) store.setKv(`${k}:${handling}`, "");
         log.warn({ err: String(err).replace(cfg.telegramToken, "***"), update: handling }, "telegram update refused by the kernel; skipped");
+        // ignore: a reply is best effort; the outcome is already recorded
         await extras?.reply({ text: "⚠ That message couldn't be delivered: the kernel refused it (its chat or agent may be gone). Send it again as a new message." }).catch(() => {});
         continue;
       }

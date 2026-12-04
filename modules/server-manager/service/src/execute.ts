@@ -174,6 +174,7 @@ export async function runPatch(c: Connection, machine: Machine, rec: PatchArgs):
 async function startTimes(c: Connection, units: string[]): Promise<Map<string, number | null>> {
   const out = new Map<string, number | null>();
   for (const u of units) {
+    // ignore: a failed read reads as none
     const r = await c.probe(START_TIME(u)).catch(() => undefined);
     out.set(u, r ? startSeconds(r.stdout) : null);
   }

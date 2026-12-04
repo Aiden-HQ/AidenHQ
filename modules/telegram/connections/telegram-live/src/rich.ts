@@ -8,6 +8,7 @@ const isNode = (v: unknown): v is Node => typeof v === "object" && v !== null &&
 /** The message's content, with an incomplete rich message (`is_full: false`) fetched in full: its blocks are a preview until `getFullRichMessage`. A failed fetch keeps the preview. */
 export async function fullContent(td: Pick<TdClient, "invoke">, m: { chat_id: number; id: number }, c: Td.MessageContent): Promise<Td.MessageContent> {
   if (c._ !== "messageRichMessage" || c.message.is_full) return c;
+  // ignore: a failed read reads as none
   const full = await td.invoke<Td.richMessage>({ _: "getFullRichMessage", chat_id: m.chat_id, message_id: m.id }).catch(() => undefined);
   return full ? { ...c, message: full } : c;
 }

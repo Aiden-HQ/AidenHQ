@@ -63,9 +63,11 @@ export async function serve(o: { bin?: string; port: number; password: string; e
               const frame = buf.slice(0, i);
               buf = buf.slice(i + 2);
               const data = frame.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+              // ignore: a body that isn't JSON reads as none
               if (data) try { onEvent(JSON.parse(data)); } catch {}
             }
           }
+        // ignore: the stream ended; the loop reconnects
         } catch {}
         if (!stopped) await sleep(1000);
       }

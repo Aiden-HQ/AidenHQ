@@ -38,6 +38,7 @@ const kv: Kv = {
 
 /** apps-mcp's internal reads as this module (a module holding apps.read: the kernel vouches for the token). */
 async function apps<T>(path: string): Promise<T> {
+  // ignore: an unreachable apps service reads as no answer
   const r = await fetch(`${appsUrl}${path}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(20_000) }).catch(() => undefined);
   if (!r) throw new Error("apps-mcp is not reachable");
   const body = await r.text();

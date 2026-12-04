@@ -48,10 +48,12 @@ async function run() {
   const pendingFile = join(state, "pending.json");
   const save = () => { writeFileSync(`${pendingFile}.tmp`, JSON.stringify(queue.filter((q) => q.comment).map((q) => q.text))); renameSync(`${pendingFile}.tmp`, pendingFile); };
   // Comments the runner appended that the loops have not read yet are kept for the next job, with the queued ones: dispatch counts them delivered.
+  // ignore: the pending file is best effort; a failed save leaves the in-memory queue
   const keepUnread = () => { try { for (const c of io.drain()) queue.push({ text: c.text, comment: true }); save(); } catch {} };
   // A failed loop ends the job loudly (the kernel reads a non-zero exit as a failure and retries), never an unhandled rejection.
   const fail = (e: unknown) => { if (stopping) return; console.error(`engine failed: ${(e as Error)?.message ?? e}`); keepUnread(); process.exit(1); };
   // Comments a previous job kept come first, and are loaded before anything can fail() and rewrite pending.json.
+  // ignore: an unreadable or malformed file reads as none
   try { for (const text of JSON.parse(readFileSync(pendingFile, "utf8")) as string[]) queue.push({ text, comment: true }); } catch {}
   // Windows come before anything starts: a failed or stopped lookup keeps the inbox's comments too.
   const onTerm = () => { keepUnread(); process.exit(143); };
@@ -117,6 +119,7 @@ async function run() {
   process.on("SIGTERM", async () => {
     stopping = true;
     keepUnread();
+    // ignore: the server is stopped right after; an abort that fails changes nothing
     try { await server.call("POST", `/session/${session}/abort`); } catch {}
     await server.stop();
     keepUnread();   // what arrived while the turn was aborting

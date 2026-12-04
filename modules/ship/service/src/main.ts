@@ -137,6 +137,7 @@ createServer((req, res) => void (async () => {
     // The ignored accounts are the settings' now, never the ones the round last saw.
     // The repo's own stop label (not only ship:stop) on the live PR ends the write; rounds.ts pauses the PR while it stays.
     if (s && gen.generation !== null && !gen.hold && !refused) {
+      // ignore: labels that aren't JSON carry no stop label
       try { if ((JSON.parse(q.get("labels") ?? "[]") as unknown[]).includes(s.stop_label)) refused = { why: `it carries the \`${s.stop_label.replace(/[`\r\n]/g, "")}\` stop label`, retry: true }; } catch {}
     }
     const kept = (what === "approve" || what === "merge") && s?.fix.includes("review") && gen.generation !== null && !gen.hold ? (state.get(repo, n) as Kept | undefined)?.commentsFor : undefined;
