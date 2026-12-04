@@ -706,6 +706,7 @@ export function createSettingsChanges(d: SettingsDeps) {
   const committing = new Map<string, Promise<unknown>>();
   function commit(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     if (!requester || !d.open) return commitOne(repo, base, taskId, issue, typed, files, requester, owner, why);
+    // ignore: the earlier turn's own caller got its error; this one only waits for its turn
     const turn = (committing.get(`${taskId}:${changeContent(files)}`) ?? Promise.resolve()).catch(() => undefined).then(() => commitOne(repo, base, taskId, issue, typed, files, requester, owner, why));
     committing.set(`${taskId}:${changeContent(files)}`, turn);
     return turn.finally(() => { if (committing.get(`${taskId}:${changeContent(files)}`) === turn) committing.delete(`${taskId}:${changeContent(files)}`); });
