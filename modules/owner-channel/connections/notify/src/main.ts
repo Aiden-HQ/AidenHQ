@@ -129,6 +129,7 @@ setInterval(() => {
   if (flushing) return;
   flushing = true;
   void flushDigest(store, d.attention!, (text) => sendDigest(d, text), Date.now(), () => kernel.connectionNeeds())
+    // ignore: a failed digest flush runs again on the next tick
     .catch(() => undefined)
     .finally(() => { flushing = false; });
 }, 5 * 60_000).unref();

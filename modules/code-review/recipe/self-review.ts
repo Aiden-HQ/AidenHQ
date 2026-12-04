@@ -48,6 +48,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // The last finished review of this branch (in the clone's .git): a re-run needs the same branch and merge base and a head descending from it.
   // The checked-out branch by its full ref (a same-named tag can't stand in); a detached HEAD has none.
   let ref = "";
+  // ignore: a detached HEAD has no symbolic ref
   try { ref = ln("symbolic-ref", "-q", "HEAD"); } catch {}
   if (ref !== `refs/heads/${asked}`) return { out: ["self-review: incomplete: the branch argument is not the checked-out branch; switch to it, the review reads the committed head of the branch in the clone", detail(`branch argument: ${asked}`)], code: 2 };
   const branch = asked, memo = join(ln("rev-parse", "--path-format=absolute", "--git-common-dir"), `self-review-${createHash("sha256").update(asked).digest("hex")}.json`); // shared by linked worktrees; aidenhq publish reads the same file
@@ -59,6 +60,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   const runs = last.base === base ? last.runs ?? 0 : 0;
   const remember = (open: number, n = runs) => writeFileSync(memo, JSON.stringify({ base, head, open, runs: n }));
   // The checkout as captured: anything else and nothing is recorded for what was reviewed.
+  // ignore: a detached HEAD has no symbolic ref
   const moved = () => { let r = ""; try { r = ln("symbolic-ref", "-q", "HEAD"); } catch {} return r !== ref || ln("rev-parse", "HEAD") !== head; };
   onError = () => { if (!moved()) remember(INCOMPLETE); }; // any failure from here on is an incomplete review of this head
   const rerun = last.base === base && !!last.head && last.open !== INCOMPLETE && // an unfinished review makes the next one a first review: medium, whole change
@@ -106,6 +108,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // The files the PR check would review (its scope), and the generated ones the change adds, which it counts as a gap.
   const prChanged = new Set(raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", base, head).split("\0").filter(Boolean));
   let declared: ReturnType<typeof generatedRules> = [];
+  // ignore: no .gitattributes at that commit declares no generated files
   try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
   const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
   const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), gate.ignore, prChanged, declared, added);
@@ -128,6 +131,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   let total = 0;
   const guides = guidePaths(reviewed).flatMap((p) => { try { const text = git("show", `${base}:${p}`).slice(0, 20_000); total += text.length; return total > 80_000 ? [] : [{ path: p, text }]; } catch { return []; } });
   let checks = "";
+  // ignore: a body that isn't JSON reads as none
   try { checks = checklistText(matchChecklist(JSON.parse(git("show", `${base}:.github/code-review-checklist.json`).slice(0, 200_000)).items, git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--ignore-submodules=none", from, head, "--", ...reviewed.map((p) => `:(literal)${p}`)))); } catch {}
   const scratch = mkdtempSync(join(tmpdir(), "self-review-"));
   try {
@@ -164,6 +168,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
+// ignore: the recorded outcome below says the review is incomplete
 const r = await main().catch((e) => { try { onError?.(); } catch {} return { out: ["self-review: incomplete", detail((e as Error).message ?? e)], code: 2 }; });
 process.exitCode = r.code;
 process.stdout.write(`${r.out.join("\n")}\n`);

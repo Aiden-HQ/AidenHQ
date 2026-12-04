@@ -324,6 +324,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
       return out;
     },
     async logs(app, tail, service) {
+      // ignore: a failed read reads as none
       const p = await podOf(app).catch(() => undefined);
       if (!p) return "";
       const parts = [];
@@ -428,6 +429,7 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
         if (r.code !== 0) throw new Error(`the renderer failed${r.timedOut ? " (timed out)" : ""} (exit ${r.code}): ${r.out.trim().slice(-300)}`);
         return r.stdout;
       } finally {
+        // ignore: ttlSecondsAfterFinished and the deadline reap it otherwise
         await kube.remove(objectPath(job)).catch(() => undefined); // ttlSecondsAfterFinished and the deadline reap it otherwise
       }
     },

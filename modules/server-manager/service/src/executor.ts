@@ -81,6 +81,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
   };
   const log = d.log;
   /** Wakes the agent with a run's problem; the wake never fails a run (the service's own wake already logs). */
+  // ignore: the wake never fails a run (the service's own wake already logs)
   const warn = (machine: string, title: string, body: string, source: string) => d.wake({ machine, title: `Server Manager: ${title}`, body, source }).catch(() => undefined);
   /** A reboot refused: the agent is woken and the record's outcome says why (the same words, unless the outcome needs its own). */
   const refuse = async (machine: string, title: string, source: string, said: string | { body: string; text: string }) => {

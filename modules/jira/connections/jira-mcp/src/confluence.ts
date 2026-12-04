@@ -202,7 +202,7 @@ export function startConfluenceSync(store: SourceStore, call: CallJira, site: st
   try {
     key = env.OPENROUTER_KEY_FILE ? readFileSync(env.OPENROUTER_KEY_FILE, "utf8").trim() : "";
   } catch {
-    // no key: metadata only
+    // ignore: no key: metadata only
   }
   if (!key) log.warn("no gateway key; src_jira stores Confluence pages without summaries");
   const summarise = key ? gatewaySummarise(key) : undefined;

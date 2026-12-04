@@ -345,6 +345,7 @@ export class MultiWorkspace {
       try {
         const r = (await this.in(name, (w) => w.freeBusy(stale, new Date(now - HISTORY_DAYS * 86_400_000).toISOString(), new Date(now).toISOString()))) as Awaited<ReturnType<Workspace["freeBusy"]>>;
         for (const e of stale) if (r.byEmail[e]) this.inferred.set(key(e), { at: now, hours: inferHours(r.byEmail[e]!, zoneOf(e)!) });
+      // ignore: an unreadable calendar infers no hours; the default stretch applies
       } catch {
       }
     }
@@ -405,6 +406,7 @@ export class MultiWorkspace {
           let working_location: LocationDay[] | undefined;
           if (v.freebusy === "used" && looked < 10) {
             looked++;
+            // ignore: a failed read reads as none
             working_location = await this.in(name, (w) => w.workingLocations(v.email, a.window_start, a.window_end)).then((x) => x as LocationDay[]).catch(() => undefined);
           }
           return { ...base, busy: v.busy ?? [], ...(working_location?.length ? { working_location } : {}) };

@@ -70,6 +70,7 @@ export async function sweep(repo: string, o: {
       if (now() > end) return "timed out: the next day's sweep takes it";
       // A PR opened or reopened on the branch since the read: any hit, or a read that fails, keeps it.
       for (const q of [`head=${encodeURIComponent(`${owner}:${branch}`)}`, `base=${encodeURIComponent(branch)}`]) {
+        // ignore: a failed read reads as none
         const u = await o.actor.rest("GET", `/repos/${repo}/pulls?state=open&${q}`, undefined, { background: true, deadline: end }).catch(() => undefined);
         if (!u || u.status >= 300 || !Array.isArray(u.body) || u.body.length > 0) return "in use"; // only a real empty list says unused
       }

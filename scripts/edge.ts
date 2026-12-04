@@ -352,7 +352,9 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "c
   if (!existsSync(file)) process.exit(0); // edge off
   // The login mode and doors base come from the gate's config beside it; anything unreadable means the strict (access) check.
   let exposure = "", gate: Obj | undefined;
+  // ignore: a missing or unreadable file reads as none
   try { exposure = readFileSync(join(dirname(file), "exposure"), "utf8").trim(); } catch {}
+  // ignore: an unreadable or malformed file reads as none
   try { gate = JSON.parse(readFileSync(join(dirname(file), "gate.json"), "utf8")); } catch {}
   try {
     // Loaded here only: setup.sh runs front-door.ts from a root copy that has no node_modules, and imports this file for DOOR_PORT.
@@ -382,6 +384,7 @@ export function adminProof(board: string, admin: string, get: (url: string) => P
 /** Setup's proof that cloudflare exposure answers through the tunnel, via answers only this instance's origin gives (Cloudflare's certificate answers even with the tunnel down): board API 401 without sign-in, the admin sign-in page answers for this board, My apps and the module door send a visitor to sign in. */
 export async function waitForTunnel(o: { board: string; admin: string; myApps: string; door?: string }, seconds = 300) {
   const until = Date.now() + seconds * 1000;
+  // ignore: an unreachable edge reads as a failed check
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   const checks: [string, () => Promise<boolean>][] = [
     [`https://${o.board}/api/board answers 401`, async () => (await get(`https://${o.board}/api/board`))?.status === 401],
@@ -411,6 +414,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "z
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "wait") {
   const [board, admin, gateFile, seconds] = process.argv.slice(3);
   let g: Obj = {};
+  // ignore: an unreadable or malformed file reads as none
   try { g = JSON.parse(readFileSync(gateFile!, "utf8")); } catch {}
   const door = Object.entries<Obj>(g.hosts ?? {}).find(([host, h]) => h.door && h.origin === `https://${host}`)?.[0];
   const failing = await waitForTunnel({ board: board!, admin: admin!, myApps: String(g.my_apps?.host ?? "my apps (no config/gate.json)"), ...(door ? { door } : {}) }, Number(seconds) || 300);

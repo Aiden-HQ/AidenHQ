@@ -132,6 +132,7 @@ function ceiling(env: GitEnv, app: App): string {
 /** From what fetchAll brought; when that doesn't hold (a checkout that lags origin), origin/<branch> once from the app's own origin, then once again. */
 async function fromOrigin<T>(env: GitEnv, app: App, gd: string, find: () => Promise<T>): Promise<T> {
   // A fetch that can't run (no access, offline) leaves find()'s own error to be thrown.
+  // ignore: a fetch that can't run leaves find()'s own error to be thrown
   return find().catch(async () => (await fetchBranch(env, app).catch(() => {}), find()));
 }
 

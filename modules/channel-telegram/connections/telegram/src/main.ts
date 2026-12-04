@@ -119,6 +119,7 @@ else {
     command: async (text) => {
       if (!text.startsWith("/")) return null;
       const r = await quickCommand(text, (_m, p) => kernel.read(p), await chat.company(), kernel.openTasks);
+      // ignore: buttons that can't be built are left off
       return r?.applyTo ? { ...r, markup: await applyButtons(kernel, store, r.applyTo).catch(() => undefined) } : r;
     },
     // null: the voice module is off (the owner is told how to turn it on).

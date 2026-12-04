@@ -162,7 +162,7 @@ export function openStore(dir: string, now: () => number = Date.now): Store {
     run(run) {
       const r = get(run);
       let files: string[] = [];
-      try { files = readdirSync(evidence(run)).sort(); } catch { /* no evidence yet */ }
+      try { files = readdirSync(evidence(run)).sort(); } catch { /* ignore: no evidence yet */ }
       return { run: head(r), report: r.report ? JSON.parse(r.report) : null, files };
     },
     image(run, name, part) {

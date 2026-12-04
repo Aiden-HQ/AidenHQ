@@ -28,6 +28,7 @@ let facts: ReturnType<typeof factEmitter> | undefined;
 const emitter = () => {
   if (facts) return facts;
   let token = "";
+  // ignore: a missing or unreadable file reads as none
   try { token = readFileSync(process.env.MAINTAINER_TOKEN_FILE ?? "", "utf8").trim(); } catch {}
   if (token) facts = factEmitter(kernelClient(process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", token), (m, f) => log.warn(f ?? {}, m));
   return facts;

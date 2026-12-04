@@ -492,6 +492,7 @@ export class Maintainer {
     // No budget (a background or test call) or room for one more attempt: go straight through.
     if (!prev || writeBudgetDeadline() === undefined) return this.runNoteLock(key, prev, fn);
     const raced = await Promise.race([
+      // ignore: the lock's tail ignores a failed step; its own caller gets the error
       prev.catch(() => {}).then(() => "free" as const),
       new Promise<"spent">((resolve) => {
         const left = writeBudgetDeadline()! - Date.now() - 30_000;
@@ -504,7 +505,9 @@ export class Maintainer {
   }
 
   private async runNoteLock<T>(key: string, prev: Promise<unknown>, fn: () => Promise<T>): Promise<T> {
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     const run = prev.catch(() => {}).then(fn);
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     const tail = run.catch(() => {});
     this.noteLocks.set(key, tail);
     try {

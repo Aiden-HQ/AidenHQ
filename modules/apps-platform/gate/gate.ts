@@ -760,6 +760,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const secret = boardSecret(cfg);
     const headers = { "content-type": "application/json", "x-forwarded-proto": "https", ...(cookie ? { cookie } : {}), ...(secret ? { "x-aidenhq-gate": secret } : {}) };
     const r = await fetchImpl(new URL(path, cfg.auth_url), { method: "POST", headers, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) });
+    // ignore: an answer that isn't JSON reads as none
     return { status: r.status, body: (await r.json().catch(() => null)) as BoardReply | null };
   };
 
@@ -866,6 +867,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const to = query.get("to") ?? "";
     const state = query.get("state") ?? "";
     let t: URL | undefined;
+    // ignore: an address that doesn't parse has no target
     try { t = new URL(to); } catch {}
     const known = (h: string) => { try { return Object.hasOwn(cfg.hosts ?? {}, h) || !!previewOf(cfg, h); } catch { return false; } };
     if (!t || t.protocol !== "https:" || t.username || t.password || t.port || !known(t.hostname) || !STATE.test(state)) return plain(res, 400, "bad request");
@@ -944,6 +946,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const cfg0 = config();
     if (cfg0.doors && hostOf(req) === "127.0.0.1" && req.method === "GET" && String(req.url).startsWith("/.aidenhq/door-ask?")) {
       let ok = false;
+      // ignore: an address that doesn't parse is not a known domain
       try { ok = !!doorOf(cfg0, (new URL(`http://gate${req.url}`).searchParams.get("domain") ?? "").toLowerCase()); } catch {}
       return plain(res, ok ? 200 : 404, ok ? "ok" : "not found");
     }

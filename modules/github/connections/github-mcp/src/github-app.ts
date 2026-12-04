@@ -57,7 +57,7 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
   let who: { for: string; identity: AppIdentity; at: number } | undefined;
   /** Last failure, kept for that App id until a call as it works again. */
   let failed: { for: string; why: string } | undefined;
-  const fail = (why: string) => { let id: string | undefined; try { id = creds()?.id; } catch { /* the files' own failure is reported by failure() */ } failed = id ? { for: id, why: why.slice(0, 200) } : undefined; };
+  const fail = (why: string) => { let id: string | undefined; try { id = creds()?.id; } catch { /* ignore: the files' own failure is reported by failure() */ } failed = id ? { for: id, why: why.slice(0, 200) } : undefined; };
   const track = async <T>(go: () => Promise<T>): Promise<T> => {
     try { return await go(); } catch (e) { fail((e as Error).message); throw e; }
   };

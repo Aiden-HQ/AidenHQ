@@ -168,6 +168,7 @@ export async function sendBatch(cards: Card[], store: Kv, send: (text: string, m
   const sent = await send(text, { inline_keyboard: [[button(store, `Reject all ${n}`, ids, "reject"), button(store, `Approve all ${n}`, ids, "approve")]] });
   if (!sent) return false;
   const prev = Number(store.getKv("batch:msg"));
+  // ignore: editing the old list is best effort
   if (edit && prev) await edit(prev, "Replaced by a newer list below.").catch(() => null);
   if (typeof sent === "number") store.setKv("batch:msg", String(sent));
   return true;

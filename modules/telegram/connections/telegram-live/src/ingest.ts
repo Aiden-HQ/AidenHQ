@@ -216,6 +216,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     let root = m.id;
     if (r) {
       const known = isIngested(m.chat_id, r.message_id);
+      // ignore: a failed read reads as none
       parentOwn = known ? known.outgoing === 1 : Boolean((await td.invoke<Td.message>({ _: "getMessageLocally", chat_id: m.chat_id, message_id: r.message_id }).catch(() => undefined))?.is_outgoing);
       root = (q.root.get(m.chat_id, r.message_id) as { root_id: number } | undefined)?.root_id ?? r.message_id;
     }

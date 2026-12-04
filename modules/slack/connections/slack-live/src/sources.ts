@@ -149,7 +149,7 @@ export async function rememberLegacy(store: SourceStore, home: LegacyHome | unde
 async function legacyHome(store: SourceStore, home: LegacyHome | undefined): Promise<LegacyHome | undefined> {
   const kept = (await store.scope(LEGACY_HOME)).cursor;
   if (kept) {
-    try { return JSON.parse(kept) as LegacyHome; } catch { /* an unreadable marker names nothing */ }
+    try { return JSON.parse(kept) as LegacyHome; } catch { /* ignore: an unreadable marker names nothing */ }
   }
   return home;
 }
@@ -175,6 +175,7 @@ export async function migrateLegacy(store: SourceStore, home: LegacyHome | undef
     await c.query(`UPDATE src_slack.change SET entity_id = $1 || '/' || entity_id${host ? ", url = replace(url, 'https://slack.com/archives/', $2)" : ""}`, host ? [p.team, host] : [p.team]);
     await c.query("COMMIT");
   } catch (err) {
+    // ignore: the rollback of a failed write; the write's own error is handled around it
     await c.query("ROLLBACK").catch(() => undefined);
     throw err;
   } finally {
@@ -227,6 +228,7 @@ export function slackTee(store: SourceStore, log: Logger, bot: () => Promise<Tea
           const team = await bot();
           if (!team) return warn("src_slack: the bot's workspace isn't known yet; the gap sync fills it in");
           // The bot's workspace is what a live row needs; only a store still to migrate asks slack-mcp for the legacy home, so a ready store never waits on a relay round trip. A relay that can't answer leaves the home unnamed rather than the event unwritten.
+          // ignore: a failed read reads as none
           if (!isReady(store)) await ready(store, await legacy().catch(() => undefined));
           if (rec(body)?.team_id !== team.team) return warn("src_slack: a live event not of the bot's workspace; the gap sync fills it in");
           const w = eventWrite(body, team);
@@ -304,6 +306,7 @@ export function kernelQueue(db: DatabaseSync, kv: Kv, attest: (e: SourceEvent) =
       return async () => {
         for (const r of list("replay:")) {
           // One whose attest fails again waits for the next pass.
+          // ignore: a failed read reads as none
           const a = await attest(r.e).catch(() => undefined);
           if (a) tx(db, () => { push(a); kv.del(r.k); });
         }
@@ -523,7 +526,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
   try {
     home = primaryTeam(ws);
   } catch {
-    /* its domain isn't known yet: only a store still to migrate waits for it */
+    /* ignore: its domain isn't known yet: only a store still to migrate waits for it */
   }
   // A legacy store whose only known workspace was disconnected, with no connected one naming a home: its rows are that removed
   // workspace's, so its purge may still prepare and delete them (no address is known, so their links stay as written).

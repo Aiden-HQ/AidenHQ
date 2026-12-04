@@ -106,5 +106,6 @@ server.listen(Number(env.PORT ?? 8100), "0.0.0.0");
 // Queued Flow facts go to the kernel before exit (a hung kernel never blocks the shutdown past 5 s).
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => {
   setTimeout(() => process.exit(0), 10_000).unref(); // a hung kernel or keep-alive never blocks the shutdown past 10 s
+  // ignore: best effort at shutdown
   server.close(() => void handle.flushFacts().catch(() => {}).finally(() => process.exit(0))); // in-flight requests finish first
 });

@@ -342,7 +342,7 @@ async function main() {
     for (let up = d.slice(0, -1); up; ) {
       up = up.includes("/") ? up.slice(0, up.lastIndexOf("/")) : "";
       const root = up ? `${up}/` : "";
-      try { if (member(JSON.parse(at(`${root}package.json`) ?? "null")?.workspaces, d.slice(root.length, -1)) && hasLock(root)) return true; } catch { /* not a root */ }
+      try { if (member(JSON.parse(at(`${root}package.json`) ?? "null")?.workspaces, d.slice(root.length, -1)) && hasLock(root)) return true; } catch { /* ignore: not a root */ }
       if (!up) break;
     }
     return false;
@@ -375,7 +375,7 @@ async function main() {
   ];
   // Exceptions come from the head: a fix and its exception land in one PR, and the code review covers both.
   let exText = "";
-  try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* none yet */ }
+  try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* ignore: none yet */ }
   // npm's own entries only: a docker or apt entry named like an npm package must not clear it.
   const exceptions = readExceptions(exText).filter((e) => (e.ecosystem || "npm") === "npm");
   const problems = [...structural, ...await check({ changes, exceptions, getJson: getJsonWithRetry })];

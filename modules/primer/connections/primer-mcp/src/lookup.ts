@@ -35,6 +35,7 @@ const titles = new Map<string, string>();
 /** A document's title from primer_get_document, or undefined when Primer doesn't answer with one in time. `reuse` (the kernel's revalidation plan) reads nothing and names the document from what the filing plan read; a filing always reads, so a renamed document is named as it is now. */
 export async function titleOf(call: Call, id: string, reuse = false): Promise<string | undefined> {
   if (reuse) return titles.get(id);
+  // ignore: a failed read reads as none
   const r = await within(call("primer_get_document", { documentId: id }).catch(() => undefined));
   const j = r && !r.isError ? parsed(r.text) : undefined;
   const t = j?.title ?? j?.document?.title;
@@ -51,7 +52,9 @@ export async function threadOf(call: Call, documentId: string, threadId: string,
   const key = `${documentId}|${threadId}`;
   if (reuse) return threads.get(key) ?? { has: false };
   const [doc, comments] = await Promise.all([
+    // ignore: a failed lookup reads as none
     within(call("primer_get_document", { documentId }).catch(() => undefined)),
+    // ignore: a failed lookup reads as none
     within(call("primer_get_comments", { documentId }).catch(() => undefined)),
   ]);
   const j = doc && !doc.isError ? parsed(doc.text) : undefined;

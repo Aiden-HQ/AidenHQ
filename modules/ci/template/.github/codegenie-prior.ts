@@ -108,6 +108,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   };
   // An old head a force-push left behind is on no branch: fetch it by sha (checkout removed its credentials).
   const auth = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
+  // ignore: a commit already fetched or unreachable is left to the compare that needs it
   const fetchCommit = (sha: string) => { try { git("-c", `http.extraHeader=${auth}`, "fetch", "--no-tags", "origin", sha); } catch {} };
   let r: Decision = FULL;
   try {
