@@ -112,6 +112,10 @@ const REFERENCE_BUDGET_MS = 60_000;
 /** A short page while HubSpot's total says more is left is usually a search index lagging a bulk edit: re-issue it this many
  * times, this long apart, before treating the shortfall as real. */
 const SHORT_PAGE_ATTEMPTS = 3;
+/** A pass that starts inside a bulk-edit tie re-reads this many ids behind the saved checkpoint: a record the index publishes
+ * late below the checkpoint is read again (its upsert is a no-op) instead of being skipped for good. Small against
+ * `SEARCH_LIMIT`, so every pass still moves the checkpoint forward by most of a page. */
+const OVERLAP_IDS = 100;
 const SHORT_PAGE_RETRY_MS = 2_000;
 /** A request bounded by what is left of the pass budget so a slow answer can't overrun it; `"budget"` means the deadline passed in flight. */
 const bounded = async <T>(p: Promise<T>, deadline: number): Promise<T | "budget"> => {
@@ -189,10 +193,13 @@ export function selected(setting: string[]): string[] {
  * resumes inside it): `state.tieId` is the id read last, `state.doneMs` the latest such time read whole. A page shorter than
  * `SEARCH_LIMIT` while its own query's `total` says more matched is re-issued a few times, since HubSpot's search index
  * publishes bulk edits late; only after the attempts does the shortfall end the search (`state.ended`, `state.shortfall`)
- * with the cursor left where the pass began. A fresh pass keeps the first search's `total` and the distinct ids read for
- * `syncObject` to compare.
+ * with the cursor kept where the ids read put it. A fresh pass keeps the first search's `total` and the distinct ids read
+ * for `syncObject` to compare. A full id page's last id is a checkpoint, but the index may have counted rows at or below it
+ * that it did not publish (a bulk edit publishes unevenly): the query above that id reports how many ids it counts there,
+ * and when the tie counted more of them than were served, the last id is no checkpoint (`state.tieGap`) and the tie's own
+ * time is kept, so the next pass re-reads from the tie's first id instead of skipping the rows the index hid.
  */
-async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number }, deadline: number): AsyncGenerator<CrmRecord> {
+async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: boolean; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number }, deadline: number): AsyncGenerator<CrmRecord> {
   let since = Date.parse(from.sinceIso);
   let afterId = from.afterId;
   const shortOf = (returned: number, total: number | null) => returned < SEARCH_LIMIT && typeof total === "number" && total > returned;
@@ -289,6 +296,10 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
     const tieUnusable = new Set<string>(); // malformed results this range listed, by content
     let short = false; // the last id page was short of its own total
     let idTotal: number | null = null; // the last total that filter gave (a retry may omit it)
+    // The ids the index counts above this pass's starting boundary (its first id answer), and the last applied full page's
+    // last id; the next answer's total says whether rows the index counted at or below that id were served.
+    let tieBase: number | null = null;
+    let pending: { lastId: string } | undefined;
     const tieRead = new Set<string>();
     for (let attempt = 0; ; ) {
       const answer = await bounded(searchTie(call, def, since, id), deadline);
@@ -310,6 +321,22 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         return void (state.ended = false);
       }
       const { records: page, total, returned } = answer;
+      // `tieBase` counts the ids above this pass's start; this answer's `total` counts them above the last applied page's id,
+      // so their difference is every id the index places in between. Serving fewer of those than that means it counted rows
+      // below that boundary it did not publish: the saved id would skip them for good, so it is dropped and the tie's time
+      // kept. Judged before any retry, so a retry that throws or times out cannot leave the unproved id saved.
+      tieBase ??= total;
+      if (pending) {
+        if (tieBase !== null && total !== null) {
+          if (tieBase - total > tieRead.size + tieDropped) {
+            state.tieId = undefined;
+            state.tieGap = true;
+          } else if (!state.tieGap) {
+            state.tieId = pending.lastId; // the index counted nothing at or below it that was not served
+          }
+        }
+        pending = undefined;
+      }
       // A short id page is retried from the same boundary, its ids not applied. The gap is recorded before the retry so a throw still keeps the cursor.
       if (total !== null) idTotal = total;
       short = shortOf(returned, idTotal);
@@ -337,13 +364,18 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       if (tieTotal === null) tieTotal = total;
       for (const r of page) {
         id = r.id;
-        state.tieId = id;
+        // Progress through a tie larger than one pass: saved now, and the query above it confirms it on the next answer or
+        // proves rows below it went unserved (then `tieGap` keeps the tie's own time instead).
+        if (!state.tieGap) state.tieId = id;
         tieRead.add(r.id);
         state.windowRead?.add(r.id);
         state.seen.add(r.id);
         yield r;
       }
       attempt = 0; // a complete page: the next gets its own retries
+      // A full page's last id needs the next query's total to prove it; a page that ends the tie (fewer than the limit) is
+      // covered by the range's own total, so it needs none.
+      pending = returned === SEARCH_LIMIT ? { lastId: id } : undefined;
       idTotal = null; // the next page is a new boundary, with its own total
       // An id-less result is returned, not missing: it counts toward newer-window coverage or it would look like a gap forever.
       for (const u of answer.unusable) state.unusable.add(u);
@@ -365,6 +397,7 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       return void (state.ended = Date.now() < deadline);
     }
     state.tieId = undefined;
+    state.tieGap = false; // the tie was read whole: the counts that hid rows were resolved by reading them
     state.doneMs = since;
     // The resumed tie is read whole: the newer window after it is compared against `state.windowRead`, so the tie's rows don't inflate its count.
     if (resumed) state.windowRead ??= new Set<string>();
@@ -388,8 +421,11 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   const [cursorTime, cursorId] = (st.cursor ?? "").split("#");
   let newest = cursorTime || new Date((o.now ?? Date.now()) - o.days * DAY).toISOString();
   const from = newest;
-  let tieId = cursorId || undefined;
-  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
+  // A saved in-tie id resumes a little behind it (the overlap behind a position, id dedupe by upsert): an id the index
+  // published late below the checkpoint is read, not skipped. A saved id that is not a number resumes as it always did.
+  const resume = cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(0, Number(cursorId) - OVERLAP_IDS)) : cursorId;
+  let tieId = resume || undefined;
+  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: boolean; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
   try {
     for await (const r of records(call, def, { sinceIso: newest, afterId: tieId }, state, o.deadline)) {
       let row: Row;
@@ -405,7 +441,9 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
       if (u && Date.parse(u) > Date.parse(newest)) newest = u;
       tieId = state.tieId;
     }
-    tieId = state.tieId;
+    // The checkpoint never moves back below the one this pass started from: a resumed pass that read only part of the overlap
+    // (budget out) keeps the saved id, so the ids it re-read stay behind the cursor, not in front of it.
+    tieId = state.tieId && cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(Number(state.tieId), Number(cursorId))) : state.tieId;
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
     // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before now, for late-indexed records.
@@ -425,7 +463,9 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     const start = cursorId ? `${from}#${cursorId}` : from;
     // An id-ordered tie's complete pages applied every id up to `tieId`, so those ids are safe progress even when the next page gives up; holding the pass start would re-read the same page every pass through a bulk edit larger than one pass. `"0"` is the switch into id paging before any page completed, not an id read (`GT 0` serves no id 0): it is not progress. A short time window (no complete id page) still keeps the pass start, where rows at its time may be unindexed.
     const tieAt = tieId && tieId !== "0" ? `${newest}#${tieId}` : undefined;
-    const held = tieAt ?? (short ? start : back);
+    // A boundary the counts disproved is dropped: `start` would restore the frontier they just contradicted and keep
+    // querying above rows the index may publish later, so the tie's own time is saved and the next pass reads it again.
+    const held = state.tieGap ? newest : tieAt ?? (short ? start : back);
     await store.saveScope(scope, held, state.ended && !short);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
