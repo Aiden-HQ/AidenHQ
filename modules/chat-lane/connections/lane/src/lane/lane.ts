@@ -8,6 +8,7 @@
 // A turn the plan stops (`quota`, `auth`) is not retried: it keeps the ask, posts what it had marked interrupted, and the owner's reply "Resume" runs the ask again. Every post carries a key the kernel posts once.
 import { randomUUID } from "node:crypto";
 import { fillMemory } from "@aidenhq/sdk/fence";
+import { sanitizeToolText } from "@aidenhq/sdk/model-text";
 import { ModelError } from "@aidenhq/sdk/responses";
 import type { Chat, ChatLine } from "./chat.js";
 import type { LaneAgent } from "./config.js";
@@ -30,6 +31,8 @@ const RESUME = /^resume[.!]?$/i;
 const PAUSE_MS = 60_000;
 const TASK_GRACE_MS = 30 * 60_000;
 export const ACK = "On it: this needs a little longer. I'll follow up here.";
+/** Posted when the model's whole reply was model-format markup and nothing else, so a lane post is never empty or raw markup. */
+const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
 const PROMISE = /\b(on it|follow up|get back to you|working on (it|this)|looking into (it|this))\b/i;
@@ -103,10 +106,15 @@ export function makeLane(d: LaneDeps) {
   };
 
   /** Posts on the chat task as the agent (once per key), then to Telegram when asked. Only a failed board post throws. */
-  async function send(agent: LaneAgent, key: string, text: string, telegram: boolean, answers?: string, firstFor?: string): Promise<void> {
-    await d.chat.reply(agent, key, text, answers, firstFor);
-    if (agent.thread && answers) answeredLines.add(answers);
-    if (telegram) await deliver(agent, text);
+  async function send(agent: LaneAgent, key: string, text: string, telegram: boolean, x: { answers?: string; firstFor?: string; notice?: string } = {}): Promise<void> {
+    // The lane's one way out: a model that writes tool-call markup instead of calling a tool never shows it, on the task or in Telegram.
+    // A notice the lane adds to a cut-off partial is its own prose, kept after the model text's sanitised edge; a body of only markup
+    // becomes a plain line, never an empty one.
+    const own = sanitizeToolText(text).trim();
+    const body = [own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n");
+    await d.chat.reply(agent, key, body, x.answers, x.firstFor);
+    if (agent.thread && x.answers) answeredLines.add(x.answers);
+    if (telegram) await deliver(agent, body);
   }
 
   async function deliver(agent: LaneAgent, text: string): Promise<void> {
@@ -144,14 +152,14 @@ export function makeLane(d: LaneDeps) {
     else if (x.wake === undefined) d.store.settleAsk(x.agent.key, x.ask, now());
     if (x.agent.thread) {
       if (!x.first) d.store.firstSent(x.turnId, now());
-      await send(x.agent, `t${x.turnId}`, `Filed as a task${x.filed ? ` (${x.filed})` : ""}: its result will show in the app.`, false, x.answered);
+      await send(x.agent, `t${x.turnId}`, `Filed as a task${x.filed ? ` (${x.filed})` : ""}: its result will show in the app.`, false, { answers: x.answered });
       return;
     }
     d.store.owe(x.agent.key, "task", x.ask, now() + TASK_GRACE_MS, now(), undefined, x.filed);
     if (!x.first) d.store.firstSent(x.turnId, now());
     // The acknowledgement is not the answer: it carries `firstFor` (the owner comment, for the kernel's first-reply timing only),
     // never `answers`, so the board's `ask` keeps waiting for the background task's chat_send. `first`: this is the turn's only post.
-    await send(x.agent, `t${x.turnId}${x.first ? "" : "-ack"}`, ACK, x.telegram, undefined, x.answered);
+    await send(x.agent, `t${x.turnId}${x.first ? "" : "-ack"}`, ACK, x.telegram, { firstFor: x.answered });
     d.log.warn({ agent: x.agent.key, task: x.filed }, "lane turn failed after its task was filed");
   }
 
@@ -164,7 +172,7 @@ export function makeLane(d: LaneDeps) {
     } else {
       d.store.settle(c.id, now());
       // On an app thread this is the last word on the ask: it answers it, so the app stops waiting.
-      await send(agent, key, `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.`, true, agent.thread ? c.answers ?? undefined : undefined);
+      await send(agent, key, `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.`, true, { answers: agent.thread ? c.answers ?? undefined : undefined });
     }
     d.log.warn({ agent: agent.key, owed: c.id, attempt: c.attempts + 1, reason }, "lane continuation failed");
   }
@@ -214,7 +222,7 @@ export function makeLane(d: LaneDeps) {
       d.store.firstSent(turnId, now());
       // The acknowledgement ends the first-reply timing but is not the answer: it carries `firstFor`, never `answers`, so the board's
       // `ask` keeps waiting for the real reply. `answered` is the owner comment this turn read (undefined on a wake).
-      ackPost = send(agent, `${base}-ack`, ACK, telegram, undefined, answered).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
+      ackPost = send(agent, `${base}-ack`, ACK, telegram, { firstFor: answered }).catch((e: Error) => d.log.warn({ agent: agent.key, err: e.message }, "lane ack not posted"));
     }, agent.deadlineS * 1000);
     const abort = new AbortController();
     const limit = setTimeout(() => abort.abort(new Error("the turn took too long")), c ? CONTINUE_LIMIT_MS : TURN_LIMIT_MS);
@@ -256,7 +264,7 @@ export function makeLane(d: LaneDeps) {
         d.store.setKv(`interrupted:${agent.key}`, ask);
         if (!first) d.store.firstSent(turnId, now());
         const why = `the answer was cut off (${r.incomplete})`;
-        await send(agent, base, `${r.text ? `${r.text}\n\n` : ""}Interrupted: ${why}. ${agent.thread ? "Ask again in a moment." : 'Reply "Resume" and I\'ll run it again.'}`, telegram, answered);
+        await send(agent, base, r.text, telegram, { answers: answered, notice: `Interrupted: ${why}. ${agent.thread ? "Ask again in a moment." : 'Reply "Resume" and I\'ll run it again.'}` });
         d.log.warn({ agent: agent.key, incomplete: r.incomplete }, "lane turn cut off");
         return;
       }
@@ -273,7 +281,7 @@ export function makeLane(d: LaneDeps) {
       await ackPost; // a late "on it" never lands after the answer
       // On an app thread a reply that only promises leaves the viewer's ask open: the continuation's answer closes it.
       const interim = Boolean(agent.thread) && !c && promise && (await deferred(agent, ask, r.text));
-      await send(agent, base, text, telegram, interim ? undefined : answered);
+      await send(agent, base, text, telegram, { answers: interim ? undefined : answered });
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
       if (interrupted) d.store.setKv(`interrupted:${agent.key}`, "");
@@ -303,7 +311,7 @@ export function makeLane(d: LaneDeps) {
         if (!first) d.store.firstSent(turnId, now());
         first = true;
         const why = e.kind === "quota" ? "the plan's usage limit was reached" : "the model sign-in needs to be reconnected";
-        await send(agent, base, `${partial.trim() ? `${partial.trim()}\n\n` : ""}Interrupted: ${why}. ${agent.thread ? "Ask again in a moment." : 'Reply "Resume" and I\'ll run it again.'}`, telegram, answered);
+        await send(agent, base, partial, telegram, { answers: answered, notice: `Interrupted: ${why}. ${agent.thread ? "Ask again in a moment." : 'Reply "Resume" and I\'ll run it again.'}` });
         d.log.warn({ agent: agent.key, kind: e.kind }, "lane turn interrupted by the plan");
         return;
       }
@@ -316,7 +324,7 @@ export function makeLane(d: LaneDeps) {
       const owed = wake === undefined && !woke && !d.store.owesContinue(agent.key);
       if (owed) d.store.owe(agent.key, "continue", ask, now() + RETRY_MS, now(), answered); // before the notice: a notice that can't be sent still leaves the retry
       // A failed turn says so (the owner is never left in silence) but is not the answer: the ask stays owed and retries after the pause. A wake is not owed again.
-      await send(agent, base, `Sorry, that didn't work (${msg.slice(0, 160)}). ${owed ? "Retrying in a minute." : "Try again in a moment."}`, telegram, agent.thread && !owed ? answered : undefined);
+      await send(agent, base, `Sorry, that didn't work (${msg.slice(0, 160)}). ${owed ? "Retrying in a minute." : "Try again in a moment."}`, telegram, { answers: agent.thread && !owed ? answered : undefined });
       d.log.warn({ agent: agent.key, err: msg, owed }, "lane turn failed");
     } finally {
       clearTimeout(limit);
