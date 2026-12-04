@@ -66,9 +66,10 @@ export function heldRoles(agents: Record<string, Grant | undefined> | undefined,
 /**
  * The fast chat lane (a module holding kernel.lane) calling a tool for one of its agents, named by id: that agent's lane tools
  * (`chat_tools`, within its grants), roles and chat task from the grants table, never the request's say-so. An agent without a chat task has no lane. It carries
- * no job, so nothing only a job may do (memory, settings, waits, model calls billed to a run) is open to it.
+ * no job, so nothing only a job may do (memory, settings, waits, model calls billed to a run) is open to it. On an app thread
+ * (`app`: a viewer's ask in an app this agent owns) the same tools act on that app's app task instead, so its writes are records there.
  */
-export function laneCaller(mod: Identity, agent: string, agents: Record<string, Grant>): Identity {
+export function laneCaller(mod: Identity, agent: string, agents: Record<string, Grant>, app?: string, apps: Record<string, { owner?: unknown; task?: unknown } | undefined> = {}): Identity {
   if (mod.kind !== "module" || !mod.roles.includes("kernel.lane")) throw new Unknown("only the fast chat lane (role kernel.lane) calls as one of its agents");
   const g = Object.hasOwn(agents, agent) ? agents[agent] : undefined;
   if (!g?.key || typeof g.chat_task !== "string" || !g.chat_task) throw new NoGrants(`agent ${agent.slice(0, 60)} has no fast chat lane`);
@@ -77,7 +78,9 @@ export function laneCaller(mod: Identity, agent: string, agents: Record<string, 
     const [c = "", t = ""] = String(ct).split(".");
     if (g.tools?.[c]?.includes(t)) tools[c] = [...(tools[c] ?? []), t];
   }
-  return { kind: "run", agent, key: g.key, name: g.key, roles: [...(g.roles ?? [])], tools, task: g.chat_task, credential: "" };
+  const a = app !== undefined && Object.hasOwn(apps, app) ? apps[app] : undefined;
+  if (app !== undefined && (a?.owner !== agent || typeof a.task !== "string" || !a.task)) throw new NoGrants(`agent ${agent.slice(0, 60)} doesn't answer in app ${app.slice(0, 60)}`);
+  return { kind: "run", agent, key: g.key, name: g.key, roles: [...(g.roles ?? [])], tools, task: a ? String(a.task) : g.chat_task, credential: "" };
 }
 
 /** A kernel-admitted job as its row says (admission.ts): who, on what, and the authority frozen when it was admitted. */

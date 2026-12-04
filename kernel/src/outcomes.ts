@@ -85,7 +85,7 @@ export function createPluginPost({ controlUrl, agentKey, postKey, timeoutMs = 30
 }
 export type PluginPost = ReturnType<typeof createPluginPost>;
 
-export function createOutcomes({ db, latency, plugin, once: shared, delegates, sawn, finish, snapshot, relay, facts, agentKey = (id) => id, chatTask, task, log = () => {} }: {
+export function createOutcomes({ db, latency, plugin, once: shared, delegates, sawn, finish, snapshot, relay, facts, agentKey = (id) => id, listed, task, log = () => {} }: {
   db: DatabaseSync; plugin: PluginPost;
   /** First-reply timing (latency.ts): a job's reply on its task. */
   latency?: Latency;
@@ -106,8 +106,8 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
   sawn?: (job: string) => number;
   /** A reply, once posted, also goes to the channel the owner wrote from (relay.ts); `turn` names the comments its turn read and when it began. */
   relay?: (job: { agent: string; task: string }, body: string, turn?: { start?: number; reads?: string[] }) => Promise<void>;
-  /** The grants table's `chat_task` for an agent: the only task a `listed` post may name (the lane's reply). */
-  chatTask?: (agent: string) => string | undefined;
+  /** Whether the grants table names this task for the agent: its `chat_task`, or the app task of an app it owns (the lane's posts). */
+  listed?: (agent: string, task: string) => boolean;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
   const once = shared ?? createOnce(db);
@@ -135,7 +135,7 @@ export function createOutcomes({ db, latency, plugin, once: shared, delegates, s
       if (!otherwise) return { comment: null, status: null };
     }
     // `listed` is the kernel's word: the grants table naming this task for the agent (its chat task), never the caller's.
-    if (req.scope === "listed" && chatTask?.(job.agent) !== job.task) throw new OutcomeError(403, "not-listed", `a listed post is only for a task the grants table names for agent ${job.agent}`);
+    if (req.scope === "listed" && !listed?.(job.agent, job.task)) throw new OutcomeError(403, "not-listed", `a listed post is only for a task the grants table names for agent ${job.agent}`);
     // A closed task takes no reply, and none is relayed: not a new comment on it, and not the channel copy of one posted
     // before it closed. The decision is made here, before the write, because the plugin has no conditional write and no way
     // to delete a comment (`post.js` reads, then writes: a window, not a guard). A close landing inside that window is refused
@@ -204,7 +204,7 @@ export type Outcomes = ReturnType<typeof createOutcomes>;
 /**
  * The fast lane's post (main.ts): a reply on the agent's own chat task as a `lane` outcome. That task is created by the board,
  * unassigned and in backlog, so `own` can never pass for it, and the post says `listed`. That word is not the lane's to claim:
- * `post` refuses it unless the grants table names the task as the agent's `chat_task`. The module names no task and no scope:
+ * `post` refuses it unless the grants table names the task as the agent's `chat_task` or its app's app task. The module names no task and no scope:
  * the kernel resolves both.
  */
 export function lanePoster(outcomes: Outcomes) {

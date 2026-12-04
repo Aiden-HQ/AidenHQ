@@ -1,4 +1,4 @@
-// app_page_canary (canary.ts): mint → one-shot browser on the canary network → the page's own POST /.aidenhq/notify → revoke.
+// app_page_canary (canary.ts): mint → one-shot browser on the canary network → the page's own POST /.aidenhq/ask → revoke.
 // The browser and kernel are fakes here, so the whole contract runs in CI; the real Chrome, the real test listener and a real
 // page run in render.e2e.test.ts (AIDENHQ_BROWSER_E2E=1).
 import assert from "node:assert/strict";
@@ -35,9 +35,9 @@ function deps(o: { mintStatus?: number; run?: object | (() => Promise<string>); 
 
 describe("app_page_canary", () => {
   it("mints for the app, runs the page on the canary network, and returns notify: fired with the reference and screenshot", async () => {
-    const { d, calls, runs } = deps({ run: { status: 200, intake: true, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap Keeper", notify: "fired", notifyStatus: 204, reference: "TEST-RT-2026-11-24-1", submittedAt: "2026-11-24T09:00:00.000Z", png: "iVBORw0KGgo=" } });
+    const { d, calls, runs } = deps({ run: { status: 200, intake: true, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap Keeper", notify: "fired", notifyStatus: 200, reference: "TEST-RT-2026-11-24-1", submittedAt: "2026-11-24T09:00:00.000Z", png: "iVBORw0KGgo=" } });
     const r = await pageCanary(app, { app: "roadmap-keeper", text: "TEST-RT-2026-11-24-1 canary", path: "/intake" }, d);
-    expect(r).toMatchObject({ ok: true, status: 200, notify: "fired", notifyStatus: 204, reference: "TEST-RT-2026-11-24-1", screenshot: "iVBORw0KGgo=", session: { id: "sess-1", revoked: true } });
+    expect(r).toMatchObject({ ok: true, status: 200, notify: "fired", notifyStatus: 200, reference: "TEST-RT-2026-11-24-1", screenshot: "iVBORw0KGgo=", session: { id: "sess-1", revoked: true } });
     // The session was minted for this app only, and revoked by id after the run.
     expect(calls.map((c) => [c.path, c.body])).toEqual([["/v1/test-session", { app: "roadmap-keeper" }], ["/v1/test-session/revoke", { sessionId: "sess-1" }]]);
     // The browser ran on the canary network, at the listener's host for this app, with the handoff's code and the text.
@@ -53,23 +53,23 @@ describe("app_page_canary", () => {
   it("a page that fired notify but never showed a reference is not a successful submission", async () => {
     // A same-origin analytics POST answering 200 is not the intake: without a reference the page itself displays, nothing
     // proves the feedback was saved, so the canary reports it unverified rather than ok.
-    const { d } = deps({ run: { status: 200, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 204, reference: null } });
+    const { d } = deps({ run: { status: 200, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 200, reference: null } });
     const r = await pageCanary(app, { app: "roadmap-keeper", text: "x" }, d);
-    expect(r).toMatchObject({ ok: false, status: 200, notify: "fired", notifyStatus: 204, reference: null, session: { revoked: true } });
+    expect(r).toMatchObject({ ok: false, status: 200, notify: "fired", notifyStatus: 200, reference: null, session: { revoked: true } });
   });
 
   it("a reference the page showed before the click is never proof this submission saved", async () => {
     // The page already says "Reference ABC-123"; a regression posts only analytics and still calls notify. No intake POST can
     // be named, so the canary stays unverified even though the old reference is on screen.
-    const { d } = deps({ run: { status: 200, intake: false, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 204, reference: null } });
+    const { d } = deps({ run: { status: 200, intake: false, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 200, reference: null } });
     const r = await pageCanary(app, { app: "roadmap-keeper", text: "x" }, d);
-    expect(r).toMatchObject({ ok: false, notify: "fired", notifyStatus: 204, session: { revoked: true } });
+    expect(r).toMatchObject({ ok: false, notify: "fired", notifyStatus: 200, session: { revoked: true } });
   });
 
   it("an intake the app refused is not a successful submission, even when the page still fires notify", async () => {
-    const { d } = deps({ run: { status: 500, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 204, reference: null } });
+    const { d } = deps({ run: { status: 500, finalUrl: `${canaryOrigin("roadmap-keeper")}/intake`, pageTitle: "Roadmap", notify: "fired", notifyStatus: 200, reference: null } });
     const r = await pageCanary(app, { app: "roadmap-keeper", text: "x" }, d);
-    expect(r).toMatchObject({ ok: false, status: 500, notify: "fired", notifyStatus: 204, session: { revoked: true } });
+    expect(r).toMatchObject({ ok: false, status: 500, notify: "fired", notifyStatus: 200, session: { revoked: true } });
   });
 
   it("a page that never posts notify is not-fired, and the session is still revoked", async () => {
@@ -97,7 +97,7 @@ describe("app_page_canary", () => {
   });
 
   it("mints only once the render has a slot, so a queued run never spends the 60-second handoff", async () => {
-    const { d, calls, runs } = deps({ run: { notify: "fired", notifyStatus: 204, reference: "R-1" } });
+    const { d, calls, runs } = deps({ run: { notify: "fired", notifyStatus: 200, reference: "R-1" } });
     let mintedWhenRun = false;
     const origRun = d.run;
     d.run = async (network, script, input, timeout, before) => {
@@ -119,7 +119,7 @@ describe("app_page_canary", () => {
     assert.doesNotThrow(() => new Function(script));
     expect(script).toContain('"/.auth/handoff?"');
     expect(script).toContain("--host-resolver-rules=MAP *.canary.localhost");
-    expect(script).toContain('new URL(n.url).pathname === "/.aidenhq/notify"');
+    expect(script).toContain('new URL(n.url).pathname === "/.aidenhq/ask"');
     expect(script).toContain("document.body.innerText");
     // The feedback form is chosen by its own wording, never "the first textbox and the first button"; the discovery rule is
     // exercised on the real snapshot outline in the tests below.

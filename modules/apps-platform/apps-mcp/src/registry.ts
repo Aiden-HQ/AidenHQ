@@ -42,8 +42,7 @@ const AppSchema = z
     compose: z.string().default("compose.yaml").refine(plainRel, "compose must be relative, without .."),
     host: z.string().default("local"),
     owner: z.string(),
-    // The agent people's feedback in a shared app wakes (its "App feedback: <app>" routine; default: owner). scripts/modules.ts.
-    feedback_to: z.string().regex(/^[a-z0-9][a-z0-9-]{0,62}$/).optional(),
+    feedback_to: z.never({ error: "feedback_to is gone: people's feedback wakes the app's owning agent through the app.feedback event (its routine subscribes); remove it" }).optional(),
     description: z.string(),
     port: z.number().int().min(1024).max(65535).refine((p) => p < PREVIEW_PORTS.min || p > PREVIEW_PORTS.max, `ports ${PREVIEW_PORTS.min}-${PREVIEW_PORTS.max} are the previews'`).optional(),
     expose: z.boolean().default(true), // tailscale serve --https=<port>; false for non-HTTP apps (databases)
@@ -58,6 +57,12 @@ const AppSchema = z
     auto_deploy: z.boolean().optional(),
     secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "secret names are env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).default([]), // files in the vault: <app>/<KEY>
     sources: z.array(z.string()).default([]),
+    // Named shortcuts a viewer sends to the app's owning agent: its inputs' names and one line of what it does.
+    actions: z.array(z.object({
+      name: z.string().regex(/^[a-z][a-z0-9_]{1,40}$/, "an action name is 2-41 lowercase letters, digits and _, starting with a letter"),
+      inputs: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,40}$/)).default([]),
+      does: z.string().min(1).max(200),
+    }).strict()).default([]).refine((l) => new Set(l.map((a) => a.name)).size === l.length, "action names are unique"),
     // An agent's narrow write path into the app's own API (app_api, api.ts): only these agent keys, only under these path
     // prefixes; apps-mcp signs each call's X-AidenHQ-Identity (identity.ts; docs/design/app-identity.md).
     api: z.object({
@@ -69,6 +74,8 @@ const AppSchema = z
       // Public routes an object-form caller may reach as member even when they are outside api.paths. Off by default: admin
       // is still held to api.paths, and the caller's own paths still narrow this grant.
       member_paths: z.array(memberPath).default([]),
+      // GET path prefixes any agent may read (app_query); no caller list needed for these.
+      reads: z.array(z.string().regex(PREFIX, "reads are plain absolute path prefixes")).optional(),
     }).strict().optional(),
     // Shared access (docs/design/access.md): people (not agents) who reach the app through
     // Cloudflare Access and the gate at https://<host>. Instance apps.yaml only (compile refuses it on module apps), sensitive.

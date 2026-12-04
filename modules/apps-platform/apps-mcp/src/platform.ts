@@ -342,7 +342,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
 
   /** Registry plus (cached) status, for the catalog. */
   async function listing() {
-    return apps().map((a) => ({ name: a.name, description: a.description, owner: a.owner, repo: a.repo, url: url(a), access: a.access, stateful: a.stateful, sources: a.sources, connects: a.connects, status: cached(a).state }));
+    return apps().map((a) => ({ name: a.name, description: a.description, owner: a.owner, repo: a.repo, url: url(a), access: a.access, stateful: a.stateful, sources: a.sources, actions: a.actions, reads: a.api?.reads ?? [], connects: a.connects, status: cached(a).state }));
   }
 
   /** Opens an incident unless one is already open (coalesced), and tells the maintainer's routine through the event log (ids only: it reads the detail with app_list). */

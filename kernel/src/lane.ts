@@ -6,20 +6,37 @@
 // (wakes.ts SELF_TAG: no wake), and each is posted at most once per turn. The kernel resolves the task and the author itself:
 // the lane names only the agent, never a task, so it can speak as the owner only in a lane agent's own chat. Both texts are
 // neutralised, so neither can forge a marker.
+// An app's asks and actions (app-access.ts) are threads on its app task, one per viewer: the kernel posts the viewer's words
+// there as the owning agent with a `kind=viewer` tag (never as the owner), and the lane's reply carries the thread's viewer in
+// its turn (`a<viewer>-…`), so every line of a thread is tagged with it and no viewer's turns reach another's.
 import { neutral, type Api } from "./channels.ts";
 import type { Once } from "./once.ts";
 import type { Latency } from "./latency.ts";
 import type { Facts } from "./facts.ts";
 import { factWriter, iso } from "./factlog.ts";
 import { httpError as fail } from "./http.ts";
+import type { Asked } from "../../modules/apps-platform/src/app-access.ts";
 
-/** Posts a comment as an agent once per `job` (outcomes.ts `post`, kind `lane`): the agent's own words, which wake nobody. */
-type PostAsAgent = (agent: string, task: string, job: string, body: string) => Promise<{ id: string }>;
+/** Posts a comment as an agent once per `job` (outcomes.ts `post`, kind `lane` or `viewer`): never the owner's words, and it wakes nobody. */
+type PostAsAgent = (agent: string, task: string, job: string, body: string, kind?: "lane" | "viewer") => Promise<{ id: string }>;
+/** The grants table as the lane reads it: each agent's chat task, and each app's owning agent (its Paperclip id) and app task. */
+type LaneGrants = { agents?: Record<string, Record<string, unknown>>; apps?: Record<string, { owner?: unknown; task?: unknown } | undefined> };
+/** The app intake's side the lane answers (app-access.ts): open viewer threads, and closing a thread's asks with its reply. */
+type Intake = { threads(): { app: string; viewer: string }[]; answer(app: string, viewer: string, request: string, reply: string): unknown };
+
+/** An app's owning agent and app task from the grants table, when that agent has a fast lane to answer in it. */
+export function appTaskOf(g: LaneGrants, app: string): { owner: string; task: string } | undefined {
+  const a = g.apps && Object.hasOwn(g.apps, app) ? g.apps[app] : undefined;
+  const owner = typeof a?.owner === "string" ? a.owner : "", task = typeof a?.task === "string" ? a.task : "";
+  return owner && task && typeof g.agents?.[owner]?.chat_task === "string" ? { owner, task } : undefined;
+}
 
 const TURN = /^[A-Za-z0-9_-]{1,59}$/;
+/** A turn on an app thread names its viewer first: `a<viewer>-…`. */
+const THREAD_TURN = /^a([0-9a-f]{10})-[A-Za-z0-9_-]{1,40}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;
 
-export function createLane({ latency, once, owner, postAsAgent, grantsFile, facts, log = () => {} }: {
+export function createLane({ latency, once, owner, postAsAgent, grantsFile, intake = () => undefined, facts, log = () => {} }: {
   /** The fact log: the owner's words are a task.commented fact (actor `account:<via>`). */
   facts?: Facts;
   /** First-reply timing (latency.ts). */
@@ -29,7 +46,9 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
   /** The control plane as the owner. */
   owner: Api;
   postAsAgent: PostAsAgent;
-  grantsFile: () => { agents?: Record<string, Record<string, unknown>> };
+  grantsFile: () => LaneGrants;
+  /** The app intake (the accounts' app access, built after the lane). */
+  intake?: () => Intake | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
   // The owner's side, once (once.ts): a retry after an unknown outcome looks for the turn's tag first. (The agent's side is the
@@ -48,8 +67,29 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
   })).value;
 
   return {
+    /** Whether an app's asks have someone to answer them: an owning agent with a fast lane, and its app task. */
+    askable: (app: string) => Boolean(appTaskOf(grantsFile(), app)),
+
+    /** A viewer's ask or action onto the app task, as that viewer's thread line (posted once per request). */
+    async ask(a: Asked): Promise<void> {
+      const t = appTaskOf(grantsFile(), a.app);
+      if (!t) throw fail(409, "conflict", `${a.app} has no agent with a fast lane to answer it`);
+      // The first line is the kernel's: who asked and where. The rest is the viewer's, neutralised like every lane text.
+      const said = a.action ? `Action ${a.action.name}: ${a.action.does}\nInputs: ${JSON.stringify(a.action.inputs)}` : a.text;
+      await postAsAgent(t.owner, t.task, `lane-v${a.viewer}-${a.id.replace(/^req_/, "")}`, neutral(`${a.email} (${a.role}) in ${a.app}\n${said.slice(0, 8000)}`), "viewer");
+    },
+
+    /** Every viewer thread with an open ask, for the lane's scan: the owning agent, the app, its app task and the viewer. */
+    threads(): { agent: string; app: string; task: string; viewer: string }[] {
+      const g = grantsFile();
+      return (intake()?.threads() ?? []).flatMap((t) => {
+        const at = appTaskOf(g, t.app);
+        return at ? [{ agent: at.owner, app: t.app, task: at.task, viewer: t.viewer }] : [];
+      });
+    },
+
     /** One lane turn onto the agent's chat task: the owner's words first (when the lane received them), then its reply. */
-    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown }) {
+    async exchange(module: string, b: { agent?: unknown; turn?: unknown; owner_text?: unknown; reply?: unknown; via?: unknown; answers?: unknown; first_for?: unknown; app?: unknown; request?: unknown }) {
       const agent = typeof b.agent === "string" ? b.agent : "";
       const turn = typeof b.turn === "string" && TURN.test(b.turn) ? b.turn : "";
       const said = typeof b.owner_text === "string" ? neutral(b.owner_text.slice(0, 8000)).trim() : "";
@@ -61,7 +101,13 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
       const firstFor = typeof b.first_for === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.first_for) ? b.first_for : "";
       const via = typeof b.via === "string" && /^[a-z]{1,20}$/.test(b.via) ? b.via : "chat";
       if (!agent || !turn || (!said && !reply)) throw fail(400, "bad_request", "send {agent, turn ([A-Za-z0-9_-]), owner_text?, reply?, via?, answers?} with at least one text");
-      const task = grantsFile().agents?.[agent]?.chat_task;
+      // An app thread: the app's own task, only for its owning agent, a reply only, under a turn that names the thread's viewer.
+      const app = typeof b.app === "string" ? b.app : "";
+      const thread = app ? THREAD_TURN.exec(turn) : null;
+      if (app && (!thread || said)) throw fail(400, "bad_request", "an app thread takes a reply only, under a turn a<viewer>-…");
+      const at = app ? appTaskOf(grantsFile(), app) : undefined;
+      if (app && at?.owner !== agent) throw fail(404, "not_found", `${agent} doesn't answer in ${app}`);
+      const task = at ? at.task : grantsFile().agents?.[agent]?.chat_task;
       if (typeof task !== "string" || !task) throw fail(404, "not_found", `${agent} has no chat task (no chat: block)`);
       const job = `lane-${turn}`;
       if (answers && `${job}_${answers}`.length > 64) throw fail(400, "bad_request", "answers is too long for this turn");
@@ -75,8 +121,14 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
         out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
+      // The thread's asks are answered by this reply: the newest one the turn read and every older open one of that viewer.
+      if (thread && reply && typeof b.request === "string") {
+        const i = intake();
+        if (!i) throw fail(503, "unavailable", "the app intake isn't open yet");
+        i.answer(app, thread[1]!, b.request, reply);
+      }
       const timed = answers || firstFor;
-      if (reply && timed && latency) {
+      if (!app && reply && timed && latency) {
         // The reply's own time; a board chat message (posted by the board, not through `said`) is read back off the response path.
         const repliedAt = Date.now();
         void (async () => {

@@ -121,19 +121,29 @@ export async function targetContainer(app: App, service: string, resolve: Resolv
   return c.Id;
 }
 
+export interface ApiDeps { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }
+type ApiResult = { status: number; headers: ResponseHeaders; body: unknown };
+
 /** `target`: where the request is sent from (platform.ts targetApi): the app's container, or hosted its pod's address. */
-export async function callApi(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown; role?: "admin" | "member" }, d: { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }): Promise<{ status: number; headers: ResponseHeaders; body: unknown }> {
+export async function callApi(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown; role?: "admin" | "member" }, d: ApiDeps): Promise<ApiResult> {
   if (!METHODS.includes(req.method)) throw new Error(`method must be one of ${METHODS.join(", ")}`);
   const role = req.role ?? "admin";
   if (role !== "admin" && role !== "member") throw new Error(`role must be admin or member, not ${JSON.stringify(req.role)}`);
   authorize(app, callerKey, req.path, req.method, role);
+  return deliver(app, callerKey, req, role, d);
+}
+
+/**
+ * Sends one already-authorized request as the agent's signed identity and returns the app's answer. The token holds only this
+ * method and path; the default role is admin (app_api, confined by authorize to api.paths), `member` is app_view's signed-in
+ * identity (a public-route check, or app_query's read-only GET).
+ */
+export async function deliver(app: App, callerKey: string, req: { method: Method; path: string; body?: unknown }, role: "admin" | "member", d: ApiDeps): Promise<ApiResult> {
   const t = apiTarget(app);
   const container = await d.target(app, t.service);
   const base = `${t.protocol}//127.0.0.1${t.port ? `:${t.port}` : ""}`;
   const url = new URL(base + req.path);
   if (url.origin !== base || url.pathname !== req.path.split("?")[0]) throw new Error(`bad path ${req.path}`);
-  // authorize() confined admin calls to api.paths; the token holds only this method and path. The default is admin
-  // there; role: "member" reuses app_view's signed-in member identity for a public-route check.
   const token = d.sign(app.name, callerKey, { ...memberScope([req.method]), ...(role === "admin" ? { role: "admin" } : {}), path: url.pathname });
   const hide = (s: string) => s.replaceAll(token, "***"); // the token never reaches the agent
   const headers: Record<string, string> = { [IDENTITY_HEADER]: token, accept: "application/json" };

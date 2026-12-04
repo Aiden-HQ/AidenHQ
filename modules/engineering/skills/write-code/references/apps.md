@@ -23,4 +23,5 @@ for one on its own.
 - **An agent API that describes itself.** An app agents write to through `app_api` serves `GET <path>/schema`, listing
   every operation (reads with their query parameters, writes with their payload shapes), generated from the types its
   parser uses. Agents read it instead of guessing, and call a write path only with a real payload.
+- **Ask, actions and feedback through the agent.** A page talks to the app's owning agent only through the starter's `src/lib/agent.ts` (same-origin `POST /.aidenhq/ask`): `ask(text)`, `act(name, inputs)` for a shortcut the registry's `actions` declares (`name`, `inputs`, `does`), `reply(id)` for the answer, `feedback()` once the server stored what people sent into the app's own intake (the agent wakes and reads it through the app). An app's read API is its `api.reads` prefixes (GET only, any agent through `app_query`), served with `GET <path>/schema`.
 - **Its own CI files.** `REVIEW.md` and the data-app migration and security-fix rules in the skill's "App repositories" section.
