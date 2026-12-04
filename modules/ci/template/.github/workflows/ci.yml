@@ -125,7 +125,8 @@ jobs:
   # The `image-scan` check: grype scans each possibly-changed image's directory (lock files, manifests) and every base image its FROM and COPY --from
   # lines name, and fails on a high or critical vulnerability that has a fix. Nothing is built and no PR code runs: .github/supply-chain/image-scan.ts reads
   # each Dockerfile as text and passes grype only digest-pinned references. Packages RUN steps install are not covered. It is the evidence for image and
-  # CVE work (Engineers have no Docker). grype is baked into AidenHQ's runner image (the security scanner's pin).
+  # CVE work (Engineers have no Docker). What a Dockerfile's own steps clear (a plain `apt-get upgrade`, an image only partly copied out) is
+  # listed in .github/image-scan-exceptions.yaml, and a finding no release fixes yet in .github/image-scan-accepted.yaml, both read from the base commit. grype is baked into AidenHQ's runner image (the security scanner's pin).
   image-scan:
     needs: image-changes
     if: needs.image-changes.outputs.dockerfiles != ''
@@ -148,11 +149,12 @@ jobs:
           { git show "$BASE_SHA:.github/supply-chain/image-scan.ts" || git show "$BASE_SHA:.github/supply-chain/image-scan.mjs"; } > "$RUNNER_TEMP/image-scan.ts" \
             || { echo "::error::the base commit has no .github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
           git show "$BASE_SHA:.github/image-scan-exceptions.yaml" > "$RUNNER_TEMP/exceptions.yaml" 2>/dev/null || : > "$RUNNER_TEMP/exceptions.yaml"
+          git show "$BASE_SHA:.github/image-scan-accepted.yaml" > "$RUNNER_TEMP/accepted.yaml" 2>/dev/null || : > "$RUNNER_TEMP/accepted.yaml"
           mkdir -p "$RUNNER_TEMP/grype-db"
           # DOCKERFILES is split on spaces, never globbed (set -f); the find step refused any path with whitespace or a leading -, and
           # -- ends the options.
           set -f
-          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --exceptions "$RUNNER_TEMP/exceptions.yaml" -- $DOCKERFILES
+          GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" -- $DOCKERFILES
 
   # Never runs the PR's code: the reviewer only reads it. Its scripts and rules come from the base commit, so a PR can't loosen its own review; the
   # gate comes from the default branch's current tip, so a gate update protects every open PR. Only the PR that first adds CI passes unreviewed.

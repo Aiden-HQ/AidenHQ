@@ -28,7 +28,10 @@ type LoopOptions = {
    * Dependabot duty runs (no rounds, no recoveries). `dependabot`: which bumps get an Engineer task: `all` once their
    * checks finish (the default), none (`off`), or only `failing` ones, those with a check that finished red (the repo's ship entry).
    */
-  repos: { repo: string; duties: "all" | "dependabot"; dependabot?: "off" | "failing" | "all" }[]; kernelUrl: string; /** Ship's own token (kernel.tasks). */ key: string; cacheDir: string;
+  repos: { repo: string; duties: "all" | "dependabot"; dependabot?: "off" | "failing" | "all" }[];
+  /** A repo the feed names that isn't watched yet (a new repo of the fleet's org): its duties to watch it with, or null to leave it alone. */
+  admit?: (repo: string) => { dependabot: "off" | "failing" | "all" } | null;
+  kernelUrl: string; /** Ship's own token (kernel.tasks). */ key: string; cacheDir: string;
   gh: Gh; log?: (msg: string, f?: Record<string, unknown>) => void;
   /** Which task opened each PR (github's pr-tasks.json): PR url (lower case) -> { task, branch }. */
   openers: () => Promise<Record<string, { task: string; branch: string }>>;
@@ -228,7 +231,17 @@ export function startLoop(o: LoopOptions) {
     }
     writeJson(sweepFile, { at });
   }
-  return { tick, pass, sweepDaily, repos: o.repos.map((r) => r.repo) };
+  /** The watched repo an event's resource names, admitting a new one `admit` takes (watched from the next pass on, sweeps and ticks included). */
+  function watch(resource: string): string | undefined {
+    const known = o.repos.find((r) => r.repo.toLowerCase() === resource.toLowerCase());
+    if (known) return known.repo;
+    const a = o.admit?.(resource);
+    if (!a) return undefined;
+    o.repos.push({ repo: resource, duties: "all", dependabot: a.dependabot });
+    log("watching a new fleet repo", { repo: resource });
+    return resource;
+  }
+  return { tick, pass, sweepDaily, watch, get repos() { return o.repos.map((r) => r.repo); } };
 }
 
 type Duty = { duties: "all" | "dependabot"; dependabot: "off" | "failing" | "all" };
@@ -261,9 +274,8 @@ export const RETRY_MS = 60_000;
  * process's: a start reads every repo once (an apply restarts it, so a settings change is read too), as do a gap in the log
  * (kept three days) and a resume from the kill switch. Paused, the log isn't read, so nothing is passed over.
  */
-export function followFeed(loop: ReturnType<typeof startLoop>, o: { kernel: Pick<KernelClient, "call">; paused(): boolean; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
+export function followFeed(loop: Pick<ReturnType<typeof startLoop>, "pass" | "sweepDaily" | "repos"> & { watch?: (resource: string) => string | undefined }, o: { kernel: Pick<KernelClient, "call">; paused(): boolean; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
   const log = o.log ?? (() => {}), now = o.now ?? Date.now;
-  const byName = new Map(loop.repos.map((r) => [r.toLowerCase(), r]));
   /** Each repo to pass, and when; the repos whose pass is in flight. */
   const due = new Map<string, number>(), running = new Map<string, Promise<void>>();
   /** One repo's pass, taken off `due`: what it asks (or a failure's retry) goes back on unless something sooner came meanwhile. */
@@ -282,7 +294,7 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { kernel: Pick
   // The cursor is this process's: a start and a gap in the log read every repo once; an event names the repo it passes.
   const read = followLog(o.kernel, {
     connection: "github", limit: 200, onStart: everyRepo, onGap: everyRepo,
-    onEvents: (events) => { for (const e of events) { const r = byName.get(e.resource.toLowerCase()); if (r) due.set(r, 0); } },
+    onEvents: (events) => { for (const e of events) { const r = loop.watch ? loop.watch(e.resource) : loop.repos.find((x) => x.toLowerCase() === e.resource.toLowerCase()); if (r) due.set(r, 0); } },
   });
   async function pump() {
     if (busy) return;

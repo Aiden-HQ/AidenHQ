@@ -991,6 +991,23 @@ test("the change feed drives the passes: every repo once at the start, then a re
   assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "a resume reads every repo");
 });
 
+test("a feed event on a new repo of the fleet's org gets it watched (passed, swept, kept in the set); another org's repo is not", async () => {
+  const passed = [];
+  const o = { repos: [{ repo: "acme/app", duties: "all" }], kernelUrl: "http://x", key: "k", cacheDir: mkdtempSync(join(tmpdir(), "ship-")), gh: async () => ({ status: 200, body: {} }), openers: async () => ({}), sweep: async () => ({ deleted: [], kept: [] }), recover: async () => ({}), adopted: { begin() {}, see() {}, open: async () => {}, gone: async () => {} }, admit: (r) => (r.startsWith("fleet/") ? { dependabot: "all" } : null) };
+  const loop = startLoop(o);
+  const spy = { ...loop, pass: async (r) => { passed.push(r); return undefined; } };
+  let seq = 0;
+  const queue = [];
+  const feed = followFeed(spy, { paused: () => false, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
+  feed.stop();
+  await feed.pump();
+  passed.splice(0);
+  queue.push({ resource: "fleet/velocity", kind: "pull_request.labeled" }, { resource: "elsewhere/x", kind: "push" });
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["fleet/velocity"], "the new fleet repo is passed, the other org's is not");
+  assert.deepEqual(loop.repos, ["acme/app", "fleet/velocity"], "and it joins the watch set, so sweeps and ticks reach it");
+});
+
 test("repos pass side by side: a slow repo's pass never holds another's, and an event during a pass passes that repo again", async () => {
   const passed = [];
   let release;

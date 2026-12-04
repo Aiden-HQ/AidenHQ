@@ -16,3 +16,6 @@
 # A tripwire for drift; the owner's review of each Dockerfile is the control.
 exceptions:
   - { image: node, path: /usr/local/lib/node_modules/npm/**, when: "RUN npm install -g npm@", reason: "node's bundled npm (vulnerable undici, brace-expansion): the app starter's Dockerfile replaces it with a pinned npm" }
+  - { image: node, path: /var/lib/dpkg/status, when: build-stage, reason: "only /usr/local (node and npm) and the app's built files are copied out of the node stages; its Debian packages never ship" }
+  - { image: oven/bun, path: /var/lib/dpkg/status, when: build-stage, reason: "only /usr/local/bin/bun is copied out of the bun image; its Debian packages never ship" }
+  - { image: debian, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the sid-slim base lags sid (glibc, openssl); the Dockerfile upgrades every installed package and fails below the fixed versions, so the base's package list never ships" }
