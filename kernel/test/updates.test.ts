@@ -10,6 +10,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
+import { floorRefusal, goodProduct, parseFloor } from "../../scripts/compiler/checkpoint.ts";
 import { Refused, candidateMarked, check, createUpdates, gitOwn, ownCredentials, readState, runCheck, verify, verifyMain } from "../src/updates.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { testGit as git } from "./git.ts";
@@ -300,7 +301,50 @@ test("only graduated releases install: a pre-release is never offered or said, a
   s = await check({ ...n.d, now: () => NIGHT });
   assert.match(s.error, /403/);
   assert.ok(!s.events?.some((e) => e.id.startsWith("refused:")));
-  await assert.rejects(verify(n.d, text, "2026.11.3", n.D2), (e) => !(e instanceof Refused) && /403/.test(e.message));
+  await assert.rejects(verify(n.d, git(n.d.inst, "show", "HEAD:instance.yaml"), "2026.11.3", n.D2), (e) => !(e instanceof Refused) && /403/.test(e.message));
+});
+
+test("a checkpoint: an install before it hops through it by itself, and compile refuses a jump past it", async () => {
+  const w = world();
+  // 2026.11.4 (K3) no longer reads data from before 2026.11.3: its kernel names that release as its checkpoint.
+  const src = join(w.root, "gh", "src", "AidenHQ"), bare = join(w.root, "gh", "Aiden-HQ", "AidenHQ.git");
+  mkdirSync(join(src, "kernel"), { recursive: true });
+  writeFileSync(join(src, "kernel", "checkpoint.json"), JSON.stringify({ release: "2026.11.3", kernel: w.K2 }));
+  git(src, "add", "-A"); git(src, "commit", "-qm", "checkpoint");
+  const K3 = git(src, "rev-parse", "HEAD");
+  git(src, "push", "-q", bare, "--mirror", "--force");
+  writeFileSync(join(w.distro.src, "releases", "2026.11.4.json"), JSON.stringify(release("2026.11.4", K3)));
+  git(w.distro.src, "add", "-A"); git(w.distro.src, "commit", "-qm", "2026.11.4");
+  const D3 = git(w.distro.src, "rev-parse", "HEAD");
+  git(w.distro.src, "tag", "2026.11.4", D3);
+  w.distro.push();
+  w.tags.push("2026.11.4");
+  w.published["2026.11.4"] = { ...release("2026.11.4", K3), tested: { ci_run: "https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/33", suites: ["kernel-only"] } };
+  w.runs[33] = { path: ".github/workflows/release.yml", head_sha: D3, head_branch: "2026.11.4", event: "push", status: "completed", conclusion: "success" };
+  // Asked for the newest, the check prepares the checkpoint, quietly: no refusal is said about 2026.11.4.
+  let s = await check({ ...w.d, now: () => DAY }, { release: "2026.11.4", by: "account:a1" });
+  assert.deepEqual([s.available.name, s.ready.release], ["2026.11.3", "2026.11.3"]);
+  assert.ok(!s.events.some((e) => /refused|didn't start/.test(e.id + e.text)));
+  await assert.rejects(verifyMain(w.d, git(w.d.inst, "show", "HEAD:instance.yaml"), K3), (e) => e instanceof Refused && /needs 2026\.11\.3 installed first/.test(e.message));
+  // A hop that failed (it never landed) blocks every newer release, so the night retries it once per newest release needing it.
+  const failedDir = join(w.root, "state", "failed");
+  mkdirSync(failedDir, { recursive: true });
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ failed: ["2026.11.3"] }));
+  let f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.deepEqual([f.ready?.release, f.ready?.by, f.hopRetry], ["2026.11.3", "auto-update", "2026.11.4"]);
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ ...f, ready: undefined }));
+  f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.equal(f.ready, undefined, "once per newest release");
+  // Installed (landed on main, running): the next check takes the newest.
+  git(join(w.root, "inst.git"), "update-ref", "refs/heads/main", s.ready.sha);
+  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n${JSON.stringify({ n: 2, product: w.K2, health: "good" })}\n`);
+  s = await check({ ...w.d, dir: join(w.root, "state", "after"), now: () => NIGHT });
+  assert.deepEqual([s.current.name, s.ready.release], ["2026.11.3", "2026.11.4"]);
+  // Compile's guard on the newest good generation: K1 is older than the checkpoint, K2 is not; no ledger is a fresh install.
+  const floor = parseFloor(git(src, "show", `${K3}:kernel/checkpoint.json`));
+  assert.match(floorRefusal(floor, ["-C", src], w.K1), /runs .+, older than checkpoint 2026\.11\.3/);
+  assert.equal(floorRefusal(floor, ["-C", src], goodProduct(join(w.root, "state"))), null);
+  assert.equal(goodProduct(join(w.root, "nowhere")), null);
 });
 
 test("the night files the release as one kernel.apply, which codehost-local lands; its outcome is told once", async () => {

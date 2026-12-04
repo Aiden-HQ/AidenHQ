@@ -13,6 +13,7 @@ import { ensureIdentityKeys } from "./identity.ts";
 import { report, staticCheck } from "./agent-check.ts";
 import { publishHandbooks, sizesReport } from "./handbook.ts";
 import { checkDataVersion } from "./compiler/data-version.ts";
+import { FLOOR_FILE, floorRefusal, goodProduct, parseFloor } from "./compiler/checkpoint.ts";
 import { scramVerifier, sourceSecret } from "./compiler/warehouse.ts";
 import { hostFetch } from "./compiler/sources.ts";
 import { readRelease } from "./compiler/release.ts";
@@ -25,6 +26,11 @@ const die: (msg: string) => never = (msg) => { console.error(`compile: ${msg}`);
 const stage = process.argv.includes("--stage") || process.env.AIDENHQ_COMPILE_STAGE === "1";
 const cfgOut = join(repo, stage ? "config.next" : "config");
 const composeOut = join(repo, stage ? "compose.modules.next.yaml" : "compose.modules.yaml");
+// Before anything is written: this product never starts on a host older than its checkpoint (it no longer reads that data).
+try {
+  const why = floorRefusal(parseFloor(readFileSync(join(repo, FLOOR_FILE), "utf8")), ["-C", repo], goodProduct(env("AIDENHQ_STATE_DIR")));
+  if (why) die(why);
+} catch (e) { die((e as Error).message); }
 if (stage) { rmSync(cfgOut, { recursive: true, force: true }); mkdirSync(cfgOut, { recursive: true }); }
 
 const instanceDir = env("AIDENHQ_INSTANCE_DIR");

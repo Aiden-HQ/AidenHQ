@@ -24,7 +24,7 @@
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { DatabaseSync } from "node:sqlite";
@@ -34,6 +34,7 @@ import { hourWords, NIGHT } from "./clock.ts";
 import { ciRefusal, ciRunsUrl, resolveRelease } from "../../scripts/compiler/release.ts";
 import { fleetGenerations } from "./generations.ts";
 import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler/sources.ts";
+import { descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
 
 type Dict = Record<string, unknown>;
 export const DISTRO = "Aiden-HQ/aidenhq-distro";
@@ -47,6 +48,8 @@ const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.
 export class Refused extends Error {}
 /** A release whose kernel is behind the running product (cut before the main commit the owner moved to): refused, quietly. */
 export class Behind extends Refused {}
+/** A release whose checkpoint this host hasn't reached: skipped quietly, so the check takes an older release as the hop. */
+export class NeedsHop extends Behind {}
 
 /** The host's candidate exception (graduation's test instance): read only by the CLI's check, from the shell that runs it. */
 export const CANDIDATE_ENV = "AIDENHQ_UPDATE_CANDIDATE";
@@ -117,6 +120,8 @@ export type State = {
   events?: { id: string; text: string }[];
   /** The owner's Update now, kept until a check has run it: `tries` failed checks so far, the next not before `after`. */
   asking?: { release: string; by: string; tries: number; after: number };
+  /** The newest release a failed hop was retried for (once each). */
+  hopRetry?: string;
   /** A release the owner asked for that lost its land to another change on main, and how many times (it is prepared again). */
   moved?: { release: string; n: number };
 };
@@ -195,12 +200,7 @@ export function ownCredentials(inst: string): GitConfig {
     return (nl === -1 ? [record, "true"] : [record.slice(0, nl), record.slice(nl + 1)]) as [string, string];
   });
 }
-function isAncestor(repo: string, a: string, b: string): boolean {
-  if (spawnSync("git", ["--git-dir", repo, "cat-file", "-e", `${a}^{commit}`]).status !== 0) return false;
-  const r = spawnSync("git", ["--git-dir", repo, "merge-base", "--is-ancestor", a, b], { encoding: "utf8" });
-  if (r.status === 0 || r.status === 1) return r.status === 0;
-  throw new Error(`git merge-base: ${String(r.stderr).trim().slice(0, 200)}`);
-}
+const isAncestor = (repo: string, a: string, b: string) => descends(["--git-dir", repo], a, b);
 /** The cache repository holding `w.sha`, its main fetched, and whether the sha is on it. A missing sha is a refusal; a failed fetch throws a plain error (retried). */
 function onMain(d: Pick<Deps, "fetch">, w: Where, what: string): string {
   let repo: string;
@@ -254,18 +254,26 @@ function dropOfficial(doc: YAML.Document): string {
   return doc.toString({ lineWidth: 0 });
 }
 
+/** The checkpoint `kernel` names (kernel/checkpoint.json; none before the file existed). Throws NeedsHop when the product this host runs
+ * (its newest good generation; the pin's when there is no ledger) is older than it, Refused when the floor isn't in the kernel's history. */
+function hopCheck(kernelRepo: string, kernel: string, generations: string | undefined, instance: Dict, what: string) {
+  let floor: Floor | null;
+  try { floor = parseFloor(execFileSync("git", ["--git-dir", kernelRepo, "show", `${kernel}:${FLOOR_FILE}`], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); }
+  catch (e) { if ((e as { status?: number }).status === 128) return; throw new Refused(`${what}: ${(e as Error).message}`); }
+  if (!floor) return;
+  if (!isAncestor(kernelRepo, floor.kernel, kernel)) throw new Refused(`${what}'s checkpoint ${floor.release} isn't in its kernel's history`);
+  const runs = runningRelease(generations, null)?.product ?? effectiveProduct(instance) ?? String(instance.product ?? "");
+  if (!isAncestor(kernelRepo, floor.kernel, runs)) throw new NeedsHop(`${what} needs ${floor.release} installed first`);
+}
+
 /** The release `name` at distro commit `sha`, checked as an update of `instance`. Throws Refused when a check fails; any other error is
  * the network's, retried next time. `candidate` (graduation's test instance) waives only the graduated check. */
-export async function verify(d: Pick<Deps, "base" | "fetch" | "download">, text: string, name: string, sha: string, candidate = false): Promise<Candidate & { text: string }> {
+export async function verify(d: Pick<Deps, "base" | "fetch" | "download" | "generations">, text: string, name: string, sha: string, candidate = false): Promise<Candidate & { text: string }> {
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
   if (!cur) throw new Refused("this instance doesn't follow a release from the official distro repo");
   if (!NAME.test(name) || !SHA.test(sha)) throw new Refused(`${plain(name, 40)} isn't a release name with a commit`);
   if (compareRelease(name, cur.name) <= 0) throw new Refused(`${name} isn't newer than ${cur.name}: downgrades are refused`);
-  // Graduated: published and not a pre-release (a missing release is the API's 404, a plain error: retried).
-  const rel = await d.download(`https://api.github.com/repos/${DISTRO}/releases/tags/${name}`);
-  if (!isMap(rel) || rel.tag_name !== name || rel.draft !== false) throw new Refused(`${name} isn't a published release`);
-  if (rel.prerelease !== false && !candidate) throw new Refused(`${name} is a pre-release: it hasn't graduated yet`);
   const distro = onMain(d, at(d, DISTRO, sha), `${name}'s commit`);
   let file: Dict;
   try { file = JSON.parse(execFileSync("git", ["--git-dir", distro, "show", `${sha}:releases/${name}.json`], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] })) as Dict; } catch { throw new Refused(`${name} has no readable releases/${name}.json at ${sha.slice(0, 12)}`); }
@@ -279,6 +287,12 @@ export async function verify(d: Pick<Deps, "base" | "fetch" | "download">, text:
   const product = String(instance.product ?? "");
   const kernelRepo = onMain(d, at(d, KERNEL, kernel), `${name}'s kernel`);
   if (!isAncestor(kernelRepo, product, kernel)) throw new (isAncestor(kernelRepo, kernel, product) ? Behind : Refused)(`${name}'s kernel ${kernel.slice(0, 12)} doesn't descend from the running product ${product.slice(0, 12)}`);
+  hopCheck(kernelRepo, kernel, d.generations, instance, name);
+  // Graduated: published and not a pre-release (a missing release is the API's 404, a plain error: retried). After the git-only
+  // checks, so walking down to a hop costs no API calls.
+  const rel = await d.download(`https://api.github.com/repos/${DISTRO}/releases/tags/${name}`);
+  if (!isMap(rel) || rel.tag_name !== name || rel.draft !== false) throw new Refused(`${name} isn't a published release`);
+  if (rel.prerelease !== false && !candidate) throw new Refused(`${name} is a pre-release: it hasn't graduated yet`);
   const next = pinText(text, file, name, sha);
   // The release workflow's stamp: the published asset is this file with `tested` written, from a release.yml run on this commit.
   const asset = await d.download(`${GITHUB}/${DISTRO}/releases/download/${name}/${name}.json`);
@@ -323,6 +337,7 @@ export async function verifyMain(d: Pick<Deps, "base" | "fetch" | "download" | "
   if (reapply) {
     if (runningRelease(d.generations, { name: cur.name, product }, runs)?.product === runs) throw new Refused(`this server already runs ${sha.slice(0, 12)}`);
   } else if (!isAncestor(kernelRepo, product, sha)) throw new Refused(`${sha.slice(0, 12)} doesn't descend from the running product ${product.slice(0, 12)}: downgrades are refused`);
+  try { hopCheck(kernelRepo, sha, d.generations, instance, sha.slice(0, 12)); } catch (e) { throw e instanceof NeedsHop ? new Refused(`${e.message}: update to it first`) : e; }
   const ci = ciRefusal(await d.download(ciRunsUrl(sha)), sha);
   if (ci) throw new Refused(ci);
   const doc = YAML.parseDocument(text);
@@ -394,16 +409,18 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
   delete s.checkFailed;
   s.available = null;
   let next = "";
+  // Releases skipped because this host must reach their checkpoint first: an Update now for one of them takes the hop.
+  const hops = new Set<string>();
   if (cur) {
     try {
-      // Graduated releases only, never said to the owner (a pre-release is still being tested). The candidate run looks at that one tag alone.
+      // Graduated releases only, never said to the owner (a pre-release is still being tested). The candidate run adds that one tag.
       const newer = newerTags(d, cur.name);
-      const stable = candidate || !newer.length ? null : await stableReleases(d);
-      const tags = newer.filter((t) => (candidate ? t.name === candidate : !!stable?.has(t.name)));
-      if (candidate && !tags.length) s.error = `${plain(candidate, 40)} isn't a release tag newer than ${cur.name}`;
+      const stable = newer.length ? await stableReleases(d) : null;
+      const tags = newer.filter((t) => t.name === candidate || !!stable?.has(t.name));
+      if (candidate && !newer.some((t) => t.name === candidate)) s.error = `${plain(candidate, 40)} isn't a release tag newer than ${cur.name}`;
       for (const tag of tags) {
         try {
-          const { text: pinned, ...c } = await verify(d, text, tag.name, tag.sha, !!candidate);
+          const { text: pinned, ...c } = await verify(d, text, tag.name, tag.sha, tag.name === candidate);
           if (!(s.events ?? []).some((e) => e.id === `available:${c.name}`)) event(s, `available:${c.name}`, s.auto
             ? `AidenHQ ${c.name} is available. It installs tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}). To install it now or see what changed, open Settings > Instance.`
             : `AidenHQ ${c.name} is available. Auto-updates are off: to install it, open Settings > Instance and press Update now, where what changed is listed.`);
@@ -412,7 +429,8 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
           break;
         } catch (e) {
           if (!(e instanceof Refused)) throw e;
-          if (e instanceof Behind) continue; // older than what runs here (the owner moved to a later main commit): nothing to say
+          if (e instanceof NeedsHop) hops.add(tag.name);
+          if (e instanceof Behind) continue; // older than what runs here (the owner moved to a later main commit), or a hop first: nothing to say
           s.error = `${tag.name} was refused: ${plain(e.message)}`;
           event(s, `refused:${tag.name}`, `AidenHQ ${tag.name} was published but failed this server's checks (${plain(e.message, 200)}), so it won't be installed. Nothing changed here.`);
         }
@@ -445,12 +463,24 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
     writeState(d, s);
     return s;
   }
-  const by = !a || busy ? null : asked?.release === a.name ? String(asked.by).slice(0, 100)
-    : s.auto && atNight(now, s.timezone) && !(s.failed ?? []).includes(a.name) ? "auto-update" : null;
+  // A failed hop blocks every newer release, so the night retries it once per newest release that needs it: the hop itself when it
+  // never landed, else a re-apply of its landed pin (a new instance commit, which also lifts the failed pair's hold).
+  const night = !!s.auto && atNight(now, s.timezone), newestHop = [...hops][0];
+  const retry = night && !asked && !busy && !!newestHop && s.hopRetry !== newestHop;
+  const failedA = !!a && (s.failed ?? []).includes(a.name);
+  const by = !a || busy ? null : asked && (asked.release === a.name || hops.has(asked.release)) ? String(asked.by).slice(0, 100)
+    : night && (!failedA || retry) ? "auto-update" : null;
+  if (retry && ((failedA && by) || (!a && s.differs))) s.hopRetry = newestHop;
+  if (retry && !a && s.differs) {
+    try { s.ready = prepareMain(d, await verifyMain(d, text, pinProduct), text, "auto-update"); } catch (e) {
+      if (!(e instanceof Refused)) s.checkFailed = true;
+      s.error = plain((e as Error).message);
+    }
+  }
   if (asked && !by) event(s, `now:${now.toISOString()}`, `Update now didn't start: ${busy ? `${labelOf(busy.release)} is already being installed` : s.error ?? `${plain(asked.release, 40)} isn't the release available any more`}. Nothing changed.`);
   if (a && by) {
     try {
-      s.ready = { ...prepare(d, a, text, next, by), ...(candidate ? { candidate: a.sha } : {}) };
+      s.ready = { ...prepare(d, a, text, next, by), ...(a.name === candidate ? { candidate: a.sha } : {}) };
     } catch (e) {
       if (!(e instanceof Refused)) s.checkFailed = true;
       s.error = plain((e as Error).message);
@@ -510,7 +540,7 @@ function prepareMain(d: Deps, m: MainMove, text: string, by: string): Ready {
 
 /** The installer run again (ops/setup.sh): the pin moves to the release the installer verified, when newer than the one followed; the same is
  * nothing to do, an older refused. Only the release file is read here; setup's own apply follows. */
-export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst">, name: string, sha: string, product: string): string {
+export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "generations">, name: string, sha: string, product: string): string {
   const text = instanceText(d.inst);
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
@@ -531,6 +561,9 @@ export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst">, name: string, sh
   const distro = repoAt(at(d, DISTRO, sha), d.fetch);
   const file = JSON.parse(execFileSync("git", ["--git-dir", distro, "show", `${sha}:releases/${name}.json`], { encoding: "utf8" })) as Dict;
   if (file.kernel !== product) throw new Refused(`${name}'s kernel is ${String(file.kernel).slice(0, 12)}, but this checkout is at ${product.slice(0, 12)}`);
+  // Before main moves (compile refuses it anyway, but a failed revert would leave the pin there).
+  const hop = floorRefusal(parseFloor(readFileSync(join(d.product, FLOOR_FILE), "utf8")), ["-C", d.product], d.generations ? goodProduct(dirname(d.generations)) : null);
+  if (hop) throw new Refused(hop);
   const next = pinText(text, file, name, sha);
   resolveRelease(file, (YAML.parse(next) ?? {}) as Dict);
   commitOn(d.inst, "main", `update: AidenHQ ${name} (the installer, from ${cur.name})`, (clone) => over(clone, next));
