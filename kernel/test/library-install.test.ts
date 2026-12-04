@@ -174,6 +174,9 @@ test("a retry that carries the required setting the stranded install lacked writ
   const { sc, inst, written } = setup();
   const y = YAML.parse(readFileSync(join(inst, "instance.yaml"), "utf8"));
   writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, modules: [...y.modules, "digest"] }));
+  // The dialog's first, bare read still names the fields to fill: the stranded state doesn't hide the repair's inputs.
+  const bare = (await sc.libraryPlan("digest")) as any;
+  assert.deepEqual([bare.needsSettings, bare.settingsNeeded.map((x: any) => x.key)], [true, ["digest_project", "digest_days"]]);
   const plan = (await sc.libraryPlan("digest", { digest_project: "WOR", digest_days: 2 })) as any;
   assert.deepEqual(plan.settingsNeeded.map((x: any) => x.key), ["digest_project", "digest_days"]);
   await sc.install(TASK, { entry: "digest", digest: plan.digest, settings: { digest_project: "WOR", digest_days: 2 } }, { board: "session" });

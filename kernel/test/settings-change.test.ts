@@ -354,8 +354,18 @@ test("instance.yaml's mapped module entry ({id, sha}) is matched by its bare nam
   // A third-party listing is a map. Judged from the plain object `YAML.parse` gives (not the document node planFiles sees), it must
   // still name `notes`, so the half-landed state is named and a turn-off is not refused as "already off".
   const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: false }] };
-  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true, sets: ["notes_mode"] });
+  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true, writes: true });
   assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true }), /notes is already listed in instance\.yaml modules:/);
   // Off: the listing is what makes it "on" to the config, so a turn-off is not "already off": it passes to be written.
   checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed: () => true });
+});
+
+test("a stranded module in a batch with another real change is written, not refused: the batch commits and the apply starts it", async () => {
+  const { apply, config, at } = setup();
+  // instance.yaml lists slack; the catalog has it off (a half-landed apply). Beside it, a real setting change makes the commit.
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "kernel", enabled: true, chosen: false, settings: { timezone: {} } }, { name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }]));
+  const r = await apply(TASK, [{ kind: "module", name: "slack", on: true }, { kind: "setting", key: "timezone", value: "Asia/Dubai" }]);
+  const after = at(r.sha);
+  assert.deepEqual(after.modules, ["chief-of-staff", "slack", "glean"]);
+  assert.equal(after.settings.timezone, "Asia/Dubai");
 });

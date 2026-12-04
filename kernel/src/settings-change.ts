@@ -59,9 +59,10 @@ type Sources = {
   /** Whether instance.yaml at main lists a module (its bare name): the config's own on/off, which the compiled catalog can be
    * an apply behind. Absent: the catalog's `chosen` alone. */
   listed?: (bare: string) => boolean;
-  /** The install's own settings (a Library retry carries the values its dialog asked for): a listed module still off because one
-   * of these is unset at main is repaired by writing them, not refused as already on. */
-  sets?: readonly string[];
+  /** This change set writes a file even when the module's own listing is already exactly right: the install's settings (a Library
+   * retry carries the values its dialog asked for), or another change beside it. Then a listed-but-off module is repaired by the
+   * write that follows, not refused as already on. */
+  writes?: boolean;
 };
 const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
 const LIBRARY = "modules/library/module.yaml";
@@ -147,7 +148,7 @@ function boundedValue(key: string, v: unknown): void {
 const RULES_MAX = 20_000;
 
 /** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
-export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, sets }: Sources): void {
+export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
@@ -215,10 +216,11 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       const m = qualified(c.name, c.on);
       const bare = String(c.name).split("@")[0]!;
       const inYaml = listed?.(bare) === true;
-      // instance.yaml at main already lists it, but the last apply never brought it up (the catalog has it off). If nothing else in
-      // this change writes a file, the config text is identical, so the write would be empty and the module would stay off: name
-      // the state. A Library retry that carries the settings its last attempt lacked writes those, so it is let through.
-      const repair = c.on && inYaml && !m.enabled && Boolean(sets?.length);
+      // instance.yaml at main already lists it, but the last apply never brought it up (the catalog has it off). If nothing in this
+      // change set writes a file, the config text is identical, so the write would be empty and the module would stay off: name the
+      // state. A Library retry that carries the settings its last attempt lacked (or a batch with another real change) is the
+      // repair: it writes, and the apply that follows starts the module.
+      const repair = c.on && inYaml && !m.enabled && writes === true;
       if (c.on && inYaml && !m.enabled && !repair)
         refuse(`${bare} is already listed in instance.yaml modules:, but the last apply did not bring it up (the module list shows it off). Re-apply the instance's main to start it; a plain turn-on can't, because the config already says on.`);
       if (!repair && (c.on ? Boolean(m.chosen) || inYaml : !m.chosen && !inYaml)) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
@@ -788,7 +790,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     // same source the Library's install reads, so the two routes can't answer differently for one state. The texts main was read
     // for are the ones the plan writes on, so this is one main, never two that could move between them.
     const moduleChange = typed.some((c) => c.kind === "module");
-    for (const ch of changes) checkTyped(ch, { ...src, ...(moduleChange ? { listed: (bare: string) => listsModule(texts.get("instance.yaml"), bare) } : {}) });
+    for (const ch of changes) checkTyped(ch, { ...src, ...(moduleChange ? { listed: (bare: string) => listsModule(texts.get("instance.yaml"), bare), writes: typed.some((x) => x.kind !== "module") } : {}) });
     // One module per name across the batch: two listings of one bare name would both pass the check above, and only the first is written.
     const turnedOn = (changes as Dict[]).filter((c) => c.kind === "module" && c.on === true).map((c) => String(c.name).split("@")[0]!);
     if (new Set(turnedOn).size < turnedOn.length) refuse("a change turns on two modules with the same name: one module per name");
@@ -949,13 +951,15 @@ export function createSettingsChanges(d: SettingsDeps) {
       await d.tree(base, dir);
       const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
       const instance: Dict = YAML.parse(read("instance.yaml") ?? "{}") ?? {};
-      // The install is judged against instance.yaml at main, the same source change_settings reads, not only the compiled catalog:
-      // a half-landed install leaves the module listed there while the catalog (the last apply) still shows it off.
-      if (!resave) checkTyped(changes[0], { ...src, listed: (bare) => listsModule(read("instance.yaml"), bare), sets: Object.keys(values) });
       const set = instance.settings ?? {};
       const blank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
       const settingsNeeded = needed.filter((x) => blank(set[x.key]));
+      // What to ask comes first: a stranded module whose last apply failed on a missing required setting must still hand the dialog
+      // its fields, or the repair values can never be supplied.
       if (settingsNeeded.some((x) => x.required && blank(values[x.key]))) return { entry: String(entry), settingsNeeded, needsSettings: true as const };
+      // The install is judged against instance.yaml at main, the same source change_settings reads, not only the compiled catalog:
+      // a half-landed install leaves the module listed there while the catalog (the last apply) still shows it off.
+      if (!resave) checkTyped(changes[0], { ...src, listed: (bare) => listsModule(read("instance.yaml"), bare), writes: Object.keys(values).length > 0 });
       const libraryFile = join(d.product, "modules", "library.json");
       const remote = (inst: Dict) => remoteModules(withLibrary(inst, existsSync(libraryFile) ? readFileSync(libraryFile, "utf8") : undefined), { ...hostFetch(d.product), parse: (t: string) => YAML.parse(t) });
       const remoteOf = (inst: Dict) => remote(inst).find((r) => r.name === name && r.marketplace === mkt);
