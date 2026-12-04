@@ -64,8 +64,9 @@ test("an access request wakes the App builder; feedback signals coalesce into on
   const f1 = await a.request(APP, "ann@example.com", { kind: "feedback" });
   const f2 = await a.request(APP, "bob@example.com", { kind: "feedback" });
   assert.equal(f1.id, f2.id);
-  // Each signal names the open item's one event id (the log keeps one): a lost first send is sent again by the next.
-  assert.deepEqual(got, [[APP, r.id, "access"], [APP, f1.id, "feedback"], [APP, f1.id, "feedback"]]);
+  // Each signal is its own event on the one item: the routine wakes whether or not its agent lists the item.
+  assert.deepEqual(got.map(([app, id, kind]) => [app, id.split(":")[0], kind]), [[APP, r.id, "access"], [APP, f1.id, "feedback"], [APP, f1.id, "feedback"]]);
+  assert.notEqual(got[1]![1], got[2]![1]);
   // The App builder (access only) neither sees nor closes it, and its listing leaves it unread.
   assert.deepEqual(a.open(APP, ["access"]).map((x) => x.kind), ["access"]);
   assert.throws(() => a.reply(APP, f1.id, "done", "x", ["access"]), (e: AccessError) => e.status === 409);
@@ -74,7 +75,7 @@ test("an access request wakes the App builder; feedback signals coalesce into on
   // Once its agent has listed the item, what comes after opens a new one with its own wake.
   const f3 = await a.request(APP, "ann@example.com", { kind: "feedback" });
   assert.notEqual(f3.id, f1.id);
-  assert.deepEqual(got.at(-1), [APP, f3.id, "feedback"]);
+  assert.equal(got.at(-1)![1].split(":")[0], f3.id);
   a.reply(APP, f1.id, "done", "read both");
 });
 

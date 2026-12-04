@@ -17,7 +17,7 @@
 import { execFile, spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
@@ -59,6 +59,7 @@ import { createAsCaller, createBoardCp, createCp } from "./cp.ts";
 import { createIdentity, type Connection, type Grant, type Jobcap } from "./identity.ts";
 import { createAdvisories } from "./advisories.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
+import { convertFeedback } from "../../scripts/compiler/apps-move.ts";
 import { createResolver } from "./net.ts";
 import { createAppRepo } from "./app-repo.ts";
 import { CODEHOST, CODEHOSTS, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
@@ -539,8 +540,8 @@ const settingsChange = createSettingsChanges({
     return who?.ready && who.account.role === "admin" ? who.account.id : undefined;
   },
 });
-// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous
-// kernel has exited.
+// A leftover apps.yaml moves into modules, and local modules' `feedback_to` converts (scripts/compiler/apps-move.ts), as one
+// reviewed apply per change, once the previous kernel has exited.
 const moveApps = () => void settingsChange.moveApps({
   task: (t) => moduleTasks.file("kernel", t),
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).map((r) => ({ state: r.state, branch: String((r.args as { branch?: unknown } | null)?.branch ?? "") })),
@@ -548,10 +549,16 @@ const moveApps = () => void settingsChange.moveApps({
 // Once apps.yaml is gone, each tick closes the move's tasks whose apply landed, until none is open.
 let moveOpen = true;
 const closeMoved = () => void moduleTasks.list("kernel", "kernel:apps-move:").then(async ({ tasks }) => {
-  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "apps.yaml moved into modules." });
+  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "The instance's apps are upgraded." });
   moveOpen = tasks.length > 0;
 }).catch((e) => log("apps.yaml move task not closed", { err: errText(e) }));
-const moveTick = () => { if (existsSync(path.join(instanceDir, "apps.yaml"))) moveApps(); else if (moveOpen) closeMoved(); };
+// The converter itself decides (any YAML spelling), over the checkout's local modules.
+const feedbackLeft = () => {
+  const dir = path.join(instanceDir, "modules");
+  const files = existsSync(dir) ? readdirSync(dir).map((n) => path.join(dir, n, "module.yaml")).filter((f) => existsSync(f)) : [];
+  try { return convertFeedback(new Map(files.map((f) => [f, readFileSync(f, "utf8")]))).size > 0; } catch { return true; } // a module that does not parse: the move logs why
+};
+const moveTick = () => { if (existsSync(path.join(instanceDir, "apps.yaml")) || feedbackLeft()) moveApps(); else if (moveOpen) closeMoved(); };
 afterPrevious(() => { once(moveTick, 90_000); every(moveTick, 60 * 60_000); });
 
 // The routing learning loop (routing-tune.ts): the Fleet Steward's typed routing changes, written by the same code host and

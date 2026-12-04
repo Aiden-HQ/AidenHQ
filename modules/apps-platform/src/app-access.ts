@@ -362,12 +362,12 @@ export function createAppAccess(d: AppAccessDeps) {
         const cur = db.prepare("SELECT id, text FROM app_requests WHERE app = ? AND kind = 'feedback' AND status = 'open' AND context IS NULL").get(app) as { id: string; text: string } | undefined;
         if (cur) {
           db.prepare("UPDATE app_requests SET text = ? WHERE id = ?").run(String(Math.min((Number(cur.text) || 1) + 1, 1000)), cur.id);
-          d.requested?.(app, cur.id, "feedback"); // the same event id: the log keeps one, and one that never got there is sent now
+          d.requested?.(app, `${cur.id}:${crypto.randomUUID()}`, "feedback"); // each signal its own event: its routine wakes whether or not its agent lists the item
           return { id: cur.id, status: "open" };
         }
         // No rate or cap here: at most one unread item per app exists, and a refused signal would be a lost wake.
         const id = insertRequest(app, who, role, "feedback", "1", null);
-        d.requested?.(app, id, "feedback");
+        d.requested?.(app, `${id}:${crypto.randomUUID()}`, "feedback");
         return { id, status: "open" };
       }
       if ((r.kind === "ask" || r.kind === "action") && !d.askable?.(app)) throw new AccessError(409, "this app has no agent to answer in it");

@@ -27,7 +27,7 @@ import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplace
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
 import { checkAppSources, sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
-import { APPS_FILE, appsOf, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
+import { APPS_FILE, appsOf, convertFeedback, feedbackRoutine, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -465,12 +465,15 @@ function discover(productDir: string, instance: Obj, fetch: Fetch, instanceDir: 
     out.set(r.name, { name: r.name, root: r.root, def, marketplace: r.marketplace, tier: r.tier, sha: r.at.sha, source: { url: r.market.url, path: r.market.path }, at: r.at, inputs: pin?.inputs ?? {}, ...(r.author ? { author: r.author } : {}), ...(pin ? { pinned: pin.sha } : {}) });
   }
   const local = join(instanceDir, "modules");
-  for (const name of existsSync(local) ? readdirSync(local).sort() : []) {
-    const file = join(local, name, "module.yaml");
-    if (!existsSync(file)) continue;
+  const localNames = (existsSync(local) ? readdirSync(local).sort() : []).filter((name) => existsSync(join(local, name, "module.yaml")));
+  // An app's `feedback_to` reads as the kernel's move writes it (compiler/apps-move.ts convertFeedback), until that apply lands.
+  const texts = new Map(localNames.map((name) => [name, readFileSync(join(local, name, "module.yaml"), "utf8")] as const));
+  const leftover = existsSync(join(instanceDir, APPS_FILE)) ? appsOf(readFileSync(join(instanceDir, APPS_FILE), "utf8")).flatMap((e) => (e.feedback_to === undefined ? [] : [String(e.feedback_to)])) : [];
+  for (const [name, text] of convertFeedback(texts, leftover)) texts.set(name, text);
+  for (const name of localNames) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(name)) fail(`modules/${name}: a local module's folder name is lowercase letters, digits and -`);
     if (out.has(name)) fail(`local module ${name}: a module named ${name} is already installed from ${out.get(name)!.marketplace}`);
-    const def = readYaml(file) ?? {};
+    const def = YAML.parse(texts.get(name)!) ?? {};
     if (def.name !== name) fail(`modules/${name}/module.yaml: name is ${def.name}, expected ${name}`);
     out.set(name, { name, root: join(local, name), def, marketplace: "local", tier: "local" });
   }
@@ -1186,8 +1189,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const where = homesOf([...all.values()].map((m) => ({ name: m.name, tier: m.tier, kind: m.def.kind })));
   const ownerSettings: Obj = { ...(instance.apps ?? {}) };
   for (const e of appsOf(existsSync(join(instanceDir, APPS_FILE)) ? readFileSync(join(instanceDir, APPS_FILE), "utf8") : undefined)) {
-    const { app, settings: owned } = splitApp(e);
+    const { app: { feedback_to: feedbackTo, ...app }, settings: owned } = splitApp(e);
     addApp(app, moduleFor(e.name, where), { local: true });
+    if (feedbackTo !== undefined) {
+      const [key, r] = feedbackRoutine(e.name, String(feedbackTo));
+      if (routineTitles.has(r.title)) fail(`duplicate routine title: ${r.title}`);
+      routineTitles.add(r.title);
+      put(paperclip.routines, key, { ...r, tier: "local" }, "routine");
+    }
     if (owned) ownerSettings[e.name] = Object.hasOwn(ownerSettings, e.name) ? fail(`app ${e.name}: instance.yaml apps.${e.name} and apps.yaml both set it`) : owned;
   }
   ownerAppSettings(ownerSettings, apps, [...all.values()].flatMap((m) => (m.def.apps ?? []).map((a: Obj) => a.name)));
@@ -2291,7 +2300,8 @@ function checkDeclared(app: Obj, mod: string) {
   if (app.api?.reads !== undefined && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
   // The loader's own rules for these (apps-mcp registry.ts AppSchema): a bad one would fail the whole registry, every app's.
   if (app.api != null && !(Array.isArray(app.api.callers) && app.api.callers.length && Array.isArray(app.api.paths) && app.api.paths.length && app.health?.url)) fail(`${at}: api needs callers, paths and the app's health.url (where app_api sends requests)`);
-  if (app.feedback_to !== undefined) fail(`${at}: feedback_to is gone: people's feedback wakes the app's owning agent through the app.feedback event; subscribe its routine (event: { connection: apps, resource: ${app.name}, kind: app.feedback }) and remove feedback_to`);
+  // A local module's converts by itself (compiler/apps-move.ts convertFeedback); any other module's would break the registry.
+  if (app.feedback_to !== undefined) fail(`${at}: feedback_to is gone: people's feedback wakes an agent's routine on the app.feedback event (event: { connection: apps, resource: ${app.name}, kind: app.feedback }); subscribe one and remove feedback_to`);
   if (app.own_repo != null && !/^[\w.-]+\/[\w.-]+$/.test(String(app.own_repo))) fail(`${at}: own_repo is <org>/<repo>, never a URL`);
 }
 

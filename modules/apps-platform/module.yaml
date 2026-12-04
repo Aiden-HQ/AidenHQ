@@ -32,8 +32,8 @@ connections:
     # Resource: the app's name. `app.deployed`: one per healthy deploy (a deploy row; never a preview or a rollback), data { sha }: the
     # design module's after-deploy UI review reads it through `subscribes:`. `app.incident`: an incident opened (data { incident: kind });
     # `app.request`: a person asked about their access in an app (id `request:<id>`, no data); each wakes the app-maintainer's routine
-    # below. `app.feedback`: an app's own intake got something new (id `request:<id>`, one per open feedback item, however many it
-    # counts): the app's owning agent's routine subscribes (`event: { connection: apps, resource: <app>, kind: app.feedback }`).
+    # below. `app.feedback`: an app's own intake got something new (id `request:<id>:<ms>`, one per signal; the item counts
+    # them): the routine its module subscribes (`event: { connection: apps, resource: <app>, kind: app.feedback }`).
     events:
       resource: "app name"
       kinds: [ app.deployed, app.incident, app.request, app.feedback ]
