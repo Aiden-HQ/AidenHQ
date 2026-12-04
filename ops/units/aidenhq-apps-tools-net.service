@@ -11,7 +11,7 @@ PartOf=docker.service
 [Service]
 Type=oneshot
 RemainAfterExit=yes
-Environment=NET=aidenhq-apps-tools BRIDGE=ahq-apptools SUBNET=10.231.7.0/24 GATEWAY=10.231.7.1 GATEWAY_PORT=3133 ALSO_FROM= TABLE=aidenhq_apps_tools
+Environment=NET=aidenhq-apps-tools BRIDGE=ahq-apptools SUBNET=10.231.7.0/24 GATEWAY=10.231.7.1 GATEWAY_PORT=3133 ALSO_FROM= TABLE=aidenhq_apps_tools INTERNAL=true
 ExecStart=/usr/local/sbin/aidenhq-canary-net
 
 [Install]

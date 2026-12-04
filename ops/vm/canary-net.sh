@@ -5,7 +5,7 @@
 # so it survives reboots and Docker restarts.
 #   ops/vm/canary-net.sh            apply
 #   ops/vm/canary-net.sh --remove   take the rule and the network away
-# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, ALSO_FROM, TABLE. The listener's address and port are scripts/edge.ts's
+# Env: NET, BRIDGE, SUBNET, GATEWAY, GATEWAY_PORT, ALSO_FROM, TABLE, INTERNAL. The listener's address and port are scripts/edge.ts's
 # TEST_LISTENER_ADDRESS and TEST_LISTENER_PORT; this script's defaults match them, and the gate (host networking) is the only
 # process that binds there. With no settings.edge.test_user nothing listens, and this network reaches nothing: the rule is
 # harmless either way (the capability is inert until the instance sets it).
@@ -18,6 +18,9 @@ GATEWAY_PORT="${GATEWAY_PORT-3132}"
 # The one other bridge that may reach the listener: the agent computers' (ops/vm/computer-net.sh), for an app-tester's box.
 ALSO_FROM="${ALSO_FROM-ahq-computers}"
 TABLE="${TABLE:-aidenhq_canary}"
+# INTERNAL=true: a Docker internal network, never a container's default route (the apps' tools network: an app keeps its own
+# network's way out, and still reaches the gateway's listener).
+INTERNAL="${INTERNAL:-false}"
 LISTENER_DROP=""
 if [ -n "$GATEWAY_PORT" ]; then
   LISTENER_DROP="ip daddr $GATEWAY tcp dport $GATEWAY_PORT iifname != { \"$BRIDGE\"${ALSO_FROM:+, \"$ALSO_FROM\"} } counter drop"
@@ -86,14 +89,14 @@ fi
 # not enough: the rule above matches a bridge name, so a bridge of another name, subnet or gateway (or with inter-container
 # traffic on) is a network the rules never guarded. A mismatch stops the run instead of being adopted.
 if docker network inspect "$NET" >/dev/null 2>&1; then
-  got="$(docker network inspect --format '{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}' "$NET")"
-  want="$BRIDGE|false|$SUBNET|$GATEWAY"
+  got="$(docker network inspect --format '{{index .Options "com.docker.network.bridge.name"}}|{{index .Options "com.docker.network.bridge.enable_icc"}}|{{range .IPAM.Config}}{{.Subnet}}|{{.Gateway}}{{end}}|{{.Internal}}' "$NET")"
+  want="$BRIDGE|false|$SUBNET|$GATEWAY|$INTERNAL"
   if [ "$got" != "$want" ]; then
     echo "$NET exists but isn't the canary network (want $want, found $got): remove it and run this again" >&2
     exit 1
   fi
 else
-  docker network create --driver bridge --subnet "$SUBNET" --gateway "$GATEWAY" \
+  docker network create --driver bridge --subnet "$SUBNET" --gateway "$GATEWAY" $([ "$INTERNAL" = true ] && echo --internal) \
     -o com.docker.network.bridge.name="$BRIDGE" -o com.docker.network.bridge.enable_icc=false "$NET" >/dev/null
 fi
 

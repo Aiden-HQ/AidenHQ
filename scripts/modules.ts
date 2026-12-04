@@ -1591,7 +1591,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const graders = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.grader")).map(([n]) => n);
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
-  paperclip.apps = appPrincipals([...apps, ...instanceAppDefs], paperclip);
+  paperclip.apps = appPrincipals(apps, paperclip);
+  // An apps.yaml app (outside a module) is removed by apps-mcp alone, without an apply, so it gets no principal of its own.
+  for (const a of instanceAppDefs) {
+    if (a.calls != null) fail(`app ${a.name}: calls is for an app in a module; apps.yaml's apps call no connections`);
+    if ((a.connects ?? []).includes("paperclip")) fail(`app ${a.name}: connects: paperclip is gone (apps never join the backplane); move the app into a module and declare calls: instead`);
+  }
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
@@ -1771,6 +1776,8 @@ function appPrincipals(list: Obj[], paperclip: Obj): Obj {
   const out: Obj = {};
   for (const a of list) {
     if ((a.connects ?? []).includes("paperclip")) fail(`app ${a.name}: connects: paperclip is gone (apps never join the backplane); its code calls Aiden's connections with calls: instead`);
+    // The same shape apps-mcp's registry reads (registry.ts calls): connection names as they are, each a non-empty tool list.
+    if (a.calls != null && (typeof a.calls !== "object" || Array.isArray(a.calls) || Object.keys(a.calls).some((c) => !/^[a-z][a-z0-9_]*$/.test(c)))) fail(`app ${a.name}: calls maps a connection name (a-z, 0-9, _) to a list of its tools`);
     const calls = a.calls == null ? undefined : checkedCalls(`app ${a.name}: calls`, a.calls, paperclip, true);
     if (!paperclip.agents?.[a.owner]) {
       if (calls) fail(`app ${a.name}: calls needs its owner ${a.owner} to be an enabled agent (the app's writes are filed on that agent's app task)`);
@@ -2383,7 +2390,7 @@ export async function mapLimit(items: any[], limit: number, fn: (item: any, i: n
 }
 
 /** One setup log task per key (marker `<kind>:<key>`), created by this identity (an agent can't plant one) and held by `holders[key]` in backlog so every open task has a holder and the kernel's wake scan never wakes on it (kernel/src/main.ts). One unheld or held by nobody of its own is handed to its holder; otherwise untouched. One paged search finds every key's (Paperclip search matches the marker text). Returns { key: issue id } for the grants table. */
-async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title, description, what }: Obj) {
+async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title, description, what, handOver = false }: Obj) {
   if (!keys.length) return {};
   const { json: me } = await api("GET", "/api/cli-auth/me");
   const open: Obj[] = [];
@@ -2397,7 +2404,7 @@ async function ensureLogTasks({ api, companyId, keys, holders, step, kind, title
   const ids = await mapLimit(keys, 4, async (key: string) => {
     const mark = `${kind}:${key}`, holder = holders[key];
     if (!holder) throw new Error(`no agent to hold the ${what(key)}`);
-    const ours = open.find((i: Obj) => String(i.description ?? "").includes(`<!-- source:${mark} -->`) && me.userId && i.createdByUserId === me.userId && !i.createdByAgentId && !i.assigneeUserId && (!i.assigneeAgentId || i.assigneeAgentId === holder));
+    const ours = open.find((i: Obj) => String(i.description ?? "").includes(`<!-- source:${mark} -->`) && me.userId && i.createdByUserId === me.userId && !i.createdByAgentId && !i.assigneeUserId && (handOver || !i.assigneeAgentId || i.assigneeAgentId === holder));
     if (ours) {
       if (ours.assigneeAgentId !== holder || ours.status !== "backlog") {
         await api("PATCH", `/api/issues/${ours.id}`, { assigneeAgentId: holder, assigneeUserId: null, status: "backlog" });
@@ -2431,7 +2438,8 @@ export const ensureChatTasks = ({ api, companyId, agents, holders, ownerName, st
 
 /** One "App: <name>" task per app with an owning agent (marker app-task:<name>), held by that agent: the writes the app's own code makes through the connections are filed there, as the app (kernel/src/app-principal.ts). */
 export const ensureAppTasks = ({ api, companyId, holders, step }: Obj) => ensureLogTasks({
-  api, companyId, keys: Object.keys(holders), holders, step, kind: "app-task", title: (key: string) => `App: ${key}`, what: (key: string) => `app task of ${key}`,
+  // A new owner takes the same task over: its records, vetoes and idempotency keys are the app's, whoever holds it.
+  api, companyId, keys: Object.keys(holders), holders, step, kind: "app-task", handOver: true, title: (key: string) => `App: ${key}`, what: (key: string) => `app task of ${key}`,
   description: (key: string) => `The app ${key}'s own task: what its code asks of the connections (as the app) is filed and decided here. Its owning agent holds it.`,
 });
 

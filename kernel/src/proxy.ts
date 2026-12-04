@@ -14,6 +14,7 @@ import type { Resolver, Target } from "./net.ts";
 import { bearer, httpError as fail, readBody, sha256 } from "./http.ts";
 import type { Rec, Requester } from "./records.ts";
 import { normaliseToolSchema, unresolvedRef } from "./tool-schema.ts";
+import { appStatus } from "./app-principal.ts";
 import { CONN_TOOL, MAX_RESULT, oversized, upstreamOf, type Writes } from "./writes.ts";
 
 type Log = (msg: string, fields?: Record<string, unknown>) => void;
@@ -27,13 +28,15 @@ const FORWARDED = new Set(["initialize", "notifications/initialized", "ping", "t
 // Request headers passed on: the MCP transport's own. Nothing else (the caller's bearer above all) leaves.
 const PASS = ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 // Response headers never passed back: hop-by-hop ones, and the kernel's own pending mark (a module can't claim one).
-const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending", "x-aidenhq-record"]);
+const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending", "x-aidenhq-record", "x-aidenhq-repeat"]);
 /** The header that marks a write tool call's answer as a record still pending (its id): only the kernel sets it, never a module's text. */
 const PENDING_HEADER = "x-aidenhq-pending";
 /** A listed connection's revision as the kernel checked the call against it: the connector refuses a call under another. */
 const REVISION_HEADER = "x-aidenhq-revision";
 /** The record an app's write call filed or found (its idempotency key): set by the kernel on every answer to it, so a lost answer still names it. */
 const RECORD_HEADER = "x-aidenhq-record";
+/** An app's retry under an idempotency key already used: the answer is that record's status (app-principal.ts appStatus). */
+const REPEAT_HEADER = "x-aidenhq-repeat";
 /** An app's write names its idempotency key here (MCP `params._meta`): one key, one record, one run. */
 const IDEMPOTENCY = /^[A-Za-z0-9_.:-]{8,128}$/;
 
@@ -220,11 +223,12 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
       const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
         forgetSetup(connection);
         // Sent and its answer lost: it may have run at the vendor, so it is never sent again.
-        throw served?.(connection) && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
+        throw (served?.(connection) || q.kind === "app") && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
       });
       if (status >= 300) return { ok: false, text: `${connection} answered ${status}: ${text.slice(0, 2000)}` };
-      let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined;
+      let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined, replied = false;
       const answer = mapMessages(text, sse, (m) => {
+        if (m.id === 1 && !("method" in m)) replied = true;
         if (m.error || m.result?.isError) ok = false;
         objects ??= m.result?.structuredContent?._aidenhq?.objects;
         if (m.id === 1 && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
@@ -235,6 +239,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
         if (state && need) await state.hit({ kind: "module", module: conn.module, roles: [], tools: {}, credential: "" }, connection, need);
         else if (state && success && state.down(connection, account)) state.ok(connection, { account, fullOnly: true });
       } catch (e) { log("connection state not updated", { connection, err: (e as Error).message }); }
+      // An app's write with no reply to it may have run: unknown, never success.
+      if (q.kind === "app" && !replied) return { ok: false, text: `${UNKNOWN_OUTCOME} ${connection} sent no answer to the call (it may have run; it is not sent again)` };
       // The vendor may have taken the call and lost its answer: never read as an ordinary failure, or a retry could duplicate it.
       return { ok, text: !ok && answer.includes(UNKNOWN_OUTCOME) ? answer.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : answer, ...(objects !== undefined ? { objects } : {}) };
     } finally {
@@ -340,10 +346,15 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
             const filed = await writes!.fileTool(who, connection, tool, params?.arguments ?? {}, who.task ?? "", named as string | undefined, app ? key as string : undefined);
             rec = filed;
             if (app) res.setHeader(RECORD_HEADER, rec.id);
+            // An app's retry under a key already used: never run again, never posing as the tool's own answer; the record's status says how it went.
+            if (filed.repeat) {
+              const r = rec;
+              rec = undefined;
+              res.setHeader(REPEAT_HEADER, "1");
+              return reply(JSON.stringify(appStatus(r)), false, r.outcome ? undefined : r);
+            }
             // A carded record (a repeat of an earlier call) is never forwarded here: the kernel replays it once, approved.
             if (rec.outcome) return reply(own(rec.outcome.text), !rec.outcome.ok);
-            // An app's retry of a write still running: it runs once, so this answer only names it.
-            if (filed.repeat) { const r = rec; rec = undefined; return reply(pendingText(r), false, r); }
             if (rec.state !== "claimed" || rec.tier > 0) return reply(pendingText(rec), false, rec);
           } catch (e) {
             const err = e as Error & { status?: number };

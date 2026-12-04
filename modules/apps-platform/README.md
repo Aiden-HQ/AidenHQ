@@ -46,7 +46,7 @@ calling agent list none), and that the app's `owner` is an enabled agent.
   carries an idempotency key: a retry with the same key answers that write's record and never runs it twice. A write whose
   answer was lost reads `unknown`, never done. A sending tool's text carries the agent signature in the app's name.
 - **In code.** The starter's `src/server/tools.ts`: `call(connection, tool, args, { idempotencyKey })` answers the tool's
-  result or `{ pending: true, record }`; `status(record)` answers `pending`, `done`, `failed`, `unknown` or `refused`.
+  result, `{ pending: true, record }`, or `{ repeat: true, status }` for a retry of a write that already finished; `status(record)` answers `pending`, `done`, `failed`, `unknown` or `refused`.
 - **Hosted (Kubernetes): not wired yet.** The tools network gives an app no peer label (apps never reach each other), and
   the credential and `AIDENHQ_TOOLS_URL` reach the pod as on a host. Still needed: the kernel's apps listener bound in the
   kernel pod (`AIDENHQ_APPS_TOOLS_LISTEN`), a Service for it, apps-mcp's `AIDENHQ_APPS_TOOLS_URL` naming that Service, and an

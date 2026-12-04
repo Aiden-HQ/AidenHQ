@@ -861,7 +861,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       // writes with the same arguments under different keys are two writes.
       if (idem) {
         const prior = records.byIdem(record, idem);
-        if (prior && digestOf(prior) !== digestOf(call)) throw fail(409, "conflict", `the idempotency key ${idem} names another call (${prior.id}): use a new key for a new write`);
+        if (prior && prior.digest !== digestOf(call)) throw fail(409, "conflict", `the idempotency key ${idem} names another call (${prior.id}): use a new key for a new write`);
         if (prior) return { ...prior, repeat: true };
       }
       if (t.tier > 0 && !idem) {

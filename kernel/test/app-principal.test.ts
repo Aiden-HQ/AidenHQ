@@ -57,6 +57,8 @@ test("an app's write is a record on its app task, tiered as an agent's; one idem
   // The retry is that record: nothing runs twice. The same key for another call is refused.
   const again = await tool("issue_write", { title: "x" }, "click-0001");
   assert.equal(again.headers.get("x-aidenhq-record"), id);
+  assert.equal(again.headers.get("x-aidenhq-repeat"), "1"); // its record's status, never posing as the tool's own answer
+  assert.equal(JSON.parse((await again.json()).result.content[0].text).state, "done");
   assert.deepEqual(calls(), ["issue_write"]);
   assert.match((await (await tool("issue_write", { title: "y" }, "click-0001")).json()).result.content[0].text, /names another call/);
   // Sent, and its answer lost: the app reads unknown, never done.

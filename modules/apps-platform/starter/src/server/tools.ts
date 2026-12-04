@@ -8,6 +8,8 @@ import { randomUUID } from "node:crypto"
 import { readFileSync } from "node:fs"
 
 export type Pending = { pending: true; record: string }
+/** A retry under a key whose write already finished: never run again; its record's status, not the tool's answer. */
+export type Repeat = { repeat: true; status: Status }
 /** done: it ran; failed: it ran and failed, or never ran; unknown: it may have run and its answer was lost (never retry it blindly); refused: rejected or cancelled. */
 export type Status = { id: string; state: "pending" | "done" | "failed" | "unknown" | "refused"; text?: string }
 
@@ -20,8 +22,8 @@ async function kernel(path: string, init: RequestInit = {}): Promise<Response> {
   return fetch(`${base()}${path}`, { ...init, headers: { ...init.headers, authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(330_000) })
 }
 
-/** One tool call as the app: its result (the tool's JSON-RPC `result`), or `{ pending, record }` for a write that waits. */
-export async function call<T = unknown>(connection: string, tool: string, args: Record<string, unknown> = {}, { idempotencyKey = randomUUID() }: { idempotencyKey?: string } = {}): Promise<T | Pending> {
+/** One tool call as the app: its result (the tool's JSON-RPC `result`), `{ pending, record }` for a write that waits, or `{ repeat, status }` for a retry of a finished one. */
+export async function call<T = unknown>(connection: string, tool: string, args: Record<string, unknown> = {}, { idempotencyKey = randomUUID() }: { idempotencyKey?: string } = {}): Promise<T | Pending | Repeat> {
   const res = await kernel(`/c/${encodeURIComponent(connection)}/mcp`, {
     method: "POST",
     headers: { "content-type": "application/json", accept: "application/json, text/event-stream" },
@@ -38,6 +40,7 @@ export async function call<T = unknown>(connection: string, tool: string, args: 
   } catch {
     throw new Error(`${connection}.${tool}: ${res.status} ${text.slice(0, 300)}${record ? ` (record ${record}: read status() for its outcome)` : ""}`)
   }
+  if (res.headers.get("x-aidenhq-repeat")) return { repeat: true, status: JSON.parse(body.result?.content?.[0]?.text ?? "{}") as Status }
   if (body.error || body.result?.isError) throw new Error(`${connection}.${tool}: ${body.error?.message ?? body.result?.content?.map((c) => c.text).join("\n") ?? "failed"}${record ? ` (record ${record})` : ""}`)
   return body.result as T
 }
