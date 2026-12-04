@@ -461,7 +461,7 @@ export class MeetingService {
     const userChoice = staleUserDecision ? (existing?.chosen_event_id ?? undefined) : undefined;
 
     // A new revision of an already-matched file keeps its association.
-    const carried = this.carryForward(s);
+    const carried = this.carryForward(s, input.events);
     if (carried) {
       if (existing?.chosen_event_id && existing.chosen_event_id !== carried.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
       return carried;
@@ -719,8 +719,9 @@ export class MeetingService {
       const byEdit = candidates.filter((c) => edited.has(c.event_id));
       if (byEdit.length > 0) return byEdit;
       // A first revision: nothing was ever published for this file, so a later re-save cannot overwrite
-      // another occurrence. Let the source's own start hint stand when the edit time fits no occurrence.
-      if (!s.previous_source_id) return candidates.filter((c) => titled.has(c.event_id));
+      // another occurrence. Let the source's own start hint stand when the edit time fits no occurrence —
+      // unless that occurrence already carries another file, which this title alone must not displace.
+      if (!s.previous_source_id) return candidates.filter((c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id));
       return [];
     }
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
@@ -728,14 +729,55 @@ export class MeetingService {
     return candidates.filter((c) => edited.has(c.event_id));
   }
 
-  private carryForward(s: SourceRow): Record<string, unknown> | undefined {
+  /**
+   * Whether an occurrence is already represented by a different file. An unseen document whose only
+   * evidence is its title's date may not take that occurrence over: the incumbent's note and summary
+   * would be rewritten by a file that says nothing about this meeting beyond a possibly stale title.
+   */
+  private occurrenceHasAnotherSource(s: SourceRow, eventId: string): boolean {
+    const meeting = this.meetingByEvent(eventId);
+    if (!meeting) return false;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
+         WHERE ms.meeting_id = ? AND NOT (src.source_type = ? AND src.external_id = ?)`,
+      )
+      .get(meeting.id, s.source_type, s.external_id) as { n: number };
+    return row.n > 0;
+  }
+
+  /**
+   * A Drive document first written long after its meeting (a "Notes by Gemini" export saved the next
+   * day) matches on its title's start hint while its edit time fits no occurrence. Its later revisions
+   * keep that same gap, so the association carries forward while both hold: the revision's own title
+   * date still fits the occurrence, the predecessor was first matched the same way (its own edit time
+   * also landed outside the window), and no offered occurrence fits this revision's edit time — an edit
+   * that fits another occurrence is that meeting, never this one.
+   */
+  private delayedFirstWrite(s: SourceRow, meeting: MeetingRow, events: CalendarEvent[]): boolean {
+    if (s.source_type !== "google_drive" || !s.previous_source_id) return false;
+    const prevSource = this.sources.get(s.previous_source_id);
+    if (!prevSource) return false;
+    const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
+    const { start, end } = this.meetingWindow(meeting);
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    if (ev.startMs === undefined || ev.endMs === undefined || Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+    if (dateRulesOut(ev.dateHint, startMs, this.cfg.timezone)) return false;
+    if (!fitsWindow(ev.startMs, startMs, endMs, this.cfg)) return false;
+    if (events.some((e) => fitsWindow(ev.endMs, Date.parse(e.start), Date.parse(e.end), this.cfg))) return false;
+    const prevMtime = this.evidence(prevSource, this.sources.metadata(prevSource), { title_guesses: [], people: [] }).endMs;
+    return prevMtime !== undefined && !fitsWindow(prevMtime, startMs, endMs, this.cfg);
+  }
+
+  private carryForward(s: SourceRow, events: CalendarEvent[]): Record<string, unknown> | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
     if (!meeting) return undefined;
     // A new occurrence is a different meeting even though it shares the document and series.
-    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting))) return undefined;
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) && !this.delayedFirstWrite(s, meeting, events)) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
