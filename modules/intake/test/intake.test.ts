@@ -409,6 +409,41 @@ test("a root ask the owner answered in its thread is marked answered and files n
   assert.deepEqual(decided.map((d) => d.outcome), ["nothing", "nothing"], "each narrow key records the settled outcome");
 });
 
+// A foreign bot's reply is an ordinary `bot: true` event the builtin drop sets aside, but it is kept per conversation: a later
+// ask in that same thread is marked answered, while a bot reply in another thread, another conversation, or before the ask is not.
+test("a bot's in-thread reply marks the ask answered; a bot message elsewhere does not", () => {
+  const s = fresh();
+  const root: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U_BOT> can you check?", at: "2026-12-02T16:37:38Z" };
+  const botReply: Ev = { connection: "slack", resource: "C13", id: "C13:1796305163.000200", kind: "message", author: "U_BOT", thread: "1796229458.000100", bot: true, text: "Checked: it is fine.", at: "2026-12-03T13:39:23Z" };
+  const open: Ev = { connection: "slack", resource: "C13", id: "C13:1796230800.000300", kind: "message", author: "U_LEE", text: "Sign this off?", at: "2026-12-02T17:00:00Z" };
+  const earlier: Ev = { connection: "slack", resource: "C13", id: "C13:1796200000.000050", kind: "message", author: "U_LEE", text: "Before the bot?", at: "2026-12-02T09:00:00Z" };
+  const elsewhere: Ev = { connection: "slack", resource: "C14", id: "C14:1796230800.000400", kind: "message", author: "U_LEE", text: "Other channel?", at: "2026-12-02T17:00:00Z" };
+  const botElsewhere: Ev = { connection: "slack", resource: "C14", id: "C14:1796305163.000500", kind: "message", author: "U_BOT", bot: true, text: "A top-level bot note.", at: "2026-12-03T13:39:23Z" };
+  const botBefore: Ev = { connection: "slack", resource: "C13", id: "C13:1796200000.000060", kind: "message", author: "U_BOT", thread: "1796200000.000050", bot: true, text: "Earlier.", at: "2026-12-02T09:01:00Z" };
+  settlePage(s, [root, open, earlier, elsewhere, botReply, botElsewhere, botBefore], 7, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${root.id}`)!.answered, true, "the bot's reply in its thread answers it");
+  assert.equal(items.get(`slack:${root.id}`)!.answered_at, "2026-12-03T13:39:23.000Z");
+  assert.equal(items.get(`slack:${open.id}`)!.answered, undefined, "a top-level ask in the same channel is a different conversation");
+  assert.equal(items.get(`slack:${earlier.id}`)!.answered, undefined, "a bot reply sent before the ask is not its answer");
+  assert.equal(items.get(`slack:${elsewhere.id}`)!.answered, undefined, "a bot message in another conversation answers nothing here");
+  // The bot's messages never became judgment items themselves.
+  assert.equal(items.has(`slack:${botReply.id}`), false, "the bot reply stays out of the queue");
+});
+
+// A reply is kept while its conversation still waits for judgment, so a paused routine that resumes keeps the answer it owes.
+test("a bot reply outlives a long pause while its ask is still queued", () => {
+  const s = fresh();
+  const ask: Ev = { connection: "slack", resource: "C15", id: "C15:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U_BOT> ping", at: "2026-12-02T16:37:38Z" };
+  const reply: Ev = { connection: "slack", resource: "C15", id: "C15:1796305163.000200", kind: "message", author: "U_BOT", thread: "1796229458.000100", bot: true, at: "2026-12-03T13:39:23Z" };
+  settlePage(s, [ask, reply], 2, () => ctx(s), T0);
+  s.prune(T0 + 20 * 864e5);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + 20 * 864e5 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${ask.id}`)!.answered, true, "the queued ask still sees its bot answer after a long pause");
+});
+
 // A source may list a message late: an owner message that was sent before the ask must not mark it answered just because it
 // was ingested after it. Slack's own `ts` decides, not the kernel's ingest order.
 test("an owner message ingested late but sent before the ask does not mark it answered", () => {

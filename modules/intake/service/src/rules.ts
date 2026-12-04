@@ -167,6 +167,8 @@ export const objectOf = (ev: Ev) => `${ev.connection}:${ev.object ?? ev.id}`;
 export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   const c = conv(ev);
   store.markProcessed(objectOf(ev), now);
+  // A bot's message stays out of the queue (builtin:bot), but its conversation keeps it: a later ask in that thread is answered by it.
+  if (ev.connection === "slack" && ev.bot === true) store.putReply({ id: `${ev.connection}:${ev.id}`, conv: c, refs: JSON.stringify(ev), at: now });
   if (s.rule !== undefined) store.hit(s.rule);
   store.count(s.action === "note" && s.judge ? "note+judge" : s.action, now);
   if (s.action === "route") {

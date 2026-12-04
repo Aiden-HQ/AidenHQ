@@ -38,6 +38,8 @@ export function openStore(path: string) {
     CREATE TABLE IF NOT EXISTS batches (id TEXT PRIMARY KEY, at INTEGER NOT NULL, announced INTEGER NOT NULL, n INTEGER NOT NULL DEFAULT 0, seq INTEGER);
     CREATE TABLE IF NOT EXISTS decisions (key TEXT NOT NULL, outcome TEXT NOT NULL, at INTEGER NOT NULL, item TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS decisions_key ON decisions (key, at);
+    CREATE TABLE IF NOT EXISTS replies (id TEXT PRIMARY KEY, conv TEXT NOT NULL, refs TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS replies_conv ON replies (conv, at);
     CREATE TABLE IF NOT EXISTS effects (key TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS processed (object TEXT PRIMARY KEY, at INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS outbox (key TEXT PRIMARY KEY, op TEXT NOT NULL, body TEXT NOT NULL, at INTEGER NOT NULL, tries INTEGER NOT NULL DEFAULT 0);
@@ -72,6 +74,9 @@ export function openStore(path: string) {
 
     marker: (conv: string): Marker | undefined => q("SELECT * FROM markers WHERE conv = ?").get(conv) as Marker | undefined,
     markersOf: (task: string): Marker[] => q("SELECT * FROM markers WHERE task = ?").all(task) as Marker[],
+    /** A bot's or agent's reply, kept by conversation: it never becomes a judgment item, but it answers a later ask in its thread. */
+    putReply: (r: { id: string; conv: string; refs: string; at: number }) =>
+      void q("INSERT OR IGNORE INTO replies (id, conv, refs, at) VALUES (?, ?, ?, ?)").run(r.id, r.conv, r.refs, r.at),
     /** The conversation's task. The same task again (a note decided on it) keeps who asked and when it was filed. */
     putMarker: (m: { conv: string; task: string; key?: string | null; author?: string | null; account?: string | null; name?: string | null }, at: number) =>
       void q("INSERT INTO markers (conv, task, at, key, author, open, account, name) VALUES (?, ?, ?, ?, ?, 1, ?, ?) ON CONFLICT (conv) DO UPDATE SET task = excluded.task, at = CASE WHEN markers.task = excluded.task THEN markers.at ELSE excluded.at END, key = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.key, excluded.key) ELSE excluded.key END, author = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.author, excluded.author) ELSE excluded.author END, account = COALESCE(excluded.account, markers.account), name = CASE WHEN markers.task = excluded.task THEN COALESCE(markers.name, excluded.name) ELSE excluded.name END, open = 1")
@@ -102,6 +107,8 @@ export function openStore(path: string) {
         q("DELETE FROM processed WHERE at < ?").run(now - 14 * 864e5);
         q("DELETE FROM pending WHERE state IN ('decided', 'digested') AND at < ?").run(now - 14 * 864e5);
         q("DELETE FROM decisions WHERE at < ?").run(now - 15 * 864e5);
+        // A conversation still waiting for judgment keeps its bot replies: a paused routine must not lose the answer to an ask it owes.
+        q("DELETE FROM replies WHERE at < ? AND conv NOT IN (SELECT conv FROM pending WHERE state IN ('queued', 'offered'))").run(now - 15 * 864e5);
         q("DELETE FROM effects WHERE at < ?").run(now - 30 * 864e5);
         q("DELETE FROM batches WHERE id NOT IN (SELECT DISTINCT batch FROM pending WHERE batch IS NOT NULL)").run();
       });

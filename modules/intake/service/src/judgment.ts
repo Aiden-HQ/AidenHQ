@@ -37,8 +37,10 @@ export function createJudgment(store: Store) {
     return ev.at ? Date.parse(ev.at) : NaN;
   };
   /**
-   * When the conversation's owner wrote after the item, from the queued rows' own refs: the answer that makes an ask stale.
-   * One ingest pass gives every event the same time, so the log's seq breaks the tie and orders what was drained together.
+   * When the conversation's owner or a bot wrote after the item, from the queued rows' own refs and the bot replies kept per
+   * conversation: the answer that makes an ask stale. A bot that replies in another thread or conversation is not in this
+   * conversation's rows and never answers this. One ingest pass gives every event the same time, so the log's seq breaks the
+   * tie and orders what was drained together.
    */
   const answeredAfter = (conv: string, self: { at: number; seq: number }, times: Map<string, [number, number][]>): string | undefined => {
     let list = times.get(conv);
@@ -48,6 +50,11 @@ export function createJudgment(store: Store) {
         const e = JSON.parse(r.refs) as Ev;
         const t = messageAt(e);
         if (fromOwner(e) && Number.isFinite(t)) list.push([t, e.seq ?? -1]);
+      }
+      for (const r of q("SELECT refs FROM replies WHERE conv = ?").all(conv) as { refs: string }[]) {
+        const e = JSON.parse(r.refs) as Ev;
+        const t = messageAt(e);
+        if (e.bot === true && Number.isFinite(t)) list.push([t, e.seq ?? -1]);
       }
       times.set(conv, list);
     }
