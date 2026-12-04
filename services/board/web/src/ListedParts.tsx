@@ -50,7 +50,7 @@ const USES: readonly (readonly [Use, string])[] = [
 
 /** Who uses it: each agent's access, and the destructive tools an agent is given by name (no others reach it). */
 /** An agent as a picker shows it: its persona and its role, "Rhea (Researcher)"; a hidden agent has no role, so just its name. */
-export const agentLabel = (a: { name: string; job?: string | null }) => (a.job ? `${a.name} (${a.job})` : a.name);
+const agentLabel = (a: { name: string; job?: string | null }) => (a.job ? `${a.name} (${a.job})` : a.name);
 
 /** `canWrite`: some tool is on that writes; without one, "Reads and reviewed writes" isn't offered and a write grant shows as Reads. */
 export function WhoUses({ agents, grants, onChange, destructive, disabled, canWrite = true }: { agents: AgentChoice[]; grants: Grants; onChange: (g: Grants) => void; destructive: string[]; disabled?: boolean; canWrite?: boolean }) {
