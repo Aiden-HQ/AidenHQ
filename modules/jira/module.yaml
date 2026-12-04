@@ -18,6 +18,8 @@ contributes:
         - { name: sprints, time: ingested_at }
         - { name: confluence_pages, time: ingested_at, project: space, tsv: true }
         - { name: changes, time: observed_at, project: scope }
+        - { name: issue_changelog, time: ingested_at, project: project }
+        - { name: board_sprints, time: ingested_at }
 settings:
   # Atlassian's remote MCP server; v2 with ?tools=all lists every tool flat, so per-tool grants hold (no discover/execute*).
   atlassian_mcp_url:

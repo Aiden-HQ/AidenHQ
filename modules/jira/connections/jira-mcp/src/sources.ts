@@ -97,7 +97,7 @@ CREATE OR REPLACE VIEW src_jira.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_jira.change;
 COMMENT ON VIEW src_jira.changes IS 'Field changes after the baseline: entity issue (scope = project key), confluence_page (scope = space key), sprint, board or board_sprint (scope = board id), with observed_at (when the sync saw it; Jira''s own time is the row''s source_updated_at).';
 CREATE OR REPLACE VIEW src_jira.issue_changelog AS
-  SELECT issue_key, project, changed_at, field, from_value, to_value, from_id, to_id, author_id, author, field_id, entry_no, item_no, seq FROM src_jira.issue_change;
+  SELECT issue_key, project, changed_at, field, from_value, to_value, from_id, to_id, author_id, author, field_id, entry_no, item_no, seq, ingested_at FROM src_jira.issue_change;
 COMMENT ON VIEW src_jira.issue_changelog IS 'Jira''s own change history per issue (Jira''s time, not ours): status transitions (field status, from_value to to_value, e.g. In Progress to Done), sprint changes (field Sprint: from/to are the comma-separated sprint names, from_id/to_id the sprint ids that join src_jira.sprints), resolution, assignee and story points, with the author (join src_jira.users). Read from the first sync, oldest issues last; a changed issue is re-read within the hour. Time in a status = the gap between consecutive status rows of one issue.';
 CREATE OR REPLACE VIEW src_jira.confluence_pages AS
   SELECT page_id, space, title, url, owner_id, owner_name, last_modified_by, created_at_src, source_updated_at, version, body_excerpt,
