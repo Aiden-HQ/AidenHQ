@@ -117,6 +117,24 @@ test("a hold's reason that comes back after another one is recorded again; the s
   assert.deepEqual(facts.forTask("task-1").filter((f) => f.type === "job.held").map((f) => f.data.reason), ["capacity", "provider_paused", "capacity"]);
 });
 
+test("a rearmed wake records the reason it is held again, even one from before its re-arm", async () => {
+  // A routine run's wake is dropped while held at capacity, then re-armed (wakes.ts rearmRoutine moves its `at` forward) for a
+  // member while capacity is still full: the new episode's hold is a new fact, not a duplicate of the earlier one, because
+  // work.ts only reads holds at or after the wake's `at`.
+  let computers = 2;
+  const { adm, wake, facts, db } = setup({ capacity: () => computers });
+  await adm.admit("acme-dispatch", req(wake("other-1", "task-3", "agent-2")));
+  await adm.admit("acme-dispatch", req(wake("other-2", "task-4", "agent-2")));
+  const w = wake("w1", "task-1", "agent-1");
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429);
+  // The run is rerouted (the row dropped), then re-armed for its new agent now: same reason, a new episode.
+  await new Promise((r) => setTimeout(r, 5));
+  db.prepare("UPDATE wakes SET at = ? WHERE key = ?").run(Date.now(), w);
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429);
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429); // an unchanged retry still writes nothing
+  assert.deepEqual(facts.forTask("task-1").filter((f) => f.type === "job.held").map((f) => f.data.reason), ["capacity", "capacity"]);
+});
+
 test("the task cap or the install limit used up → 429 and no job", async () => {
   const { adm, wake, db } = setup({ spend: (agent) => (agent === "agent-1" ? [{ scope: "day", cap: 30, spent: 31 }] : []) });
   await assert.rejects(adm.admit("acme-dispatch", req(wake("w1", "task-1", "agent-1"))), (e) => e.status === 429 && e.code === "over-cap");

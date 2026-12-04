@@ -156,15 +156,17 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   /**
    * Why an admission waits (flow's idle reasons), once per consecutive reason: the newest hold on the wake already naming this
    * reason means nothing changed (a retry loop writes one fact, not one per attempt); a reason that comes back after another
-   * one is a new hold, with a version of its own so the fact id never drops it. It follows a refusal or a deferral that already
+   * one is a new hold, with a version of its own so the fact id never drops it. Only a hold from the wake's current episode
+   * counts: a rearmed wake (wakes.ts rearmRoutine moves its `at` forward) starts over, so the reason it was dropped on is written
+   * again and `work.ts` (which reads holds at or after the wake's `at`) names it. It follows a refusal or a deferral that already
    * happened, so it moves nothing: one that can't be written is logged and the admission's own answer stands.
    */
-  const held = (wake: string, task: string, agent: string, reason: string) => {
+  const held = (wake: string, task: string, agent: string, reason: string, since?: number) => {
     if (!facts) return;
     const subject = `wake:${wake}`;
     try {
       const newest = facts.latest(subject, ["job.held"]).get("job.held");
-      if (newest?.data.reason === reason) return;
+      if (newest?.data.reason === reason && Date.parse(newest.at) >= (since ?? -Infinity)) return;
       fact({ type: "job.held", subject, version: newest ? `${wake}:${reason}:${newest.seq}` : `${wake}:${reason}`, at: iso(Date.now()), actor: `agent:${keyOf(agent)}`, task, data: { reason } });
     } catch (e) {
       log("job.held not recorded", { wake, task, reason, err: (e as Error).message });
@@ -295,7 +297,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     } catch (e) {
       if (db.isTransaction) db.exec("ROLLBACK");
       const reason = ({ busy: "capacity", "max-parallel": "max_parallel", "over-cap": "spend_cap", "provider-paused": "provider_paused" } as Record<string, string>)[(e as JobError).code];
-      if (reason) held(b.wake, task, agent, reason);
+      if (reason) held(b.wake, task, agent, reason, first.at);
       throw e;
     }
     log("job admitted", { job: id, module, agent, task, profile: job.authority.profile });
@@ -323,7 +325,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
       const v = view(id);
       defer(id, b.wake);
       const reason = (e as JobError).code === "launcher-unavailable" ? "launcher_unavailable" : "no_computer";
-      held(b.wake, task, agent, reason);
+      held(b.wake, task, agent, reason, first.at);
       log("job deferred", { job: id, task, reason, err: (e as Error).message.slice(0, 300) });
       return { ...v, state: "deferred" };
     }
