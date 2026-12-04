@@ -47,8 +47,10 @@ calling agent list none), and that the app's `owner` is an enabled agent.
   answer was lost reads `unknown`, never done. A sending tool's text carries the agent signature in the app's name.
 - **In code.** The starter's `src/server/tools.ts`: `call(connection, tool, args, { idempotencyKey })` answers the tool's
   result or `{ pending: true, record }`; `status(record)` answers `pending`, `done`, `failed`, `unknown` or `refused`.
-- **Hosted (Kubernetes).** The kernel's apps listener binds `AIDENHQ_APPS_TOOLS_LISTEN`; the app's network policy must admit
-  egress to it, and apps-mcp's `AIDENHQ_APPS_TOOLS_URL` names its Service address.
+- **Hosted (Kubernetes): not wired yet.** The tools network gives an app no peer label (apps never reach each other), and
+  the credential and `AIDENHQ_TOOLS_URL` reach the pod as on a host. Still needed: the kernel's apps listener bound in the
+  kernel pod (`AIDENHQ_APPS_TOOLS_LISTEN`), a Service for it, apps-mcp's `AIDENHQ_APPS_TOOLS_URL` naming that Service, and an
+  egress rule to it in the app's CiliumNetworkPolicy for apps with `calls:`.
 
 ## New installs
 
