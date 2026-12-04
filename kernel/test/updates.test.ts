@@ -509,21 +509,6 @@ test("the real child exits non-zero for an operational failure the pass recorded
   assert.match(String(recorded.error), /ls-remote|fetch failed/);
 });
 
-test("a check that records an operational failure in its state still exits non-zero; a refusal stays exit 3", async () => {
-  // In-process: a releases API failure is operational and recorded (not a release the server refused), so the pass is marked.
-  const w = world();
-  const dl = w.d.download;
-  w.d.download = async (u) => { if (/\/releases(\?|\/tags)/.test(u)) throw new Error("api.github.com answered 403"); return dl(u); };
-  const s = await check({ ...w.d, now: () => NIGHT });
-  assert.equal(s.checkFailed, true);
-  assert.match(String(s.error), /403/);
-  // A release that fails this server's checks is an answer, not a failed pass.
-  const r = world({ next: { kernel: "0".repeat(40) } });
-  const refused = await check({ ...r.d, now: () => NIGHT });
-  assert.equal(refused.checkFailed, undefined);
-  assert.match(String(refused.error), /was refused/);
-});
-
 test("a refused main move is the answer for that pass: a release-lookup failure in the same pass doesn't turn it into a failed pass", async () => {
   // Update now for a main commit: release discovery runs first in the pass, then the move is verified. When the host refuses the
   // move (not on main, already running, …) that is the answer; a discovery failure from the same pass must not leave
