@@ -1,0 +1,18 @@
+[Unit]
+Description=AidenHQ apps' tools network: Docker network and host network rule (ops/vm/canary-net.sh, apps values)
+# Apps that call Aiden's connections (registry `calls:`) join this bridge to reach the kernel's apps listener (10.231.7.1:3133:
+# an app's own credential only, kernel/src/app-principal.ts) and nothing else: no Internet, no LAN, no other container or host
+# port through it, and no other interface reaches that listener. Apps keep their own network for everything else. Re-applied
+# whenever Docker (re)starts; installed as a system unit by ops/vm/setup.sh.
+After=docker.service
+Requires=docker.service
+PartOf=docker.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+Environment=NET=aidenhq-apps-tools BRIDGE=ahq-apptools SUBNET=10.231.7.0/24 GATEWAY=10.231.7.1 GATEWAY_PORT=3133 ALSO_FROM= TABLE=aidenhq_apps_tools INTERNAL=true
+ExecStart=/usr/local/sbin/aidenhq-canary-net
+
+[Install]
+WantedBy=docker.service multi-user.target

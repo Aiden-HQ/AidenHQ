@@ -66,6 +66,9 @@ interface PlatformConfig {
   notify?: (text: string, key: string) => Promise<void>;
   /** One source event on the apps connection, handed to the durable outbox that posts it to the kernel's log: `app.deployed` after a healthy deploy, `app.incident` when one opens. */
   event?: (e: AppsEvent) => Promise<void>;
+  /** An app with `calls:`: its credential from the kernel (principal.ts), and the kernel's apps listener its code calls. */
+  appCredential?: (app: App) => Promise<void>;
+  toolsUrl?: string;
   /** The apps node's `tailscale status --json` (tests stub it). */
   nodeStatus?: () => Promise<{ BackendState?: string; AuthURL?: string }>;
   tlsCheck?: TlsCheck; // a public door's certificate check (doors.ts); tests stub it
@@ -194,6 +197,8 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         await provisionAppSources(dbName(app.name));
       }
     },
+    ...(cfg.appCredential ? { appCredential: cfg.appCredential } : {}),
+    ...(cfg.toolsUrl ? { toolsUrl: cfg.toolsUrl } : {}),
     log,
     // One event per deploy row: the kernel's log dedupes on (connection, id), so a retry is one event and a redeploy another.
     deployed: (app, e) => (cfg.event?.({ connection: "apps", kind: "app.deployed", resource: app.name, id: `deploy:${e.id}`, data: { sha: e.sha } }) ?? Promise.resolve())

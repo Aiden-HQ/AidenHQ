@@ -85,7 +85,7 @@ export function leavesNoHolder(cur: { status?: string | null; assigneeAgentId?: 
 const EVIDENCE = /https?:\/\/\S+|\b[A-Z][A-Z0-9]*-\d+\b/;
 const NO_HOLDER = "every open task has a holder: an agent (assigneeAgentId, yourself included) or the owner (assigneeUserId)";
 
-export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
+export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfFinished = () => {}, agentKey, grants, apps = () => ({}), fleetIssues = () => "", controlUrl, checks, appOwners, facts, observe, projects, db, log = () => {} }: {
   /** Projects (projects.ts): an agent's `project` tag by name. */
   projects?: Pick<Projects, "serial" | "named">;
   /** The wake inbox's observe (wakes.ts): a task this route just changed has its facts recorded at once, from the issue the write returned. */
@@ -106,6 +106,8 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   grants: () => Record<string, Grant>;
   /** The shared "Fleet issues" log task's identifier (grants `fleet_issues`; setup's ensureFleetIssues), or "". */
   fleetIssues?: () => string;
+  /** The grants table's apps: each app task is a log task its owning agent comments on. */
+  apps?: () => Record<string, { owner?: string; task?: string } | undefined>;
   /** The keys of the agents that own an app (apps-mcp's registry), for a `delegate_to` that names app-owners. */
   appOwners?: () => Promise<string[]>;
   /** The kernel's records DB: `task_filers` tells a module's task from a person's own (modtasks.ts, admission.ts). Absent, no module filer is known. */
@@ -157,12 +159,12 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     const keyOf = (id?: string | null) => (id ? String(table[id]?.key ?? "another agent") : "");
     /** Why this job may write on task `t` (post.js scopes), or undefined. */
     // Setup's log tasks (grants): held by an agent, they take comments only, and never a child (task-scope.ts).
-    const logs = logTasks({ agents: table as never, fleet_issues: fleetIssues() });
+    const logs = logTasks({ agents: table as never, fleet_issues: fleetIssues(), apps: apps() });
     const scopeOf = (t: Issue) => taskScopeOf(t, agent, issue, logs);
     /** A comment-only write's scope where the job has no other: the grants table's tasks for it, the Fleet issues log, a fleet overseer (the chief of staff, fleet-admin, or the Fleet Steward, fleet-audit) anywhere. */
     const commentScope = (t: Issue) => {
       const own = table[agent] ?? {};
-      if ([own.review_log, own.chat_task].includes(t.id)) return "listed";
+      if ([own.review_log, own.chat_task].includes(t.id) || Object.values(apps()).some((a) => a?.owner === agent && a.task === t.id)) return "listed";
       const fleet = fleetIssues();
       if (fleet && t.identifier === fleet) return "listed";
       return roles.includes("kernel.fleet-admin") || roles.includes("kernel.fleet-audit") ? "admin" : undefined;

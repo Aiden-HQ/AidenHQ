@@ -30,9 +30,9 @@ export async function busyRemovedMembers({ api, companyId, cfg }: { api: Api; co
   return out;
 }
 
-/** The grants table's log tasks (Fleet issues plus each agent's review log and chat task): only setup changes them (cp.ts), so the sweep neither re-homes nor triages them. */
+/** The grants table's log tasks (Fleet issues, each agent's review log and chat task, each app's task): only setup changes them (cp.ts), so the sweep neither re-homes nor triages them. */
 interface RetiredLogs { chat_task?: string[]; review_log?: string[] }
-interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: RetiredLogs }
+interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: RetiredLogs; apps?: Record<string, { task?: string } | undefined> }
 
 /** Log task ids and identifiers, split into chat tasks (a retired agent's own may be cancelled) and shared review/Fleet logs. */
 export function logTaskIds(grants: LogGrant) {
@@ -48,6 +48,7 @@ export function logTaskIds(grants: LogGrant) {
       ...agents.flatMap((a) => (str(a.review_log) ? [a.review_log] : [])),
       ...(retired.review_log ?? []).filter(str),
       ...(str(grants.fleet_issues) ? [grants.fleet_issues] : []),
+      ...Object.values(grants.apps ?? {}).flatMap((a) => (str(a?.task) ? [a.task] : [])),
     ]),
   };
 }
