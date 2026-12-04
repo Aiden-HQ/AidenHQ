@@ -312,9 +312,11 @@ test("check_admin_origin fails on a stale kernel or board origin, and a cloudfla
   // Another exposure or another --domain sets the restart; the tunnel wait is the proof the kernel moved.
   assert.match(src, /\[ "\$old_admin" = "\$CF_ADMIN" \] && [^\n]*= cloudflare \] \|\| CF_SWITCH=1/);
   assert.match(src, /\[ "\$CF_SWITCH" != 1 \] \|\| KERNEL_RESTART=1/);
-  // The 409 path (an admin exists) still runs the check, so `--link` on an existing install diagnoses a stale origin.
+  // The 409 path (an admin exists) minted no link: it checks the board only, so `--link` on a healthy install passes.
+  assert.equal(run("", "https://signin.example.com").status, 0);
+  assert.match(run("", "https://203.0.113.7").out, /the board container says https:\/\/203\.0\.113\.7/);
   const setupLink = src.slice(src.indexOf("setup_link() {"), src.indexOf("\n}\n", src.indexOf("setup_link() {")));
-  assert.match(setupLink.slice(setupLink.indexOf('elif [ "$code" = 409 ]')), /^[\s\S]{0,400}check_admin_origin "\$ADMIN_URL"/);
+  assert.match(setupLink.slice(setupLink.indexOf('elif [ "$code" = 409 ]')), /^[\s\S]{0,500}check_admin_origin ""/);
 });
 
 // A switch moves the sign-in host. With settings.login oidc, a direct oidc_redirect_uri on the old sign-in host would send

@@ -366,8 +366,8 @@ link_tunnel() { # [URL]
 }
 
 # Public and cloudflare: the origin the live services hand out must be the one this run set up (#1749: a service that never got
-# .env says loopback while the file is right). The kernel is asked through the setup link it minted, the board's container
-# is read from Docker. Either one stale stops setup before it reports success.
+# .env says loopback while the file is right). The kernel is asked through the setup link it minted (empty: it minted none,
+# so only the board is checked), the board's container is read from Docker. Either one stale stops setup before it reports success.
 check_admin_origin() { # KERNEL_ORIGIN
   local expected="" ip stale="" board running="$1"
   if [ "$LINK_ONLY" = 1 ]; then
@@ -381,7 +381,7 @@ check_admin_origin() { # KERNEL_ORIGIN
   if [ -n "$CF_ADMIN" ]; then expected="https://$CF_ADMIN"; fi
   [ -n "$expected" ] || return 0
   board="$(as_user bash -c "cd '$REPO' && docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' \$(docker compose ps -q board)" 2>/dev/null | sed -n 's/^AIDENHQ_ADMIN_URL=//p' || true)"
-  [ "$running" = "$expected" ] || stale="the kernel says ${running:-nothing} (systemctl --user restart aidenhq-kernel)"
+  [ -z "$running" ] || [ "$running" = "$expected" ] || stale="the kernel says ${running:-nothing} (systemctl --user restart aidenhq-kernel)"
   [ "$board" = "$expected" ] || stale="${stale:+$stale; }the board container says ${board:-nothing} (cd $REPO && docker compose up -d --force-recreate board)"
   [ -z "$stale" ] || die "the running services don't have the address $expected that setup wrote to $ENVF: $stale. Setup didn't finish; fix that, then run: sudo ops/setup.sh --unattended --link"
 }
@@ -420,10 +420,11 @@ setup_link() {
     echo "AIDENHQ_SETUP_URL=$url"
   elif [ "$code" = 409 ]; then
     # An admin exists (first-run setup is over), but a cloudflare --link is the diagnostic setup itself prints: still check the
-    # live origins rather than exit clean. --link has no CF_ADMIN, so the name to print is the one .env was just checked against.
+    # board's origin rather than exit clean. The kernel minted no link, so its origin is unknown here ($ADMIN_URL is only this
+    # shell's default). --link has no CF_ADMIN, so the name to print is the one .env was just checked against.
     local signin="$ADMIN_URL"
     if [ "$EXPOSURE" = cloudflare ]; then
-      check_admin_origin "$ADMIN_URL"
+      check_admin_origin ""
       [ -n "$CF_ADMIN" ] || signin="$(sed -n 's/^AIDENHQ_ADMIN_URL=//p' "$ENVF" 2>/dev/null | tail -1 || true)"; signin="${signin:-$ADMIN_URL}"
     fi
     echo "(an admin exists, so first-run setup is over: sign in at $signin; a lost owner: sudo ops/setup.sh --reset $OWNER_EMAIL)"
