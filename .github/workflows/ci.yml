@@ -382,7 +382,7 @@ jobs:
   # The `image-scan` check: for each image this change could alter, grype scans its directory (lock files, manifests) and
   # every base image its FROM and COPY --from lines name, pulled from the registry, and fails on a high or critical
   # vulnerability that has a fix. Nothing is built and no PR code runs (a build would run the PR's RUN steps on our
-  # runner): scripts/supply-chain/image-scan.ts reads each Dockerfile as text and passes grype only digest-pinned
+  # runner): modules/ci/template/.github/supply-chain/image-scan.ts reads each Dockerfile as text and passes grype only digest-pinned
   # references. Not covered: packages RUN steps install, so only base-image and lock-file changes are proven here. It is
   # the evidence for image and CVE work (Engineers have no Docker); skipped when no image could change. grype is
   # installed below, at the version the security module pins. Findings are advisory (owner, 2026-11-22): the scan runs with
@@ -426,12 +426,12 @@ jobs:
           src="$PR_BASE"
           case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
           if [ -n "$src" ]; then
-            git show "$src:scripts/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
-              || { echo "::error::the base commit has no scripts/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
+            git show "$src:modules/ci/template/.github/supply-chain/image-scan.ts" > "$RUNNER_TEMP/image-scan.ts" \
+              || { echo "::error::the base commit has no modules/ci/template/.github/supply-chain/image-scan.ts: the PR that adds the scanner can't run it"; exit 1; }
             git show "$src:.github/image-scan-exceptions.yaml" > "$RUNNER_TEMP/exceptions.yaml" 2>/dev/null || : > "$RUNNER_TEMP/exceptions.yaml"
             git show "$src:.github/image-scan-accepted.yaml" > "$RUNNER_TEMP/accepted.yaml" 2>/dev/null || : > "$RUNNER_TEMP/accepted.yaml"
           else
-            cp scripts/supply-chain/image-scan.ts "$RUNNER_TEMP/image-scan.ts"
+            cp modules/ci/template/.github/supply-chain/image-scan.ts "$RUNNER_TEMP/image-scan.ts"
             cp .github/image-scan-exceptions.yaml "$RUNNER_TEMP/exceptions.yaml"
             cp .github/image-scan-accepted.yaml "$RUNNER_TEMP/accepted.yaml"
           fi

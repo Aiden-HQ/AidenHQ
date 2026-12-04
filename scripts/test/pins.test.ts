@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { checkAges, dateApt, scanFile, wanted } from "../supply-chain/pins.ts";
+import { checkAges, dateApt, scanFile, wanted } from "../../modules/ci/template/.github/supply-chain/pins.ts";
 
 // Debian publishes its -updates/-security indexes as Packages.xz only, decoded by the system `xz` (no dependency). The
 // decoder check skips where it isn't installed, so the suite still runs on a bare Node.
@@ -74,7 +74,7 @@ test("pins: unpinned images, actions, installs and apt after a repo fail; new pi
 });
 
 test("pins: best-version recommends a tag only at the digest its exception scopes", async () => {
-  const { bestVersion } = await import("../supply-chain/best-version.ts");
+  const { bestVersion } = await import("../../modules/ci/template/.github/supply-chain/best-version.ts");
   const realFetch = globalThis.fetch;
   // Docker Hub serves one entry per tag: its current digest and push time.
   const hub = (tags) => (async (url: string) => {

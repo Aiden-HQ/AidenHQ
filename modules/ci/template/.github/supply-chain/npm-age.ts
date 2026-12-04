@@ -8,7 +8,7 @@
 // entries checked the same way. Either way npm-shrinkwrap.json, yarn.lock, pnpm-lock.yaml and bun.lockb fail, as do an .npmrc,
 // a non-canonical bunfig.toml (BUNFIG) and a package with dependencies but no lockfile beside it.
 // No dependencies (a byte-identical copy runs in app repos' CI, from the app CI template); everything else is pins.ts's.
-// Usage: node scripts/supply-chain/npm-age.ts <base-ref> <head-ref>   (GITHUB_TOKEN for the advisory lookups)
+// Usage: node .github/supply-chain/npm-age.ts <base-ref> <head-ref>   (GITHUB_TOKEN for the advisory lookups)
 import { execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { readExceptions } from "./best-version.ts";
