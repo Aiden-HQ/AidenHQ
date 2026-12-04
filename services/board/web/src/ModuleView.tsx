@@ -79,6 +79,24 @@ function hostContext(frame?: HTMLIFrameElement | null) {
   return { theme: resolvedTheme(), styles: { variables }, displayMode: "inline", platform: matchMedia("(max-width: 720px)").matches ? "mobile" : "web", locale: navigator.language, timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone, ...(visible ? { frameViewport: visible } : {}) };
 }
 
+/**
+ * What one tool call's answer does to the Save bar. Only an answer newer than the one already shown counts, so the page's newest
+ * edit wins however the replies are ordered. A call that fails carries no proposal, so when it is newer than the bar's and comes
+ * from the tool the bar's proposal did, it clears the bar: the draft on screen has moved on from that proposal, and saving it
+ * would apply values the owner no longer sees (and lose the displayed edit on reload). A tool that never proposed leaves the bar
+ * alone, so a failed read cannot clear an edit the owner is about to save. `undefined` means the bar stays as it is.
+ */
+export function proposalFrom(
+  state: { answered: number; proposedBy: ReadonlySet<string> },
+  call: { seq: number; tool: string; ok: boolean; changes?: unknown },
+): { answered: number; learned?: string; proposal: Proposal | null } | undefined {
+  if (call.seq <= state.answered) return undefined;
+  if (!call.ok) return state.proposedBy.has(call.tool) ? { answered: call.seq, proposal: null } : undefined;
+  if (!Array.isArray(call.changes)) return undefined;
+  // An explicit empty proposal (every edit put back) clears the bar.
+  return { answered: call.seq, learned: call.tool, proposal: call.changes.length ? { changes: call.changes as Proposal["changes"] } : null };
+}
+
 export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined; /** The part of the address after the page's own (#/team/m/<id>/<sub>): handed to the view in its host context. */ sub?: string; onSignIn: () => void }) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(480);
@@ -89,6 +107,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
+  const proposedBy = useRef(new Set<string>());
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
   // A page proposes from the settings as applied, so a proposal built while another change to the same settings is still under way
@@ -188,17 +207,22 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       // The calls run side by side, each numbered as it arrives: a proposal counts only if no later call's proposal has landed, so the
       // newest edit wins however the answers are ordered, and a Save waits for every call, answer applied, before it sends.
       const seq = ++calls.current;
+      const name = String(m.params?.name ?? "");
       const work = (async () => {
-        const res = (await api.viewCall(id!, String(m.params?.name ?? ""), m.params?.arguments).catch((err: Error) => {
+        const res = (await api.viewCall(id!, name, m.params?.arguments).catch((err: Error) => {
           if (err instanceof SignInRequired) onSignIn();
           return { error: { code: -32000, message: err.message } };
         })) as { result?: unknown; error?: { code?: number; message?: string } };
-        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it).
+        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it). A newer
+        // call that failed clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
         const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
-        if (live && Array.isArray(changes) && seq > proposedSeq.current) {
-          proposedSeq.current = seq;
-          // An explicit empty proposal (every edit put back) clears the bar.
-          if (changes.length) { newest.current = { changes: changes as Proposal["changes"] }; setProposal(newest.current); setSaid(""); } else { newest.current = null; setProposal(null); }
+        const next = proposalFrom({ answered: proposedSeq.current, proposedBy: proposedBy.current }, { seq, tool: name, ok: !res.error, changes });
+        if (live && next) {
+          proposedSeq.current = next.answered;
+          if (next.learned) proposedBy.current.add(next.learned);
+          newest.current = next.proposal;
+          setProposal(next.proposal);
+          if (next.proposal) setSaid("");
         }
         return res;
       })();
