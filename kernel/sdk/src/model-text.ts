@@ -193,9 +193,11 @@ const BLOCK = 4_000;
  * when the tag is a closing one, the whole balanced call element (`<invoke><parameter>London</parameter></invoke>`) with its
  * payload. Prose never counts: only a tag, or a block whose opening tag is a bounded distance back with no blank line inside.
  */
-/** Whether the block's opening tag at `p` sits in an inline code span or an unclosed one: an odd number of backticks before it on its line. */
-const inCode = (text: string, starts: number[], p: number) =>
-  (text.slice(Math.max(starts[lineOf(starts, p)]!, p - 300), p).split("`").length - 1) % 2 === 1;
+/** Whether any backtick sits between the previous tag (or the line's start) and the block's opening tag at `p`: in doubt it is a code span, however many backticks, and the prose stays. */
+const inCode = (text: string, starts: number[], p: number) => {
+  const before = text.slice(Math.max(starts[lineOf(starts, p)]!, p - 300), p);
+  return before.slice(before.lastIndexOf(">") + 1).includes("`");
+};
 const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
   const at = text.lastIndexOf("<", end - 1);
   if (at < from) return undefined;
