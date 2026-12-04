@@ -32,8 +32,9 @@ export type BuildUpdate = z.infer<typeof BuildUpdate>;
 /** The record after a merge-update; refuses a second builder on one name and a pick that is not one of the designs. */
 export function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.now()): BuildRow {
   const u = BuildUpdate.parse(raw);
-  // A finished build is history: a request for the same app under another task, or after it left the list, starts a new record.
-  if (prev?.stage === "live" && ((u.task && u.task !== prev.task) || now - prev.updated_at > LIVE_KEPT_MS)) prev = undefined;
+  // A finished build is history, and one untouched for a week is abandoned: a request under another task starts a new record.
+  if (prev && now - prev.updated_at > LIVE_KEPT_MS) prev = undefined;
+  if (prev?.stage === "live" && u.task && u.task !== prev.task) prev = undefined;
   if (prev && prev.stage !== "live" && u.task && u.task !== prev.task) throw new Error(`${u.name} is already being built under ${prev.task}: one active build per app`);
   if (prev?.builder && u.builder && u.builder !== prev.builder) throw new Error(`${u.name} is already being built by ${prev.builder === "claude" ? "the owner's Claude" : "the fleet"}: one builder per app`);
   const next = { ...prev, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined)), ...(u.checks || prev?.checks ? { checks: { code: false, review: false, setup: false, live: false, ...prev?.checks, ...u.checks } } : {}), updated_at: now } as Partial<BuildRow> & { name: string };

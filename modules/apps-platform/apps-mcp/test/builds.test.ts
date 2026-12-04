@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { InMemoryTransport } from "@modelcontextprotocol/sdk/inMemory.js";
 import { buildServer } from "../src/mcp.js";
+import { mergeBuild } from "../src/builds.js";
 import { openStore } from "../src/store.js";
 
 const store = openStore(join(mkdtempSync(join(tmpdir(), "apps-builds-")), "apps.sqlite"));
@@ -55,5 +56,8 @@ describe("app_build_update", () => {
     // A later request for the same app (another task, even by another builder) starts a fresh record.
     expect((await as("app-maintainer", "app_build_update", { ...start, task: "WOR-9", builder: "claude" })).json).toMatchObject({ stage: "plan", builder: "claude", task: "WOR-9" });
     expect(store.build("velocity")!.pr).toBeUndefined();
+    // An abandoned build (a week without an update) no longer holds the app against another task.
+    const idle = store.build("velocity")!;
+    expect(mergeBuild(idle, { ...start, task: "WOR-10" }, idle.updated_at + 8 * 24 * 3600_000)).toMatchObject({ task: "WOR-10", stage: "plan" });
   });
 });
