@@ -14,7 +14,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # libc-bin depends on libc6, so both are named and asserted, so a stale mirror fails the build.
 RUN apt-get update \
  && apt-get -y upgrade \
- && apt-get install -y --no-install-recommends imagemagick libpq5 libpq-dev libc6 libc-bin \
+ && apt-get install -y --no-install-recommends libpq5 libpq-dev libc6 libc-bin \
  && for p in libc6 libc-bin; do \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u5 \
         || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u5" >&2; exit 1; }; \
