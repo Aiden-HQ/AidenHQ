@@ -1,4 +1,4 @@
-// The Library's install (docs/superpowers/specs/2026-11-28-library-and-schedules-design.md §3): the plan comes from the kernel
+// The Library's install: the plan comes from the kernel
 // (settings-change.ts libraryPlan), the board files the owner's install of it as his settings change, and once that apply has
 // landed resumes exactly the installed module's routines, once (one click means on; a later Pause is the owner's and stands).
 // Each install is kept under `library-install:<entry>` in the board store, so a retry or a second click returns the same change,

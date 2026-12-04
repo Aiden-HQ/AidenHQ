@@ -8,8 +8,8 @@ export interface AttentionConfig {
   timezone: string;
 }
 /** One digest a day, at 9:00 owner-local: routine, detector, backlog and release notices collect until then. */
-export const DIGEST_HOURS = [9];
-export type Attend = { do: "pass" } | { do: "digest" };
+const DIGEST_HOURS = [9];
+type Attend = { do: "pass" } | { do: "digest" };
 type Item = { id?: string; agent: string; task?: string; text: string; source?: string; kind?: string; at?: number; told?: true; /** A caller-less notice: kept whole, like it was on a channel (a release notice's notes and link). */ whole?: true };
 
 /** A decision always passes, and so does the chief of staff (fleet-admin). Everything else routine is digested, unless the owner
@@ -33,7 +33,7 @@ export function queueDigest(store: Store, item: Item, now = Date.now()): void {
   let q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !i.told || now - (i.at ?? now) < 26 * 60 * 60_000);
   // An install notice supersedes the same release's "is available, it installs tonight": with auto-updates on, a release found after
   // the 9:00 digest installs that night, and the next digest would otherwise say both that it will install and that it has
-  // (AidenHQ#2684). The install is the fact; drop the stale line still waiting (an already-sent one stays its told line).
+  //. The install is the fact; drop the stale line still waiting (an already-sent one stays its told line).
   const installed = /^AidenHQ is updated to /.test(item.text) ? releaseOf(item.text) : undefined;
   if (installed) q = q.filter((i) => !(i.kind === "owner" && releaseOf(i.text) === installed && /^AidenHQ \S+ is available\./.test(i.text)));
   q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: item.whole ? text : clip(text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}), ...(item.whole ? { whole: true as const } : {}) });
@@ -44,7 +44,7 @@ export function queueDigest(store: Store, item: Item, now = Date.now()): void {
  * daylight saving made the two 9:00 slots 23 hours apart. */
 const ownerDate = (cfg: AttentionConfig, now: number): string => new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 
-export function slotNow(cfg: AttentionConfig, now: number): string | undefined {
+function slotNow(cfg: AttentionConfig, now: number): string | undefined {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
   const hour = DIGEST_HOURS.filter((h) => h <= Number(p.hour)).pop();
   return hour === undefined ? undefined : `${p.year}-${p.month}-${p.day}T${hour}`;

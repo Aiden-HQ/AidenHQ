@@ -12,9 +12,9 @@ export type Verdict = "blocked" | "concerns" | "incomplete" | "clean";
 export type Shown = Finding & { option: string; lens: string; /** the commit of the earlier review this finding is carried over from */ carried?: string };
 export type Coverage = { ran: string[]; failed: { id: string; why: string }[]; skipped: { id: string; why: string }[]; partial: { id: string; why: string }[]; none: { id: string; why: string }[]; unchanged: { id: string; why: string }[]; areas: Record<string, { done: number; total: number; unchanged?: string }> };
 /** One run of a repo review as the report reads it: `options`, the tools run's tool options; `area`, a per-area run's name and file count; `plan`, the area plan run (cost only); `none`, a skip with nothing to review; `unchanged`, a run skipped because its files are unchanged since the option's last review of them (that review's commit, time and findings in those files). */
-export type ReportRun = { option: string; options?: string[]; lens: string | null; status: string; why: string | null; cost_usd: number; review: (Review & { coverage_note?: string }) | null; area?: { name: string; files: number } | null; plan?: true; none?: true; unchanged?: { sha: string; at: string; findings: Finding[] } };
-export type ReportPlan = { planned_by: string; note: string | null; eligible: number; lines: number; areas: { name: string; count: number; lines: number; tags: string[] }[] };
-export type ReportBatch = { repo: string; sha: string; created: string; runs: ReportRun[]; lensOf: (option: string) => string; plan?: ReportPlan | null };
+type ReportRun = { option: string; options?: string[]; lens: string | null; status: string; why: string | null; cost_usd: number; review: (Review & { coverage_note?: string }) | null; area?: { name: string; files: number } | null; plan?: true; none?: true; unchanged?: { sha: string; at: string; findings: Finding[] } };
+type ReportPlan = { planned_by: string; note: string | null; eligible: number; lines: number; areas: { name: string; count: number; lines: number; tags: string[] }[] };
+type ReportBatch = { repo: string; sha: string; created: string; runs: ReportRun[]; lensOf: (option: string) => string; plan?: ReportPlan | null };
 
 const RANK: Record<string, number> = { important: 0, nit: 1, pre_existing: 2 };
 
@@ -29,7 +29,7 @@ export function verdict({ findings, coverage }: { findings: Pick<Shown, "severit
 
 /** Every option's end: ran, failed (a tool the tools run reports failed too), skipped, or ran with partial coverage. A per-area
  * option is one entry: ran when any area did, its failed areas partial, its files confirmed read summed over every area. */
-export function coverageOf(runs: ReportRun[]): Coverage {
+function coverageOf(runs: ReportRun[]): Coverage {
   const c: Coverage = { ran: [], failed: [], skipped: [], partial: [], none: [], unchanged: [], areas: {} };
   const groups = new Map<string, ReportRun[]>();
   for (const r of runs) if (!r.plan) groups.set(r.option, [...(groups.get(r.option) ?? []), r]);
@@ -78,7 +78,7 @@ export function coverageOf(runs: ReportRun[]): Coverage {
   return c;
 }
 
-export function findingsOf(b: Pick<ReportBatch, "runs" | "lensOf">): Shown[] {
+function findingsOf(b: Pick<ReportBatch, "runs" | "lensOf">): Shown[] {
   return b.runs.flatMap((r) => (r.status === "done" && r.review ? r.review.findings : r.unchanged ? r.unchanged.findings : []).map((f) => {
     const option = f.option ?? r.option;
     return { ...f, option, lens: f.lens ?? r.lens ?? b.lensOf(option), ...(r.unchanged ? { carried: String((f as { from?: unknown }).from ?? r.unchanged.sha).slice(0, 7) } : {}) };

@@ -2,8 +2,8 @@
 // (`read:jira:agent-interface`, `read:all:twg`, `read:me`, `channels:read`); anything else keeps its raw string.
 
 export type Access = "read" | "search" | "write" | "create" | "update" | "delete" | "manage" | "admin";
-export type ScopeItem = { scope: string; label: string; access: Access | null };
-export type ScopeGroup = { key: string; name: string; items: ScopeItem[] };
+type ScopeItem = { scope: string; label: string; access: Access | null };
+type ScopeGroup = { key: string; name: string; items: ScopeItem[] };
 
 const VERBS: Access[] = ["read", "search", "write", "create", "update", "delete", "manage", "admin"];
 const isVerb = (x: string | undefined): x is Access => !!x && (VERBS as string[]).includes(x);

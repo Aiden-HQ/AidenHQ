@@ -4,7 +4,7 @@
 // is refused (signed out) or buffered by a proxy is simply never live.
 import { useEffect, useRef } from "react";
 
-export type EventName = "approvals" | "chat" | "progress" | "fleet" | "tasks" | "connections" | "setup" | "home";
+type EventName = "approvals" | "chat" | "progress" | "fleet" | "tasks" | "connections" | "setup" | "home";
 type Handler = (issue?: string) => void;
 
 const NAMES: EventName[] = ["approvals", "chat", "progress", "fleet", "tasks", "connections", "setup", "home"];

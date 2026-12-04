@@ -54,7 +54,7 @@ export function aliases(store: Pick<Store, "db">): Aliases {
   };
 }
 
-export const exclusionJid = (s: string): string => (/^[0-9]+$/.test(s) ? `${s}@s.whatsapp.net` : /^[0-9]+-[0-9]+$/.test(s) ? `${s}@g.us` : s);
+const exclusionJid = (s: string): string => (/^[0-9]+$/.test(s) ? `${s}@s.whatsapp.net` : /^[0-9]+-[0-9]+$/.test(s) ? `${s}@g.us` : s);
 
 /** The excluded chats, compared canonically at each check (a LID learned later still matches an entry written as a phone number, and the reverse). */
 export type Excluded = { has(canonJid: string): boolean };

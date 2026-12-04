@@ -24,7 +24,7 @@ export interface GradesView {
   grades: Record<string, Grade | null>;
 }
 /** The module's answer per request: at most this many ids. */
-export const GRADES_BATCH = 500;
+const GRADES_BATCH = 500;
 
 export interface Grading {
   grades(ids: string[]): Promise<GradesView>;

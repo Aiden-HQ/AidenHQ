@@ -239,7 +239,7 @@ export async function syncJira(store: SourceStore, call: CallJira, site: string,
 }
 
 /** A history pass stops starting new work after this long; the next pass resumes from the project's cursor. */
-export const HISTORY_BUDGET_MS = 5 * 60_000;
+const HISTORY_BUDGET_MS = 5 * 60_000;
 
 /**
  * One-time backfill of quiet projects' history (the live pass only reaches back BASELINE_DAYS): per listed project, issues updated in the last `days`, oldest first, as baseline rows. Resumable and time-bounded: the cursor is saved

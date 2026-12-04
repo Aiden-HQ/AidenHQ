@@ -608,7 +608,7 @@ test("a settings edit after the opening review and the push rounds: no new openi
   w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
   w.finish(2, NONE); await w.tick();
   assert.deepEqual(w.started.map((s) => [s.head, label(s)]), [[sha("2"), "codex/medium"], [sha("2"), "claude-code/high"], [sha("3"), "codex/low"]]);
-  // The owner drops claude-code from on_open and changes the push reviewer (#1901): a restart under the new settings.
+  // The owner drops claude-code from on_open and changes the push reviewer: a restart under the new settings.
   const g = world({ db: w.db, repos: [{ repo: REPO, on_open: [MUST], on_push: [{ ...CLAUDE, mandatory: true }], push_rounds: 1 }] });
   g.pr(2, sha("3"));
   assert.equal(g.engine.verdict(REPO, 2, sha("3")).verdict, "pass", "the reviews it had still stand");

@@ -19,9 +19,9 @@ import type { Kv } from "@aidenhq/sdk/sqlite";
 const AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 const APP_TOKEN = /^xapp-[A-Za-z0-9-]{20,300}$/;
 const BOT_TOKEN = /^xoxb-[A-Za-z0-9-]{20,300}$/;
-export const APP_ENTRY = "slack:app:";
+const APP_ENTRY = "slack:app:";
 export type Pair = { app_token?: string; bot_token?: string };
-export type AppState = { agent: string; state: "connected" | "disconnected" | "needs_tokens" | "invalid"; app_id?: string; detail?: string };
+type AppState = { agent: string; state: "connected" | "disconnected" | "needs_tokens" | "invalid"; app_id?: string; detail?: string };
 
 /** An app-level token (`xapp-1-<app id>-…`) names its own app. */
 export const appIdOf = (appToken: string): string | undefined => /^xapp-\d+-([A-Z0-9]{6,20})-/.exec(appToken)?.[1];
@@ -95,7 +95,7 @@ export async function proveApp(slack: Slack, p: { app_token: string; bot_token: 
 
 interface Worker { agent: string; app_id: string; fp: string; bot_token: string; bot_user: string; listener: Listener; state: "connected" | "disconnected" }
 
-export interface ReachOptions {
+interface ReachOptions {
   store: Kv;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** The agents with a dedicated app (the setting `slack_agent_apps`). */

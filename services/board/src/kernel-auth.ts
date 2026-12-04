@@ -55,13 +55,13 @@ const networkFailure = (e: unknown): "connect" | "dropped" | null => {
  * reading it as a fault; a write whose connection dropped mid-request is `WriteOutcomeUnknown` instead. Distinct from
  * AccountError so sign-in's handoff still shows its "can't reach the kernel" page, not a refusal.
  */
-export class KernelUnavailable extends AccountError {
+class KernelUnavailable extends AccountError {
   constructor() {
     super(503, "AidenHQ is applying a change; give it a few seconds and try again.");
   }
 }
 /** A write whose connection dropped after the kernel may have received it: the change may or may not have been made. */
-export class WriteOutcomeUnknown extends AccountError {
+class WriteOutcomeUnknown extends AccountError {
   constructor() {
     super(502, "The AidenHQ kernel restarted before it answered, so the change may or may not have been saved. Check it before trying again.");
   }
@@ -109,7 +109,7 @@ const same = (a: string, b: string) => {
   return x.length === y.length && timingSafeEqual(x, y);
 };
 
-export interface KernelAuthOptions {
+interface KernelAuthOptions {
   /** The kernel's backplane (AIDENHQ_KERNEL_URL) and the board's key there (gateway_board_key). */
   kernel: { url: string; token: string };
   /** The kernel's admin listener at its front door (AIDENHQ_ADMIN_URL). */

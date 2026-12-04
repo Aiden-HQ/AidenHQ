@@ -1,6 +1,6 @@
-// The Servers page's read tools, on the module's MCP connection `server-manager` (spec §9): the machines as the instance holds them
+// The Servers page's read tools, on the module's MCP connection `server-manager`: the machines as the instance holds them
 // with their defaults resolved, each machine's last readout as the status store keeps it, and — this slice — the live read pass
-// over SSH (`server_manager_check`). The check is a read: it files no record (§6), and it is the only tool here that opens a
+// over SSH (`server_manager_check`). The check is a read: it files no record, and it is the only tool here that opens a
 // connection. The writes arrive with the executor (slice 3); until then the three write names answer plainly.
 import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { readMachines, MACHINE_FIELDS, DEFAULTS, listProblems, savedList, type Machine, type Problem } from "./config.ts";
@@ -18,7 +18,7 @@ export function summaryOf(m: Machine): string {
   return `${on}; weekly pass ${m.weekly_day} ${m.weekly_time}; ${reboot} (${m.quiet_start}–${m.quiet_end}); key "${m.key}".`;
 }
 
-/** The three write tools are the owner's own actions on the page: an agent's call is refused, whoever it names (§9). */
+/** The three write tools are the owner's own actions on the page: an agent's call is refused, whoever it names. */
 export function ownerOnly(who: { kind?: string }): void {
   if (who.kind !== "owner") throw new Error("this action is the owner's: it is taken from the Servers page, and no agent may file it");
 }
@@ -91,7 +91,7 @@ export function configTools(d: {
         "The servers this module maintains (settings.servers_machines), one entry each, the defaults every entry falls back to, and what each field means. Every machine's key is named, never shown: its value lives only in the Sign-ins panel. Called with { edits: { machines: [...] } } it proposes that whole list instead (the page's one Save): nothing is filed here, and only the owner's Save outside the frame applies it.",
       inputSchema: { type: "object", properties: { edits: { type: "object", properties: { machines: { type: "array", items: { type: "object" } } }, additionalProperties: false } }, additionalProperties: false },
       run: async (a, who) => {
-        // Reading is the page's and the agent's (§3); proposing a change is the owner's own call, filed on his Save, never an agent's.
+        // Reading is the page's and the agent's; proposing a change is the owner's own call, filed on his Save, never an agent's.
         const edits = a.edits as { machines?: unknown } | undefined;
         if (edits && who.kind !== "owner") throw new Error("the servers are the owner's to change: they edit them on the Fleet page, and an agent only reads them");
         const { machines, problems } = readMachines(d.machines());
@@ -140,7 +140,7 @@ export function configTools(d: {
         return { checked: results };
       },
     },
-    // The page's three write actions (§9) are the owner's own: an agent's call is refused first, whoever it names, because patch, reboot and re-pin come from the signed-in session, never an agent's assertion. The service files the record as its own kind, so one record, tier and executor serve a click, a schedule and the agent.
+    // The page's three write actions are the owner's own: an agent's call is refused first, whoever it names, because patch, reboot and re-pin come from the signed-in session, never an agent's assertion. The service files the record as its own kind, so one record, tier and executor serve a click, a schedule and the agent.
     {
       name: "server_manager_patch",
       description:

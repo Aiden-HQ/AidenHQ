@@ -36,7 +36,7 @@ type Run = { exitCode: number; stdout: string; stderr: string };
  */
 export type Artifact = { tag: string; service: string; module: string; source: { repo: string | null; commit: string; path: string }; input: string; builder: string; digest: string; built: string; /** A hosted build's pushed image (repo@digest): no docker image holds it. */ image?: string };
 
-export type LocalImageDeps = {
+type LocalImageDeps = {
   instanceDir: string; commit: string;
   /** The host's work_dir (computers.json): the launcher mounts `<workDir>/builds/<id>/{ctx,out}` and nothing else. */
   workDir: string;
@@ -53,7 +53,7 @@ export type LocalImageDeps = {
 };
 
 /** How long one build may take, and how long a build waits for a free computer (the launcher answers 503 while all are busy). */
-export const LOCAL_BUILD_TIMEOUT_MS = 30 * 60_000;
+const LOCAL_BUILD_TIMEOUT_MS = 30 * 60_000;
 const BUSY_WAIT_MS = 60 * 60_000, BUSY_RETRY_MS = 30_000, LAUNCHER_WAIT_MS = 60_000, LAUNCHER_RETRY_MS = 5_000;
 const TAIL = 64 * 1024;
 
@@ -331,7 +331,7 @@ const MANIFEST_TYPES = new Set(["application/vnd.oci.image.manifest.v1+json", "a
  * own headers, never unpacked: a duplicate member, a link or anything else refuses the whole archive, so `docker load`
  * reads exactly what this checked.
  */
-export function checkArchive(tar: string, tag: string): void {
+function checkArchive(tar: string, tag: string): void {
   const size = boxFile(tar, 20 * 1024 ** 3).size;
   const fd = openSync(tar, "r");
   try {

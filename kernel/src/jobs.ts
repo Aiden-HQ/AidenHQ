@@ -20,7 +20,7 @@ import { ensureColumns } from "./schema.ts";
 /** A final message's sentinels are stripped by the shared model-text policy (sdk/src/model-text.ts), beside the reply body's. */
 export { stripSentinels };
 
-export interface ControlPlane {
+interface ControlPlane {
   task(id: string): Promise<{ id: string; identifier?: string; assigneeAgentId?: string | null; status?: string } | undefined>;
 }
 /** `stepCount` and `expired`: a finished job's progress after retention (retention.ts) keeps the last words and how many steps there were. */
@@ -125,7 +125,7 @@ export function firstError(logPath: string): string {
  * The Docker client lost its daemon mid-run: the exec is gone, not the work, so the run is `lost` and dispatch resumes it. Matched on the
  * Docker client's own lines from their start: the engine's stdout is JSON, and its stderr would have to open a line with Docker's exact words.
  */
-export const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at |error during connect: )/;
+const DAEMON_LOST = /^(Error response from daemon: No such exec instance|Cannot connect to the Docker daemon at |error during connect: )/;
 /** The exec client's own wait failure (`urpc method "containerManager.WaitPID" failed: EOF`): a symptom, never a cause to quote. */
 const WAIT_EOF = /containerManager\.WaitPID|waiting on PID/i;
 const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024 ** 3 === 0 ? 0 : 1)} GB`;
@@ -155,8 +155,8 @@ const NOT_A_VERDICT = "the run's work is not a verdict on the task";
 const STALE_SESSION = /no rollout found for thread id|No conversation found with session ID|failed to record rollout items: thread[^\n]*not found|write_stdin failed: Unknown process id/;
 /** The log's diagnostic lines: the engine's stderr. Its stdout is its JSON stream, so a phrase there is text a run read, not the engine refusing a session. */
 const diagnostics = (log: string) => log.split("\n").map((l) => l.trim()).filter((l) => l && !l.startsWith("#") && !l.startsWith("{"));
-export const staleSession = (log: string) => diagnostics(log).some((line) => STALE_SESSION.test(line));
-export const daemonLost = (log: string) => diagnostics(log).some((line) => DAEMON_LOST.test(line));
+const staleSession = (log: string) => diagnostics(log).some((line) => STALE_SESSION.test(line));
+const daemonLost = (log: string) => diagnostics(log).some((line) => DAEMON_LOST.test(line));
 /**
  * The last `bytes` of a job's log, or "" when unreadable. A window that starts mid-line begins at the next whole line, so a fragment of JSON
  * or of text the run read never reads as the engine's own line.

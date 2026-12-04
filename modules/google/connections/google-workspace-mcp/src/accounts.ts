@@ -53,7 +53,7 @@ const SCOPE_WORDS: Record<string, string> = {
   [MAIL_FULL]: "permanent Gmail deletion",
 };
 
-export class ScopeMissing extends Error {
+class ScopeMissing extends Error {
   constructor(readonly scope: string, readonly account: string) {
     super(`Google (${account}) hasn't allowed ${SCOPE_WORDS[scope] ?? scope} yet: the owner reconnects Google once to grant it`);
   }

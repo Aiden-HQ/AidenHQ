@@ -1,4 +1,4 @@
-// kernel.apply's planner (spec §4.4 "Land", §5.7): what an instance change is, read from git by the code host. The kernel
+// kernel.apply's planner: what an instance change is, read from git by the code host. The kernel
 // plans every kernel.apply with it (writes.ts `planners`), whoever files it: the release train, the updater, an agent's job.
 // The plan is the record's args (the commit, its files and the module changes it brings) and its card (the diff whole, bound by
 // its hash in the targets). Its tier is the kind's floor (1: the AI reviewer reads every apply) and computeTier's; this file adds
@@ -25,7 +25,7 @@ export const parse = (text: any) => {
   }
 };
 export const eq = (a: any, b: any) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
-export const changedKeys = (a: any = {}, b: any = {}) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].filter((k) => !eq(a?.[k], b?.[k]));
+const changedKeys = (a: any = {}, b: any = {}) => [...new Set([...Object.keys(a ?? {}), ...Object.keys(b ?? {})])].filter((k) => !eq(a?.[k], b?.[k]));
 
 /**
  * Code's hard refusals on an apply (each a reason; any refuses it at filing) and the authority lines its card carries (the
@@ -137,12 +137,12 @@ export function routingDiff(baseText: string | undefined, headText: string | und
 }
 
 /**
- * The module side of an apply (its authority lines, spec §5.7): when the product pin, the `modules:` list, a marketplace, a
+ * The module side of an apply (its authority lines): when the product pin, the `modules:` list, a marketplace, a
  * release, a fork or an agent's grants override moves, each module's manifest on both sides (the loader reads them at the
  * product commits, which `product` must hold) and whether its code changed. { modulesError } when anything can't be read or resolved
  * (with `unread` when a git or tar process failed: the planner answers 503, to be filed again); { pinError } when a pin isn't a full commit (refused).
  */
-export function moduleTierState(baseText: string | undefined, headText: string | undefined, product: string) {
+function moduleTierState(baseText: string | undefined, headText: string | undefined, product: string) {
   if (baseText === undefined || headText === undefined) return {};
   try {
     const [bi, hi] = [YAML.parse(baseText) ?? {}, YAML.parse(headText) ?? {}];
@@ -169,13 +169,13 @@ export function moduleTierState(baseText: string | undefined, headText: string |
 }
 
 /** Code's fact for an official update (authorityArgs `official`): the product's own merged code, nothing from elsewhere. */
-export const OFFICIAL_UPDATE = "Official update (computed by code): the product pin moves forward along the product's own main, with no kernel fork, and every module change below is an official module's, read from the product's modules/ at that commit: code already merged through the product's CI and code review.";
+const OFFICIAL_UPDATE = "Official update (computed by code): the product pin moves forward along the product's own main, with no kernel fork, and every module change below is an official module's, read from the product's modules/ at that commit: code already merged through the product's CI and code review.";
 
 /**
  * What code found, after the diff, for the reviewer (policy 01-what-malice-is.md): the release the owner's auto-updates ask
  * for, whether the apply is an official update, and every module authority line. The reviewer judges each line.
  */
-export function reviewerFacts(a: { authority?: string[]; release?: string }, official = false): string {
+function reviewerFacts(a: { authority?: string[]; release?: string }, official = false): string {
   return [
     a.release && `Release update (computed by code): the kernel's updater moves this instance to release ${a.release}, which it verified, while the owner's auto-updates are on: the owner's standing request for this release.`,
     official && OFFICIAL_UPDATE,
@@ -192,7 +192,7 @@ export function reviewerFacts(a: { authority?: string[]; release?: string }, off
  * foreign code (a marketplace's module, a fork), which the owner decides after the reviewer. `local`: the local modules the
  * commit itself changes, read from both instance trees (settings-change.ts applySides).
  */
-export function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, along = false, local: ModuleDiff[] = []): { authority?: string[]; ownerOnly?: true; official?: true } {
+function authorityArgs(st: { modules?: Record<string, ModuleInput>; marketplaces?: ReturnType<typeof marketplaceChanges> }, along = false, local: ModuleDiff[] = []): { authority?: string[]; ownerOnly?: true; official?: true } {
   const raw = [...(st.modules ? [...(st.marketplaces ?? []), ...diffAll(st.modules)] : []), ...local];
   const official = along && raw.every((d) => d.official || !d.changes.length);
   const diffs = official ? raw.map((d) => ({ ...d, changes: d.changes.map((c) => ({ ...c, owner: false })) })) : raw;
@@ -217,7 +217,7 @@ const identityKey = (t: any) => t === undefined ? undefined : JSON.stringify({
  * does not do (the canary network's unit, installed once on an upgraded host). Nothing for an apply that leaves the setting
  * alone, or removes it.
  */
-export function testUserIdentity(baseText: string | undefined, headText: string | undefined): { raise?: Raise; line?: string } {
+function testUserIdentity(baseText: string | undefined, headText: string | undefined): { raise?: Raise; line?: string } {
   const after = parse(headText)?.settings?.edge?.test_user;
   // No test_user in the head is a removal: no raise and no line. (Compile refuses a null one, scripts/edge.ts, so key
   // removal is the only way to drop it.)
@@ -237,10 +237,10 @@ export function testUserIdentity(baseText: string | undefined, headText: string 
  * the same words as its own field (ReviewContext.productCommits), so the reviewer shows it as PRODUCT_COMMITS, never as the
  * DIFF. The reviewer removes exactly this text from the diff it was sent, so a line of the change can never pass for it.
  */
-export const PRODUCT_COMMITS_OPEN = "<<<PRODUCT_COMMITS";
-export const PRODUCT_COMMITS_CLOSE = "PRODUCT_COMMITS>>>";
+const PRODUCT_COMMITS_OPEN = "<<<PRODUCT_COMMITS";
+const PRODUCT_COMMITS_CLOSE = "PRODUCT_COMMITS>>>";
 /** How many commit subjects the roll-up lists before it summarises the rest: a pin move of hundreds of commits stays small. */
-export const PRODUCT_COMMITS_SHOWN = 60;
+const PRODUCT_COMMITS_SHOWN = 60;
 /**
  * The most characters of commit subjects the roll-up lists, whatever the row count: a few long subjects must not push the card's
  * details past DETAILS_MAX (the diff takes up to DIFF_MAX of it, and the other facts and the notice below share the rest).
@@ -284,7 +284,7 @@ export function productCommits(bump: Bump, product?: string): string {
 }
 /** The product pin's move, as the product's git reads it on its main: the commits it adds or removes. */
 export type Bump = { from?: string; to: string; title: string; forward: boolean; back: boolean; log: string };
-export type ProductGit = {
+type ProductGit = {
   /** Fetches the product's main and says whether `sha` is on it. */
   onMain(sha: string): Promise<boolean>;
   isAncestor(a: string, b: string): Promise<boolean>;
@@ -292,7 +292,7 @@ export type ProductGit = {
   log(range: string): Promise<string>;
 };
 /** The move a change's `product:` pin makes, null when it doesn't move it, { error } when it can't be applied. */
-export async function productBump(from: string | undefined, to: string | undefined, g: ProductGit): Promise<Bump | null | { error: string }> {
+async function productBump(from: string | undefined, to: string | undefined, g: ProductGit): Promise<Bump | null | { error: string }> {
   if (!to || from === to) return null;
   if (!(await g.onMain(to))) return { error: `product \`${to.slice(0, 9)}\` is not on the product's main` };
   const forward = !from || (await g.isAncestor(from, to));
@@ -304,7 +304,7 @@ export async function productBump(from: string | undefined, to: string | undefin
 }
 
 /** What an apply plan returns to writes.ts (its executor@1 plan's shape, planned by the kernel itself). */
-export type ApplyPlan = {
+type ApplyPlan = {
   args: { repo: string; branch: string; sha: string; files: string[]; authority?: string[]; release?: string; reapply?: boolean };
   /** A raise above the kind's floor (writes.ts): the owner's own card for the identity an agent signs in as. */
   raise?: Raise;
@@ -378,7 +378,7 @@ export const DIFF_MAX = 60_000;
 /** The largest card details (the diff, the product commits, third-party code): the reviewer reads them whole. */
 export const DETAILS_MAX = 80_000;
 /** The largest reviewer input when the card summarises a lockfile (its details with each lockfile whole): what one review can page through. */
-export const REVIEW_MAX = 500_000;
+const REVIEW_MAX = 500_000;
 
 /**
  * kernel.apply's planner. The requester names the commit (repo, branch, sha); the code host reads it from git (its own copy,
@@ -496,19 +496,19 @@ export function createApplyPlanner(h: {
     return {
       args: full, targets: { diff: sha256(details), content: readDigest(c) }, card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
-      // The reviewer reads the roll-up as its own field, never as part of the change (issue #1639).
+      // The reviewer reads the roll-up as its own field, never as part of the change.
       ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),
     };
   };
 }
-export type ApplyPlanner = ReturnType<typeof createApplyPlanner>;
+type ApplyPlanner = ReturnType<typeof createApplyPlanner>;
 /** What applySides reads of a commit's two sides. */
-export type Sides = { before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; local?: ModuleDiff[] };
+type Sides = { before: Record<string, string[]>; after: Record<string, string[]>; files: string[]; enabledTexts?: Record<string, string>; local?: ModuleDiff[] };
 
 const git = (repo: string, args: string[]) =>
   new Promise<string>((resolve, reject) => execFile("git", ["-C", repo, ...args], { maxBuffer: 16 * 1024 * 1024, timeout: 120_000 }, (err, out, errOut) => (err ? reject(new Error(`git ${args[0]}: ${String(errOut || err.message).trim().slice(0, 300)}`)) : resolve(String(out).trim()))));
 /** The product checkout's git (the host's, with its own credential helper, as the loader fetches): its main fetched first. */
-export const hostProduct = (repo: string): ProductGit => ({
+const hostProduct = (repo: string): ProductGit => ({
   onMain: async (sha) => {
     await git(repo, ["fetch", "--quiet", "origin", "main"]);
     return git(repo, ["merge-base", "--is-ancestor", sha, "refs/remotes/origin/main"]).then(() => true, () => false);

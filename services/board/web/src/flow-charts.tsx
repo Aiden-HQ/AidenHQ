@@ -85,7 +85,7 @@ export function useWidth<T extends HTMLElement>(): [(el: T | null) => void, numb
 }
 
 /** Round axis ticks from 0 to a little over `max`. */
-export function niceTicks(max: number, count = 4): number[] {
+function niceTicks(max: number, count = 4): number[] {
   if (!(max > 0)) return [0, 1];
   const raw = max / count;
   const mag = 10 ** Math.floor(Math.log10(raw));
@@ -94,7 +94,7 @@ export function niceTicks(max: number, count = 4): number[] {
 }
 
 /** Round duration ticks (1m, 5m, 1h, 6h, 1d …) from 0 to a little over `max` seconds. */
-export function durTicks(max: number, count = 4): number[] {
+function durTicks(max: number, count = 4): number[] {
   const steps = [60, 300, 600, 900, 1800, 3600, 2 * 3600, 3 * 3600, 6 * 3600, 12 * 3600, 86_400, 2 * 86_400, 7 * 86_400];
   const step = steps.find((x) => max / x <= count) ?? 7 * 86_400;
   return Array.from({ length: Math.ceil(max / step) + 1 }, (_, i) => i * step);
@@ -149,7 +149,7 @@ export function Sparkline({ values, label }: { values: (number | null)[]; label:
 }
 
 /* ----------------------------------------------------------------------------- columns (stacked or grouped) */
-export interface ColSeries { key: string; label: string; color: string }
+interface ColSeries { key: string; label: string; color: string }
 export function Columns({ xs, series: ss, value, mode = "stack", fmt, label, height = 200, xLabel = day, durations = false }: {
   xs: string[]; series: ColSeries[]; value: (x: number, s: string) => number | null; mode?: "stack" | "group"; fmt: (v: number) => string; label: string; height?: number; xLabel?: (x: string) => string;
   /** Values are seconds: ticks at round durations. */

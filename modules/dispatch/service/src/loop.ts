@@ -90,7 +90,7 @@ const toolSteps = (j: JobView) => (j.progress?.steps ?? []).filter((s) => !COMME
  * and so is NO_REPLY (whole or as a final line after its note: deliberate silence).
  */
 const textOnly = (j: JobView) => j.profile === "engineer" && j.state === "done" && !j.exit && !j.timedOut && !j.cancelled && String(j.final ?? "").trim() !== "" && !silentReply(String(j.final ?? "")).silent && toolSteps(j) === 0;
-export const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
+const machineryStop = (j: { state: string; stoppedBy?: string | null }) => j.state === "cancelled" && j.stoppedBy === null;
 export const unfinished = (j: JobView) => neverStarted(j) || j.state === "lost" || (j.state === "failed" && j.exit != null && j.exit > 128) || silent(j) || machineryStop(j) || textOnly(j);
 
 /** The newest comments one read returns (kernel.ts comments). */
@@ -353,7 +353,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         const task0 = await kernel.task(v.task);
         const o = outcome({ ...v, stopped, madeNoCalls: textOnly(v) });
         // A closed task takes no outcome at all: no notice and no reply. A reply posted on a finished task would reopen it (or be
-        // refused, and paging him about a task he already closed is #1676). The kernel refuses it at the write anyway, and dispatch
+        // refused, and paging him about a task he already closed is wrong). The kernel refuses it at the write anyway, and dispatch
         // swallows that refusal below. Only the batch summary is still said, and that wakes the parent, never the child.
         const closed = CLOSED.has(String(task0.status));
         // A session its machinery ended (SIGTERM: a stop or a box replaced) that isn't resumed (its task is parked, blocked or closed) did not fail: nothing is posted for it (report still reads its outcome for a blocked task).
@@ -396,7 +396,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
           log("job given up: its outcome can't be posted", { job: v.id, err: e.message });
           // The owner hears once per job that its reply was dropped (a fixed text, the task named).
-          // The owner's notice names its task by identifier (WOR-123): the kernel refuses a Paperclip id there.
+          // The owner's notice names its task by identifier: the kernel refuses a Paperclip id there.
           // ignore: a failed read reads as none
           const id = (await kernel.task(v.task).catch(() => undefined))?.identifier as string | undefined;
           await kernel.notify({ kind: "decision", ...(id ? { task: id } : {}), dedupe_key: `outcome-dropped:${v.id}`, text: `🔧 **The reply for ${id ?? "a task"} was dropped:** the kernel refused to post it, so the task has no word from the agent's last run. Open the task to see where it stands, or re-run it.` }).catch((err: Error) => log("dropped-reply notice failed", { job: v.id, err: err.message }));
@@ -531,7 +531,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
 
   /** The owner's fallback for a wake nobody else hears (false when it didn't land: the wake must stay for its lease). */
   async function tellOwner(w: Wake, e: KernelError): Promise<boolean> {
-    // The owner's notice names its task by identifier (WOR-123): the kernel refuses a Paperclip id there.
+    // The owner's notice names its task by identifier: the kernel refuses a Paperclip id there.
     // ignore: a failed read reads as none
     const id = (await kernel.task(w.task).catch(() => undefined))?.identifier;
     return kernel.notify({ kind: "decision", ...(id ? { task: id } : {}), dedupe_key: `refused-wake:${w.key}`, text: refusalForOwner(id ?? w.task, e) }).then(() => true, (err: Error) => {

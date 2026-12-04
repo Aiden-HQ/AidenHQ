@@ -71,7 +71,7 @@ function inDestination(md: string, at: number): boolean {
   return md.lastIndexOf("](", at) > md.lastIndexOf(")", at);
 }
 
-export function renderMarkdown(md: string, prefix: string): string {
+function renderMarkdown(md: string, prefix: string): string {
   const html = marked.parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "iframe", "video", "audio", "svg"], FORBID_ATTR: ["style"] });
 }

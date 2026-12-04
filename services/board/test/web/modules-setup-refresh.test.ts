@@ -1,5 +1,5 @@
 // The Modules list's setup state (web/src/ModuleParts.tsx, SetupButton.tsx): a flow that completes elsewhere (its setup page,
-// its Done, another tab) turns the tile from Needs setup to its real state without a reload (issue #1300).
+// its Done, another tab) turns the tile from Needs setup to its real state without a reload.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";

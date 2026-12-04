@@ -12,15 +12,15 @@ export const SESSION_STOP = "/opt/aidenhq/bin/session-stop";
 export const STANDING_AGENT = "sessions";
 const fail = (status: number, msg: string) => Object.assign(new Error(msg), { status });
 
-export const standingOut = (envDir: string) => path.join(envDir, "standing");
-export const leaseEnvFile = (envDir: string, container: string, lease: string) => path.join(envDir, `${container}.${lease}.env`);
+const standingOut = (envDir: string) => path.join(envDir, "standing");
+const leaseEnvFile = (envDir: string, container: string, lease: string) => path.join(envDir, `${container}.${lease}.env`);
 
 export function dropStandingFiles(envDir: string, container: string, leases: { lease: string }[]) {
   for (const l of leases) rmSync(leaseEnvFile(envDir, container, l.lease), { force: true });
   for (const l of leases) rmSync(path.join(standingOut(envDir), l.lease), { recursive: true, force: true });
 }
 
-export interface StandingDeps {
+interface StandingDeps {
   jobs: Jobs;
   boxes: Map<string, Box>;
   docker: Docker;
@@ -36,7 +36,7 @@ export interface StandingDeps {
   draining: () => boolean;
 }
 
-export interface LeaseRequest {
+interface LeaseRequest {
   agentId: string; job?: string; issueId: string; identifier: string; workspace: string; token: string; roles: string[];
   runArgs: (name: string) => string[];
   stateIn: string;

@@ -61,7 +61,7 @@ const HINTS = ["Transcript", "Notes by Gemini"];
 describe("meetingDocuments paging", () => {
   it("walks to page two: a meeting document behind a full first page of other changes is still returned", async () => {
     // Page one is a handful of other documents with more behind it; the meeting document sits on page two. A single-page
-    // read would drop it — the defect #2255 reports — because the first answer is short but still has a token.
+    // read would drop it — the reported defect — because the first answer is short but still has a token.
     const other = Array.from({ length: 5 }, (_, i) => doc(`other-${i}`, `Q3 plan ${i}`));
     const g = drive({ r1: [{ files: other, nextPageToken: "page-1" }, { files: [doc("meeting-1", "Notes by Gemini 2026-11-27")] }] });
     const ws = new Workspace(new GoogleClient({ client_id: "cid", refresh_token: "r1" }, g.impl), "primary");

@@ -1,4 +1,4 @@
-// settings.servers_machines as the service, the page and the validate hook read it (spec §9): an entry's defaults, the shape each
+// settings.servers_machines as the service, the page and the validate hook read it: an entry's defaults, the shape each
 // field must keep, and a bad entry never reaching a run. Names here are stand-ins; the module holds no address, user or key.
 import { test } from "node:test";
 import assert from "node:assert/strict";

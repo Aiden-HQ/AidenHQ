@@ -9,7 +9,7 @@ import { hostOf } from "./codehost.ts";
 import { openFacts } from "./facts.ts";
 import { maxOf } from "./extent.ts";
 
-export const GENERATIONS_KEPT = 20;
+const GENERATIONS_KEPT = 20;
 
 export interface Generation {
   n: number | null; at: string | null; product: string | null; health: string | null; reason: string | null; log: string | null;

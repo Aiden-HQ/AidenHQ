@@ -11,9 +11,9 @@ export const MAX_CHECK_MIN = 180;
 
 export interface Box { busy: number; lastUsed: number; agentId?: string }
 /** A job's box record. `job` and `gen` (bumped each lease) bind the lease so a late renew/release of an earlier job never touches its successor. Parked between a task's jobs (`compat` decides reuse); a check's or build's box is one run's, destroyed on release. */
-export interface JobRec { container: string; agentId?: string; issueId?: string; identifier?: string; workspace?: string; codexHome?: string; kernel?: boolean; check?: string; tokenHash?: string; roles?: string[]; leaseUntil: number; job?: string; gen?: number; compat?: string; parked?: number; retired?: boolean; standing?: boolean; leases?: LeaseRec[] }
+interface JobRec { container: string; agentId?: string; issueId?: string; identifier?: string; workspace?: string; codexHome?: string; kernel?: boolean; check?: string; tokenHash?: string; roles?: string[]; leaseUntil: number; job?: string; gen?: number; compat?: string; parked?: number; retired?: boolean; standing?: boolean; leases?: LeaseRec[] }
 /** One session's lease in the standing box. `gen` is always 1 (lease ids are never reused); a lease whose token is gone is being stopped (`revokeLease`). */
-export interface LeaseRec { lease: string; agentId?: string; job?: string; issueId: string; identifier: string; workspace: string; tokenHash?: string; roles: string[]; ports: { serve: number; term: number }; secrets: { serve: string; term: string }; gen: number; leaseUntil: number }
+interface LeaseRec { lease: string; agentId?: string; job?: string; issueId: string; identifier: string; workspace: string; tokenHash?: string; roles: string[]; ports: { serve: number; term: number }; secrets: { serve: string; term: string }; gen: number; leaseUntil: number }
 
 const RUN_TOKEN_ENV = "AIDENHQ_RUN_TOKEN";
 const MCP_BLOCK_ENV = "AIDENHQ_MCP_B64";
@@ -31,7 +31,7 @@ export function emitsServer(name: string, tools: Record<string, unknown> | undef
   return hasTools && ROUTABLE_CONNECTION.test(name);
 }
 
-export interface JobServer { name: string; url: string; token_env: "AIDENHQ_RUN_TOKEN"; tools: string[]; tool_timeout_s: number }
+interface JobServer { name: string; url: string; token_env: "AIDENHQ_RUN_TOKEN"; tools: string[]; tool_timeout_s: number }
 
 /** A job's connections, resolved once from its frozen tools: feeds the native-MCP config (`mcpBlock`), code-mode tool files (kernel/src/codemode.ts) and the preflight (`unemittedServers`). */
 export function jobServers(tools: Record<string, string[]> | undefined, connections: Record<string, { tool_timeout_sec?: unknown } | null | undefined>, gatewayUrl: string): JobServer[] {
@@ -56,7 +56,7 @@ export function mcpBlock(servers: JobServer[]) {
   return lines.join("\n");
 }
 
-export const CODEX_CONFIG_SCRUB = [
+const CODEX_CONFIG_SCRUB = [
   'f="$CODEX_HOME/config.toml"',
   'mkdir -p "$CODEX_HOME"',
   '[ -n "$HOME" ] && mkdir -p "$HOME"', // a job's HOME (in its workspace) is made here, inside the box
@@ -127,7 +127,7 @@ export function compatKey(runArgs: string[]) {
   return createHash("sha256").update(JSON.stringify([runArgs, ids])).digest("hex");
 }
 
-export const mayCheckout = (who?: { roles?: string[] }) => (who?.roles ?? []).includes("kernel.repo-checkout");
+const mayCheckout = (who?: { roles?: string[] }) => (who?.roles ?? []).includes("kernel.repo-checkout");
 
 export const tokenHash = (token: unknown) => createHash("sha256").update(String(token)).digest("hex");
 
@@ -355,12 +355,12 @@ export function reapLapsed(jobs: Jobs, now = Date.now()) {
 
 export const JOB_ROUTES = ["/job", "/job/renew", "/job/release"];
 export const CHECK_ROUTES = ["/check"];
-export const BUILD_ROUTES = ["/build"];
-export const CLAUDE_ROUTES = ["/claude/start"];
+const BUILD_ROUTES = ["/build"];
+const CLAUDE_ROUTES = ["/claude/start"];
 
 /** The claude box (modules/models-claude): one standing box outside the pool where `claude` is signed in with the owner's login (read-write CLAUDE_CONFIG_DIR in the launcher's state dir, outside the data dir so no backup copies it) and the kernel's adapter runs every `claude` process. */
 export const CLAUDE_BOX = "aidenhq-claude";
-export const CLAUDE_DIR = "/claude";
+const CLAUDE_DIR = "/claude";
 export function claudeBoxArgs({ image, network, limits, resolvConf, loginDir, user }: { image: string; network: string; limits: { memory: string; cpus: number | string; shm: string; pids: number | string }; resolvConf: string; loginDir: string; user?: string }) {
   mkdirSync(loginDir, { recursive: true, mode: 0o700 });
   const args = dockerRunArgs({ name: CLAUDE_BOX, image, agentId: "claude", network, limits, mounts: [`${resolvConf}:/etc/resolv.conf:ro`, `${loginDir}:${CLAUDE_DIR}`], user, labels: ["aidenhq.claude=1"], home: CLAUDE_DIR, workdir: "/tmp" });
@@ -369,7 +369,7 @@ export function claudeBoxArgs({ image, network, limits, resolvConf, loginDir, us
 }
 
 /** An engine-claude job's mount of the claude box's login folder at /claude-login, read-write: Claude Code refreshes a plan login by writing a new file in place (rotating refresh token), which a read-only or single-file mount breaks and would sign the claude box out. Never a check box (its model calls go through the gateway). Refused while nobody has signed in (Docker would create the source as root). */
-export const CLAUDE_LOGIN_IN_BOX = "/claude-login";
+const CLAUDE_LOGIN_IN_BOX = "/claude-login";
 export function claudeLoginMount(loginDir: string) {
   if (!existsSync(path.join(loginDir, ".credentials.json"))) throw Object.assign(new Error("Claude isn't signed in on this server (the model step)"), { status: 409 });
   return `${loginDir}:${CLAUDE_LOGIN_IN_BOX}`;
@@ -399,9 +399,9 @@ export function checkoutDest(repo: unknown) {
 export const UNTAR_SCRIPT = 'rm -rf "$1" && mkdir -p "$1" && tar -xz --no-same-owner -C "$1" && find "$1" -name .aidenhq -type d -prune -exec rm -rf {} +';
 
 /** How long a model call waits for a gateway that isn't listening (a kernel restart: the old listener closed, the next not yet bound; a minute or more under load). */
-export const GATEWAY_WAIT_MS = 2 * 60_000;
+const GATEWAY_WAIT_MS = 2 * 60_000;
 /** Max model-request bytes held at once across all calls (held to resend while the gateway restarts); past it the call is a 503 the engines retry. */
-export const MODEL_HELD_MAX = 256 * 1024 * 1024;
+const MODEL_HELD_MAX = 256 * 1024 * 1024;
 let heldBytes = 0;
 
 /** A box's model call passed to the gateway (kernel/src/gateway) with the job token as credential; the answer (stream or 402 cap_reached) goes back as is. The OpenRouter key is never here. A refused connection is retried every `retryMs` up to `waitMs` (nothing reached upstream or was billed). The body is read whole first (max MODEL_BODY_MAX, else 413) so it can be resent. */

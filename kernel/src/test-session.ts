@@ -18,21 +18,21 @@ import { ensureColumns } from "./schema.ts";
 /** How long a minted session lives unless its caller asks for less or more (never above TEST_SESSION_MAX_MINUTES). */
 export const TEST_SESSION_TTL_MS = 15 * 60_000;
 /** The longest a session may live. */
-export const TEST_SESSION_MAX_MINUTES = 60;
+const TEST_SESSION_MAX_MINUTES = 60;
 /** How long a handoff code lives: single use, bound to its host and state. */
 export const TEST_HANDOFF_TTL_MS = 60_000;
 /** The role an agent must hold to sign in as the test user (its grants row, frozen in its job): never a setting. */
-export const TEST_SESSION_ROLE = "kernel.app-tester";
+const TEST_SESSION_ROLE = "kernel.app-tester";
 /**
  * What a session may do at the test listener. `read`: GET and HEAD only, no WebSocket, no notify. `test-write`: the test
  * account changes its own data, except DELETE and the destructive paths below. There is no `any`: an AidenHQ app's session
  * never carries more than `test-write`, and only app_page_canary's one submission gets that (backplane.ts).
  */
-export type TestSessionMode = "read" | "test-write";
-export const TEST_SESSION_MODES: readonly TestSessionMode[] = ["read", "test-write"];
+type TestSessionMode = "read" | "test-write";
+const TEST_SESSION_MODES: readonly TestSessionMode[] = ["read", "test-write"];
 
-export type TestTask = { id: string; identifier?: string | null; status?: string; assigneeAgentId?: string | null };
-export type TestSessionsDeps = {
+type TestTask = { id: string; identifier?: string | null; status?: string; assigneeAgentId?: string | null };
+type TestSessionsDeps = {
   db: DatabaseSync;
   /** Better Auth's own session, created through the kernel's one opener of the accounts file. */
   createSession: (userId: string, ttlMs: number, userAgent: string) => Promise<{ id: string; token: string; expiresAt: string }>;
@@ -68,7 +68,7 @@ export class TestSessionError extends Error {
   }
 }
 
-export type TestSession = { id: string; app: string; host: string; expires: string; mode: TestSessionMode };
+type TestSession = { id: string; app: string; host: string; expires: string; mode: TestSessionMode };
 type Row = { id: string; agent_key: string; agent_id: string; task: string; identifier: string | null; app: string; host: string; email: string; expires: number; revoked: number; mode: string };
 /** A stored mode, read back: anything but `test-write` is `read` (a row from before modes, too). */
 const modeOf = (m: unknown): TestSessionMode => (m === "test-write" ? "test-write" : "read");

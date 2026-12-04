@@ -3,7 +3,7 @@ import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
 import type { DriveSearchArgs } from "./accounts.js";
 
-export interface DriveReader {
+interface DriveReader {
   recentFilesPaged(since: string, max?: number, pageToken?: string, account?: string): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
   searchFiles(a: DriveSearchArgs): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;
   meetingDocuments(since: string, nameHints: string[], max?: number, pageToken?: string, account?: string): Promise<{ files: object[]; next_page_token?: string; truncated: boolean }>;

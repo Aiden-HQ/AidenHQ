@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Before an apply stops the modules it removes or replaces (spec §5.7.1 step 4), while they still run: each claimed record
+// Before an apply stops the modules it removes or replaces, while they still run: each claimed record
 // of their kinds is settled through its executor's status (done or failed; anything else is marked unknown and listed, never
 // run again), and their open records are cancelled. The apply (ops/apply-config-work.sh) runs it between validate and the
 // snapshot:   node kernel/src/reconcile.ts <running config/modules.json> <staged config.next/modules.json>

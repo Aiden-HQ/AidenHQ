@@ -12,7 +12,7 @@ import { conventional } from "./title.ts";
 
 export type Decision = { do: "wait" | "repair" | "fix_ci" | "fix_review" | "approve" | "enqueue" | "merge" | "done" | "stall" | "fail"; why?: string };
 
-export interface RoundFacts extends QueueFacts {
+interface RoundFacts extends QueueFacts {
   dirty?: boolean;
   /** The PR is first in the repo's merge order (merges.ts) while its rules require up-to-date branches and there is no merge queue: under `rebase: conflict` only that PR is brought up to date. */
   front?: boolean;

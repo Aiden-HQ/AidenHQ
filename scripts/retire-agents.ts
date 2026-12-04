@@ -31,8 +31,8 @@ export async function busyRemovedMembers({ api, companyId, cfg }: { api: Api; co
 }
 
 /** The grants table's log tasks (Fleet issues plus each agent's review log and chat task): only setup changes them (cp.ts), so the sweep neither re-homes nor triages them. */
-export interface RetiredLogs { chat_task?: string[]; review_log?: string[] }
-export interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: RetiredLogs }
+interface RetiredLogs { chat_task?: string[]; review_log?: string[] }
+interface LogGrant { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: RetiredLogs }
 
 /** Log task ids and identifiers, split into chat tasks (a retired agent's own may be cancelled) and shared review/Fleet logs. */
 export function logTaskIds(grants: LogGrant) {
@@ -66,7 +66,7 @@ export function carryRetiredLogs(prev: LogGrant, configuredIds: Set<string>): Re
 }
 
 /** Every open task held by a gone agent moves to backlog, held by its successor: the live agent with its key, else the configured agent holding one of its roles, else the chief of staff (kernel.fleet-admin). Backlog wakes nobody: each successor gets ONE todo task listing what it holds. Idempotent; a failed move is named and retried next run. Log tasks are exempt (the kernel refuses writes on them): a retired agent's chat task is cancelled as the owner, shared logs stay put. */
-export async function rehomeStranded({ api, companyId, cfg, grants = {}, step }: { api: Api; companyId: string; cfg: Cfg; grants?: LogGrant; step: Step }) {
+async function rehomeStranded({ api, companyId, cfg, grants = {}, step }: { api: Api; companyId: string; cfg: Cfg; grants?: LogGrant; step: Step }) {
   const live = (await api("GET", `/api/companies/${companyId}/agents`)).json.filter((x: Row) => x.status !== "terminated");
   const liveIds = new Set(live.map((x: Row) => x.id));
   const logs = logTaskIds(grants);

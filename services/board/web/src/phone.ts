@@ -29,7 +29,7 @@ const rememberHere = (id: string | null) => {
 };
 
 /** What this browser is called in the device list. */
-export function deviceLabel(): string {
+function deviceLabel(): string {
   const ua = navigator.userAgent;
   const b = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "Browser";
   const os = /iPhone/.test(ua) ? "iPhone" : /iPad/.test(ua) ? "iPad" : /Android/.test(ua) ? "Android" : /Mac OS|Macintosh/.test(ua) ? "Mac" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";

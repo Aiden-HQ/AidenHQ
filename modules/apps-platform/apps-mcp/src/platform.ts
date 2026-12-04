@@ -40,7 +40,7 @@ function writeAtomic(file: string, text: string): void {
 
 export type AppsEvent = { connection: "apps"; kind: "app.deployed" | "app.incident"; resource: string; id: string; data: Record<string, string> };
 
-export interface PlatformConfig {
+interface PlatformConfig {
   /** A local module's app service image, built in a build box by the kernel (local-build.ts kernelBuilder). */
   buildLocalImage?: (b: LocalAppBuild) => Promise<string>;
   /** Hosted: where apps run (kube-runtime.ts) and how their images build (local-build.ts contextBuilder). */

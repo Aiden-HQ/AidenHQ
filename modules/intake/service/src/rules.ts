@@ -1,4 +1,4 @@
-// How Intake settles one logged item, in code (docs/superpowers/specs/2026-11-30-intake-events-design.md §3), in this order:
+// How Intake settles one logged item, in code, in this order:
 //   0. Intake's own queue events (connection `intake`) are left alone: they are the judgment routine's wake-ups.
 //   1. Owner rules.
 //   2. Signals: the `Aiden` label added routes to the owner, removed closes its task; the owner's task emoji on a Slack message
@@ -63,7 +63,7 @@ export function keysOf(ev: Ev): { key: string; match: Match; name?: string }[] {
 }
 
 /** Whether an item is low-value (the digest covers these first): Cc only, a muted chat, a categorised mail, a group message not to the owner. */
-export function lowValue(ev: Ev): boolean {
+function lowValue(ev: Ev): boolean {
   const labels = ev.labels ?? [];
   if (ev.data?.cc_only === true || labels.includes("muted") || str(ev.data?.category)) return true;
   return (labels.includes("group") || labels.includes("channel")) && !labels.includes("mentions_me") && !labels.includes("replies_to_me");
@@ -144,7 +144,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   return { action: "judge", why: "needs judgment" };
 }
 
-export function taskText(ev: Ev, s: Settled): { title: string; description: string } {
+function taskText(ev: Ev, s: Settled): { title: string; description: string } {
   const src = sourceOf(ev.connection);
   const who = ev.author_name ?? ev.author ?? "someone";
   const first = (ev.text ?? "").split("\n")[0]!.trim().slice(0, 90);

@@ -5,7 +5,7 @@ import { readExceptions } from "./best-version.ts";
 export const SOURCE_EXCEPTIONS_FILE = ".github/supply-chain-source-exceptions.yaml";
 
 /** Owner-approved records only: `approved_by: owner` naming a package and its new source, one per line in the version exceptions' flow style; an absent file is no records. */
-export const readSourceExceptions = (text: string) =>
+const readSourceExceptions = (text: string) =>
   readExceptions(text).filter((e) => String(e.approved_by ?? "").trim().toLowerCase() === "owner" && e.package && e.to);
 
 /** A change's source records, read from its bases via `read(repo, base)`; each keeps its repo and base so it covers only that repo's change off that base. An unnameable base or unreadable file is no records, so none passes a new source unread; `where` names only bases read. No base: undefined. */

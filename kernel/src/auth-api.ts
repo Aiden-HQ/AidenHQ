@@ -212,4 +212,3 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
     }
   };
 }
-export type AuthApi = ReturnType<typeof createAuthApi>;

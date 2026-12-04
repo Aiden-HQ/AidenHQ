@@ -10,7 +10,7 @@ import type { Resolver } from "./net.ts";
 import { httpError as fail } from "./http.ts";
 import { mapMessages, postOnce } from "./proxy.ts";
 
-export type ViewCall = { view: string; method: "resources/read" | "tools/call"; params: Record<string, unknown> };
+type ViewCall = { view: string; method: "resources/read" | "tools/call"; params: Record<string, unknown> };
 
 export function createViews({ connections, asserter, resolver, secret }: { connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string }) {
   /** The module's JSON-RPC answer (`result` or `error`) to one view call; refused (403 view-refused) unless its page declares it. */

@@ -19,7 +19,8 @@ import { history } from "./review.ts";
 import { changed, scope } from "./scope.ts";
 import { randomBytes } from "node:crypto";
 
-export const FILES_MAX = 150, LINES_MAX = 40_000, BYTES_MAX = 14_000;
+const LINES_MAX = 40_000, BYTES_MAX = 14_000;
+export const FILES_MAX = 150;
 /** The most file list the model is shown (larger: the folder split plans alone). */
 const PROMPT_MAX = 400_000;
 export type Item = { path: string; lines: number };
@@ -135,7 +136,7 @@ Answer only this JSON: {"areas": [{"name": "...", "include": ["src/api/", "READM
   }
 }
 
-export function blobsOf(listing: string, want: Set<string>) {
+function blobsOf(listing: string, want: Set<string>) {
   const out: Record<string, string> = {};
   for (const l of listing.split("\0")) {
     const m = /^(\d{6}) blob ([0-9a-f]{40,64})\t([\s\S]+)$/.exec(l);

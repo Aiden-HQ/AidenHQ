@@ -29,12 +29,12 @@ const PASS = ["accept", "content-type", "mcp-session-id", "mcp-protocol-version"
 // Response headers never passed back: hop-by-hop ones, and the kernel's own pending mark (a module can't claim one).
 const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending"]);
 /** The header that marks a write tool call's answer as a record still pending (its id): only the kernel sets it, never a module's text. */
-export const PENDING_HEADER = "x-aidenhq-pending";
+const PENDING_HEADER = "x-aidenhq-pending";
 /** A listed connection's revision as the kernel checked the call against it: the connector refuses a call under another. */
-export const REVISION_HEADER = "x-aidenhq-revision";
+const REVISION_HEADER = "x-aidenhq-revision";
 
 /** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
-export const UNKNOWN_OUTCOME = "outcome unknown:";
+const UNKNOWN_OUTCOME = "outcome unknown:";
 type Listed = { name: string; description?: string; inputSchema?: unknown };
 
 /**
@@ -76,7 +76,7 @@ export function toolsFor(who: Identity, connection: string, conn: Connection | u
 }
 
 /** An untrusted tools/call answer as the agent may see it: every string in it fenced, anything it can't fence dropped. */
-export function fenceAnswer(m: Record<string, any>, source: string): void {
+function fenceAnswer(m: Record<string, any>, source: string): void {
   if (m.result && typeof m.result === "object") {
     const r = m.result;
     r.content = (Array.isArray(r.content) ? r.content : []).flatMap((c: { type?: string; text?: unknown; resource?: { text?: unknown } }) => {
@@ -93,7 +93,7 @@ export function fenceAnswer(m: Record<string, any>, source: string): void {
 }
 
 /** What a write tool call answers when its record isn't done at once: the record, and who decides it. */
-export function pendingText(r: Rec): string {
+function pendingText(r: Rec): string {
   return `${JSON.stringify({ approval: r.id, tier: r.tier, state: r.state })}\nFiled for approval (${r.kind}): ${r.tier === 1 ? "the AI reviewer decides" : r.rule === "owner-approval" ? "the owner decides, with no AI review first" : "the AI reviewer, then the owner, decide"}. It runs once approved, and the outcome lands on your task. Don't say it is done until then.`;
 }
 

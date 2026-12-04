@@ -9,8 +9,8 @@ export type Command =
   | { cmd: "focus"; text: string };
 
 /** Our own posts' markers (aidenhq-review, -review-run, -review-ack, -finding): a comment or review with one is never a command. */
-export const OWN_MARKERS = ["<!-- aidenhq-"];
-export const FOCUS_MAX = 300;
+const OWN_MARKERS = ["<!-- aidenhq-"];
+const FOCUS_MAX = 300;
 // Up to three spaces of indent: four (or a tab) is a Markdown code block, an example, never an ask.
 const LINE = /^ {0,3}@?aiden\s+review\b(.*)$/i;
 

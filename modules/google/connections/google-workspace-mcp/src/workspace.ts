@@ -78,7 +78,7 @@ function eventTimes(e: GEvent): { start: string; end: string; timezone?: string;
   return { start: renderInZone(start, zone), end: renderInZone(end, zone), timezone: zone, owner_start: renderInZone(start, owner), owner_end: renderInZone(end, owner) };
 }
 
-export function normalizeEvent(e: GEvent): NormalizedEvent {
+function normalizeEvent(e: GEvent): NormalizedEvent {
   const allDay = !e.start?.dateTime;
   const meet = e.hangoutLink ?? e.conferenceData?.entryPoints?.find((p) => p.entryPointType === "video")?.uri;
   const times = eventTimes(e);
@@ -1050,7 +1050,7 @@ export const mailText = (body: string): string =>
   // The capture group makes split keep fenced blocks and inline code spans (odd entries): they are sent as written.
   body.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/).map((part, i) => (i % 2 ? part : part.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)"))).join("");
 
-export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
+function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
   const list = (name: string, xs: string[]) => xs.map((x) => oneLine(name, x)).join(`,${FOLD}`);
   const lines = [
@@ -1072,7 +1072,7 @@ export function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc
 export interface GmailPart { mimeType?: string; filename?: string; body?: { data?: string; size?: number; attachmentId?: string }; parts?: GmailPart[]; headers?: { name: string; value: string }[] }
 export interface GmailMessage { id: string; threadId: string; labelIds?: string[]; snippet?: string; internalDate?: string; payload?: GmailPart }
 
-export interface GmailHistoryPage {
+interface GmailHistoryPage {
   history?: { id: string; messagesAdded?: { message: GmailRef }[]; labelsAdded?: { message: GmailRef; labelIds?: string[] }[]; labelsRemoved?: { message: GmailRef; labelIds?: string[] }[] }[];
   nextPageToken?: string;
   historyId?: string;
@@ -1153,7 +1153,7 @@ interface DocsStructural { startIndex?: number; paragraph?: DocsParagraph; table
 interface DocsTab { tabProperties?: { tabId?: string; title?: string }; documentTab?: { body?: { content?: DocsStructural[] } }; childTabs?: DocsTab[] }
 
 /** Whether a paragraph shows any suggestion (ids on its runs or on the paragraph): Google leaves them in inline mode, including its default for editors. */
-export function hasSuggestions(p: DocsParagraph): boolean {
+function hasSuggestions(p: DocsParagraph): boolean {
   return !!(p.suggestedInsertionIds?.length || p.suggestedDeletionIds?.length || (p.elements ?? []).some((e) => e.textRun?.suggestedInsertionIds?.length || e.textRun?.suggestedDeletionIds?.length));
 }
 
@@ -1185,14 +1185,14 @@ function paragraphText(p: DocsParagraph, markSuggestions = false): string {
  * Every paragraph in document order, table cells included, with its start offset: an insert_section index is one of these. The
  * text is the document's own, unmarked even for an inline read, so a length counted from it matches the text it indexes.
  */
-export function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
+function docParagraphs(content: DocsStructural[] = []): { index: number; text: string }[] {
   return content.flatMap((e) => (e.paragraph ? [{ index: e.startIndex ?? 0, text: paragraphText(e.paragraph).slice(0, PARAGRAPH_TEXT_CHARS) }] : (e.table?.tableRows ?? []).flatMap((r) => (r.tableCells ?? []).flatMap((c) => docParagraphs(c.content)))));
 }
 
 export const paragraphStarts = (content: DocsStructural[] = []): number[] => docParagraphs(content).map((p) => p.index);
 
 /** A tab split into units a read pages on: a paragraph, or one row of a table, each with its Markdown and the paragraphs (offsets and text) inside it, so text and offsets travel together and one huge table does not come back whole. */
-export function docBlocks(content: DocsStructural[] = [], markSuggestions = false): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
+function docBlocks(content: DocsStructural[] = [], markSuggestions = false): { markdown: string; paragraphs: { index: number; text: string }[] }[] {
   return content.flatMap((e) =>
     e.table
       ? (e.table.tableRows ?? []).map((row) => {
@@ -1236,7 +1236,7 @@ function docsMarkdown(blocks: string[]): string {
   return blocks.join("\n").replace(/\n{3,}/g, "\n\n").trim();
 }
 
-export function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
+function docsBodyToMarkdown(content: DocsStructural[] = [], markSuggestions = false): string {
   const out: string[] = [];
   for (const s of content) {
     if (s.paragraph) {
@@ -1306,7 +1306,7 @@ export interface DriveFile {
   lastModifyingUser?: { displayName?: string; emailAddress?: string };
 }
 
-export interface DriveChange {
+interface DriveChange {
   fileId: string;
   removed?: boolean;
   /** Absent for a removed file and for a shared-drive change. */

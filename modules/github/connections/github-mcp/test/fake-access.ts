@@ -3,7 +3,7 @@
 import { createAccess, type AppSource, type GitHubAccess } from "../src/client.js";
 import type { Auth } from "@aidenhq/sdk/vendor/oauth";
 
-export const ownerAuth = (token = "gho_owner"): Auth => {
+const ownerAuth = (token = "gho_owner"): Auth => {
   let state: "ok" | "expired" = "ok";
   return { headers: async () => ({ authorization: `Bearer ${token}` }), refresh: async () => {}, status: () => ({ state, since: "" }), mark: (s) => void (state = s), signedIn: () => true };
 };

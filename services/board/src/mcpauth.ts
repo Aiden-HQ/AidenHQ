@@ -154,11 +154,11 @@ export class McpAuth {
 }
 
 /** What a sign-in's test says (`fix`: "Connect", "Reconnect", "Paste a new token"). */
-export type AuthCheck = { ok: true } | { ok: false; message: string; fix?: string };
+type AuthCheck = { ok: true } | { ok: false; message: string; fix?: string };
 export type DeviceCode =
   | { user_code: string; verification_uri: string; verification_uri_complete?: string; expires_in: number; interval: number }
   | { qr: string; expires_in: number; interval: number };
-export interface DeviceState {
+interface DeviceState {
   state: "idle" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
   detail?: string;
   /** The link to show as a QR while pending; it refreshes. */

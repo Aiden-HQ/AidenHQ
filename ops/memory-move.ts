@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Agent anatomy (spec §2): each agent's legacy agents/<key>/memory.md in the instance repo moves into the kernel's memory
+// Agent anatomy: each agent's legacy agents/<key>/memory.md in the instance repo moves into the kernel's memory
 // store (kernel/src/memory.ts importLegacy), once per agent, before the kernel restarts and runtime writes start. Each line
 // passes the same check as a memory_note, with source `migration:<instance sha>`; an agent already imported is skipped, so a
 // rerun resumes. It reads only the instance checkout and writes only <data>/kernel/memory; it never touches Paperclip.

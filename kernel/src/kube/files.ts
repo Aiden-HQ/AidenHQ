@@ -39,7 +39,7 @@ export type Root = { name: string; dir: string; at: string; out: boolean; ro?: b
 export type Registry = { roots: Root[]; envFile?: string; committed: string };
 
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
-export const registryFile = (runsDir: string, name: string) => join(runsDir, `${name}.json`);
+const registryFile = (runsDir: string, name: string) => join(runsDir, `${name}.json`);
 export function writeRegistry(runsDir: string, name: string, r: Registry) {
   mkdirSync(runsDir, { recursive: true, mode: 0o700 });
   writeFileSync(registryFile(runsDir, name), JSON.stringify(r), { mode: 0o600 });

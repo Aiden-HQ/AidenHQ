@@ -1,4 +1,4 @@
-// Generated compose (spec §5.11): hostile manifests (H4, H5) fail compile or get nothing; every service is hardened.
+// Generated compose: hostile manifests (H4, H5) fail compile or get nothing; every service is hardened.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";

@@ -4,7 +4,7 @@ import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Publisher, ReportOut } from "./seams.ts";
 import { ROLE } from "./adapters.ts";
 
-export const PUBLISH_KIND = "primer.publish";
+const PUBLISH_KIND = "primer.publish";
 
 type Rec = { id: string; state: string; outcome?: { ok: boolean; text: string } | null };
 

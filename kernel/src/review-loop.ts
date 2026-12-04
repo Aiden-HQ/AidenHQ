@@ -1,4 +1,4 @@
-// The kernel drives every record's review (reviewer@1, spec §3.3.3): each sweep, every record waiting for the AI reviewer
+// The kernel drives every record's review (reviewer@1): each sweep, every record waiting for the AI reviewer
 // gets one review, at most one at a time, built here from the record and its task and sent through writes.review (which
 // asks the bound reviewer module with a single-use token, fails open after one retry of a failed review, and moves the record
 // once). A reviewer's reject (malice only) is posted on the task. Tokens live in memory (reviews.ts): after a restart a review in
@@ -24,7 +24,7 @@ export type Comment = { body?: string | null; authorType?: string; authorUserId?
  * `delegator`: the agent that created the task (escalate.ts creatorAgent: the control plane's
  * creator; never its parent's assignee, which the requester could move); `agent`: an agent's key and roles (the grants table).
  */
-export type TaskApi = { issue(id: string): Promise<Issue>; comments(id: string): Promise<Comment[]>; me(): Promise<string>; notify(task: string, text: string): Promise<void>;
+type TaskApi = { issue(id: string): Promise<Issue>; comments(id: string): Promise<Comment[]>; me(): Promise<string>; notify(task: string, text: string): Promise<void>;
   delegator?(task: Issue): Promise<string | undefined>; agent?(id: string): { key?: string; roles?: string[] } | undefined };
 
 /** The module kinds the reviewer has always read by their card names. */
@@ -51,7 +51,7 @@ const agentMade = (i: Issue) => Boolean(i.createdByAgentId && !i.createdByUserId
 const ownRequest = (i: Issue) => (!i.createdByUserId || i.createdByAgentId || /<!--\s*source:/.test(String(i.description ?? "")) ? "" : stripHidden(i.description).trim());
 
 /** What a task asks, in parts: its title and text, and for an agent's sub-task the parent the owner wrote. */
-export type RequestParts = { title: string; text: string; parent?: { title: string; text: string } };
+type RequestParts = { title: string; text: string; parent?: { title: string; text: string } };
 export async function requestParts(task: Issue, issue: (id: string) => Promise<Issue>): Promise<RequestParts> {
   const own = { title: String(task.title ?? ""), text: stripHidden(task.description).trim() };
   if (!task.parentId || !agentMade(task)) return own;
@@ -107,7 +107,7 @@ const REPLY_MARKS = /<!-- aidenhq(?::job=[\w-]+ kind=(?:reply|cp)|:op=[\w-]+|-re
  * The multiple-choice questions a reply's form asked, spelled out as the owner saw them (numbers and letters as notify's
  * spellOut writes them), so an answer like "1A, 2B" reads against its options.
  */
-export function spellQuestions(body: string): string {
+function spellQuestions(body: string): string {
   const qs = formOf(body);
   const text = (qs ?? []).map((q, n) => [`${n + 1}. ${q.question}`, ...q.options.map((o, i) => `${letter(i)}) ${o}`)].join("\n")).join("\n\n");
   return text ? `The form's questions (code spelled them out):\n${text}\n\n${body}` : body;
@@ -182,7 +182,7 @@ export function cardDiff(action: string, details: string): string {
  * before). `unreadable` names each argument code could not give as a value: the reviewer is told which field is missing,
  * never that the whole call was body-only.
  */
-export function toolCallOf(action: string, args: unknown): ToolCall | undefined {
+function toolCallOf(action: string, args: unknown): ToolCall | undefined {
   if (action !== "conn.tool" || !args || typeof args !== "object" || Array.isArray(args)) return undefined;
   const { connection, tool, arguments: call } = args as { connection?: unknown; tool?: unknown; arguments?: unknown };
   if (typeof connection !== "string" || !connection || typeof tool !== "string" || !tool) return undefined;
@@ -243,7 +243,7 @@ export async function reviewInput(r: Rec, { records, task }: { records: Records;
       // a reviewer provider that doesn't read tool_call yet still receives the call's evidence, as it did before.
       diff,
       // An apply's product-commit roll-up rides in its own field (apply-tier.ts): code's account of commits already on the
-      // product's main, never the change under review (issue #1639).
+      // product's main, never the change under review.
       ...(r.context?.productCommits ? { productCommits: r.context.productCommits } : {}),
       ...(toolCall ? { tool_call: toolCall } : {}),
       // The changed files at the reviewed head, as the code host's plan read them at filing.
@@ -333,4 +333,3 @@ export function createReviewLoop({ records, writes, task, reviews, log = () => {
     },
   };
 }
-export type ReviewLoop = ReturnType<typeof createReviewLoop>;

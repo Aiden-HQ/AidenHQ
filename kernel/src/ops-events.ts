@@ -1,4 +1,4 @@
-// What the platform may see of an instance, and nothing else (hosted: spec §3, "without message content"): allowlisted `ops`
+// What the platform may see of an instance, and nothing else ("without message content"): allowlisted `ops`
 // events on stdout and a Prometheus scrape (no auth: the chart admits only the platform's scraper). An event is a type from OPS_FIELDS with only the keys that type lists;
 // a value must be a number, a boolean or a short token (letters, digits and . : @ / _ -), so free text (a task title, an error
 // message, a prompt) cannot pass, and a field that fails is dropped rather than cleaned. Ids and counts, never words.
@@ -6,7 +6,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { bearer, safeEqual } from "./http.ts";
 import type { Fact } from "./facts.ts";
 
-export const OPS_FIELDS = {
+const OPS_FIELDS = {
   "job.started": ["agent", "task", "job"],
   "job.ended": ["agent", "task", "job", "state", "exit", "seconds", "cost_usd", "first_output_ms"],
   "apply.generation": ["n", "health"],
@@ -14,7 +14,7 @@ export const OPS_FIELDS = {
   "ops.audit": ["route", "agent", "result"],
   error: ["component", "code"],
 } as const;
-export type OpsType = keyof typeof OPS_FIELDS;
+type OpsType = keyof typeof OPS_FIELDS;
 type Value = string | number | boolean;
 
 const TOKEN = /^[\w.:@/-]*$/;
@@ -41,7 +41,7 @@ export function opsEvent(type: OpsType, fields: Record<string, unknown> = {}): v
 // A job's first output, as the job's end reports it (when the runtime measures it): a histogram of seconds.
 const BUCKETS = [0.5, 1, 2, 5, 10, 30, 60, 120];
 const first = { counts: BUCKETS.map(() => 0), n: 0, sum: 0 };
-export function observeFirstOutput(ms: number): void {
+function observeFirstOutput(ms: number): void {
   if (!Number.isFinite(ms) || ms < 0) return;
   const s = ms / 1000;
   BUCKETS.forEach((b, i) => { if (s <= b) first.counts[i]!++; });
@@ -82,7 +82,7 @@ export interface MetricsSource {
 const clean = <T extends object>(rows: T[], ...keys: (keyof T)[]) => rows.filter((r) => keys.every((k) => { const v = r[k]; return typeof v === "string" && v.length > 0 && v.length <= MAX && TOKEN.test(v); }));
 const series = (name: string, help: string, type: "gauge" | "counter", rows: string[]) => [`# HELP ${name} ${help}`, `# TYPE ${name} ${type}`, ...rows];
 
-export function renderMetrics(src: MetricsSource): string {
+function renderMetrics(src: MetricsSource): string {
   const L: string[] = [];
   const put = (lines: string[]) => { for (const l of lines) L.push(l); };
   put(series("aidenhq_jobs_running", "Agent jobs running now.", "gauge", clean(src.running(), "agent").map((r) => `aidenhq_jobs_running{agent="${r.agent}"} ${r.n}`)));

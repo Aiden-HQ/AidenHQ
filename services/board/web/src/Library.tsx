@@ -247,7 +247,7 @@ const PlanIcon = ({ c }: { c: AuthorityLine["class"] }) => (
   <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden><path d={ICON[c]} /></svg>
 );
 /** The source at the pinned commit (a GitHub repository), for a person to read before they trust it; none for AidenHQ's own. */
-export function sourceLink(t: Ready["tuple"]): string | undefined {
+function sourceLink(t: Ready["tuple"]): string | undefined {
   const repo = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(t.url)?.[1];
   return repo && /^[0-9a-f]{40}$/.test(t.sha) ? `https://github.com/${repo}/tree/${t.sha}/${t.path}`.replace(/\/$/, "") : undefined;
 }

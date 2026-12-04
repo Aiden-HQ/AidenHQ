@@ -15,7 +15,7 @@ export interface Deps {
   file: (changes: Dict[], assertion: string) => Promise<unknown>;
 }
 
-export function applyChange(current: unknown, change: unknown, key: Key): unknown {
+function applyChange(current: unknown, change: unknown, key: Key): unknown {
   if (change === null) return structuredClone(DEFAULTS[key]);
   return isMap(current) && isMap(change) ? { ...current, ...change } : change;
 }

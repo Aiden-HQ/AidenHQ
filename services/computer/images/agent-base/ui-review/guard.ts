@@ -13,7 +13,7 @@ export type StorageState = {
   origins: { origin: string; localStorage: { name: string; value: string }[] }[];
 };
 
-export const DESTRUCTIVE = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/i;
+const DESTRUCTIVE = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/i;
 
 export function refuses(mode: Mode, method: string, url: string): boolean {
   if (mode === "any") return false;

@@ -7,7 +7,7 @@ const API = "https://api.github.com";
 const b64url = (v: unknown) => Buffer.from(typeof v === "string" ? v : JSON.stringify(v)).toString("base64url");
 
 /** RS256 App JWT: issued 60 s in the past (clock drift), valid 9 minutes (GitHub's cap is 10). */
-export function appJwt(appId: string, key: string, now = Date.now()): string {
+function appJwt(appId: string, key: string, now = Date.now()): string {
   const iat = Math.floor(now / 1000) - 60;
   const body = `${b64url({ alg: "RS256", typ: "JWT" })}.${b64url({ iat, exp: iat + 540, iss: appId })}`;
   return `${body}.${createSign("RSA-SHA256").update(body).sign(key, "base64url")}`;
@@ -30,7 +30,7 @@ export class AppGone extends AppError {}
 const LOOKUP_MS = 10 * 60_000;
 
 export type Installation = { id: number; permissions: Record<string, string>; html_url: string; account: string };
-export type AppIdentity = { id: number; slug: string; login: string; botId: number };
+type AppIdentity = { id: number; slug: string; login: string; botId: number };
 
 export type GitHubApp = ReturnType<typeof gitHubApp>;
 

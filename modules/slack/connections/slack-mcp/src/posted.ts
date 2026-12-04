@@ -9,7 +9,7 @@ const SENDING_MS = 40_000; // longer than the relay's 30 s Slack call
 /** A scheduled post is delivered about its post_at: a message in that channel this close to it is the scheduled one. */
 const SCHEDULE_SLACK_SEC = 120;
 /** A message's words reduced to what survives Slack's markup (links, escapes, mentions): letters and digits, lower-cased, the first 200. */
-export const textKey = (channel: string, text: string): string => `${channel}:${createHash("sha256").update(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 200)).digest("hex").slice(0, 24)}`;
+const textKey = (channel: string, text: string): string => `${channel}:${createHash("sha256").update(text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "").slice(0, 200)).digest("hex").slice(0, 24)}`;
 export type Posted = {
   record: (channel: string, ts: string) => void;
   sending: (channel: string, text: string) => void;

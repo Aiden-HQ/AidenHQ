@@ -192,7 +192,7 @@ export function sandbox(resolved: ComposeJson, app: App, env: { APPS_DATA: strin
  * whose apps' tailnet node is its door (`node`, tailnet.ts anonymousCallers); whatever the app's compose said for these is
  * overwritten.
  */
-export const IDENTITY_KEYS = "AIDENHQ_IDENTITY_KEYS";
+const IDENTITY_KEYS = "AIDENHQ_IDENTITY_KEYS";
 export function withSecrets(c: ComposeJson, app: App, hostDir: string, identityKeysFile: string, node: boolean): ComposeJson {
   // App-authored secrets and configs never survive (defense in depth: checkSources already refuses the top-level ones);
   // only the registry's declared secrets are granted.

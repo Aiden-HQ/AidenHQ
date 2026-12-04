@@ -12,7 +12,7 @@ import { WaError, type WaClient } from "./wa.js";
 export const SEND_CAP_PER_HOUR = 30;
 export const CHAT_GAP_MS = 10_000;
 
-export type SendArgs = {
+type SendArgs = {
   action: "send" | "reply" | "react" | "forward" | "edit" | "delete";
   chat_id: string;
   agent: string;
@@ -25,15 +25,15 @@ export type SendArgs = {
   source_text?: string;
 };
 
-export const SOURCE_TEXT_MAX = 65_536;
+const SOURCE_TEXT_MAX = 65_536;
 const JID = /^[0-9A-Za-z._-]{1,64}@(s\.whatsapp\.net|lid|g\.us)$/;
 const MID = /^[0-9A-Za-z]{1,64}$/;
 const UNKNOWN = "Outcome unknown: AidenHQ restarted while sending. Check the chat in WhatsApp before asking again.";
 const UNKNOWN_TIMEOUT = "Outcome unknown: WhatsApp didn't confirm in time. Check the chat in WhatsApp before asking again.";
 
-export const KIND_ACTION: Record<string, SendArgs["action"]> = { "whatsapp.send": "send", "whatsapp.reply": "reply", "whatsapp.react": "react", "whatsapp.forward": "forward", "whatsapp.edit": "edit", "whatsapp.delete": "delete" };
+const KIND_ACTION: Record<string, SendArgs["action"]> = { "whatsapp.send": "send", "whatsapp.reply": "reply", "whatsapp.react": "react", "whatsapp.forward": "forward", "whatsapp.edit": "edit", "whatsapp.delete": "delete" };
 /** An agent's forward is refused: it resends the source's words under the Forwarded flag, with no room for the agent's signature. */
-export const FORWARD_UNSIGNED = "An agent can't forward on WhatsApp: a forward carries the source's words, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
+const FORWARD_UNSIGNED = "An agent can't forward on WhatsApp: a forward carries the source's words, not the agent's signature, and an agent's send from your account must be signed. Send it as a new message with a note instead.";
 
 const str = (v: unknown) => (typeof v === "string" && v !== "" ? v : undefined);
 export const newId = () => `3EB0${randomBytes(10).toString("hex").toUpperCase()}`;

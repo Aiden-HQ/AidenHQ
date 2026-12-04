@@ -260,7 +260,7 @@ export function why(events: CodexEvent[], stderr: unknown) {
  * JSON events, its final message, its stderr's tail and whether it ran out of time. The code review module's recipe runs its
  * finders and verifier through this too (modules/code-review/recipe, a synced copy of this file).
  */
-export async function runCodex({ prompt, home, cwd, out, key, minutes = 40 }: { prompt: string; home: string; cwd: string; out: string; key?: string; minutes?: string | number }) {
+async function runCodex({ prompt, home, cwd, out, key, minutes = 40 }: { prompt: string; home: string; cwd: string; out: string; key?: string; minutes?: string | number }) {
   const child = spawn("codex", ["exec", "--skip-git-repo-check", "-s", "read-only", "-o", out, "--json", prompt], {
     cwd, stdio: ["ignore", "pipe", "pipe"],
     env: { PATH: process.env.PATH, HOME: home, CODEX_HOME: home, CI_REVIEW_KEY: key ?? "" },

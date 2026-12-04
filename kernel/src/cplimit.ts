@@ -58,7 +58,7 @@ const statics = new Map<string, { at: number; v: Held }>();
 // starts a new static era, which drops the kept reads and stops a flight that began before it from being kept.
 let readEra = 0, staticEra = 0;
 /** Every cached static read goes: a write that may change one (an agent, a label, a project) was made. */
-export const forgetStatic = () => { staticEra++; statics.clear(); };
+const forgetStatic = () => { staticEra++; statics.clear(); };
 /** A write made outside these wrappers (the events plugin's `post`): reads after it never share an answer begun before it. */
 export const wrote = () => { readEra++; };
 const STATIC_WRITE = /^\/api\/(agents\/|companies\/[^/]+\/(agents|labels|projects)$)/;
@@ -122,7 +122,7 @@ export const jsonApi = (call: (p: string, init: RequestInit) => Promise<Response
 /** A request header the owner's own typed words carry to the owner-key caller (stripped before the control plane). */
 export const TYPED = "x-aidenhq-typed";
 /** The marker every other comment written with the owner key carries: code wrote it, so it is never the owner's words. */
-export const CODE_MARK = "<!-- aidenhq-code -->";
+const CODE_MARK = "<!-- aidenhq-code -->";
 const COMMENT = /^\/api\/issues\/[^/]+\/comments$/, ISSUE = /^\/api\/issues\/[^/]+$/;
 
 /**

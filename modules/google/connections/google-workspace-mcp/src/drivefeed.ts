@@ -1,5 +1,5 @@
 // Drive as an event source: every connected account's Changes feed, every minute, one `drive_file` event per new or changed file (spec
-// 2026-11-30-intake-events-design §2). Like the mail feed, the events go into the module's durable outbox (`post`, main.ts) before the account's
+//. Like the mail feed, the events go into the module's durable outbox (`post`, main.ts) before the account's
 // page token is saved, so a poll that fails anywhere starts again from the same token and a change is never lost; the Changes feed is not the
 // eventually consistent files listing, so no timestamp cursor can skip a late-listed file. The first poll of an account (no saved token) only
 // takes the feed's current token and posts nothing; a token Drive rejects (400/404) does the same and records a gap.
@@ -15,7 +15,7 @@ type Log = { warn: (o: object, msg: string) => void };
 type Drive = Pick<MultiWorkspace, "accounts" | "startPageToken" | "changes" | "modifiedSince">;
 
 /** The event for one file as an account saw it. The id carries the revision: each edit is its own event. */
-export function driveEvent(account: string, f: DriveFile): FeedEvent {
+function driveEvent(account: string, f: DriveFile): FeedEvent {
   const rev = f.version ?? f.modifiedTime ?? "";
   const by = f.lastModifyingUser;
   return {

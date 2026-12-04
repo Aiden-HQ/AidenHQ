@@ -1,4 +1,4 @@
-// K5, the tier formula (spec §5.1): Tier 0 runs at once (still a record), Tier 1 is the AI reviewer's, Tier 2 the owner's. A
+// K5, the tier formula: Tier 0 runs at once (still a record), Tier 1 is the AI reviewer's, Tier 2 the owner's. A
 // tier is the kind's floor, code's hard refusals, the owner's veto or save, autonomy off, a raise that names the owner (new
 // authority from foreign code: the reviewer reads it, then the owner decides) and a session job's `kernel.session` role
 // (never for a connected system's writes); nothing else. The AI reviewer
@@ -123,7 +123,7 @@ export function priorPart(p: ReturnType<typeof priorDecisions> | undefined): Par
 /** A failed review (the reviewer unreachable, failing or slow) is tried once more after this wait, then approved (fail open). */
 export const RETRY_MS = 60_000;
 /** The wait before try `n` (1-based) of an approved record's pre-run reads, never more than 15 minutes. */
-export const RETRY_CAP_MS = 15 * 60_000;
+const RETRY_CAP_MS = 15 * 60_000;
 export const retryWait = (n: number) => Math.min(60_000 * 2 ** (n - 1), RETRY_CAP_MS);
 /**
  * The owner's own autonomy below full (the instance's tier0): the reviewer only comments, so

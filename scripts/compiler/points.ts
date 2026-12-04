@@ -1,4 +1,4 @@
-// Module-owned extension points (spec §3.6). A module declares `points: { <p>: { schema: schemas/<file>.json } }`; another contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`, or `"<owner>.<p>?"` with no requires (optional owner: dropped while off). Entries validate against the owner's schema and compile to config/points/<owner>.json; only the owner's services mount it. The kernel validates and compiles, never interprets.
+// Module-owned extension points. A module declares `points: { <p>: { schema: schemas/<file>.json } }`; another contributes `contributes: { "<owner>.<p>": [ ... ] }` after `requires: [<owner>]`, or `"<owner>.<p>?"` with no requires (optional owner: dropped while off). Entries validate against the owner's schema and compile to config/points/<owner>.json; only the owner's services mount it. The kernel validates and compiles, never interprets.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { validate, type Schema } from "../../kernel/src/writes.ts";

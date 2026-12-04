@@ -1,4 +1,4 @@
-// Channel tokens and owner words (lean-core 2f; adversarial checks A1-A3 of spec §8.9).
+// Channel tokens and owner words.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";

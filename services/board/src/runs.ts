@@ -12,7 +12,7 @@ import type { AgentJob } from "./timeline.js";
 import { clip } from "./text.js";
 
 /** A kernel job as GET /v1/work?job= gives it (a task's jobs carry the first eight fields). */
-export interface KernelJob {
+interface KernelJob {
   id: string;
   agent: string;
   task: string;
@@ -50,10 +50,10 @@ export interface Work {
   memory?(key: string): Promise<AgentMemory | null>;
 }
 /** One agent's memory: its facts, each dated with its source, and when it last changed. */
-export interface AgentMemory { facts: { date: string; src: string; fact: string }[]; updated: string | null }
+interface AgentMemory { facts: { date: string; src: string; fact: string }[]; updated: string | null }
 
 /** An agent's kernel job as the board's lists show it: `running` ones now, `recent` ones that ended (with the first line of how a failure ended). */
-export interface ActivityJob {
+interface ActivityJob {
   id: string;
   agent: string;
   task: string;
@@ -144,13 +144,13 @@ export function kernelWork(k: { url: string; token: string }): Work {
   };
 }
 
-export interface TraceEvent {
+interface TraceEvent {
   at: string;
   kind: "step" | "message" | "error";
   text: string;
   ok: boolean;
 }
-export interface RevLine {
+interface RevLine {
   at: string;
   agent: string;
   agentId: string;
@@ -176,7 +176,7 @@ export interface RunView {
   ledger: { rows: LedgerRow[]; usd: number | null };
 }
 /** One model call of a run, as the kernel's calls report gives it (an unsettled call's amount is a hold: no cost). */
-export interface RunCall {
+interface RunCall {
   key: string;
   at: string;
   component: string;
@@ -194,7 +194,7 @@ export interface RunCall {
   ms: number | null;
   status: string | null;
 }
-export type LedgerRow = Pick<RunCall, "at" | "kind" | "model" | "input" | "cached" | "output" | "costUsd" | "ms" | "status" | "component"> & { runKey: string | null };
+type LedgerRow = Pick<RunCall, "at" | "kind" | "model" | "input" | "cached" | "output" | "costUsd" | "ms" | "status" | "component"> & { runKey: string | null };
 
 
 /** The rev an agent had at `at`: the last revs.jsonl line at or before it (jsonl text, oldest first). */
@@ -223,7 +223,7 @@ function findSha(revsJsonl: string, agentId: string, rev: string, field: "produc
   return sha;
 }
 
-export function buildRun(job: KernelJob, rows: RunCall[], revsJsonl: string): RunView {
+function buildRun(job: KernelJob, rows: RunCall[], revsJsonl: string): RunView {
   const withRev = rows.find((r) => r.rev);
   const line = withRev ? null : revAt(revsJsonl, job.agent, job.started_at);
   const priced = rows.filter((r) => r.costUsd != null);
@@ -256,7 +256,7 @@ export function buildRun(job: KernelJob, rows: RunCall[], revsJsonl: string): Ru
   };
 }
 
-export interface RunsDeps {
+interface RunsDeps {
   work: Pick<Work, "job">;
   report: CostReport;
   /** config/grants/grants.json: revs.jsonl sits beside it. */

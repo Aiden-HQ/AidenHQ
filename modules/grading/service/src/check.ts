@@ -6,7 +6,7 @@ import { dataBlock } from "@aidenhq/sdk/fence";
 import { requestedParentOf } from "@aidenhq/sdk/requested-parent";
 
 type Json = any;
-export type KernelCall = (method: string, path: string, body?: unknown) => Promise<Json>;
+type KernelCall = (method: string, path: string, body?: unknown) => Promise<Json>;
 export type Ask = (task: string, prompt: { system: string; user: string }) => Promise<{ content?: string }>;
 
 export const SCHEMA = {

@@ -28,14 +28,14 @@ export function productTarget(roles: readonly string[] | undefined, configured: 
   return parseProductRepo(configured);
 }
 
-/** `#600` (product repo) or `owner/name#600`, which must be the product repo: a mistyped repo is refused, not forked. */
+/** `#<n>` (product repo) or `owner/name#<n>`, which must be the product repo: a mistyped repo is refused, not forked. */
 /** Whether text carries this fingerprint as the tool's own marker: its last non-empty line, trimmed, is exactly the fingerprint or `Fingerprint: <fingerprint>` (what `issueLink` writes). Every marker the tool appends is last, so a prose mention or a pasted Evidence log quoting another slug can't claim the key, and `product-bug:telegram-typing` can't match `product-bug:telegram-typing-indicator`. */
 export function carriesFingerprint(text: unknown, fingerprint: string): boolean {
   const last = String(text ?? "").trim().split("\n").at(-1)!.trim();
   return last === fingerprint || last === `Fingerprint: ${fingerprint}`;
 }
 
-export function commentsOnTarget(owner: string, repo: string, raw: string): number {
+function commentsOnTarget(owner: string, repo: string, raw: string): number {
   const m = raw.trim().match(/^(?:([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+))?#(\d+)$/);
   if (!m) throw new Error("comments_on is #<number> or <owner>/<repo>#<number>");
   if (m[1] && m[1].toLowerCase() !== `${owner}/${repo}`.toLowerCase()) throw new Error(`comments_on names ${m[1]}, not the product repo ${owner}/${repo}: a report is filed only there`);
@@ -80,7 +80,7 @@ export function issueLink(repo: string, a: Report & { comments_on?: string }, te
   return { url: link(cut(lo)), trimmed: true };
 }
 
-/** Body, evidence and opaque origin ids (spec §6.9a); the final text is scrubbed whole. Throws with the matches; nothing is sent. */
+/** Body, evidence and opaque origin ids; the final text is scrubbed whole. Throws with the matches; nothing is sent. */
 export function upstreamReport(
   a: Report,
   origin: { instance: string; agent: string },

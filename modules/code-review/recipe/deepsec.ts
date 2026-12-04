@@ -25,8 +25,8 @@ import { dirname, join } from "node:path";
 import { gunzipSync, gzipSync } from "node:zlib";
 import { plain, readSmall, run, stopped } from "./proc.ts";
 
-export interface DeepsecFinding { severity: "important" | "nit"; path: string; line: number; title: string; failure_scenario: string; why: string; evidence: string; fix_brief: string }
-export interface DeepsecInput {
+interface DeepsecFinding { severity: "important" | "nit"; path: string; line: number; title: string; failure_scenario: string; why: string; evidence: string; fix_brief: string }
+interface DeepsecInput {
   /** base: what a change is diffed from (the last reviewed head on an incremental review); trusted: the merge base, where INFO.md is read from. */
   root: string; target: "tree" | "pr"; base?: string; trusted?: string; model: string; effort?: string; scratch: string;
   max_cost_usd?: number;
@@ -34,7 +34,7 @@ export interface DeepsecInput {
   id?: string; minutes?: string | number;
   carried?: string; keep?: string;
 }
-export interface DeepsecOutput {
+interface DeepsecOutput {
   review: { findings: DeepsecFinding[]; /** the files deepsec analysed */ covered: string[]; incomplete?: string };
   setup?: Record<string, string>;
 }
@@ -49,7 +49,7 @@ function baseFile(root: string, rev: string, rel: string) {
     return mode === "100644" || mode === "100755" ? execFileSync("git", ["-C", root, "cat-file", "blob", `${rev}:${rel}`], { encoding: "utf8", maxBuffer: 8 << 20 }).slice(0, 64_000) : undefined;
   } catch { return undefined; }
 }
-export const deepsecSeverity = (s: unknown): "important" | "nit" => (["CRITICAL", "HIGH", "HIGH_BUG"].includes(String(s)) ? "important" : "nit");
+const deepsecSeverity = (s: unknown): "important" | "nit" => (["CRITICAL", "HIGH", "HIGH_BUG"].includes(String(s)) ? "important" : "nit");
 const RESOLVED = ["fixed", "false-positive", "accepted-risk", "duplicate"];
 
 const events = (stdout: string) => stdout.split("\n").flatMap((l) => { try { const j = l.startsWith("{") ? JSON.parse(l) : undefined; return j && typeof j === "object" ? [j] : []; } catch { return []; } });
@@ -109,7 +109,7 @@ export function leave({ was, gone }: ReturnType<typeof layCarried>, files: strin
   writeFileSync(keep, gzipSync(JSON.stringify({ records, removed: tree ? gone : [] })));
 }
 
-export function readRecords(dir: string) {
+function readRecords(dir: string) {
   const findings: DeepsecFinding[] = [], covered: string[] = [], pending: string[] = [];
   let names: string[] = [];
   // ignore: a missing or unreadable folder reads as none

@@ -22,12 +22,12 @@ import { bound } from "./review.ts";
 import { place } from "./scope.ts";
 import { clean, scrub } from "./brief.ts";
 
-export interface ToolsSpec { repo?: string; head: string; base: string; options: string }
+interface ToolsSpec { repo?: string; head: string; base: string; options: string }
 export type Failed = { id: string; why: string };
 const TAIL = 600;
 const MAX_OUTPUT = 64 << 20;
 /** One tool's time limit and the whole run's (minutes): the run's stays under the check's timeout_min (module.yaml, 180). */
-export const TOOL_MINUTES = 20, TOTAL_MINUTES = 160;
+const TOOL_MINUTES = 20, TOTAL_MINUTES = 160;
 // Key-shaped text out of everything a tool wrote (it lands in a report). No known secret: the box holds none (scrub's default is the model key, unset here).
 const redact = (t: unknown) => scrub({ message: String(t ?? ""), read: true }, []).message;
 
@@ -72,7 +72,7 @@ function exec(cmd: string, cwd: string, env: Record<string, string>, tmp: string
   });
 }
 
-export interface RunInput { spec: ToolsSpec; ws: string; out: string; env?: NodeJS.ProcessEnv; minutes?: number; totalMinutes?: number }
+interface RunInput { spec: ToolsSpec; ws: string; out: string; env?: NodeJS.ProcessEnv; minutes?: number; totalMinutes?: number }
 export async function runTools({ spec, ws, out, env = process.env, minutes = TOOL_MINUTES, totalMinutes = TOTAL_MINUTES }: RunInput) {
   const deadline = Date.now() + totalMinutes * 60_000;
   const options = JSON.parse(spec.options) as ToolSpec;

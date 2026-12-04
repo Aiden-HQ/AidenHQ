@@ -31,14 +31,14 @@ const STATE = /^[0-9a-f]{32}$/;
 const IDENTITY_TTL_S = 300;
 const RESERVED = "/.aidenhq";
 /** Paths a test-write session never writes to: a best-effort extra on top of DELETE (an app can hide an action in a body). */
-export const DESTRUCTIVE_PATH = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/gi;
+const DESTRUCTIVE_PATH = /(delete|destroy|remove|purge|archive|cancel|refund|pay|checkout|billing|invite|send|transfer|publish|deploy)/gi;
 /**
  * The one exemption: the only test-write session is app_page_canary's feedback submission, and an app's feedback route may
  * name its verb (`POST /api/feedback/send`). A path that names feedback or intake (the canary's own words, canary.ts) may
  * carry `send`, and only `send`: any other listed word on it (`/api/feedback/1/delete`) is still refused.
  */
 const FEEDBACK_PATH = /feedback|intake/i;
-export type LiveMode = "read" | "test-write";
+type LiveMode = "read" | "test-write";
 /** Whether a session in `mode` may make this request (or, `upgrade`, open this WebSocket). Anything unknown reads. */
 export function allowedIn(mode: LiveMode, method: string, path: string, upgrade = false): boolean {
   if (mode === "test-write") {
@@ -54,7 +54,7 @@ export function allowedIn(mode: LiveMode, method: string, path: string, upgrade 
 }
 const BLOCKED = "blocked by live-app mode";
 
-export interface TestListenerDeps {
+interface TestListenerDeps {
   config: () => GateConfig;
   fetch?: typeof fetch;
   log?: (o: Record<string, unknown>) => void;

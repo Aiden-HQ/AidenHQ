@@ -38,7 +38,7 @@ describe("calendar reads: the organizer", () => {
 });
 
 describe("calendar reads: the owner-zone time", () => {
-  // A synthetic event at 10:00 UTC+2 for an owner in UTC: the owner-zone start is 08:00 (issue #2353).
+  // A synthetic event at 10:00 UTC+2 for an owner in UTC: the owner-zone start is 08:00.
   it("a list carries start/end in the owner's zone, converted from the event's own offset, next to the event-local clock", async () => {
     const prev = process.env.OWNER_TIMEZONE;
     process.env.OWNER_TIMEZONE = "UTC";

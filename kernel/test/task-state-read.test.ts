@@ -85,7 +85,7 @@ test("a holder Paperclip reports terminated is named and marked gone; a failed a
 });
 
 test("a read of many tasks with many comment facts returns every state, once each", (t) => {
-  // The page-wide spread that threw here (Aiden-HQ/AidenHQ#2284) is now a lint error (aidenhq/no-spread-args), so the fixture
+  // The page-wide spread that threw here is now a lint error (aidenhq/no-spread-args), so the fixture
   // is small: 5 open tasks with 20 comment facts each. The rows go in directly: they are plain facts, and the read is under test.
   const w = setup(t, 30);
   const insert = w.db.prepare("INSERT INTO facts (id, type, subject, version, task, at, seen_at, actor, source, data) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");

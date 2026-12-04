@@ -1,4 +1,4 @@
-// Releases (spec §6.4, §6.8, lean-core 5c): instance.yaml pins a tested set from the distro repo; the apply resolves it at
+// Releases: instance.yaml pins a tested set from the distro repo; the apply resolves it at
 // exactly its sha (A17's kernel half; the installer's half is the distro repo's installer/test.sh).
 import { test } from "node:test";
 import assert from "node:assert/strict";

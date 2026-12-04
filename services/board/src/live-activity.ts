@@ -28,7 +28,7 @@ async function rolloutsUnder(sessions: string): Promise<string[]> {
 }
 
 /** The newest rollout of this agent touched since the run started, under any company of the mounted instances dir. */
-export async function sessionDirs(root: string, agentId: string): Promise<string[]> {
+async function sessionDirs(root: string, agentId: string): Promise<string[]> {
   const out: string[] = [];
   for (const company of await names(root)) {
     const c = join(root, company);

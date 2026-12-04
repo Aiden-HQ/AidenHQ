@@ -2,7 +2,7 @@
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 type Gh = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
 export type Asker = { key: string; rest: Gh };
-export type ByKey = (key: string) => Promise<{ rest: Gh }>;
+type ByKey = (key: string) => Promise<{ rest: Gh }>;
 export type Kept = { uuid: string; actor: string };
 
 /** How long an async merge request is polled (two minutes) and how often: one write's execution is bounded, so a still-pending answer is reported as pending (ship's next round asks again and GitHub answers the repeat with the same request), never as a merge. */

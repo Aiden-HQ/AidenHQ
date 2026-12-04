@@ -36,7 +36,7 @@ export function normalise(a: any, fromRunner = false): Publish {
   return args;
 }
 
-export function documentRef(text: string): { url?: string; documentId?: string } {
+function documentRef(text: string): { url?: string; documentId?: string } {
   let json: any;
   try {
     json = JSON.parse(text);
@@ -48,7 +48,7 @@ export function documentRef(text: string): { url?: string; documentId?: string }
 }
 
 /** What primer_add_version answered for the agent: the version made (number, id, link) and how a live document took the new text (applied, suggested or conflict per changed part); no version when nothing was applied. */
-export function versionResult(documentId: string, text: string): string {
+function versionResult(documentId: string, text: string): string {
   let j: any;
   try {
     j = JSON.parse(text);
@@ -138,7 +138,7 @@ const byOf = (r: { agent?: string }, task: string): Owner | undefined => (r.agen
 
 export interface Private { makePrivate(documentId: string, title: string): Promise<void>; done: Ledger }
 /** A report's document is created with this title, before it is private: it names no repo. Its real title is set once private. */
-export const NEUTRAL_TITLE = "Repo review";
+const NEUTRAL_TITLE = "Repo review";
 const PLACEHOLDER = "This private report is being prepared.";
 const locks = new Map<string, Promise<unknown>>();
 

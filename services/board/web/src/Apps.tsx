@@ -16,7 +16,7 @@ const ago = (ms?: number) => (ms ? agoLabel(new Date(ms).toISOString()) : "");
 const short = (sha?: string) => sha?.slice(0, 7);
 
 /** apps-mcp's state (healthy, unhealthy, failed, not deployed, unknown) in the board's status vocabulary. */
-export function appStatus(a: AppRow): { tone: StatusTone; word: string } {
+function appStatus(a: AppRow): { tone: StatusTone; word: string } {
   if (a.healthy) return { tone: "ok", word: "Running" };
   if (a.state === "unhealthy") return { tone: "failed", word: "Unhealthy" };
   if (a.state === "failed") return { tone: "failed", word: "Deploy failed" };
@@ -114,7 +114,7 @@ function doorNote(a: AppRow, secureCookies: boolean) {
   return null;
 }
 
-export function AppTile({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRow; admins?: AppAdmins; secureCookies?: boolean }) {
+function AppTile({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRow; admins?: AppAdmins; secureCookies?: boolean }) {
   const s = appStatus(a);
   const note = a.incident?.detail ?? doorNote(a, secureCookies);
   return (

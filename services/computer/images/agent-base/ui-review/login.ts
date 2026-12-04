@@ -14,13 +14,13 @@ import { launch, ready, routeOf, TEST_LISTENER } from "./browser.ts";
 import type { Mode, StorageState } from "./guard.ts";
 import { totp } from "./totp.ts";
 
-export type Rung = "supplied" | "form" | "signup" | "aidenhq" | "patch";
+type Rung = "supplied" | "form" | "signup" | "aidenhq" | "patch";
 export type SessionMeta = {
   rung: Rung; loginPath: string; loginTitle: string; origin: string;
   again?: { rung: "supplied" | "aidenhq"; app: string } | { rung: "form"; url: string; user: string; passwordFile: string; totpFile?: string };
 };
 
-export const MAILPIT = { smtp: "127.0.0.1:1025", api: "http://127.0.0.1:8025" };
+const MAILPIT = { smtp: "127.0.0.1:1025", api: "http://127.0.0.1:8025" };
 
 class LoginError extends Error {}
 const fail = (why: string): never => { throw new LoginError(why); };
@@ -95,7 +95,7 @@ async function withPage(out: string, fn: (page: PwPage) => Promise<Omit<SessionM
 
 const readSecret = (f: string) => { try { return readFileSync(f, "utf8").trim(); } catch { return fail(`can't read ${f}`); } };
 
-export async function formLogin(o: { url: string; user: string; passwordFile: string; totpFile?: string; out: string }) {
+async function formLogin(o: { url: string; user: string; passwordFile: string; totpFile?: string; out: string }) {
   const password = readSecret(o.passwordFile), seed = o.totpFile ? readSecret(o.totpFile) : undefined;
   const again = { rung: "form" as const, url: o.url, user: o.user, passwordFile: resolve(o.passwordFile), ...(o.totpFile ? { totpFile: resolve(o.totpFile) } : {}) };
   return withPage(o.out, (page) => signIn(page, o.url, o.user, password, seed ? () => totp(seed) : undefined), "form", again);
@@ -103,7 +103,7 @@ export async function formLogin(o: { url: string; user: string; passwordFile: st
 
 type Released = { login_url: string; username: string; password: string; totp?: string };
 
-export async function suppliedLogin(o: { app: string; out: string }) {
+async function suppliedLogin(o: { app: string; out: string }) {
   const gw = process.env.AIDENHQ_GATEWAY_URL || "http://10.231.2.1:8200";
   let r: Response;
   try {
@@ -124,11 +124,11 @@ export async function suppliedLogin(o: { app: string; out: string }) {
 
 const LISTENER_SIGNED_OUT = "sign in first";
 const APP = /^[a-z][a-z0-9-]{1,30}$/;
-export const listenerOrigin = (app: string) => `http://${app}.canary.localhost:${TEST_LISTENER.split(":").pop()}`;
+const listenerOrigin = (app: string) => `http://${app}.canary.localhost:${TEST_LISTENER.split(":").pop()}`;
 
 type AppSession = { code: string; state: string; mode: string; expires: string };
 
-export async function aidenhqLogin(o: { app: string; out: string }) {
+async function aidenhqLogin(o: { app: string; out: string }) {
   if (!APP.test(o.app)) fail("--app is an app name (lowercase letters, digits and -)");
   const gw = process.env.AIDENHQ_GATEWAY_URL || "http://10.231.2.1:8200";
   let r: Response;
@@ -176,7 +176,7 @@ async function mailTo(to: string, ms = 30_000): Promise<string> {
 const CAPTCHA = "iframe[src*=captcha], [class*=captcha], [id*=captcha], .g-recaptcha, .h-captcha";
 const PHONE = "input[type=tel], input[name*=phone i], input[autocomplete=tel]";
 
-export async function signupLogin(o: { url: string; out: string }) {
+async function signupLogin(o: { url: string; out: string }) {
   const run = randomBytes(4).toString("hex"), email = `ui-review+${run}@example.test`, password = `Ui-${randomBytes(12).toString("base64url")}9!`;
   const passwordFile = `${o.out.replace(/\.json$/, "")}.password`;
   await mailpit();

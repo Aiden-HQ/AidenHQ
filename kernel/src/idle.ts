@@ -26,7 +26,7 @@ import { CODEHOSTS } from "./codehost.ts";
 import { TTL_MS } from "./records.ts";
 import type { WaitOn } from "../sdk/src/task-state-types.ts";
 
-export const IDLE_AFTER_MS = 15 * 60_000;
+const IDLE_AFTER_MS = 15 * 60_000;
 export const IDLE_CAP = 3;
 const DAY = 864e5;
 const MAX_WAIT = 7 * DAY;

@@ -1,4 +1,4 @@
-// §11's safety rules, each its own test, in the order §11 lists them, and §14's cases that name them: a held package untouched, a
+// The safety rules, each its own test, in the spec's order, and the cases that name them: a held package untouched, a
 // release upgrade refused, low disk on / and on /boot refused, lock contention waited out, unattended-upgrades
 // detected and not disabled, a service that stopped reported and not restarted, a reboot without a changed boot ID failing, a changed
 // host key refusing a run, and an expired or mismatched reboot consent refused at revalidate. The inputs are the recorded fixtures;
@@ -43,7 +43,7 @@ function fixture(mode: "security" | "full") {
   return { policy, planned, holds, upgradable, security, list, words: list.map(word), hash: listHash(list.map(word)) };
 }
 
-// 1. §11.1 — the set is exact, held packages are out, and the security subset is the candidate-suite test (never Origin).
+// 1. The set is exact, held packages are out, and the security subset is the candidate-suite test (never Origin).
 test("§11.1 the exact list: security is the -security candidate subset, full is every upgradable one, held packages are out", () => {
   const sec = fixture("security");
   // Every candidate in this fixture comes from a security suite (tzdata's from noble-apps-security), so the two modes agree here;
@@ -60,7 +60,7 @@ test("§11.1 the exact list: security is the -security candidate subset, full is
   assert.notEqual(full.hash, listHash([...full.words, "zlib1g=1:1.3"]), "the hash covers the whole list");
 });
 
-// §11.1 — the exact argv. This is the test that keeps "security only" honest.
+// The exact argv. This is the test that keeps "security only" honest.
 test("§11.1 the exact argv: install --only-upgrade -y name=version…, never upgrade or dist-upgrade", () => {
   assert.deepEqual(installArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]), [
     "apt-get", "install", "--only-upgrade", "-y",
@@ -70,7 +70,7 @@ test("§11.1 the exact argv: install --only-upgrade -y name=version…, never up
   const sim = installArgv(["libc6=2.39-0ubuntu8.5"], true);
   assert.deepEqual(sim.slice(0, 3), ["apt-get", "-s", "install"], "the simulation is the same call with -s, before the install");
   // The estimate is the same call with --print-uris instead: `apt-get -s` prints no `Need to get` line, so the simulation proves the
-  // plan and this call answers the space (§11.3). The `--only-upgrade -y` and both `Dpkg::Options` words are identical.
+  // plan and this call answers the space. The `--only-upgrade -y` and both `Dpkg::Options` words are identical.
   const est = estimateArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]);
   assert.deepEqual(est, [
     "apt-get", "--print-uris", "install", "--only-upgrade", "-y",
@@ -81,9 +81,9 @@ test("§11.1 the exact argv: install --only-upgrade -y name=version…, never up
   assert.deepEqual(est.filter((w) => w !== "--print-uris"), installArgv(["libc6=2.39-0ubuntu8.5", "openssl=3.0.13-0ubuntu3.4"]));
   // A plan still simulates: `--print-uris` is not the plan's proof, and `-s` is never the estimate's source.
   assert.ok(!est.includes("-s") && sim.includes("-s"));
-  // The host's own words: passwordless sudo, never a prompt, and the one non-interactive environment apt gets (§11.2).
+  // The host's own words: passwordless sudo, never a prompt, and the one non-interactive environment apt gets.
   const host = installCommand(["libc6=2.39-0ubuntu8.5"]);
-  // sudo, the dpkg lock guard (§11.9), the non-interactive environment, then the same core: never a bare `env apt-get`.
+  // sudo, the dpkg lock guard, the non-interactive environment, then the same core: never a bare `env apt-get`.
   assert.deepEqual(host.slice(0, 6), ["sudo", "-n", "flock", "-w", "600", "-x"]);
   assert.deepEqual(host.slice(7, 11), ["env", "DEBIAN_FRONTEND=noninteractive", "apt-get", "install"]);
   assert.ok(!host.includes("upgrade") && !host.includes("dist-upgrade") && !host.includes("do-release-upgrade"));
@@ -117,14 +117,14 @@ test("§11.1 the -s simulation is parsed for anything outside the list: an add, 
   assert.deepEqual(simulationProblems(parseSimulation(other), list), ["openssl would go to 3.0.13-0ubuntu3.9, not 3.0.13-0ubuntu3.4"]);
 });
 
-// 2. §11.5 — pins are respected: a held package is not in the list, and is named in the report.
+// 2. Pins are respected: a held package is not in the list, and is named in the report.
 test("§11.5 a held package is never upgraded, and the report names it", () => {
   const f = fixture("full");
   assert.ok(f.holds.includes("vim"));
   assert.ok(!f.words.some((w) => w.startsWith("vim=")), "held packages never enter the exact list");
 });
 
-// 3. §11.6 — never a release upgrade.
+// 3. Never a release upgrade.
 test("§11.6 a libc6 or base-files jump across a codename is refused, and a patch within the release is not", () => {
   const installed = new Map<string, string | undefined>([["libc6", "2.39-0ubuntu8.3"], ["base-files", "13ubuntu10.2"], ["openssl", "3.0.13-0ubuntu3.2"]]);
   assert.deepEqual(releaseJumps([{ name: "libc6", version: "2.39-0ubuntu8.5" }, { name: "openssl", version: "3.0.13-0ubuntu3.4" }], installed), [], "a point release is a patch");
@@ -132,9 +132,9 @@ test("§11.6 a libc6 or base-files jump across a codename is refused, and a patc
   assert.deepEqual(releaseJumps([{ name: "base-files", version: "14ubuntu1" }], installed), ["base-files 13ubuntu10.2 → 14ubuntu1"]);
 });
 
-// 4. §11.3 — disk first, both places.
+// 4. Disk first, both places.
 test("§11.3 low disk on / and on /boot refuses the run and reports the numbers", () => {
-  // The floor is 1 GB on both mounts (§11.3, the larger of 1 GB and twice the download): a 4 MB download changes nothing, and a
+  // The floor is 1 GB on both mounts (the larger of 1 GB and twice the download): a 4 MB download changes nothing, and a
   // /boot with less than 1 GB free is refused — the case that keeps a kernel update from leaving a host that never comes back.
   const ok = diskVerdict({ root_free_gb: 18.4, boot_free_gb: 2.4 }, 4_120 * 1024);
   assert.equal(ok.ok, true);
@@ -157,7 +157,7 @@ test("§11.3 low disk on / and on /boot refuses the run and reports the numbers"
   assert.equal(diskVerdict({ root_free_gb: 18.4, boot_free_gb: null }, 0).ok, true);
 });
 
-// 4b. §11.3 — the estimate is the *approved set's*, and an absent one is not zero.
+// 4b. The estimate is the *approved set's*, and an absent one is not zero.
 test("§11.3 the disk guard uses the exact list's estimate and refuses when apt printed none", () => {
   const f = fixture("security");
   const rec = { machine: "vm-one", mode: "security" as const, reboot_policy: "auto" as const, fingerprint: "SHA256:" + "A".repeat(43), packages: f.words, hash: f.hash };
@@ -179,7 +179,7 @@ test("§11.3 the disk guard uses the exact list's estimate and refuses when apt 
   assert.equal(downloadEstimate("no summary here"), null);
 });
 
-// §11.3 — a partly or wholly cached list prints `remaining/total`. The bytes the run needs are the archives, cached or not: unpacking
+// A partly or wholly cached list prints `remaining/total`. The bytes the run needs are the archives, cached or not: unpacking
 // a cached package fills the filesystem exactly like a downloaded one, so the total after the slash is the estimate. Reading the
 // remaining-download half would call a fully cached 2 GB upgrade `0 B` and pass a host with no room to unpack it. The captured line
 // is apt 2.8.4's own, over a 2069 kB package already in the archive cache.
@@ -207,7 +207,7 @@ test("§11.3 a cached archive's `0 B/total` estimate reads the total, so a cache
   assert.match(short.ok === false ? short.reason : "", /878\.9 MB download/);
 });
 
-// §5, §11.1 — an ESM-apps security package the suite test cannot see is still in a security plan. `esm.ubuntu.com` serves some
+// An ESM-apps security package the suite test cannot see is still in a security plan. `esm.ubuntu.com` serves some
 // packages from a `noble-apps-security` suite (caught by the suite test) and others from a plain pinned origin (not): this policy
 // is the second shape, which only the `ubuntu-security-status` read names.
 test("§11.1 revalidation counts the ESM-apps packages the suite test cannot see, as the read path does", () => {
@@ -229,7 +229,7 @@ tzdata:
   assert.notEqual(hashOf(withoutEsm), hashOf(withEsm), "and the record's hash would not cover it");
 });
 
-// 5. §11.4 — a broken state is not patched over: the run stops and reports, and owns no repair of its own.
+// 5. A broken state is not patched over: the run stops and reports, and owns no repair of its own.
 test("§11.4 a broken dpkg state stops the run and names it, and the run never repairs it itself", () => {
   const f = fixture("security");
   const broken = verifyPatch(
@@ -240,7 +240,7 @@ test("§11.4 a broken dpkg state stops the run and names it, and the run never r
   assert.equal(broken.ok === false ? broken.code : "", "dpkg_broken");
   assert.match(broken.ok === false ? broken.reason : "", /libc6/);
   assert.deepEqual(DPKG_AUDIT, ["dpkg", "--audit"]);
-  // §11.4's second arm: the run stops and reports, and owns no repair of its own.
+  // The second arm of the broken-state rule: the run stops and reports, and owns no repair of its own.
   assert.match(broken.ok === false ? broken.reason : "", /does not repair it/);
   assert.ok(!UPDATE_ARGV.join(" ").includes("--configure"), "no argument list the run builds is a dpkg repair");
   for (const argv of [installCommand(["libc6=x"]), installCommand(["libc6=x"], true)]) assert.ok(!argv.join(" ").includes("--configure"));
@@ -248,20 +248,20 @@ test("§11.4 a broken dpkg state stops the run and names it, and the run never r
   assert.doesNotMatch(executeSrc, /dpkg[^\n]*--configure/, "no argument list in execute.ts repairs dpkg state");
 });
 
-// 6. §11.9 — wait for the lock.
+// 6. Wait for the lock.
 test("§11.9 the lock is waited out by apt's own 600 s timeout and held by flock, never failed on", () => {
   assert.ok(UPDATE_ARGV.join(" ").includes("DPkg::Lock::Timeout=600"));
   assert.ok(installArgv(["libc6=x"]).join(" ").includes("DPkg::Lock::Timeout=600"));
-  // §11.9's other half: both the refresh and the install (and its simulation) hold the dpkg lock file with the same bound.
+  // The other half of the lock rule: both the refresh and the install (and its simulation) hold the dpkg lock file with the same bound.
   assert.deepEqual(LOCKED, ["flock", "-w", "600", "-x", "/var/lib/dpkg/lock-frontend"]);
   for (const argv of [UPDATE_ARGV, installCommand(["libc6=x"]), installCommand(["libc6=x"], true)]) assert.deepEqual(argv.slice(2, 2 + LOCKED.length), LOCKED, "flock guards every apt call that takes the lock");
-  // §11.9's own budget: the SSH deadline outlasts the 600 s lock wait, so a patch is not killed for a lock it was told to wait out.
+  // The lock rule's own budget: the SSH deadline outlasts the 600 s lock wait, so a patch is not killed for a lock it was told to wait out.
   assert.ok(TIMEOUTS.lock > 600_000, "the lock-waiting calls are given more than the 600 s they may wait");
   assert.ok(TIMEOUTS.lock < TIMEOUTS.install, "and still less than the install's own bound");
   assert.ok(!LOCKED.join(" ").includes("unattended-upgrades"), "flock takes the lock, it never stops the other holder");
 });
 
-// 7. §11.10 — coexist with unattended-upgrades, never disable it.
+// 7. Coexist with unattended-upgrades, never disable it.
 test("§11.10 unattended-upgrades is detected from the effective setting and never disabled", () => {
   assert.equal(unattendedUpgrades(parseAptConfig(u("apt-config dump")), { code: 0, stdout: u("unattended-upgrades") }), "on");
   // A host whose APT setting is off, though the unit says enabled: the effective setting wins.
@@ -270,7 +270,7 @@ test("§11.10 unattended-upgrades is detected from the effective setting and nev
   for (const argv of [UPDATE_ARGV, installArgv(["libc6=x"]), installCommand(["libc6=x"])]) assert.ok(!argv.join(" ").match(/unattended|mask|disable/i));
 });
 
-// 8. §11.7-8 — a stopped service is reported, never restarted; a start that moved is named.
+// 8. A stopped service is reported, never restarted; a start that moved is named.
 test("§11.7 a service that stopped is flagged and not restarted, and one whose start moved is named", () => {
   const before = { units: ["cron.service", "nginx.service", "ssh.service"], starts: new Map<string, number | null>([["cron.service", 1], ["nginx.service", 2], ["ssh.service", 3]]) };
   const after = { units: ["cron.service", "ssh.service"], starts: new Map<string, number | null>([["cron.service", 1], ["ssh.service", 9]]) };
@@ -281,7 +281,7 @@ test("§11.7 a service that stopped is flagged and not restarted, and one whose 
   assert.equal(startSeconds("n/a"), null);
 });
 
-// 9. §11.11 — prove the reboot.
+// 9. Prove the reboot.
 test("§11.11 a reboot with no changed boot ID fails: SSH answering again is not proof", () => {
   const id = pendingId({ boot_id: "a", kernel: "6.8.0-48-generic", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
   assert.match(id, /^[0-9a-f]{64}$/);
@@ -297,7 +297,7 @@ test("§11.11 a reboot with no changed boot ID fails: SSH answering again is not
   assert.ok(1_500_000 >= 900_000, "the install's bound is above the reboot's");
 });
 
-// §11.11 — the host closing sshd before `systemctl reboot` returns is the reboot starting, not a failed reboot.
+// The host closing sshd before `systemctl reboot` returns is the reboot starting, not a failed reboot.
 test("§11.11 a reboot whose command connection drops is still proven by the boot ID, never reported as failed", async () => {
   // A connection whose reboot probe rejects the moment the reboot is issued, and whose boot ID then reads differently: the drop is expected.
   let bootReads = 0;
@@ -317,7 +317,7 @@ test("§11.11 a reboot whose command connection drops is still proven by the boo
   assert.equal(r.ok ? r.boot_id_after : "", "boot-2");
 });
 
-// 10. §11.12 / §10 — the window is rechecked at the moment of the reboot.
+// 10. The window is rechecked at the moment of the reboot.
 test("§11.12 the quiet window is read on the owner's wall clock, and a window that wraps midnight is a real window", () => {
   const at = (iso: string) => new Date(iso);
   assert.equal(inWindow("03:00", "05:00", at("2026-11-27T03:30:00Z"), "UTC"), true);
@@ -329,7 +329,7 @@ test("§11.12 the quiet window is read on the owner's wall clock, and a window t
   assert.equal(inWindow("03:00", "05:00", at("2026-11-27T03:30:00Z"), "Asia/Dubai"), false);
 });
 
-// §6 — a deferred reboot is filed at the window's start, once per pending id.
+// A deferred reboot is filed at the window's start, once per pending id.
 test("§6 a reboot deferred to the window is due once the window opens, once per pending id, and never without a consent", () => {
   const d = mkdtempSync(join(tmpdir(), "sm-consent-"));
   const store = new ConsentStore(d);
@@ -357,7 +357,7 @@ test("§6 a reboot deferred to the window is due once the window opens, once per
   assert.equal(new ConsentStore(stale).check("vm-one", id, later).ok, false, "a dropped consent is not live in another store");
 });
 
-// 11. §6 — consent is bound and expires.
+// 11. Consent is bound and expires.
 test("§6 an expired or mismatched reboot consent is refused at revalidate, and a matching one within 12 h passes", () => {
   const dir = mkdtempSync(join(tmpdir(), "sm-consent-"));
   const store = new ConsentStore(dir);

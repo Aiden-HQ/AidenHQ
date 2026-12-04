@@ -1,4 +1,4 @@
-// GitHub's basic part (docs/design/connections-simple.md §6): one OAuth device-flow token serves GitHub's own MCP server (passed through whole on 8087, which also serves the board's /auth/*) and AidenHQ's typed tools (8086).
+// GitHub's basic part: one OAuth device-flow token serves GitHub's own MCP server (passed through whole on 8087, which also serves the board's /auth/*) and AidenHQ's typed tools (8086).
 // The official server is read-only: tools the manifest doesn't tag read are refused, so mutations go only through typed tools that sign and file a write record.
 import type { Logger } from "pino";
 import type { GitHubAccess, StatusLine } from "./client.js";
@@ -11,7 +11,7 @@ export const denyExcept = (reads: string[]) => new RegExp(`^(?!(?:${reads.filter
 // `repo` has no read-only variant for private repos; `workflow` lets agents change workflow files.
 export const SCOPES = ["repo", "read:org", "workflow", "project"];
 /** With the CI module on, org runner registration also needs `admin:org` (GITHUB_CI=1). */
-export const scopesFor = (ciOn: boolean) => (ciOn ? [...SCOPES, "admin:org"] : SCOPES);
+const scopesFor = (ciOn: boolean) => (ciOn ? [...SCOPES, "admin:org"] : SCOPES);
 
 /** Token in <stateDir>/token.json (0600); the host's credential helper reads it too. */
 export function signIn({ clientId, mcpUrl, stateDir, ci = false, fetchImpl }: { clientId: string; mcpUrl: string; stateDir: string; ci?: boolean; fetchImpl?: typeof fetch }): Auth {

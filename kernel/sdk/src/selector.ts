@@ -1,4 +1,4 @@
-// The one event selector and matcher (docs/superpowers/specs/2026-11-30-intake-events-design.md §1) for readers of the kernel's event log (a module's `subscribes:`, a routine's `event:`). No imports: copies stay byte-identical.
+// The one event selector and matcher for readers of the kernel's event log (a module's `subscribes:`, a routine's `event:`). No imports: copies stay byte-identical.
 
 export type SelectorValue = string | number | boolean | null;
 

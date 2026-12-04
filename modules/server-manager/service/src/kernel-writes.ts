@@ -1,4 +1,4 @@
-// The service's own filings through the kernel with the module's token (spec §3, §6, §13): a write record for the two kinds, a quiet holder task for a machine's records (a Tier 2 card needs a task to land on),
+// The service's own filings through the kernel with the module's token: a write record for the two kinds, a quiet holder task for a machine's records (a Tier 2 card needs a task to land on),
 // and the agent wake when a run needs a judgement. The token is read fresh per call, so one written after start works.
 import { kernelClient, KernelError } from "@aidenhq/sdk/kernel-client";
 import { fence } from "@aidenhq/sdk/fence";

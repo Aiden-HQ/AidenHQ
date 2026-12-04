@@ -7,10 +7,10 @@ import { dirname, join } from "node:path";
 import { chromium, type Page as PwPage } from "playwright-core";
 import type { PageKind } from "./types.ts";
 
-export type RefTokens = { typeScale: number[]; rowHeight: number; radius: string; maxWidth: number };
-export type RefEntry = { kind: PageKind; url: string; product?: string; tokens?: RefTokens };
-export type RefResult = { kind: PageKind; url: string; product?: string; shots: string[]; tokens: RefTokens; source: "live" | "fallback" };
-export type RefsOptions = {
+type RefTokens = { typeScale: number[]; rowHeight: number; radius: string; maxWidth: number };
+type RefEntry = { kind: PageKind; url: string; product?: string; tokens?: RefTokens };
+type RefResult = { kind: PageKind; url: string; product?: string; shots: string[]; tokens: RefTokens; source: "live" | "fallback" };
+type RefsOptions = {
   out?: string;
   fallbackBase?: string | (() => Promise<string>);
   gapMs?: number;

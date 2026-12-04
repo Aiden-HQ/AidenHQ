@@ -42,7 +42,7 @@ export const AGENT_TIMEOUT_MS = 5_000;
 /** Short, one-line, no markup: page text quoted as data. */
 export const sample = (s: unknown): string => String(s ?? "").replace(/[\p{Cc}<>`]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 160);
 
-export const isWeb = (app: App) => app.expose && !!app.port && !!app.health.url;
+const isWeb = (app: App) => app.expose && !!app.port && !!app.health.url;
 
 /** The one predicate for "serves no HTTP at all" (registry.ts), read by identityPorts. */
 export { noHttpSurface };
@@ -137,7 +137,7 @@ const UNCONFIRMED = "couldn't confirm the app refuses requests without the platf
  * One request of the identity gate: a forged identity (a well-formed token no platform key signed) or none. `counts`: whether
  * its answer is judged; a token-less request to a tailnet-only app is still sent (it shows a port speaks HTTP) but may pass.
  */
-export interface IdentityProbe { method: "GET" | "HEAD"; path: string; forged: boolean; counts: boolean }
+interface IdentityProbe { method: "GET" | "HEAD"; path: string; forged: boolean; counts: boolean }
 
 /**
  * The identity gate's requests (docs/design/app-identity.md): an app on the platform wraps its whole handler in the identity
@@ -291,7 +291,7 @@ export function identityPorts(ports: PortAnswers[], required: Door[], denied: st
   return probeResult("identity", [...new Set(ports.map(name))].join(" ") || "*", [...findings.filter((f) => f.hard), ...findings.filter((f) => !f.hard)]);
 }
 
-export const PORT_PROBE_MS = 3_000;
+const PORT_PROBE_MS = 3_000;
 /**
  * Run as `node -e` in a one-shot container on `--network container:<id>` and `--pid container:<id>`, so /proc/net/tcp{,6} and
  * the pids are that container's own. The network namespace is shared with helpers the platform runs there (the render's
@@ -353,14 +353,14 @@ export function mergeScans(scans: { sockets: { port: number; host: string; liste
  * silence, silence beats other answers, and every answer beats a refusal. Keeping the first non-zero answer let one scan's
  * 401 hide another scan's 200, and ranking a refusal above other answers let the same 401 clear a 500 or a silence.
  */
-export function strongestStatus(a: number, b: number): number {
+function strongestStatus(a: number, b: number): number {
   const rank = (s: number) => (s > 0 && s < 400 ? 4 : s === 0 ? 3 : REFUSED.has(s) ? 1 : 2);
   return rank(a) >= rank(b) ? a : b;
 }
 
 /** The same, for the plaintext look: an HTTP reply, then a hang-up or silence, then a banner, then a refusal. `refused` is
  * the weakest (nothing listens), so it must never win over a look that got an answer. */
-export function strongestRaw(seen: (PortAnswers["raw"] | undefined)[]): PortAnswers["raw"] | undefined {
+function strongestRaw(seen: (PortAnswers["raw"] | undefined)[]): PortAnswers["raw"] | undefined {
   const rank = (r: PortAnswers["raw"] | undefined) => (r === "http" ? 4 : r === "closed" || r === "silent" ? 3 : r === "banner" ? 2 : r === "refused" ? 1 : 0);
   return seen.reduce<PortAnswers["raw"] | undefined>((best, r) => (rank(r) > rank(best) ? r : best), undefined);
 }

@@ -1,4 +1,4 @@
-// Carry-your-patch forks (spec §6.9b, lean-core 5e): an instance runs its own fork of an official module or the kernel on top
+// Carry-your-patch forks: an instance runs its own fork of an official module or the kernel on top
 // of the sha it pins, until upstream merges the patch. A throwaway product repo (the fixture modules) and a clone of it as the
 // fork: a fork that doesn't descend from the pin is refused, and entering one lists it as new authority with the patch quoted
 // on the card.

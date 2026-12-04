@@ -5,7 +5,7 @@ import { forOthers } from "@aidenhq/sdk/for-others";
 import { NOTICE_MARKER, isSystemNote, relayed, displayText as strip, hasMarker as has } from "./board.js";
 import type { Agent, Comment, Issue } from "./paperclip.js";
 
-/** A label that reads like an approval ("approve WOR-184"): agents may not offer one; only a card or the owner's own words decide. */
+/** A label that reads like an approval ("approve <task>"): agents may not offer one; only a card or the owner's own words decide. */
 const readsAsApproval = (text: string) => /^\s*(apply|approve|reject)\b/i.test(text);
 
 const AIDEN = "aidenhq:chief-of-staff";
@@ -54,11 +54,11 @@ const JOB_REPLY = /<!-- aidenhq:job=[\w-]+ kind=reply -->/;
 const isReply = (body: string) => body.includes(REPLY_MARKER) || JOB_REPLY.test(body);
 /** A board notice on a chat (an approval's outcome, a file it couldn't read): shown as a line, never as the owner's words. */
 export { NOTICE_MARKER };
-export const APPROVAL_MARKER = "<!-- aidenhq-approval -->";
+const APPROVAL_MARKER = "<!-- aidenhq-approval -->";
 /** A card's own outcome line, and the approval it names (`**Failed** (approval k-…, push). …`). */
 const OUTCOME_LINE = /^\*\*(Done|Failed|Still running)\*\* \(approval ([^,)\s]+)/;
 /** The card an outcome line names, and how it ended; undefined for any other notice. */
-export const outcomeLine = (text: string) => {
+const outcomeLine = (text: string) => {
   const m = OUTCOME_LINE.exec(text);
   return m ? { how: m[1]!, card: m[2]! } : undefined;
 };
@@ -97,7 +97,7 @@ export function replyActions(body: string): string[] | undefined {
   if (!m) return undefined;
   try {
     const list = JSON.parse(m[1]!) as unknown;
-    // Agents write these labels: one that reads like an approval ("approve WOR-184") is dropped. Only the owner's card or
+    // Agents write these labels: one that reads like an approval ("approve <task>") is dropped. Only the owner's card or
     // his own typed words approve.
     return Array.isArray(list) ? list.filter((x): x is string => typeof x === "string" && !readsAsApproval(x)).slice(0, 4) : undefined;
   } catch {

@@ -3,7 +3,7 @@ import type { Store } from "./store.js";
 
 export interface Job { agent: string; task: string; state: string; ended_at: string | null; error?: string | null }
 
-export interface WatchDeps {
+interface WatchDeps {
   work: () => Promise<{ recent: Job[] }>;
   api: (path: string) => Promise<any>;
   notify: (text: string, kind: "alert" | "done") => Promise<boolean>;

@@ -1,4 +1,4 @@
-// The plain-English schedule parser (kernel/sdk/src/schedule.ts): the acceptance cases of #1613, what it refuses and why, and a schedule
+// The plain-English schedule parser (kernel/sdk/src/schedule.ts): the acceptance cases, what it refuses and why, and a schedule
 // found inside a chat message.
 import assert from "node:assert/strict";
 import { test } from "node:test";

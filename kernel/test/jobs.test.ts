@@ -61,7 +61,7 @@ test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it;
   assert.equal((await finished(jobs, jobs.run(sb, "near").id)).state, "failed", "an engine's own connection error is its failure");
 });
 
-// What #2579's failure must carry: the run's own last steps (what it was doing when it allocated the burst) and the in-box
+// What the failure must carry: the run's own last steps (what it was doing when it allocated the burst) and the in-box
 // sampler's top processes at the kill, with the sampler's line redacted before it is printed.
 test("a memory kill quotes the run's last two steps and the sampler's top processes, redacted", async (t) => {
   const sb = sandbox();

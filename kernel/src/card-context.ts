@@ -8,7 +8,7 @@ import { requestParts, type Issue } from "./review-loop.ts";
 import { REVIEW_WORDS, RULES } from "../sdk/src/card-words.ts";
 
 export type Asked = { text: string; from?: string };
-export type CardContext = { task_title: string; asked: Asked | null; why: string };
+type CardContext = { task_title: string; asked: Asked | null; why: string };
 type Api = (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>;
 type Read = { task_title: string; asked: Asked | null };
 
@@ -24,7 +24,7 @@ const oneLine = (s: string, n: number) => { const t = s.replace(/\s+/g, " ").tri
  * on the task, autonomy off, or the AI reviewer's escalation (tier.ts computeTier), so a record with neither a review nor
  * autonomy off is his veto; the reviewer's note is shown with it when autonomy turned its verdict into a note.
  */
-export function whyOwner(r: Pick<Rec, "rule" | "review" | "review_code" | "requester">): string {
+function whyOwner(r: Pick<Rec, "rule" | "review" | "review_code" | "requester">): string {
   const note = r.review ? oneLine(r.review, 200) : "";
   const reason =
     r.review_code === "owner_veto" ? REVIEW_WORDS.owner_veto!
@@ -66,4 +66,3 @@ export function createCardContext({ owner, now = Date.now }: { owner: Api; now?:
     why: whyOwner(r),
   });
 }
-export type ContextOf = ReturnType<typeof createCardContext>;

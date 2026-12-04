@@ -12,7 +12,7 @@ import type { DatabaseSync } from "node:sqlite";
 import type { Adapter } from "./gateway/providers.ts";
 import type { ProviderState } from "../sdk/src/provider.ts";
 
-export type SwitchStatus = { state: "idle" | "validating" | "draining" | "done" | "failed"; to?: string; blocked?: string[]; swaps?: string[] };
+type SwitchStatus = { state: "idle" | "validating" | "draining" | "done" | "failed"; to?: string; blocked?: string[]; swaps?: string[] };
 const FINITE = "state IN ('admitted', 'running') AND COALESCE(profile, '') != 'session'";
 
 export function createProviderSwitch(o: {

@@ -7,8 +7,8 @@ import type { SignIn } from "./app.js";
 
 export type ToolClass = "read" | "write" | "destructive";
 export type Access = "read" | "write";
-export type ListedAuth = { mode: "oauth"; client_id?: string } | { mode: "header"; header?: string } | { mode: "none" };
-export interface ListedTool { name: string; class: ToolClass; on: boolean; description?: string }
+type ListedAuth = { mode: "oauth"; client_id?: string } | { mode: "header"; header?: string } | { mode: "none" };
+interface ListedTool { name: string; class: ToolClass; on: boolean; description?: string }
 export interface Grants { [agentId: string]: { access: Access; destructive?: string[] } }
 export interface ListedConnection {
   name: string;
@@ -70,7 +70,7 @@ export function kernelConnections(k: Kernel | undefined): KernelConnections {
 }
 
 /** The connect and callback paths of a listed connection: namespaced, so a connection's name never shadows a board route. */
-export const listedPaths = (name: string) => ({ connect: `/connections/${name}/connect`, callback: `/connections/${name}/callback` });
+const listedPaths = (name: string) => ({ connect: `/connections/${name}/connect`, callback: `/connections/${name}/callback` });
 
 /**
  * The listed OAuth connections as module-style sign-ins (app.ts `SignIn`): the same McpAuth through the kernel's

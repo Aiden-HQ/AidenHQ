@@ -85,7 +85,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
   };
   return {
     task(ref: string) {
-      // The task by its id or its identifier (WOR-12, which a module's tables hold): a job row has both.
+      // The task by its id or its identifier (which a module's tables hold): a job row has both.
       const task = (db.prepare("SELECT task FROM jobs WHERE identifier = ? LIMIT 1").get(ref) as { task: string } | undefined)?.task ?? ref;
       const jobs = rows("SELECT * FROM jobs WHERE task = ? ORDER BY at DESC LIMIT 20", task).map(job);
       const recs = records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 100, { task });

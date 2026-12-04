@@ -83,7 +83,7 @@ const DEPTH = 8;
  * Whether `account` may open the session on `task`: its creator account does. For a task an agent created, the creator of its
  * nearest ancestor a person created counts (`authoredBy` is the board's record of who wrote a task; `parentOf` its parent).
  */
-export async function mayOpen(account: string, task: string, deps: { authoredBy: (task: string) => string | undefined; parentOf: (task: string) => Promise<string | null> }): Promise<boolean> {
+async function mayOpen(account: string, task: string, deps: { authoredBy: (task: string) => string | undefined; parentOf: (task: string) => Promise<string | null> }): Promise<boolean> {
   return (await creatorOf(task, deps)) === account;
 }
 
@@ -97,7 +97,7 @@ async function creatorOf(task: string, deps: { authoredBy: (task: string) => str
   return undefined;
 }
 
-export interface Terminals {
+interface Terminals {
   /** The launcher base URL and the board's session key (computer_session_key). */
   launcher?: { url: string; key: string };
   kernel: SessionsKernel;

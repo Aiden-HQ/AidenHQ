@@ -73,9 +73,9 @@ export function outcomeOf(a: Approval): Outcome {
 /** A card still in flight: approved and not yet claimed, or claimed and running with its wait reason. Neither has ended. */
 export const inProgress = (a: Approval) => a.state === "approved" || a.state === "running";
 /** Waiting for the owner: a pending Tier 2 card. A pending Tier 1 card is with the AI reviewer. */
-export const awaitsOwner = (a: Approval) => a.state === "pending" && a.tier === 2;
+const awaitsOwner = (a: Approval) => a.state === "pending" && a.tier === 2;
 /** A card the AI reviewer has not decided yet (Tier 1): in progress, not waiting on the owner. */
-export const awaitsReviewer = (a: Approval) => a.state === "pending" && !awaitsOwner(a);
+const awaitsReviewer = (a: Approval) => a.state === "pending" && !awaitsOwner(a);
 
 export type ApprovalFilter = "pending" | "done" | "failed" | "all";
 /**

@@ -1,4 +1,4 @@
-// A module's data_version (spec §6.4.1): code never starts on data newer than it; the marker lives in the data dir.
+// A module's data_version: code never starts on data newer than it; the marker lives in the data dir.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 

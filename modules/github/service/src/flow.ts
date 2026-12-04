@@ -18,9 +18,9 @@ const DAY = 86_400_000;
 /** The backfill pauses below this share of the hourly budget, before the limiter's 20% reserve holds every background call. */
 const LOW_SHARE = 0.25;
 /** issue.opened carries the author and title from this version on (the id is type, subject and version, so a re-run records them). */
-export const OPENED_VERSION = "2";
+const OPENED_VERSION = "2";
 /** pr.opened's: v3 classes a private org member with write as the owner. */
-export const PR_OPENED_VERSION = "3";
+const PR_OPENED_VERSION = "3";
 /** The backfill runs again when this changes (v2: authors, titles, pushes, closes, CI per head; v3: owners by write access, merges since v2). */
 const BACKFILL_VERSION = 3;
 const WRITERS = new Set(["admin", "maintain", "write"]);
@@ -30,7 +30,7 @@ export const utc = (at: string | number | Date): string => new Date(at).toISOStr
 const login = (l?: string | null) => String(l ?? "").toLowerCase().replace(/^app\//, "").replace(/\[bot\]$/, "");
 export type Kind = "agent" | "owner" | "outside";
 const FAILED = new Set(["failure", "timed_out", "cancelled", "action_required", "startup_failure"]);
-export const prSubject = (repo: string, n: number | string) => `pr:${repo.toLowerCase()}#${n}`;
+const prSubject = (repo: string, n: number | string) => `pr:${repo.toLowerCase()}#${n}`;
 const issueSubject = (repo: string, n: number) => `issue:${repo.toLowerCase()}#${n}`;
 const readJson = (f: string, empty: Json): Json => { try { return existsSync(f) ? JSON.parse(readFileSync(f, "utf8")) : empty; } catch { return empty; } };
 /** A state file written whole: tmp then rename, so a crash never leaves half a file. */
@@ -44,7 +44,7 @@ export function revertOf(repo: string, title: string, body: string): { of_pr?: s
   return Object.keys(r).length ? r : undefined;
 }
 
-export type FlowDeps = {
+type FlowDeps = {
   kernelUrl: string; key: string; cacheDir: string; log: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => Date;
   repos?: () => Promise<string[]>;

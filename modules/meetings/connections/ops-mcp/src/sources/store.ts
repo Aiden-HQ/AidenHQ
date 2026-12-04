@@ -2,7 +2,7 @@ import type { Db } from "../db/db.js";
 import { tx } from "../db/db.js";
 import { newId, nowIso } from "../util/ids.js";
 
-export type SourceType = "local_transcript" | "google_drive" | "manual";
+type SourceType = "local_transcript" | "google_drive" | "manual";
 
 /**
  * pending                 discovered, not yet matched
@@ -15,7 +15,7 @@ export type SourceType = "local_transcript" | "google_drive" | "manual";
  * ignored                 user chose to ignore; terminal
  * superseded              a newer revision of the same file exists; terminal
  */
-export type SourceStatus =
+type SourceStatus =
   | "pending"
   | "needs_review"
   | "unmatched"
@@ -72,7 +72,7 @@ export interface SourceMetadata {
   organized?: { at?: string; from?: string; to?: string; audio_deleted?: string; skipped?: string };
 }
 
-export interface UpsertSourceInput {
+interface UpsertSourceInput {
   source_type: SourceType;
   external_id: string;
   path?: string;
@@ -83,7 +83,7 @@ export interface UpsertSourceInput {
   metadata: SourceMetadata;
 }
 
-export type UpsertResult = { source: SourceRow; created: boolean };
+type UpsertResult = { source: SourceRow; created: boolean };
 
 export class SourceStore {
   constructor(private readonly db: Db) {}

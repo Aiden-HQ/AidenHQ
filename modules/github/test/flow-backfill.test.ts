@@ -110,8 +110,8 @@ test("a backfill paused mid-walk records the last accepted page, so the next pas
 });
 
 test("a lower-numbered PR created after the checkpoint is not skipped", async () => {
-  // GitHub sorts this list by created time, which does not follow PR numbers: #250 opened before #249. The first pass takes a
-  // page ending at #250 and pauses; the second page holds #249 with a later created time, so a time checkpoint must still walk it.
+  // GitHub sorts this list by created time, which does not follow PR numbers: a higher number can open earlier. The first pass takes a
+  // page ending at a high number and pauses; the second page holds a lower one with a later created time, so a time checkpoint must still walk it.
   const REPO = "acme-agents/widget";
   const posts: { facts: { type: string; subject?: string }[] }[] = [];
   const kernel = createServer((q, r) => {
@@ -124,7 +124,7 @@ test("a lower-numbered PR created after the checkpoint is not skipped", async ()
   const url = await listen(kernel);
   const pr = (n: number, at: string) => ({ number: n, head: { sha: n.toString(16).padStart(40, "0"), ref: `f${n}` }, created_at: at, updated_at: at, title: `t${n}`, body: "b", user: { login: "x" }, state: "open" });
   const first = page(1).slice(0, 99).map((n) => pr(n, created(n)));
-  first.push(pr(250, created(100))); // the page closes on a high number created before #249
+  first.push(pr(250, created(100))); // the page closes on a high number created before a lower one
   let lowBudget = true;
   const gh = async (_m: string, path: string) => {
     const [clean, query] = path.split("?");

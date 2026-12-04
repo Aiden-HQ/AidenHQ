@@ -1,4 +1,4 @@
-// Modules from third-party marketplaces at pinned shas (spec §6.2-§6.5, lean-core 5a): the twin (fixtures/twin) installs from
+// Modules from third-party marketplaces at pinned shas: the twin (fixtures/twin) installs from
 // a throwaway local marketplace, the change is the owner's after the reviewer, and an update without new authority is not.
 import { test } from "node:test";
 import assert from "node:assert/strict";

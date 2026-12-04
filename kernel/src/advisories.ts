@@ -1,4 +1,4 @@
-// Marketplace advisories (spec §6.7, plan unit 4e): notify, never update. The kernel reads the marketplace's advisories.json
+// Marketplace advisories: notify, never update. The kernel reads the marketplace's advisories.json
 // from its head (an advisory published after the pinned marketplace sha is invisible at that sha): once a day and on every
 // apply (the compiled catalog changed), read-only. Only that one file is read; module code and pins are never touched.
 // An installed module is affected when its pinned sha descends from an `affected` commit and not from `fixed`. Before 5b the
@@ -34,7 +34,7 @@ export const fenced = (s: string) => `\`${neutral(s).replace(/[`\p{Cc}\p{Cf}]+/g
  * The advisories open against the installed shas. `listed`: the modules this marketplace lists (an advisory for any other is
  * ignored, A16); `installed`: module → pinned sha. Throws when the file breaks the schema (the caller ignores it and logs).
  */
-export function openAdvisories(listed: string[], file: unknown, installed: Record<string, string>, isAncestor: (a: string, b: string) => boolean): Open[] {
+function openAdvisories(listed: string[], file: unknown, installed: Record<string, string>, isAncestor: (a: string, b: string) => boolean): Open[] {
   validate(SCHEMA, file, "advisories.json");
   return (file as File).advisories
     .filter((a) => listed.includes(a.module) && installed[a.module] && a.affected.some((c) => isAncestor(c, installed[a.module]!)) && !(a.fixed && isAncestor(a.fixed, installed[a.module]!)))
