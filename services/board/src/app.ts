@@ -5,7 +5,7 @@ import { buildIdOf } from "./build.js";
 import { agentPaused } from "@aidenhq/sdk/agent-paused";
 import { forOthers } from "@aidenhq/sdk/for-others";
 import { readFile, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage, type OutgoingHttpHeaders, type Server, type ServerResponse } from "node:http";
 import { dirname, extname, join, normalize } from "node:path";
 import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
@@ -4005,7 +4005,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   const mcpAuth = opts.accounts && opts.adminUrl ? createMcpAuth(opts.accounts, opts.adminUrl) : undefined;
   /** The same dispatch with the bearer's own session (checked per request), for the tools' `callRoute`. */
   const sessions = new WeakMap<IncomingMessage, { session: BoardSession; credential: SettingsCredential }>();
-  const mcp = mcpAuth && createMcp({ callRoute: (m, p, b, req) => { const s = sessions.get(req)!; return callRoute(m, p, b, s.session, req, s.credential); }, decide: (t, r, c) => opts.accounts!.mcpDecide(t, r, c), update: (t, r, to) => opts.accounts!.mcpUpdate(t, r, to), flows: () => opts.setupFlows?.flows ?? [], setupStates: async () => (await setupFlows?.states()) ?? [], pages: () => opts.views?.pages() ?? [], viewHtml: (id) => viewCall(() => opts.views!.html(id)),
+  const mcp = mcpAuth && createMcp({ callRoute: (m, p, b, req) => { const s = sessions.get(req)!; return callRoute(m, p, b, s.session, req, s.credential); }, decide: (t, r, c) => opts.accounts!.mcpDecide(t, r, c), update: (t, r, to) => opts.accounts!.mcpUpdate(t, r, to), appSession: (t, r, app, role) => opts.accounts!.mcpAppSession(t, r, app, role), flows: () => opts.setupFlows?.flows ?? [], setupStates: async () => (await setupFlows?.states()) ?? [], pages: () => opts.views?.pages() ?? [], viewHtml: (id) => viewCall(() => opts.views!.html(id)),
     // An account route (onboarding's: hiring, a teammate's setup, the push test, the finish) as the MCP session's account, so each
     // keeps its one check (owner only, and the rest) and its one dispatch. The session carries only the account id: who it is
     // comes from the kernel's account list. Never HTTP to itself.
@@ -4094,6 +4094,34 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     send(res, 200, JSON.stringify(r), "application/json");
   }
 
+  /**
+   * The owner's own Claude on an app (MCP app_session; docs/design/app-sessions.md): /mcp/apps/<app>/<path> goes through the
+   * kernel to the gate, which checks the session's token (X-AidenHQ-App-Session) and decides. The token is the credential:
+   * no cookie of the board's is read, and nothing here buffers or logs the request.
+   */
+  function handleAppSession(req: IncomingMessage, res: ServerResponse, url: URL) {
+    if (!opts.allowedHosts.includes(String(req.headers.host ?? "").toLowerCase())) throw new HttpError(403, "unknown host");
+    const m = /^\/mcp\/apps\/([a-z][a-z0-9-]{1,30})(\/.*)?$/.exec(url.pathname);
+    if (!m) throw new HttpError(404, "not found");
+    if (!req.headers["x-aidenhq-app-session"]) throw new HttpError(401, "send the app session's header: call app_session");
+    if (!opts.kernel) throw new HttpError(503, "app sessions need the kernel");
+    const k = new URL(opts.kernel.url);
+    const headers = { ...req.headers, authorization: `Bearer ${opts.kernel.token}` };
+    delete headers.host;
+    const up = httpRequest({ host: k.hostname, port: Number(k.port) || 80, method: req.method, path: `/v1/app-session/${m[1]}${m[2] ?? "/"}${url.search}`, headers }, (r) => {
+      // Never a page on the board's own origin: a sandbox (an opaque origin, no board cookie or API) beside the app's own CSP,
+      // which the client drops when it serves the answer on the app's made-up origin.
+      const headers: OutgoingHttpHeaders = { ...r.headers };
+      headers["content-security-policy"] = [r.headers["content-security-policy"] ?? []].flat().concat("sandbox").join(", ");
+      res.writeHead(r.statusCode ?? 502, headers);
+      r.pipe(res);
+      r.on("aborted", () => res.destroy());
+    });
+    res.on("close", () => { if (!res.writableFinished) up.destroy(); });
+    up.on("error", () => (res.headersSent ? res.destroy() : send(res, 503, JSON.stringify({ error: "the kernel isn't answering: retry" }), "application/json")));
+    req.pipe(up);
+  }
+
   const server = createServer(async (req, res) => {
     let url: URL;
     try {
@@ -4125,9 +4153,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return;
     }
     // The owner's MCP: its own checks (host, origin, bearer), before the board's cookie-based ones; its folders' addresses too.
-    if (mcp && (url.pathname === "/mcp" || url.pathname === "/.well-known/oauth-protected-resource" || url.pathname.startsWith("/mcp/files/"))) {
+    if (mcp && (url.pathname === "/mcp" || url.pathname === "/.well-known/oauth-protected-resource" || url.pathname.startsWith("/mcp/files/") || url.pathname.startsWith("/mcp/apps/"))) {
       try {
-        await (url.pathname.startsWith("/mcp/files/") ? handleFiles(req, res, url) : handleMcp(req, res, url));
+        await (url.pathname.startsWith("/mcp/files/") ? handleFiles(req, res, url) : url.pathname.startsWith("/mcp/apps/") ? handleAppSession(req, res, url) : handleMcp(req, res, url));
       } catch (err) {
         const status = statusOf(err);
         if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");

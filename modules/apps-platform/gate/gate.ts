@@ -32,6 +32,9 @@
 // port from apps-mcp's doors file. A door has no sign-in of its own: a visitor without a session goes to the kernel's admin
 // listener (`signin`), which signs them in and hands a one-time code back to the app host. `origin` (scheme and port) is
 // how a browser names every host this gate serves; absent, https on the default port.
+// App sessions (cfg.app_sessions; docs/design/app-sessions.md): the owner's own Claude drives any running app as an AidenHQ
+// admin. The kernel relays each request from the board's /mcp/apps/ to <app>.app-session.internal here, with the session's
+// token in X-AidenHQ-App-Session; the kernel checks it (account, app, role, expiry) and the gate proxies as for any visitor.
 // The module door (a `hosts` entry with `door` and its own `origin`): a module service shared with no host, on every exposure
 // mode without edge, at the board's own host name on the door port, which the front door passes to this gate. It is a door
 // like the others (admins only, the admin listener's sign-in). It shares a host name with the board and the admin listener,
@@ -62,7 +65,7 @@ export type IdentityToken = Brand<string, "IdentityToken">;
 /** `frame`: the origins that may frame it beside itself (the module door: the board's, for the Studio's Plan pane). */
 interface HostSite { app: string; port: number; host?: string; aud?: string; default_role?: string; door?: true; origin?: string; frame?: string[] }
 /** The site a request is for: a shared app's host, a preview of one (`parent`: the live app), or a door (`door`). */
-export type Site = HostSite & { parent?: string; door?: true };
+export type Site = HostSite & { parent?: string; door?: true; session?: true };
 /** config/gate.json, as scripts/edge.ts compiles it (my_apps, auth_url and hosts are always written). */
 export interface GateConfig {
   port: number;
@@ -93,6 +96,8 @@ export interface GateConfig {
   origin?: { scheme: "http" | "https"; port?: number };
   /** Doors: every exposed app at <app>.<base> (or `base` with `{app}` in it), its port (or `host:port`) from apps-mcp's `file`. */
   doors?: { base: string; file: string };
+  /** App sessions: every app apps-mcp serves, its port (or `host:port`) from `file`, for the owner's own Claude. */
+  app_sessions?: { file: string };
   /** settings.edge.test_user (scripts/edge.ts): the one non-owner account an allowlisted agent may sign in as, for these apps. */
   test_user?: { email: string; apps: string[] };
   /** The test listener's own bridge address (never the gate's port, the front door's socket or the tailnet): `*.canary.localhost`. */
@@ -125,7 +130,7 @@ interface BoardReply { error?: string; code?: unknown; token?: unknown; requests
 /** A refusal (or a redirect to sign-in): the status and a short text. */
 interface Refusal { status: number; msg: string; location?: string; cookie?: string; email?: undefined }
 /** A sign-in method's answer: the email it verified. */
-interface SignIn { email: VerifiedEmail; idp: "access" | "password" | "header-jwt" }
+interface SignIn { email: VerifiedEmail; idp: "access" | "password" | "header-jwt" | "app-session" }
 interface Visitor { email: VerifiedEmail; name: string; idp: string | undefined }
 /** What authorize() decided; each kind's flags are absent (undefined) on every other kind, so a truthy flag narrows. */
 type Decision =
@@ -455,11 +460,34 @@ function previewSites(): (cfg: GateConfig, host: string) => Site | undefined {
 const PLATFORM_PORTS = new Set([443, 3100, 3120, 3121, 3122, 3129, 3130, 8090, 8443]);
 const DOOR_NAME = /^[a-z][a-z0-9-]{1,30}$/;
 /**
+ * An app's upstream from one of apps-mcp's files (`{ "<app>": <port> | "app-<name>-…:<port>" }`, re-read when it changes;
+ * absent = none), only a port the gate may use. Throws when the file is unreadable.
+ */
+function appTargets(): (file: string, app: string) => { port: number; host?: string } | undefined {
+  const files = new Map<string, { text: string; map: Record<string, unknown> }>();
+  return (file, app) => {
+    let t: string;
+    try { t = readFileSync(file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") t = "{}"; else throw e; }
+    if (files.get(file)?.text !== t) {
+      const next = JSON.parse(t) as Record<string, unknown> | null;
+      if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error(`${file}: not a map`);
+      files.set(file, { text: t, map: next });
+    }
+    const map = files.get(file)!.map;
+    const v = Object.hasOwn(map, app) ? map[app] : undefined;
+    // Hosted, apps-mcp names the app's own Service (app-<name>-…): never another address.
+    const m = typeof v === "string" ? /^(app-[a-z0-9-]{1,60}):(\d{1,5})$/.exec(v) : undefined;
+    const port = m ? Number(m[2]) : (v as number); // checked next
+    if (!Number.isInteger(port) || port < 1 || port > 65535 || (!m && (port < 1024 || PLATFORM_PORTS.has(port)))) return undefined;
+    return { port, ...(m ? { host: m[1]! } : {}) };
+  };
+}
+/**
  * A door host's site, or undefined: <name>.<base> where apps-mcp's doors file (re-read when it changes; absent = none) names
  * the app with a port the gate may use. Throws when the file is unreadable.
  */
 function doorSites(): (cfg: GateConfig, host: string) => Site | undefined {
-  let text: string | undefined, map: Record<string, unknown> = {};
+  const target = appTargets();
   return (cfg, host) => {
     const d = cfg.doors;
     if (!d) return undefined;
@@ -467,25 +495,19 @@ function doorSites(): (cfg: GateConfig, host: string) => Site | undefined {
     if (!host.startsWith(pre) || !host.endsWith(post) || host.length <= pre.length + post.length) return undefined;
     const app = host.slice(pre.length, host.length - post.length);
     if (!DOOR_NAME.test(app)) return undefined;
-    let t: string;
-    try { t = readFileSync(d.file, "utf8"); } catch (e) { if ((e as NodeJS.ErrnoException).code === "ENOENT") t = "{}"; else throw e; }
-    if (t !== text) {
-      const next = JSON.parse(t) as Record<string, unknown> | null;
-      if (!next || typeof next !== "object" || Array.isArray(next)) throw new Error("doors file: not a map");
-      map = next;
-      text = t;
-    }
-    const v = Object.hasOwn(map, app) ? map[app] : undefined;
-    // Hosted, apps-mcp names the app's own Service (app-<name>-…): never another address.
-    const m = typeof v === "string" ? /^(app-[a-z0-9-]{1,60}):(\d{1,5})$/.exec(v) : undefined;
-    const port = m ? Number(m[2]) : (v as number); // checked next
-    if (!Number.isInteger(port) || port < 1 || port > 65535 || (!m && (port < 1024 || PLATFORM_PORTS.has(port)))) return undefined;
+    const t = target(d.file, app);
     // A name a compiled host already serves (the module door's service, e.g. primer) is never an app door's: its token would be
     // good at that service.
-    if (Object.values(cfg.hosts ?? {}).some((h) => h.app === app)) return undefined;
-    return { app, port, door: true, ...(m ? { host: m[1]! } : {}) };
+    if (!t || Object.values(cfg.hosts ?? {}).some((h) => h.app === app)) return undefined;
+    return { app, ...t, door: true };
   };
 }
+
+/** The app-session host the kernel's relay names: <app>.app-session.internal (never a name any front door passes on). */
+const APP_SESSION_HOST = /^([a-z][a-z0-9-]{1,30})\.app-session\.internal$/;
+const APP_SESSION_HEADER = "x-aidenhq-app-session";
+const APP_SESSION_TOKEN = /^ahqs_[A-Za-z0-9_-]{43}$/;
+const APP_SESSION_TTL_MS = 10_000;
 
 /**
  * createGate({ config, fetch }) → http.Server. `config()` returns the compiled gate config (re-read by the caller as it
@@ -502,6 +524,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
   // identity_key_file → its key (one in practice), shared with the test listener through signerFor().
   const previewOf = previewSites();
   const doorOf = doorSites();
+  const sessionTarget = appTargets();
 
   let state: AccountState | undefined, stateText: string | undefined;
   /** The board's accounts and app roles, re-parsed when the file's text changes; throws when it can't be read. */
@@ -591,6 +614,8 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
   async function authorize(req: IncomingMessage, { upgrade }: { upgrade: boolean }): Promise<Authz> {
     const cfg = config();
     const host = hostOf(req);
+    const sessionApp = APP_SESSION_HOST.exec(host)?.[1];
+    if (sessionApp) return appSession(req, cfg, sessionApp, upgrade);
     let site: Site | undefined;
     try {
       site = Object.hasOwn(cfg.hosts ?? {}, host) ? cfg.hosts[host] : (previewOf(cfg, host) ?? (cfg.my_apps?.host === host ? undefined : doorOf(cfg, host)));
@@ -704,29 +729,92 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       log({ msg: "denied", host, email, why: "blocked" });
       return { status: 403, msg: "forbidden: this app isn't shared with you" };
     }
+    return admit(req, cfg, { host, site: site!, who, role, upgrade, read, norm, rawPath, writeOk: () => sameOrigin(req, origin), askOk: () => exactOrigin(req, origin) });
+  }
+
+  /**
+   * An app host's request once the visitor is known: the gate's own /.aidenhq paths, the same-origin rule for writes and
+   * upgrades (`writeOk`; `askOk` for the intake), then the identity token for this request and this app.
+   */
+  function admit(req: IncomingMessage, cfg: GateConfig, { host, site, who, role, upgrade, read, norm, rawPath, writeOk, askOk }: { host: string; site: Site; who: Visitor; role: string; upgrade: boolean; read: boolean; norm: URL; rawPath: string; writeOk: () => boolean; askOk: () => boolean }): Authz {
+    const email = who.email, idp = who.idp;
     // The gate's own paths on an app host (judged on the normalised path; anything encoded near them is refused).
     if (norm.pathname === RESERVED || norm.pathname.startsWith(`${RESERVED}/`) || /(^|\/)(\.|%2e)aidenhq([/\\]|%2f|%5c|$)/i.test(rawPath)) {
       if (ENCODED.test(rawPath) || upgrade) return { status: 400, msg: "bad request" };
       const path = norm.pathname;
-      if (read && path === `${RESERVED}/access`) return cfg.my_apps?.host ? { status: 302, msg: "access", location: `https://${cfg.my_apps.host}${ACCESS_PATH}?app=${encodeURIComponent(site!.parent ?? site!.app)}` } : { status: 404, msg: "not found" };
-      if (site!.parent) return { status: 404, msg: "not found" }; // the intake is a live app's, never a preview's (unreviewed code)
-      if (read && path === `${RESERVED}/requests`) return { requests: true, site: site!, ...who, role };
+      if (read && path === `${RESERVED}/access`) return cfg.my_apps?.host ? { status: 302, msg: "access", location: `https://${cfg.my_apps.host}${ACCESS_PATH}?app=${encodeURIComponent(site.parent ?? site.app)}` } : { status: 404, msg: "not found" };
+      if (site.parent) return { status: 404, msg: "not found" }; // the intake is a live app's, never a preview's (unreviewed code)
+      if (read && path === `${RESERVED}/requests`) return { requests: true, site, ...who, role };
       const one = /^\/\.aidenhq\/ask\/(req_[0-9a-f]{12})$/.exec(path);
-      if (read && one) return { askOne: true, id: one[1]!, site: site!, ...who, role };
-      if (req.method === "POST" && path === `${RESERVED}/ask`) return exactOrigin(req, origin) ? { ask: true, site: site!, ...who, role } : { status: 403, msg: "forbidden: cross-origin" };
+      if (read && one) return { askOne: true, id: one[1]!, site, ...who, role };
+      if (req.method === "POST" && path === `${RESERVED}/ask`) return askOk() ? { ask: true, site, ...who, role } : { status: 403, msg: "forbidden: cross-origin" };
       return { status: 404, msg: "not found" };
     }
-    if ((upgrade || !read) && !sameOrigin(req, origin)) return { status: 403, msg: "forbidden: cross-origin" };
+    if ((upgrade || !read) && !writeOk()) return { status: 403, msg: "forbidden: cross-origin" };
     // The app's identity token for this request: without the signing key, refuse rather than send one the app must reject.
     let token: IdentityToken;
     try {
       const iat = Math.floor(now() / 1000);
-      token = mint(signerFor(cfg.identity_key_file)(), { iss: "aidenhq-gate", aud: site!.app, sub: subOf(email!), kind: "person", email: email!, name: who.name, role, idp, iat, exp: iat + IDENTITY_TTL_S });
+      token = mint(signerFor(cfg.identity_key_file)(), { iss: "aidenhq-gate", aud: site.app, sub: subOf(email), kind: "person", email, name: who.name, role, idp, iat, exp: iat + IDENTITY_TTL_S });
     } catch (e) {
       log({ msg: "can't sign identity", host, err: String(e) });
       return { status: 503, msg: "unavailable: can't sign you in to this app right now" };
     }
-    return { site: site!, ...who, role, app: site!.app, token };
+    return { site, ...who, role, app: site.app, token };
+  }
+
+  const appSessions = new Map<string, { at: number; until: number; email: VerifiedEmail; name: string; role: string; origin: string }>(); // sha256(app, token) → the kernel's answer
+  /**
+   * <app>.app-session.internal (the kernel's relay of the owner's own Claude): the session's token, checked by the kernel for
+   * this app (cached 10 s), names the admin and their role; the app's upstream is apps-mcp's for any app it serves. Writes,
+   * upgrades and the intake carry the session's own origin, or none (a script).
+   */
+  async function appSession(req: IncomingMessage, cfg: GateConfig, app: string, upgrade: boolean): Promise<Authz> {
+    if (!cfg.app_sessions) return { status: 404, msg: "not found" };
+    const token = req.headers[APP_SESSION_HEADER];
+    if (typeof token !== "string" || !APP_SESSION_TOKEN.test(token)) return { status: 401, msg: "unauthorized: no app session" };
+    const key = createHash("sha256").update(`${app}\n${token}`).digest("hex");
+    let s = appSessions.get(key);
+    if (!s || now() - s.at >= APP_SESSION_TTL_MS || now() >= s.until) {
+      let r: { status: number; body: unknown };
+      try {
+        r = await board(cfg, "/.auth/api/app-session/check", { token, app });
+      } catch (e) {
+        log({ msg: "app session check failed", app, err: String(e) });
+        return { status: 503, msg: "unavailable: can't check the app session right now" };
+      }
+      if (r.status === 401 || r.status === 403 || r.status === 404) {
+        appSessions.delete(key);
+        log({ msg: "denied", app, why: "app session" });
+        return { status: 401, msg: "unauthorized: this app session has ended: call app_session again" };
+      }
+      const b = (r.body ?? {}) as { email?: unknown; name?: unknown; role?: unknown; origin?: unknown; until?: unknown };
+      // The kernel checked the session: the brand is minted here, in sessionEmail and in accessEmail only.
+      const email = (typeof b.email === "string" ? b.email.trim().toLowerCase() : "") as VerifiedEmail;
+      if (r.status !== 200 || !email.includes("@") || typeof b.role !== "string" || !/^[a-z][a-z0-9-]{1,30}$/.test(b.role) || b.role === "blocked" || typeof b.origin !== "string" || !b.origin.startsWith(`https://${app}.`) || typeof b.until !== "number") {
+        log({ msg: "app session check failed", app, status: r.status });
+        return { status: 503, msg: "unavailable: can't check the app session right now" };
+      }
+      if (appSessions.size >= SESSION_CACHE_MAX) appSessions.clear();
+      appSessions.set(key, (s = { at: now(), until: b.until, email, name: typeof b.name === "string" ? b.name : "", role: b.role, origin: b.origin }));
+    }
+    let t;
+    try {
+      t = sessionTarget(cfg.app_sessions.file, app);
+    } catch (e) {
+      log({ msg: "apps file unreadable", err: String(e) });
+      return { status: 503, msg: "unavailable: can't read the app list right now" };
+    }
+    if (!t) return { status: 404, msg: "not found: the app isn't running" };
+    const url = String(req.url ?? "");
+    if (!url.startsWith("/")) return { status: 400, msg: "bad request" };
+    const rawPath = url.split("?")[0]!;
+    let norm: URL;
+    try { norm = new URL(`http://gate${url}`); } catch { return { status: 400, msg: "bad request" }; }
+    // /.auth is the gate's on every host; a session needs none of it.
+    if (norm.pathname === "/.auth" || norm.pathname.startsWith(AUTH_PATH) || /(^|\/)(\.|%2e)auth([/\\]|%2f|%5c|$)/i.test(rawPath)) return { status: 404, msg: "not found" };
+    const origin = s.origin, ok = () => req.headers.origin === undefined || req.headers.origin === origin;
+    return admit(req, cfg, { host: new URL(origin).host, site: { app, ...t, session: true, origin }, who: { email: s.email, name: s.name, idp: "app-session" }, role: s.role, upgrade, read: req.method === "GET" || req.method === "HEAD", norm, rawPath, writeOk: ok, askOk: ok });
   }
 
   /** The my-apps list: every shared app whose role for the visitor isn't blocked, with that role. */
@@ -958,6 +1046,13 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     }
   }
 
+  /** The app's request headers; an app session's name the browser's own origin, as a door's do. */
+  const siteHeaders = (req: IncomingMessage, site: Site, token: IdentityToken, cfg: GateConfig, upgrade = false): OutgoingHttpHeaders => {
+    const h = upstreamHeaders(req, token, { upgrade, strip: cfg.identity?.header, proto: site.session ? "https" : cfg.origin?.scheme });
+    if (site.session) h.host = h["x-forwarded-host"] = new URL(site.origin!).host;
+    return h;
+  };
+
   /** Hosted: the instance's own host, to the kernel's admin listener or the board as it is (GateConfig.instance). */
   const instance = (req: IncomingMessage, res: ServerResponse, i: NonNullable<GateConfig["instance"]>) => {
     const url = new URL(String(req.url ?? "/"), "http://x");
@@ -965,7 +1060,9 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const toKernel = i.kernel_paths.some(under) || (url.pathname === "/auth/handoff" && url.searchParams.has("to"));
     const u = new URL(toKernel ? i.kernel : i.board);
     const headers = { ...req.headers };
-    for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-"))]) delete headers[k];
+    // The board's app-session relay (/mcp/apps/) takes its one credential header; nothing else AidenHQ-named passes.
+    const keep = !toKernel && url.pathname.startsWith("/mcp/apps/") ? APP_SESSION_HEADER : "";
+    for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-") && h !== keep)]) delete headers[k];
     proxyHttp(req, res, { host: u.hostname, port: Number(u.port) || 80, method: req.method, path: req.url, headers });
   };
 
@@ -997,7 +1094,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     if (a.auth) {
       const u = new URL(cfg.auth_url);
       target = { host: u.hostname, port: Number(u.port) || 80, headers: authHeaders(req, boardSecret(cfg), fromTunnel) };
-    } else if (a.site) target = { host: a.site.host ?? "127.0.0.1", port: a.site.port, headers: upstreamHeaders(req, a.token, { strip: cfg.identity?.header, proto: cfg.origin?.scheme }) };
+    } else if (a.site) target = { host: a.site.host ?? "127.0.0.1", port: a.site.port, headers: siteHeaders(req, a.site, a.token, cfg) };
     else return void res.writeHead(a.status, { "content-type": "text/plain", ...(a.location ? { location: a.location, "cache-control": "no-store" } : {}), ...(a.cookie ? { "set-cookie": a.cookie } : {}) }).end(`${a.msg}\n`);
     proxyHttp(req, res, { ...target, method: req.method, path: a.auth ? a.path : req.url }, { adjust: (r, h) => {
       delete h["set-auth-token"]; // Better Auth's bearer header: the session token never leaves through the gate
@@ -1017,7 +1114,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
           return true;
         }
       }
-      const kept = [h["set-cookie"] ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c)) || (a.auth && !/;\s*domain\s*=/i.test(c))).map((c) => (a.site && (cur.previews || cur.login === "header-jwt" || a.site.door) ? hostOnly(c) : c));
+      const kept = [h["set-cookie"] ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c)) || (a.auth && !/;\s*domain\s*=/i.test(c))).map((c) => (a.site && (cur.previews || cur.login === "header-jwt" || a.site.door || a.site.session) ? hostOnly(c) : c));
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
       if (a.site?.frame?.length) framedBy(h, a.site.frame);
@@ -1046,7 +1143,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       return refuseSocket(socket, r.status, r.msg);
     }
     const cfg = config(); // read again after the sign-in checks and kept for this upgrade: the callbacks below never read it
-    proxyUpgrade(socket, head, { host: a.site.host ?? "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a.token!, { upgrade: true, strip: cfg.identity?.header, proto: cfg.origin?.scheme }) }, (r) => {
+    proxyUpgrade(socket, head, { host: a.site.host ?? "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: siteHeaders(req, a.site, a.token!, cfg, true) }, (r) => {
       let cur = cfg;
       if (r.rawHeaders.some((x, i) => i % 2 === 0 && x.toLowerCase() === "set-cookie")) {
         try {
@@ -1058,7 +1155,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       let s = `HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\n`;
       for (let i = 0; i < r.rawHeaders.length; i += 2) {
         if (r.rawHeaders[i]!.toLowerCase() === "set-cookie" && AUTH_COOKIE.test(cookieName(r.rawHeaders[i + 1]!))) continue; // as for responses
-        s += `${r.rawHeaders[i]}: ${r.rawHeaders[i]!.toLowerCase() === "set-cookie" && (cur.previews || cur.login === "header-jwt" || a.site!.door) ? hostOnly(r.rawHeaders[i + 1]!) : r.rawHeaders[i + 1]}\r\n`;
+        s += `${r.rawHeaders[i]}: ${r.rawHeaders[i]!.toLowerCase() === "set-cookie" && (cur.previews || cur.login === "header-jwt" || a.site!.door || a.site!.session) ? hostOnly(r.rawHeaders[i + 1]!) : r.rawHeaders[i + 1]}\r\n`;
       }
       return `${s}\r\n`;
     });

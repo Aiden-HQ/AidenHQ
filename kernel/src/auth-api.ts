@@ -1,12 +1,13 @@
 // The accounts' backplane routes: what modules ask of the one opener of the accounts file.
 //   /v1/auth/*      (board key) module UI sessions and MCP client bearers: exchange, session, sign_out, mcp, grants, revoke.
-//   /v1/owner/*     (board key + an MCP bearer or board session) decide cards, request a release update.
+//   /v1/owner/*     (board key + an MCP bearer or board session) decide cards, request a release update, open an app session.
 //   /v1/accounts/*  (board key + a module UI session's admin) account admin, model and module-secret settings.
 //   /v1/apps/*      (the apps-platform module's token) in-app requests and roles for agents.
 //   /v1/operator/*  (kernel_operator_key) setup links, account resets. The key is mounted into no container,
 //                   so a board compromise can't mint a link and isn't an account takeover.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AccountError, type Accounts, type Role } from "./accounts.ts";
+import { AppSessionError } from "./app-sessions.ts";
 import { AccessError, assertNamesApp } from "../../modules/apps-platform/src/app-access.ts";
 import type { Whoami } from "./identity.ts";
 import { entryMax, type ModuleSecrets } from "./module-secrets.ts";
@@ -117,6 +118,16 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
           ));
         }
         return send(res, 200, { outcomes });
+      }
+      if (group === "owner" && op === "app_session") {
+        const g = await grant();
+        const role = b.role === undefined ? undefined : need(b, "role", (v) => typeof v === "string" && /^[a-z][a-z0-9-]{1,30}$/.test(v) && v !== "blocked");
+        try {
+          return send(res, 200, await a.appSessions.mint({ account: g.account, mcpToken: b.token as string, resource: b.resource as string, expires: g.expires, app: need(b, "app", APP), ...(role ? { role } : {}) }));
+        } catch (e) {
+          if (e instanceof AppSessionError) throw fail(e.status, e.status === 404 ? "not_found" : "bad_request", e.message);
+          throw e;
+        }
       }
       if (group === "owner" && op === "update") {
         if (!update) throw fail(503, "unavailable", "release updates are off");

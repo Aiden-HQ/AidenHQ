@@ -76,6 +76,7 @@ import { STATE_MAX, STATE_NAME } from "./module-secrets.ts";
 import { logTasks } from "./task-scope.ts";
 import type { Records, Requester, State } from "./records.ts";
 import type { BoardApi, SigninApi } from "./board-api.ts";
+import { relayToGate } from "./app-sessions.ts";
 import type { Views } from "./views.ts";
 import type { Work } from "./work.ts";
 import { BY, type By, type Flow } from "./flow.ts";
@@ -232,6 +233,8 @@ export const ROUTES = [
   { method: "POST", path: "/v1/auth/mcp/:op", auth: "board" },
   { method: "POST", path: "/v1/owner/decide", auth: "board+mcp" },
   { method: "POST", path: "/v1/owner/update", auth: "board+mcp" },
+  { method: "POST", path: "/v1/owner/app_session", auth: "board+mcp" },
+  { method: "ANY", path: "/v1/app-session/:app/*", auth: "board" },
   { method: "POST", path: "/v1/accounts/:op", auth: "board+session" },
   { method: "POST", path: "/v1/apps/:op", auth: "module" },
   { method: "POST", path: "/v1/operator/:op", auth: "operator-key" },
@@ -240,7 +243,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/health/probe", auth: "health-key" },
 ] as const;
 // `:id` matches a record id, any other `:name` [a-z0-9_]+, a trailing `/*` the rest of the path, slash included.
-const compiled = ROUTES.map((r) => ({ ...r, re: new RegExp(`^${r.path.replace(/:id\b/g, "(k-[0-9a-f]{16})").replace(/:review\b/g, "(r-[0-9a-f]{16})").replace(/:job\b/g, "(j-[0-9a-f]{16})").replace(/:check\b/g, "(c-[0-9a-f]{16})").replace(/:task\b/g, "([0-9a-f-]{36})").replace(/:batch\b/g, "([0-9a-f-]{36})").replace(/:key\b/g, "([^/]{1,200})").replace(/:cmd\b/g, "([a-z][a-z0-9_-]*)").replace(/:module\b/g, "([a-z0-9][a-z0-9_-]{0,62})").replace(/:\w+/g, "([a-z0-9_]+)").replace(/\/\*$/, "(/.*)")}$`) }));
+const compiled = ROUTES.map((r) => ({ ...r, re: new RegExp(`^${r.path.replace(/:id\b/g, "(k-[0-9a-f]{16})").replace(/:review\b/g, "(r-[0-9a-f]{16})").replace(/:job\b/g, "(j-[0-9a-f]{16})").replace(/:check\b/g, "(c-[0-9a-f]{16})").replace(/:task\b/g, "([0-9a-f-]{36})").replace(/:batch\b/g, "([0-9a-f-]{36})").replace(/:key\b/g, "([^/]{1,200})").replace(/:cmd\b/g, "([a-z][a-z0-9_-]*)").replace(/:module\b/g, "([a-z0-9][a-z0-9_-]{0,62})").replace(/:app\b/g, "([a-z][a-z0-9-]{1,30})").replace(/:\w+/g, "([a-z0-9_]+)").replace(/\/\*$/, "(/.*)")}$`) }));
 /** The record lists the board and the runner read (`?state=`). */
 const ALL: State[] = ["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"];
 const LISTS: { [k: string]: State[] } = { review: ["review"], owner: ["owner"], pending: ["review", "owner"], approved: ["approved", "claimed"], live: ["review", "owner", "approved", "claimed"], recent: ALL, finished: ["done", "failed", "unknown"] };
@@ -314,7 +317,7 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, gateUrl, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
   /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
@@ -430,6 +433,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
   boardApi?: BoardApi;
   /** A module's sign-in and pairing (board-api.ts): the board's Connect, through the kernel. */
   signinApi?: SigninApi;
+  /** The gate's address (app-sessions.ts): the board's relay of the owner's own Claude's app sessions. */
+  gateUrl?: string;
   /** Persists a module's own runtime state (module-secrets.ts SecretStore.saveState); resolves once it is committed. */
   stateSecrets?: (module: string, name: string, text: string) => Promise<{ version: string }>;
 }) {
@@ -588,6 +593,12 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const b = req.method === "POST" ? JSON.stringify(await json(req, 400_000)) : undefined;
           const r = await moduleBoardApi(m[0]!, String(req.method), m[1] ?? "/", query, b);
           return void res.writeHead(r.status, { "content-type": "application/json" }).end(r.body);
+        }
+        case "ANY /v1/app-session/:app/*": {
+          // The owner's own Claude on an app (app-sessions.ts): the gate checks the session's token and decides; never buffered.
+          if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
+          if (!gateUrl) throw fail(503, "unavailable", "app sessions are off: no gate");
+          return relayToGate(gateUrl, req, res, m[0]!, `${m[1] || "/"}${query}`);
         }
         case "ANY /v1/signin/:module/*": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
@@ -1287,7 +1298,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           }
         }
       }
-      if (hit && /^\/v1\/((auth|accounts|apps|operator)\/:op|auth\/mcp\/:op|owner\/(decide|update))$/.test(hit.path)) {
+      if (hit && /^\/v1\/((auth|accounts|apps|operator)\/:op|auth\/mcp\/:op|owner\/(decide|update|app_session))$/.test(hit.path)) {
         if (!accounts) throw fail(503, "unavailable", "accounts are off");
         return await accounts(req, res, hit.path.split("/")[2]!, hit.path.startsWith("/v1/owner/") ? hit.path.slice(10) : hit.path === "/v1/auth/mcp/:op" ? `mcp/${m[0]}` : m[0]!);
       }

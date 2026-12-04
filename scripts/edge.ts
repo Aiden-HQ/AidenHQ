@@ -28,6 +28,8 @@ export const LOGINS = ["access", "password", "header-jwt"];
 export const IDENTITY_KEY_FILE = "/secrets/identity_key"; // the vault's identity/gate.pem in the gate: it mints app identity tokens
 export const PREVIEWS_FILE = "/previews/previews.json"; // apps-mcp's running previews (data/previews), mounted read-only
 const DOORS_FILE = "/previews/doors.json"; // apps-mcp's door apps and their loopback ports, beside the previews file
+// Every app apps-mcp serves and its port, for the owner's app sessions (docs/design/app-sessions.md): every gate has them.
+const APP_SESSIONS = { file: "/previews/apps.json" };
 const PREVIEWS_MOUNT = `\${AIDENHQ_DATA_DIR:-./data}/previews:${dirname(PREVIEWS_FILE)}:ro`;
 const sslipBase = (ip: unknown) => `${String(ip).replaceAll(".", "-")}.sslip.io`;
 export const PREVIEW_PORTS = [39100, 39399]; // modules/apps-platform/apps-mcp/src/registry.ts PREVIEW_PORTS
@@ -154,7 +156,7 @@ export function edgeConfig(settings: Obj, apps: Obj[], door: Door = {}) {
     doors = { hosts: Object.fromEntries(moduleDoors.map((a) => [at, { app: a.name, port: a.port, door: true, origin: `https://${at}` }])), signin: `https://${portal[1]!.hostname}`, doors: { base: domain, file: DOORS_FILE } };
   } else if (login === "password" && settings.exposure !== "cloudflare") {
     const d = doorConfig(settings.exposure, door, moduleDoors)?.gate;
-    if (d) doors = { hosts: d.hosts, signin: d.signin, ...(d.doors && !d.origin ? { doors: d.doors } : {}) };
+    if (d?.signin) doors = { hosts: d.hosts, signin: d.signin, ...(d.doors && !d.origin ? { doors: d.doors } : {}) };
   }
   for (const [h, x] of Object.entries<Obj>(doors?.hosts ?? {})) {
     const other = gateHosts.find(([g]) => g === h)?.[0] ?? portal.find((p) => p.hostname === h)?.setting;
@@ -176,7 +178,7 @@ export function edgeConfig(settings: Obj, apps: Obj[], door: Door = {}) {
     port: GATE_PORT, login, ...(issuer ? { issuer, certs_url: `${issuer}/cdn-cgi/access/certs` } : {}),
     ...(identity ? { identity, front: frontDoor } : { socket: GATE_SOCKET }),
     auth_url: AUTH_URL, auth_secret_file: AUTH_SECRET_FILE, accounts_file: ACCOUNTS_FILE, identity_key_file: IDENTITY_KEY_FILE, owner_email: owner,
-    ...(myApps ? { my_apps: myApps } : {}), hosts, ...(previews ? { previews } : {}),
+    ...(myApps ? { my_apps: myApps } : {}), hosts, ...(previews ? { previews } : {}), app_sessions: APP_SESSIONS,
     // Both or neither: a test user with no listener (or the reverse) would be a half-open door, so compile never writes one.
     ...(testUser ? { test_user: testUser, test_listener: { address: TEST_LISTENER_ADDRESS, port: TEST_LISTENER_PORT } } : {}),
   };
@@ -199,7 +201,7 @@ export function edgeConfig(settings: Obj, apps: Obj[], door: Door = {}) {
   const compose = {
     services: {
       gate: gateService([
-        ...(previews || doors ? [PREVIEWS_MOUNT] : []),
+        PREVIEWS_MOUNT,
         // cloudflared's socket (the gate listens there too); not with a front door.
         ...(front ? [] : [SOCKET_MOUNT]),
       ]),
@@ -273,14 +275,14 @@ function gatewayConfig(settings: Obj, { adminUrl, appsHost }: Door, moduleDoors:
   const gate: Obj = {
     port: GATEWAY_PORT, address: "0.0.0.0", login: "password", auth_url: "http://kernel:3129", auth_secret_file: AUTH_SECRET_FILE, accounts_file: ACCOUNTS_FILE, identity_key_file: IDENTITY_KEY_FILE,
     hosts, signin: `https://${host}`, instance: { host, kernel: "http://kernel:3120", board: "http://board:3121", kernel_paths: KERNEL_PATHS },
-    ...(appsHost ? { doors: { base: appsHost, file: DOORS_FILE } } : {}),
+    ...(appsHost ? { doors: { base: appsHost, file: DOORS_FILE } } : {}), app_sessions: APP_SESSIONS,
   };
   return { gate, cloudflared: null, compose: { services: {}, secrets: {} }, urls };
 }
 
-/** Doors without `edge`, or null: `local` <app>.localhost:<GATE_PORT> over http, `public` <app>.<ip-with-dashes>.sslip.io through Caddy, plus the module door. Sign-in is the admin listener's, never the gate's. */
+/** The gate without `edge`: app sessions always; doors on `local` <app>.localhost:<GATE_PORT> over http, `public` <app>.<ip-with-dashes>.sslip.io through Caddy, plus the module door. Sign-in is the admin listener's, never the gate's. */
 function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = {}, moduleDoors: Obj[] = []) {
-  let doors: Obj | undefined, origin: Obj | undefined, signin: string;
+  let doors: Obj | undefined, origin: Obj | undefined, signin: string | undefined;
   // A local door is the viewer's own loopback: only where the board is too (not a LAN VM's board on a LAN address).
   const loopback = !boardUrl || /^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/?$/.test(boardUrl);
   if (exposure === "local" && loopback) {
@@ -291,10 +293,9 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
     doors = { base: sslipBase(publicIp), file: DOORS_FILE };
     signin = adminUrl || `https://${publicIp}:8446`;
   } else if ((exposure ?? "tailscale") === "tailscale" && /^https:\/\//.test(boardUrl ?? "") && adminUrl) signin = adminUrl;
-  else return null;
-  if (moduleDoors.length > 1) fail(`modules ${moduleDoors.map((a) => a.name).join(", ")} each share a service with no host: the module door serves one (give the others a host)`);
+  if (signin && moduleDoors.length > 1) fail(`modules ${moduleDoors.map((a) => a.name).join(", ")} each share a service with no host: the module door serves one (give the others a host)`);
   const hosts: Obj = {}, urls: Obj = {};
-  for (const a of moduleDoors) {
+  for (const a of signin ? moduleDoors : []) {
     // The board's host name (cookies ignore ports; the gate keeps its session apart).
     const board = new URL(boardUrl || "http://localhost:3121");
     const at = `${board.protocol}//${board.hostname}:${exposure === "local" ? GATE_PORT : DOOR_PORT}`;
@@ -302,10 +303,9 @@ function doorConfig(exposure: unknown, { publicIp, adminUrl, boardUrl }: Door = 
     hosts[board.hostname] = { app: a.name, port: a.port, door: true, origin: at, frame: [board.origin] };
     urls[a.service] = at;
   }
-  if (!doors && !moduleDoors.length) return null;
   const gate: Obj = {
     port: GATE_PORT, login: "password", auth_url: AUTH_URL, auth_secret_file: AUTH_SECRET_FILE, accounts_file: ACCOUNTS_FILE, identity_key_file: IDENTITY_KEY_FILE,
-    hosts, ...(origin ? { origin } : {}), ...(doors ? { doors } : {}), signin,
+    hosts, ...(origin ? { origin } : {}), ...(doors ? { doors } : {}), ...(signin ? { signin } : {}), app_sessions: APP_SESSIONS,
   };
   return { gate, cloudflared: null, compose: { services: { gate: gateService([PREVIEWS_MOUNT]) }, secrets: {} }, urls };
 }

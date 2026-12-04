@@ -13,7 +13,8 @@ install's exposure:
 | `cloudflare` (setup's `--domain`) | the tunnel's `*.<domain>` rule to the gate | `https://<app>.<domain>` | the admin listener, `https://signin.<domain>` |
 | a shared app (`share.host`, with `settings.edge`) | the edge (Cloudflare tunnel or header-jwt front door) | `https://<share.host>` | `edge.my_apps.host` |
 
-A door serves every exposed app (`expose: true`, a port, no `share.host`; `exposes()` in apps-mcp `tailnet.ts`) and only
+The owner's own Claude doesn't use a door: it drives any app through an app session on the board's origin, in every mode
+([app-sessions.md](app-sessions.md)). A door serves every exposed app (`expose: true`, a port, no `share.host`; `exposes()` in apps-mcp `tailnet.ts`) and only
 to AidenHQ admins (the owner and admins they made). The module door (below) serves a module's own service the same way in
 every mode, tailscale included. Other people get an app only by sharing it (`share.host` under
 `settings.edge`). Previews have no door. On a Cloudflare domain the app is linked once its door answers there with the

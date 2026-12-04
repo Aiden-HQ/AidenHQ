@@ -227,7 +227,13 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // elsewhere is unreadable (a throw below must not leave a withdrawn route up).
     try {
       const reserved = readDoor(cfg.gateFile)?.reserved ?? [];
-      if (cfg.doorsFile) writeAtomic(cfg.doorsFile, `${JSON.stringify(Object.fromEntries(all.filter((a) => exposes(a) && a.host === "local" && store.publishable(a.name) && !reserved.includes(a.name)).map((a) => { try { return [a.name, rt.door(a, engine.deployed(a) ? engine.compose(a) : undefined)]; } catch (err) { log.warn({ app: a.name, err: String(err) }, "door target unreadable: no door"); return [a.name, undefined]; } }).filter(([, t]) => t !== undefined)), null, 1)}\n`);
+      const targets = (list: App[]) => `${JSON.stringify(Object.fromEntries(list.map((a) => { try { return [a.name, rt.door(a, engine.deployed(a) ? engine.compose(a) : undefined)]; } catch (err) { log.warn({ app: a.name, err: String(err) }, "door target unreadable: no door"); return [a.name, undefined]; } }).filter(([, t]) => t !== undefined)), null, 1)}\n`;
+      const served = all.filter((a) => a.port && a.host === "local" && store.publishable(a.name));
+      if (cfg.doorsFile) {
+        writeAtomic(cfg.doorsFile, targets(served.filter((a) => exposes(a) && !reserved.includes(a.name))));
+        // Every app that serves HTTP, exposed or not, for the owner's app sessions (the gate's `app_sessions`, beside the doors).
+        writeAtomic(posix.join(posix.dirname(cfg.doorsFile), "apps.json"), targets(served));
+      }
     } catch (err) {
       log.warn({ err: String(err) }, "doors file not written");
     }
