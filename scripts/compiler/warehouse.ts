@@ -41,9 +41,7 @@ export function scramVerifier(password: string, role: string): string {
 export function checkAppSources(apps: Obj[], sources: Obj[]): void {
   const readable = new Set(sources.filter((s) => Array.isArray(s.views) && s.views.length).map((s) => String(s.schema)));
   for (const a of apps) {
-    if (a.sources === undefined) continue;
-    const names: unknown[] = Array.isArray(a.sources) ? a.sources : fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
-    if (names.some((n) => typeof n !== "string" || !/^[a-z][a-z0-9_]{0,30}$/.test(n))) fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
+    const names: unknown[] = Array.isArray(a.sources) ? a.sources : []; // its shape is modules.ts checkDeclared's
     if (!names.length) continue;
     if (a.database !== "warehouse") fail(`app ${a.name}: sources are read through the app's own warehouse login: set database: warehouse`);
     for (const n of names) {
