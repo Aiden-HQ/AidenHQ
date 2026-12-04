@@ -21,11 +21,14 @@ export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { co
 }
 
 export function queueDigest(store: Store, item: Item, now = Date.now()): void {
-  // Nothing waits more than a day (the retry store's own policy): an item older than 26 hours is dropped, never a newer one. The
-  // window is past the longest gap between two 9:00 slots (25 hours, across a fall-back), so a day of notices is never lost.
-  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => now - (i.at ?? now) < 26 * 60 * 60_000);
-  // One line per item: agent-supplied whitespace and newlines collapse so an item can't forge another agent's line.
-  q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: clip(item.text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}), ...(item.whole ? { whole: true as const } : {}) });
+  // An item waits until a channel takes it, however long that is: it was already acknowledged to the kernel and is in no told
+  // ledger, so dropping it would lose it for good (the board's `notify_recent` lists it as queued meanwhile). Only one already on
+  // the owner's chat (`told`) is shed after a day: its chat line stays. One line per item: agent whitespace and newlines collapse
+  // so an item can't forge another agent's line, and a caller-less notice is kept whole (its release notes and "Every change"
+  // link), never clipped to an agent line's TOLD_MAX.
+  const text = item.text.replace(/\s+/g, " ").trim();
+  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !i.told || now - (i.at ?? now) < 26 * 60 * 60_000);
+  q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: item.whole ? text : clip(text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}), ...(item.whole ? { whole: true as const } : {}) });
   store.setKv("digest:queue", JSON.stringify(q));
 }
 
@@ -40,9 +43,12 @@ export function slotNow(cfg: AttentionConfig, now: number): string | undefined {
 }
 
 const DIGEST_MAX = 3000;
-/** A connection line carries its reconnect link whole: clipping would cut off the URL the owner needs. */
+/** A connection line carries its reconnect link whole: clipping would cut off the URL the owner needs. A caller-less notice is kept
+ * whole too; only an agent's own line is clipped (to what a message has room for). */
 const line = (i: Item) => `- ${i.agent}${i.task ? ` · ${i.task}` : ""}: ${i.id?.startsWith("need:") || i.whole ? i.text : clip(i.text, 300)}`;
-/** Sends the queued digest once per slot (timer), in as many messages as it takes to stay under DIGEST_MAX. A message's items leave the queue (and are told) only once it went; a failed send keeps the rest for the next tick. */
+/** Sends the queued digest once per slot (timer), in as many messages as it takes to stay under DIGEST_MAX. A message's items
+ * leave the queue (and are told) only once it went; a failed send keeps the rest for the next tick. `sendDigest` splits further
+ * for the phone app, whose notification body is cut at 300. */
 export async function flushDigest(store: Store, cfg: AttentionConfig, send: (text: string) => Promise<boolean | "off">, now = Date.now(), needs?: () => Promise<any>): Promise<boolean> {
   const slot = slotNow(cfg, now);
   if (!slot || store.getKv("digest:slot") === slot) return false;
@@ -80,7 +86,7 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
     for (const i of b) if (i.id?.startsWith("need:")) delivered.add(i.id);
     store.setKv("digest:queue", JSON.stringify((JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !sent.has(i.id))));
     if (out === true) {
-      for (const i of b) if (!i.told) store.told({ source: i.source ?? "kernel", task: i.task, kind: i.kind ?? "fyi", text: clip(i.text, 300) }); // stamped once delivered (notify.ts)
+      for (const i of b) if (!i.told) store.told({ source: i.source ?? "kernel", task: i.task, kind: i.kind ?? "fyi", text: i.whole ? i.text : clip(i.text, 300) }); // stamped once delivered (notify.ts)
       // A connection need told now is not told again until it changes (a new key) or a day passes; older keys are pruned.
       const seen = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, string>;
       for (const i of b) if (i.id?.startsWith("need:") && i.id !== "need:unreachable") seen[i.id.slice("need:".length)] = date;

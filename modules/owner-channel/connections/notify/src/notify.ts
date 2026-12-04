@@ -340,9 +340,50 @@ async function retryPass(d: Pick<Deps, "send" | "store" | "transports" | "silent
   return n;
 }
 
-/** The digest of routine messages as one message: done once a channel took it, or when none is set up to. */
-/** The digest as one message: true once a channel took it, "off" when none is set up (the queue clears, nothing is told), false while every channel is down. */
+/** The phone app's notification body (`channel-push` payload.ts) is cut to this: deliver() stops at the first channel that takes
+ * a message, so a digest batch that only the phone app can take is split under this, not left with its later notices cut off. */
+const PUSH_BODY_MAX = 300;
+/** One digest text as messages small enough for `to`: under the phone app's body cap, split between lines and, for a single line
+ * longer than the cap (a release notice, a connection line), inside it, so its tail — the link the owner needs — is in a later push
+ * rather than cut off. Only the phone app needs this; the chat channels take a digest whole. */
+const digestParts = (text: string, to: string): string[] => {
+  if (to !== PUSH) return [text];
+  const chars = Array.from(text);
+  if (chars.length <= PUSH_BODY_MAX) return [text];
+  const parts: string[] = [];
+  let start = 0;
+  while (start < chars.length) {
+    let end = start + PUSH_BODY_MAX;
+    if (end >= chars.length) { parts.push(chars.slice(start).join("")); break; }
+    // End at a newline or space when one is near, so a word or a line isn't cut in two (a URL without one is cut plainly).
+    const window = chars.slice(start, end).join("");
+    const at = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(" "));
+    if (at > PUSH_BODY_MAX / 2) end = start + at + 1;
+    parts.push(chars.slice(start, end).join(""));
+    start = end;
+  }
+  return parts.map((p) => p.trim()).filter(Boolean);
+};
+
+/** The digest of routine messages: done once a channel took it, or when none is set up to. Tries each of the owner's channels in
+ * turn (the first that takes it gets it); one the phone app takes is split into messages under its body cap, so every notice in the
+ * batch lands, not just the head of a truncated body. */
 export const sendDigest = async (d: Pick<Deps, "send" | "transports">, text: string): Promise<boolean | "off"> => {
-  const out = await deliver(d, { kind: "digest", text }, d.transports);
-  return out === "down" ? false : out === "off" ? "off" : true;
+  let down = false;
+  for (const t of d.transports) {
+    const parts = digestParts(text, t);
+    let sent = 0;
+    for (const part of parts) {
+      const r = await d.send(t, { kind: "digest", text: linkTasks(part) }).catch(() => ({ sent: false, off: false }));
+      if (r.sent) { sent++; continue; }
+      if (!r.off) down = true;
+      break;
+    }
+    // Every part went on this channel: the batch is delivered. A part that didn't means it is not: the caller keeps the whole
+    // batch for the next tick (a part already shown is repeated then, never a part silently lost), and the next channel isn't
+    // tried here or it would show the earlier parts twice.
+    if (sent === parts.length) return true;
+    if (sent > 0) return false;
+  }
+  return down ? false : "off";
 };

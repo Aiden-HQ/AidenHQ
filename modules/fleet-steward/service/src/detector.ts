@@ -258,14 +258,15 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     }
   }
   // The owner hears only that the Steward itself can't be reached: a flag no task has carried for a day (one fixed line, never
-  // a flag's own text), since that is the case where nobody else would act. The line is factual: it asks the owner to do nothing.
+  // a flag's own text), since that is the case where nobody else would act. The line states that fact only: this path files no
+  // check task, so it can't promise one is running, and it asks the owner to do nothing.
   const unheard = unheardFlags(s.open, Date.parse(at));
   if (unheard.length) {
     // Marked told only once the notice went out (a kernel blip is retried on the next tick); a flag that recovers loses the mark
     // with its open entry, so a genuinely new incident is told again.
     // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
     const named = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120)).join("`, `");
-    const text = `The Fleet Steward's health flags have not reached it for a day (\`${named}\`): it is being checked.`;
+    const text = `The Fleet Steward's health flags have not reached it for a day (\`${named}\`).`;
     if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }
   // A jammed gate (a PR on code review, an approval card with the AI reviewer, an answered wait that never resumed) stays closed for

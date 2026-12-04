@@ -1013,13 +1013,15 @@ test("a filed flag is not counted unheard, and a recovery clears its mark so the
   assert.deepEqual(unheardFlags({ "x:unheard": { reason: "r", at: old, fired: false } }, NOW), ["x:unheard"], "never filed, a day old: unheard");
   assert.deepEqual(unheardFlags({ "x:fresh": { reason: "r", at: new Date(NOW - 3_600_000).toISOString(), fired: false } }, NOW), [], "not yet a day");
 
-  // The notice is factual, names the unheard flag's key, and asks the owner to do nothing.
+  // The notice is factual, names the unheard flag's key, and asks the owner to do nothing. This path files no check task, so it
+  // never claims one is running: "it is being checked" would be untrue whenever the filing itself is what failed.
   const kv = kvFrom(JSON.stringify({ open: { "x:y": { reason: "r", at: old, fired: false } }, recovered: [] }));
   const msgs = [];
   const x = { x: async () => undefined }; // the group couldn't be checked: its open flag stays open
   await tick(kv, x, async () => true, async (t) => void msgs.push(t), new Date(NOW));
   assert.equal(msgs.length, 1);
-  assert.match(msgs[0], /Fleet Steward's health flags have not reached it for a day \(`x:y`\): it is being checked\./);
+  assert.match(msgs[0], /Fleet Steward's health flags have not reached it for a day \(`x:y`\)\./);
+  assert.doesNotMatch(msgs[0], /being checked/);
   assert.doesNotMatch(msgs[0], /Ask (Aiden|the chief of staff)/);
   assert.equal(detectorState(kv).open["x:y"].told, true);
   // Recovery (the group now checks and finds nothing) removes the open entry, mark and all.

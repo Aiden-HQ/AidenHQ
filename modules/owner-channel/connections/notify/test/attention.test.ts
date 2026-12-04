@@ -1,7 +1,7 @@
 import { expect, it } from "bun:test";
 import { dropQueuedNeeds, flushDigest, queueDigest } from "../src/attention.js";
 import { openStore } from "../src/store.js";
-import { notify, type Deps } from "../src/notify.js";
+import { notify, sendDigest, type Deps } from "../src/notify.js";
 
 // Attention control end to end through notify: decisions pass, the chief of staff is never digested, crew fyi/done wait for
 // the digest (and still reach their chat).
@@ -206,9 +206,8 @@ it("an unchanged connection line is not re-listed until its state changes or a d
   expect(state.sent.at(-1)).toContain("sign-in expired");
 });
 
-// A day of routine notices is delivered whole: the queue is not capped, it sheds only items older than the retry store's own day,
-// never the newest (AidenHQ#2684).
-it("a day of digest items is kept, and only items past a day are shed", async () => {
+// A day of routine notices is delivered whole: the queue is not capped (AidenHQ#2684).
+it("a day of digest items is kept, however many", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
   const store = openStore(":memory:");
@@ -217,13 +216,26 @@ it("a day of digest items is kept, and only items past a day are shed", async ()
   let out = "";
   await flushDigest(store, cfg, async (t) => ((out = t), true), at);
   expect(store.recentTold(3, 400, at)).toHaveLength(250);
-  // An item past a day does not hold the queue; a fresh one queued after it still lands.
-  queueDigest(store, { agent: "Worker", text: "stale" }, at);
+});
+
+// An undelivered item is not shed: it was acknowledged to the kernel and is in no told ledger, so only one already on the
+// owner's chat (`told`) is dropped after a day (AidenHQ#2684).
+it("an undelivered digest item waits for a channel past a day; a told one is shed after a day", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  queueDigest(store, { agent: "Worker", text: "queued while no channel was set up" }, at);
+  queueDigest(store, { agent: "Worker", text: "already on its chat", told: true }, at);
+  // No channel for more than a day: both wait (the flush just holds them), nothing is lost.
+  expect(await flushDigest(store, cfg, async () => "off", at)).toBe(false);
+  expect(await flushDigest(store, cfg, async () => "off", at + 2 * 86_400_000)).toBe(false);
+  // A new notice arrives: only the told one is shed; the undelivered one stays and both notices land once a channel is back.
+  const sent: string[] = [];
   queueDigest(store, { agent: "Worker", text: "fresh" }, at + 2 * 86_400_000);
-  const texts = (JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text);
-  // An item queued just after one 9:00 slot is under 26 hours old at the next, even across a fall-back.
-  queueDigest(store, { agent: "Worker", text: "just after the slot" }, at + 25 * 3600_000);
-  expect((JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text)).toEqual(["fresh", "just after the slot"]);
+  expect((JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text)).toEqual(["queued while no channel was set up", "fresh"]);
+  expect(await flushDigest(store, cfg, async (t) => (sent.push(t), true), at + 2 * 86_400_000 + 60_000)).toBe(true);
+  expect(sent.join("\n")).toContain("queued while no channel was set up");
+  expect(sent.join("\n")).toContain("fresh");
 });
 
 // No channel set up at 9:00 keeps the day's items for the next tick, so one added soon after still gets them.
@@ -258,11 +270,45 @@ it("a long kernel notice keeps its whole text in the digest", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
   const store = openStore(":memory:");
-  const notes = Array.from({ length: 5 }, (_, n) => `fix(area${n}): ${"detail ".repeat(20)}`).join("; ");
+  const notes = Array.from({ length: 5 }, (_, n) => `fix(area${n}): ${"detail ".repeat(200)}`).join("; ");
   const text = `AidenHQ is updated to generation 898 (from 897). What changed: ${notes}. Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def`;
   await notify({ store, transports: ["slack"], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text }, undefined, at);
   let out = "";
   await flushDigest(store, cfg, async (t) => ((out = t), true), at);
+  expect(text.length).toBeGreaterThan(1500); // the whole notice is longer than an agent line's TOLD_MAX
   expect(out).toContain("Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def");
   expect(out).toContain("fix(area4)");
+});
+
+// The phone app's notification body is cut at 300 (payload.ts): when it is the channel a digest reaches (the chat channels off or
+// down), the digest is split under that cap, so every notice lands, not just the head of a truncated body (AidenHQ#2684).
+it("a digest the phone app takes is split under its 300-character body", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  for (const n of [1, 2, 3]) queueDigest(store, { agent: "Worker", text: `notice ${n} ${"x".repeat(120)}` }, at - 1000);
+  const sent: { to: string; m: { text: string } }[] = [];
+  // Slack and Telegram aren't set up; the phone app takes it.
+  const d: Deps = { store, transports: ["slack", "channel-push"], send: async (to, m) => (to === "slack" ? { sent: false, off: true } : (sent.push({ to, m }), { sent: true })) };
+  expect(await flushDigest(store, cfg, (t) => sendDigest(d, t), at)).toBe(true);
+  expect(sent.every((s) => s.to === "channel-push")).toBe(true);
+  expect(sent.length).toBeGreaterThan(1); // three long lines can't share one 300-character notification
+  // The header ("Digest (1/3): 1 update") and the body each fit the phone app's cap; every notice is in one of the parts.
+  expect(sent.every((s) => s.m.text.length <= 300)).toBe(true);
+  for (const n of [1, 2, 3]) expect(sent.map((s) => s.m.text).join("\n")).toContain(`notice ${n}`);
+});
+
+// A single line longer than the phone app's body cap is split too, so a long release notice's "Every change" link survives.
+it("a single over-long digest line is split for the phone app, keeping its end", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  const text = `AidenHQ is updated (from 897). What changed: ${"detail ".repeat(100)}Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def`;
+  await notify({ store, transports: ["slack"], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text }, undefined, at);
+  const sent: { to: string; m: { text: string } }[] = [];
+  const d: Deps = { store, transports: ["channel-push"], send: async (to, m) => (sent.push({ to, m }), { sent: true }) };
+  expect(await flushDigest(store, cfg, (t) => sendDigest(d, t), at)).toBe(true);
+  expect(sent.length).toBeGreaterThan(1);
+  expect(sent.every((s) => s.m.text.length <= 300)).toBe(true);
+  expect(sent.map((s) => s.m.text).join("")).toContain("compare/abc...def");
 });
