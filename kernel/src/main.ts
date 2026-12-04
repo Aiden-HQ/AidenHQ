@@ -1305,7 +1305,8 @@ every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e) => 
 // The apps' listener, on the bridge only apps join (ops/units/aidenhq-apps-tools-net.service lets that bridge reach this port only,
 // and nothing else reach it): an app's own calls and records (app-principal.ts). Bound once some app calls connections (checked
 // every minute, like CI's); a credential whose app has gone is dropped on the same tick.
-const appsAddr = env("AIDENHQ_APPS_TOOLS_LISTEN", "10.231.7.1:3133");
+// Hosted names its own address (none by default: the pod has no such bridge).
+const appsAddr = env("AIDENHQ_APPS_TOOLS_LISTEN", hosted ? "" : "10.231.7.1:3133");
 let appsBound = false;
 const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.get(id), log });
 const appsCheck = () => {
