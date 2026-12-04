@@ -11,6 +11,8 @@ connections:
     tools:
       # wake_list: the wakes set with wake_at, what counts toward its cap (only wakes on tasks still open); a task_wait's resume time is in its own result.
       read: [ wake_list ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       # wake_at: wake yourself later (a reminder or follow-up). chat_send: answer in your own fast-lane chat from a background run.
       write: [ wake_at, chat_send ]
 services:

@@ -9,11 +9,12 @@ import { fence } from "../sdk/src/fence.ts";
 import { readNeed, servedSignedIn, SIGNED_IN, type Need } from "../sdk/src/vendor/needs.ts";
 import type { ConnectionState } from "./connection-state.ts";
 import type { Asserter } from "./assert.ts";
-import { laneCaller, NoGrants, type Connection, type Grant, type Identity, type Whoami } from "./identity.ts";
+import { appTools, laneCaller, NoGrants, type Connection, type Grant, type Identity, type Whoami } from "./identity.ts";
 import type { Resolver, Target } from "./net.ts";
 import { bearer, httpError as fail, readBody, sha256 } from "./http.ts";
 import type { Rec, Requester } from "./records.ts";
 import { normaliseToolSchema, unresolvedRef } from "./tool-schema.ts";
+import { appStatus } from "./app-principal.ts";
 import { CONN_TOOL, MAX_RESULT, oversized, upstreamOf, type Writes } from "./writes.ts";
 
 type Log = (msg: string, fields?: Record<string, unknown>) => void;
@@ -27,11 +28,17 @@ const FORWARDED = new Set(["initialize", "notifications/initialized", "ping", "t
 // Request headers passed on: the MCP transport's own. Nothing else (the caller's bearer above all) leaves.
 const PASS = ["accept", "content-type", "mcp-session-id", "mcp-protocol-version", "last-event-id"];
 // Response headers never passed back: hop-by-hop ones, and the kernel's own pending mark (a module can't claim one).
-const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending"]);
+const HOP = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding", "x-aidenhq-pending", "x-aidenhq-record", "x-aidenhq-repeat"]);
 /** The header that marks a write tool call's answer as a record still pending (its id): only the kernel sets it, never a module's text. */
 const PENDING_HEADER = "x-aidenhq-pending";
 /** A listed connection's revision as the kernel checked the call against it: the connector refuses a call under another. */
 const REVISION_HEADER = "x-aidenhq-revision";
+/** The record an app's write call filed or found (its idempotency key): set by the kernel on every answer to it, so a lost answer still names it. */
+const RECORD_HEADER = "x-aidenhq-record";
+/** An app's retry under an idempotency key already used: the answer is that record's status (app-principal.ts appStatus). */
+const REPEAT_HEADER = "x-aidenhq-repeat";
+/** An app's write names its idempotency key here (MCP `params._meta`): one key, one record, one run. */
+const IDEMPOTENCY = /^[A-Za-z0-9_.:-]{8,128}$/;
 
 /** How a lost vendor answer's recorded outcome starts: it may have run, so it is never resent and never read as a plain failure. */
 const UNKNOWN_OUTCOME = "outcome unknown:";
@@ -68,7 +75,9 @@ export function mapMessages(body: string, sse: boolean, fn: (m: Record<string, a
  */
 export function toolsFor(who: Identity, connection: string, conn: Connection | undefined, now?: Set<string>): { listed: Set<string>; allowed: Set<string> } {
   // `now`: the live grant of a listed connection, so a grant the owner took away holds mid-job.
-  const granted = new Set((who.tools[connection] ?? []).filter((t) => !now || now.has(t)));
+  // An app holds only the tools its connection lets apps call (identity.ts appTools), whatever its grant says.
+  const fit = who.kind === "app" ? appTools(conn) : undefined;
+  const granted = new Set((who.tools[connection] ?? []).filter((t) => (!now || now.has(t)) && (!fit || fit.has(t))));
   const named = new Set(conn?.tools.named ?? []);
   const tagged = conn ? [...conn.tools.read, ...conn.tools.write, ...conn.tools.destructive].filter((t) => !named.has(t) || granted.has(t)) : [];
   const listed = new Set(tagged);
@@ -149,7 +158,7 @@ const servedAccount = (r: unknown) => {
   return typeof v === "string" && v ? v : undefined;
 };
 
-export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({}), connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
+export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
   /** A listed connection's tools this agent may use now; undefined: not a listed connection (its frozen grant alone decides). */
   live?: (agent: string, connection: string) => Set<string> | undefined;
@@ -159,6 +168,8 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
   grants?: () => Record<string, Grant>;
   /** The grants table's apps (owning agent id, app task): the lane on a viewer's app thread acts on that app task. */
   appTasks?: () => Record<string, { owner?: unknown; task?: unknown } | undefined>;
+  /** An app's `calls:` as the grants table holds them now (undefined: no such app): an approved app write re-checks them. */
+  appCalls?: (app: string) => Record<string, string[]> | undefined;
   /** A name a compiled definition holds: a listed row under it is another connection, so its live grant never certifies this one. */
   shadows?: (connection: string) => boolean;
   /** The connection state (late-bound: main.ts builds it after the proxy): needs_owner answers, and a success that clears one. */
@@ -208,26 +219,33 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     // A compiled connection has no revision to bind a write to: its vendor address is the binding.
     if (destination !== undefined && destination !== upstreamOfSafely(conn)) throw new Error(`Not run: ${connection} moved since this was filed.`);
     const signed = asserter.signCaller({ agent: q.agent, key: q.key, name: q.name, roles: q.roles, ...(task ? { task } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: q.kind });
-    asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
+    // An app's call opens no kernel route (cp, memory, waits): none takes an app's assertion as a call in flight.
+    if (q.kind !== "app") asserter.begin(signed.jti, { credential: "", aud: conn.module, kind: q.kind }, conn.tool_timeout_s ?? 300);
     try {
       const { status, sse, text } = await postOnce({ conn, name: connection, resolver, secret, caller: signed.jwt, method: "tools/call", params: { name: tool, arguments: args } }).catch((e: Error) => {
         forgetSetup(connection);
         // Sent and its answer lost: it may have run at the vendor, so it is never sent again.
-        throw served?.(connection) && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
+        throw (served?.(connection) || q.kind === "app") && !(e instanceof ConnectFailure) ? new Error(`outcome unknown: ${e.message} (it may have run; it is not sent again)`) : e;
       });
       if (status >= 300) return { ok: false, text: `${connection} answered ${status}: ${text.slice(0, 2000)}` };
-      let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined;
-      const answer = mapMessages(text, sse, (m) => {
+      let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined, replied = false;
+      const read = () => mapMessages(text, sse, (m) => {
+        if (m.id === 1 && !("method" in m) && ("result" in m || "error" in m)) replied = true;
         if (m.error || m.result?.isError) ok = false;
         objects ??= m.result?.structuredContent?._aidenhq?.objects;
         if (m.id === 1 && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
       });
+      let answer: string;
+      // An app's write whose answer can't be read may have run: unknown, like a lost one (below).
+      try { answer = read(); } catch (e) { if (q.kind !== "app") throw e; return { ok: false, text: `${UNKNOWN_OUTCOME} ${connection}'s answer isn't well-formed JSON-RPC (it may have run; it is not sent again)` }; }
       // The health probe's and a replayed record's call reach connection state like a live call.
       const state = needs();
       try {
         if (state && need) await state.hit({ kind: "module", module: conn.module, roles: [], tools: {}, credential: "" }, connection, need);
         else if (state && success && state.down(connection, account)) state.ok(connection, { account, fullOnly: true });
       } catch (e) { log("connection state not updated", { connection, err: (e as Error).message }); }
+      // An app's write with no reply to it may have run: unknown, never success.
+      if (q.kind === "app" && !replied) return { ok: false, text: `${UNKNOWN_OUTCOME} ${connection} sent no answer to the call (it may have run; it is not sent again)` };
       // The vendor may have taken the call and lost its answer: never read as an ordinary failure, or a retry could duplicate it.
       return { ok, text: !ok && answer.includes(UNKNOWN_OUTCOME) ? answer.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : answer, ...(objects !== undefined ? { objects } : {}) };
     } finally {
@@ -239,32 +257,44 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     const conn = connections()[a.connection];
     if (a.revision !== undefined && conn?.revision !== a.revision) return { ok: false, text: `Not run: ${a.connection} changed or was removed since this was filed.` };
     if (a.destination !== undefined && (!conn || upstreamOfSafely(conn) !== a.destination)) return { ok: false, text: `Not run: ${a.connection} moved or was removed since this was filed.` };
-    const now = live(r.requester.agent, a.connection);
-    if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
+    if (r.requester.kind === "app") {
+      if (!appCalls(r.requester.name)?.[a.connection]?.includes(a.tool) || !appTools(conn).has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to the app ${r.requester.name}.` };
+    } else {
+      const now = live(r.requester.agent, a.connection);
+      if (now && !now.has(a.tool)) return { ok: false, text: `Not run: ${a.connection}.${a.tool} is no longer granted to this agent.` };
+    }
     // The job's own task, never the record's: a card filed on another task must not act as that task.
     return callAs(r.requester, a.connection, a.tool, a.arguments, r.requester.task, a.destination);
   };
 
-  const proxy = async function proxy(req: IncomingMessage, res: ServerResponse, connection: string): Promise<void> {
+  /** `as`: how the apps' listener resolves its caller (an app), read again once the body is in; otherwise the bearer says who calls. */
+  const proxy = async function proxy(req: IncomingMessage, res: ServerResponse, connection: string, as?: () => Identity): Promise<void> {
     const t0 = Date.now();
     const conn = Object.hasOwn(connections(), connection) ? connections()[connection] : undefined;
     if (!conn) throw fail(404, "not_found", `no connection ${connection}`);
     let who: Identity;
     const callerToken = bearer(req);
     try {
-      who = await whoami(callerToken);
-      const lane = req.headers["x-aidenhq-lane-agent"];
-      const app = req.headers["x-aidenhq-lane-app"];
-      if (lane !== undefined) who = laneCaller(who, String(lane), grants(), app === undefined ? undefined : String(app), appTasks());
+      if (as) who = as();
+      else {
+        who = await whoami(callerToken);
+        const lane = req.headers["x-aidenhq-lane-agent"];
+        const app = req.headers["x-aidenhq-lane-app"];
+        if (lane !== undefined) who = laneCaller(who, String(lane), grants(), app === undefined ? undefined : String(app), appTasks());
+      }
     } catch (e) {
       log("proxy", { connection, outcome: (e as { code?: string }).code ?? "denied_unknown_caller", ms: Date.now() - t0 });
       throw fail(e instanceof NoGrants ? 403 : 401, "unauthorized", (e as Error).message);
     }
     const timeout = conn.tool_timeout_s ?? 300;
-    const untrusted = conn.returns !== "trusted";
+    // Fencing protects a model reading the answer; an app's own code reads it as data.
+    const app = who.kind === "app";
+    const untrusted = conn.returns !== "trusted" && !app;
     const source = (t?: string) => `${connection}.${t ?? ""}`;
     if (req.method !== "POST" && req.method !== "DELETE") { res.writeHead(405, { allow: "POST, DELETE" }).end(); return; }
     const raw = await readBody(req, MAX_BODY);
+    // An app's credential and calls as they are now: a rotation or a removed call while its body arrived holds.
+    if (as) { try { who = as(); } catch (e) { throw fail(401, "unauthorized", (e as Error).message); } }
     const now = who.agent ? live(who.agent, connection) : undefined;
     // A name a compiled definition holds is not the listed row beneath it: a job frozen before the module was enabled holds that row's
     // tools, which are no authority here. Only today's grants for the name count.
@@ -274,7 +304,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
     // ms: the kernel's own time before the call goes on (identity, checks, signing); total: with the module's answer.
     let forwarded: number | undefined;
     let bytes = 0, hasId = false, proto = "", cursor = "";
-    const outcome = (o: string) => log("proxy", { connection, ...(tool ? { tool } : {}), method, agent: who.key || who.module || null, ...(who.job ? { job: who.job } : {}), ms: (forwarded ?? Date.now()) - t0, total: Date.now() - t0, bytes, outcome: o });
+    const outcome = (o: string) => log("proxy", { connection, ...(tool ? { tool } : {}), method, agent: who.key || who.module || (who.app ? `app:${who.app}` : null), ...(who.job ? { job: who.job } : {}), ms: (forwarded ?? Date.now()) - t0, total: Date.now() - t0, bytes, outcome: o });
     if (req.method === "POST") {
       let msg: { method?: unknown; id?: unknown; params?: Record<string, unknown> };
       try { msg = JSON.parse(raw.toString("utf8")); } catch { throw fail(400, "bad_request", "the body must be one JSON-RPC message"); }
@@ -297,6 +327,9 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
         if (!allowed.has(tool)) return refuse(-32602, "no-grant");
         // Every write is a record: a tool mapped to a kind goes to its executor's lifecycle; any other write/destructive tool is conn.tool, forwarded below.
         const routed = writes ? writes.kindOf(connection, tool) : undefined;
+        const key = (params?._meta as { idempotency_key?: unknown } | undefined)?.idempotency_key;
+        if (routed && app && routed !== CONN_TOOL) return refuse(-32602, `${connection}.${tool} is a write kind's tool, which apps don't call`);
+        if (routed && app && !(typeof key === "string" && IDEMPOTENCY.test(key))) return refuse(-32602, "an app's write carries _meta.idempotency_key (8-128 of A-Z, a-z, 0-9, _ . : -), the same on every retry of that write");
         if (routed) {
           // `pending`: the record this answer leaves pending (its id on PENDING_HEADER), so a client never reads pending from text.
           const reply = (text: string, isError = false, pending?: Rec) => {
@@ -318,7 +351,17 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
             // a non-task-id value is refused, never ignored.
             const named = params?._meta && typeof params._meta === "object" && !Array.isArray(params._meta) ? (params._meta as { task?: unknown }).task : undefined;
             if (named !== undefined && !(typeof named === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(named))) return refuse(-32602, "_meta.task must be a task id");
-            rec = await writes!.fileTool(who, connection, tool, params?.arguments ?? {}, who.task ?? "", named as string | undefined);
+            const filed = await writes!.fileTool(who, connection, tool, params?.arguments ?? {}, who.task ?? "", named as string | undefined, app ? key as string : undefined);
+            rec = filed;
+            if (app) res.setHeader(RECORD_HEADER, rec.id);
+            // An app's retry under a key already used: never run again, never posing as the tool's own answer; the record's status says how it went.
+            if (filed.repeat) {
+              const r = rec;
+              rec = undefined;
+              res.setHeader(REPEAT_HEADER, "1");
+              const st = appStatus(r);
+              return reply(JSON.stringify(st), false, st.state === "pending" ? r : undefined);
+            }
             // A carded record (a repeat of an earlier call) is never forwarded here: the kernel replays it once, approved.
             if (rec.outcome) return reply(own(rec.outcome.text), !rec.outcome.ok);
             if (rec.state !== "claimed" || rec.tier > 0) return reply(pendingText(rec), false, rec);
@@ -346,7 +389,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       else if (method === "initialize") proto = typeof params?.protocolVersion === "string" ? params.protocolVersion : "";
       body = Buffer.from(JSON.stringify({ jsonrpc: "2.0", ...("id" in msg ? { id } : {}), method, ...(fwd ? { params: fwd } : {}) }));
     }
-    let okAnswer = false;
+    let okAnswer = false, answered = false;
     let objects: unknown;
     const done = (ok: boolean, text: string) => { if (rec) writes!.outcome(rec.id, ok, text.slice(0, 4000), objects); rec = undefined; };
     const headers: Record<string, string> = { "content-length": String(body.length) };
@@ -378,12 +421,14 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
       }
     }
     let jti: string | undefined;
+    // The request never reached the module (a connect-level failure, twice): an app's record then failed, it didn't run.
+    let unsent = false;
     try {
     if (tool) {
       const signed = asserter.signCaller({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, ...(who.task ? { task: who.task } : {}), ...(who.run || who.job ? { run: who.run ?? who.job } : {}), tool: `${connection}.${tool}`, aud: conn.module, kind: who.kind });
       jti = signed.jti;
       headers["x-aidenhq-caller"] = signed.jwt;
-      asserter.begin(jti, { credential: who.credential, ...(who.job ? { bearer: callerToken, job: who.job } : {}), aud: conn.module, kind: who.kind, ...(who.run ? { run: who.run } : {}) }, timeout + 30);
+      if (!app) asserter.begin(jti, { credential: who.credential, ...(who.job ? { bearer: callerToken, job: who.job } : {}), aud: conn.module, kind: who.kind, ...(who.run ? { run: who.run } : {}) }, timeout + 30);
     }
     headers.host = new URL(conn.url).host;
     if (conn.revision !== undefined) headers[REVISION_HEADER] = String(conn.revision);
@@ -447,7 +492,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
               if (call && m.id === reqId && Array.isArray(m.result?.content) && m.result.content.some((c: { type?: unknown }) => c?.type === "image")) image = true;
               if (setupKey && m.id === reqId && !("method" in m) && m.result && typeof m.result === "object" && (method === "initialize" || Array.isArray(m.result.tools))) { const c = structuredClone(m.result); if (Array.isArray(c.tools)) c.tools = (c.tools as Record<string, any>[]).map((t) => ({ ...t, inputSchema: normaliseToolSchema(t.inputSchema) })); captured = c; }
               if (method === "tools/list" && Array.isArray(m.result?.tools)) m.result.tools = m.result.tools.filter((t: { name?: unknown }) => allowed.has(String(t?.name))).map((t: Record<string, any>) => ({ ...t, inputSchema: schemaOf(connection, String(t.name), t.inputSchema) }));
-              if (rec && m.id === reqId && !("method" in m)) { okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
+              if (rec && m.id === reqId && !("method" in m)) { answered ||= "result" in m || "error" in m; okAnswer = !m.error && m.result?.isError !== true; objects = m.result?.structuredContent?._aidenhq?.objects; }
               if (!fenced) return true;
               if (m.id !== reqId || "method" in m) return false; // notifications and server requests: only the answer passes
               fenceAnswer(m, source(tool));
@@ -460,7 +505,7 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
               }
               // Fail closed: an answer the kernel can't read reaches the caller as an error naming no upstream text; a write's record says the outcome is unknown.
               const why = `${connection}'s answer isn't well-formed JSON-RPC`;
-              done(false, rec && fenced ? `${UNKNOWN_OUTCOME} ${why} (it may have run; it is not sent again)` : why);
+              done(false, rec && (fenced || app) ? `${UNKNOWN_OUTCOME} ${why} (it may have run; it is not sent again)` : why);
               const err = JSON.stringify({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: `${connection}: ${(e as Error).message}` } });
               bytes = Buffer.byteLength(err);
               res.writeHead(502, { "content-type": "application/json", "content-length": bytes }).end(err);
@@ -476,8 +521,9 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
               return resolve();
             }
             // A plain error carrying the unknown-outcome word means the call may have run: the record never reads as an ordinary failure.
-            const unknown = rec && !okAnswer && text.includes(UNKNOWN_OUTCOME);
-            if (rec) done(okAnswer, unknown ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : text);
+            // An app's write with no reply to it (a stream that closed early) may have run: unknown, never a plain failure.
+            const unknown = rec && ((!okAnswer && text.includes(UNKNOWN_OUTCOME)) || (app && !answered));
+            if (rec) done(okAnswer, !unknown ? text : text.includes(UNKNOWN_OUTCOME) ? text.replace(/^[\s\S]*?outcome unknown:/, UNKNOWN_OUTCOME) : `${UNKNOWN_OUTCOME} ${connection} sent no answer to the call (it may have run; it is not sent again)`);
             if (setupCall && status === 200) {
               if (ur.headers["mcp-session-id"]) sessionful.add(deploy);
               else if (setupKey && captured) { if (setup.size >= SETUP_MAX) setup.clear(); setup.set(setupKey, { at: Date.now(), result: captured }); }
@@ -500,18 +546,20 @@ export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({})
           } catch (e) { reject(e); }
         });
         let timedOut = false;
-        out.on("timeout", () => { timedOut = true; out.destroy(fail(504, "timeout", rec && served?.(connection) ? `outcome unknown: ${connection} didn't answer in time (it may have run; it is not sent again)` : `${connection} didn't answer in time`)); });
+        out.on("timeout", () => { timedOut = true; out.destroy(fail(504, "timeout", rec && (served?.(connection) || app) ? `outcome unknown: ${connection} didn't answer in time (it may have run; it is not sent again)` : `${connection} didn't answer in time`)); });
         out.on("error", (e) => {
           resolver.forget(conn.url); forgetSetup(connection);
           if (!timedOut && connectFailure(out, e)) reject(new ConnectFailure(e as NodeJS.ErrnoException));
           else reject((e as { status?: number }).status ? e : fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`));
         });
         out.end(body);
-      }), failed: (e) => fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`),
+      }), failed: (e) => { unsent = true; return fail(502, "bad_upstream", `${connection} is unreachable (${e.message})`); },
         resolveFailed: (e) => { done(false, e.message); return fail(502, "bad_upstream", e.message); }, first: to });
       outcome("ok");
     } catch (e) {
-      done(false, (e as Error).message);
+      const said = (e as Error).message;
+      // Sent and its answer lost: an app's write may have run, so its record never reads as an ordinary failure.
+      done(false, app && rec && !unsent && !said.startsWith(UNKNOWN_OUTCOME) ? `${UNKNOWN_OUTCOME} ${said} (it may have run; it is not sent again)` : said);
       outcome(String((e as { type?: string }).type ?? "error"));
       throw e;
     } finally {

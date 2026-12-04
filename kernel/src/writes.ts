@@ -251,9 +251,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
   }
 
   /** A kernel job holding the `session` role on its frozen authority (admission.ts gives it only to a session profile). */
-  /** `field` of an agent's args (identity kind run) signed as that agent: what is filed, reviewed and sent. `max`: the arg's limit, refused rather than cut. */
+  /** `field` of an agent's args (identity kind run) signed as that agent, an app's (kind app) as that app: what is filed, reviewed and sent. `max`: the arg's limit, refused rather than cut. */
   const signedArgs = (who: Identity, args: unknown, field: string | undefined, max?: number) => {
-    if (!field || !sign || who.kind !== "run" || !args || typeof args !== "object" || Array.isArray(args)) return args;
+    if (!field || !sign || (who.kind !== "run" && who.kind !== "app") || !args || typeof args !== "object" || Array.isArray(args)) return args;
     const text = (args as Record<string, unknown>)[field];
     if (typeof text !== "string") return args;
     if (!text.trim()) throw fail(400, "bad_args", `${field} is empty: write the message`);
@@ -817,7 +817,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
      * one the job may write on already (cp.ts scopeOf, task-scope.ts): its record, and so the chain its reviewer reads, is
      * that task's. A task it may not write on is refused, never quietly filed on the run task.
      */
-    async fileTool(who: Identity, connection: string, tool: string, given: unknown, task: string, named?: string): Promise<Rec> {
+    async fileTool(who: Identity, connection: string, tool: string, given: unknown, task: string, named?: string, idem?: string): Promise<Rec & { repeat?: true }> {
       const c = conn(connection)!;
       const args = signedArgs(who, given, c.tools.signed?.[tool]);
       let record = task, identifier = who.workspace || undefined;
@@ -857,13 +857,20 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c, secret) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
-      if (t.tier > 0) {
+      // An app's write is one record per idempotency key, whatever its tier: a retry is that record (never a second run), and two
+      // writes with the same arguments under different keys are two writes.
+      if (idem) {
+        const prior = records.byIdem(record, idem);
+        if (prior && prior.digest !== digestOf(call)) throw fail(409, "conflict", `the idempotency key ${idem} names another call (${prior.id}): use a new key for a new write`);
+        if (prior) return { ...prior, repeat: true };
+      }
+      if (t.tier > 0 && !idem) {
         const digest = digestOf(call);
         const by = (q: Requester) => `${q.kind}|${q.agent}|${q.key}|${q.module ?? ""}`;
         const prior = [...records.open(record, CONN_TOOL, digest), ...records.ran(record, CONN_TOOL, digest, new Date(Date.now() - 10 * 60_000).toISOString())].find((r) => r.tier >= t.tier && by(r.requester) === by(requester));
         if (prior) return prior;
       }
-      return fileRecord({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state });
+      return fileRecord({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), ...(idem ? { idem } : {}), tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state });
     },
     outcome: outcomeOf,
     waiting: waitOf,

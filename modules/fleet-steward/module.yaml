@@ -155,6 +155,8 @@ connections:
     returns: untrusted
     tools:
       read: [ fleet_detector, coach_due, coach_evidence, fleet_generation_status, fleet_stale_followups, flow_report, routing_evidence, routing_replay, fleet_owner_cards, owner_tasks_recheck ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       # fleet_generation_status: the apply generations; fleet_stale_followups: the owner's stale todos for the daily brief. Tagged named,
       # so the read shorthand keeps them to the agents that name them (the Fleet Steward, the Maintainer and the chief of staff).
       # fleet_owner_cards: the cards that went to the owner, for the Steward's daily interruption pass (role kernel.fleet-settle).

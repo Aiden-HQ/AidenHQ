@@ -75,6 +75,8 @@ connections:
     returns: untrusted
     tools:
       read: [ watch_list ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       write: [ watch_arm, watch_cancel ]
 services:
   data: true

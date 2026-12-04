@@ -47,7 +47,7 @@ WORKDIR /app
 ENV NODE_ENV=production
 COPY --from=build /app/package.json /app/server.mjs /app/aidenhq-identity.mjs ./
 # src/server/*.ts run as they are (node strips the types); a server.mjs that imports one finds it here.
-COPY --from=build /app/src/server/db.ts /app/src/server/sources.ts ./src/server/
+COPY --from=build /app/src/server/db.ts /app/src/server/sources.ts /app/src/server/tools.ts ./src/server/
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/migrations ./migrations
 COPY --from=build /app/dist ./dist

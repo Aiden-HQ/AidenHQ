@@ -30,3 +30,8 @@ for one on its own.
   parser uses. Agents read it instead of guessing, and call a write path only with a real payload.
 - **Ask, actions and feedback through the agent.** A page talks to the app's owning agent only through the starter's `src/lib/agent.ts` (same-origin `POST /.aidenhq/ask`): `ask(text)`, `act(name, inputs)` for a shortcut the registry's `actions` declares (`name`, `inputs`, `does`), `reply(id)` for the answer, `feedback()` once the server stored what people sent into the app's own intake (the agent wakes and reads it through the app). An app's read API is its `api.reads` prefixes (GET only, any agent through `app_query`), served with `GET <path>/schema`.
 - **Its own CI files.** `REVIEW.md` and the data-app migration and security-fix rules in the skill's "App repositories" section.
+- **Connections through `src/server/tools.ts`.** An app that reads or writes GitHub, Slack, Jira or Google lists the tools
+  in its registry entry's `calls:` and calls them with the starter's `call()` (never a vendor token or SDK in the app). Each
+  write passes an idempotency key derived from what it does (the same click retried sends the same key), handles
+  `{ pending, record }` by showing it as waiting and reading `status(record)` later, and treats `unknown` as "may have run":
+  it never retries that write blindly. Who clicked is stored in the app's own database.

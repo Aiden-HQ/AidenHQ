@@ -42,6 +42,7 @@ const HOST_SERVICES = [
   "allow in on ahq-computers to 10.231.2.1 port 8200 proto tcp comment AidenHQ computers to host",
   "allow in on ahq-canary to 10.231.6.1 port 3132 proto tcp comment AidenHQ test-user canary to the gate's test listener",
   "allow in on ahq-computers to 10.231.6.1 port 3132 proto tcp comment AidenHQ app-tester computers to the gate's test listener",
+  "allow in on ahq-apptools to 10.231.7.1 port 3133 proto tcp comment AidenHQ apps to the kernel's apps listener",
 ];
 
 test("ufw-rules: every mode opens the host listeners containers use, and nothing on the public interface", () => {
@@ -64,6 +65,7 @@ test("ufw-rules: an allow already listed is not added again, matched per line fr
     "10.231.2.1 8200/tcp on ahq-computers ALLOW IN Anywhere            # AidenHQ computers to host",
     "10.231.6.1 3132/tcp on ahq-canary ALLOW IN Anywhere               # AidenHQ test-user canary to the gate's test listener",
     "10.231.6.1 3132/tcp on ahq-computers ALLOW IN Anywhere            # AidenHQ app-tester computers to the gate's test listener",
+    "10.231.7.1 3133/tcp on ahq-apptools ALLOW IN Anywhere             # AidenHQ apps to the kernel's apps listener",
   ]);
   const r = run({ mode: "tailscale", status });
   // 3130, 8200 and the canary listener are already allowed from Anywhere; 8199's DENY is left in place (not replaced by
@@ -81,6 +83,7 @@ test("ufw-rules: an explicit DENY or LIMIT is preserved and warned about, not re
     "10.231.2.1 8200/tcp on ahq-computers ALLOW IN Anywhere",
     "10.231.6.1 3132/tcp on ahq-canary ALLOW IN Anywhere",
     "10.231.6.1 3132/tcp on ahq-computers ALLOW IN Anywhere",
+    "10.231.7.1 3133/tcp on ahq-apptools ALLOW IN Anywhere",
   ]);
   const r = run({ mode: "tailscale", status });
   // None of the DENY/LIMIT/REJECT rules is replaced; the already-allowed ones (the canary listener included) are skipped.
@@ -115,7 +118,7 @@ test("ufw-rules: a rule it can't add warns that sign-in will fail, with the comm
   assert.match(r.err, /ufw allow in on br\+ to 10\.231\.0\.1 port 3130 proto tcp/);
   // Only the rules that failed are printed, not every rule: a prefix/whole match is covered above.
   // Four kernel/launcher/model-gateway rules plus the test listener from the canary's and the computers' bridges.
-  assert.equal(r.err.match(/sudo ufw allow in on/g)?.length, 6);
+  assert.equal(r.err.match(/sudo ufw allow in on/g)?.length, 7);
   assert.match(r.err, /ufw allow in on ahq-canary to 10\.231\.6\.1 port 3132 proto tcp/);
 });
 
