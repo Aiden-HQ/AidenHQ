@@ -384,7 +384,7 @@ const providerView = () => ({ provider: "openrouter", label: "OpenRouter", accou
 // Hiring and onboarding (src/teammates.ts): every catalog teammate, official first, then a third-party marketplace's
 // browse rows (one with a kit face, one without: a monogram). With ?welcome=1 only Aiden is on the team until a module
 // change for a teammate goes live (5 s after it is filed).
-const hireMock = { filed: new Map<string, { at: number; n: number }>(), dismissed: new Set<string>(), trials: new Map<string, number>(), chats: new Map<string, { at: number; text: string }>() };
+const hireMock = { filed: new Map<string, { at: number; n: number }>(), dismissed: new Set<string>(), trials: new Map<string, number>() };
 const HM = (key: string, module: string, description: string, department: string, o: { requires?: string[]; connections?: string[]; marketplace?: string; first?: number; team?: boolean } = {}) => {
   const a = roster.find((r) => r.key === key);
   const mk = o.marketplace ?? "aidenhq";
@@ -439,22 +439,6 @@ const gsView = () => {
     teammate: { row: { ...row, onTeam: true, connections: ["slack"] }, wanted: (gsMock.wanted === row.ref || g === "wait") && !started, started, look: g === "look" ? "running" : started ? trial(row.ref).state : "none" },
     reach: { set: g === "done" || gsMock.picked, transports: g === "done" ? ["channel-telegram"] : ["slack"] },
     tips: { hidden: gsMock.tipsHidden, dismissed: [...gsMock.tips] },
-  };
-};
-/** The builder's chat on a description: looking for 3 s, then its form (Extend a teammate, Install a listing, Build new). */
-const hireChat = (ref: string) => {
-  const c = hireMock.chats.get(ref)!;
-  const asked = Date.now() - c.at > 3_000;
-  const arch = HIRE.find((h) => h.key === "architect")!;
-  return {
-    id: `id-${ref}`, identifier: ref, title: c.text.slice(0, 80), open: true, agent: { key: arch.key, name: arch.name },
-    state: asked ? named(ref, st("waiting", "owner_wait", { wait_since: ago(0.1), question: "Which way?" })) : named(ref, STATES.running),
-    messages: [
-      { kind: "owner", id: "h1", text: c.text, at: new Date(c.at).toISOString() },
-      ...(asked ? [{ kind: "reply", id: "h2", agent: arch.name, at: ago(0.1), text: "I checked your team and your marketplaces. Three could do this:\n\n- **Extend Rhea** · she already reads Drive and writes briefs; a board-prep routine covers it. No new connections.\n- **Install Eve** (Executive briefings) · from acme, reviewed when installed. Needs Google.\n- **Build new** · I design one from your description, reusing what you have.", questions: [{ question: "Which way?", options: ["Extend researcher", "Install twin@acme", "Build new"] }] }] : []),
-    ],
-    working: asked ? null : { agent: arch.name, since: ago(0.05), queued: false, said: "Looking in your team and marketplaces", plan: [] },
-    files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [],
   };
 };
 const modules = () => [
@@ -936,8 +920,6 @@ function route(method: string, url: URL): [number, unknown] {
     if (items.length) settingMock.filed.push({ at: Date.now(), n: 910 + settingMock.filed.length, items });
     return [200, { identifier: "WOR-900" }];
   }
-  if (method === "POST" && p === "/api/chats" && lastBody.agent === "architect") return (hireMock.chats.set("WOR-860", { at: Date.now(), text: String(lastBody.text ?? "") }), [200, { identifier: "WOR-860" }]);
-  if (p === "/api/chats/WOR-860" && hireMock.chats.has("WOR-860")) return [200, hireChat("WOR-860")];
   if (method === "POST" && p === "/api/chats") { const to = /^@(\w+)/.exec(String(lastBody.text ?? ""))?.[1]?.toLowerCase(); const mate = lastBody.agent === "reviewer-manager" || (to && roster.find((r) => r.teammate && r.name.toLowerCase() === to)); return [200, { identifier: mate ? "WOR-830" : "WOR-820" }]; }
   if (method !== "GET") return [200, { ok: true, identifier: "WOR-900", id: "id-900" }];
   if (p.startsWith("/api/models/")) return [200, { default: "openrouter/~deepseek/deepseek-flash-latest", models: ["openrouter/~deepseek/deepseek-flash-latest", "openrouter/~openai/gpt-luna-latest", "openrouter/z-ai/glm-5.3"], efforts: ["low", "medium", "high"] }];
@@ -1082,7 +1064,7 @@ createServer((req, res) => {
     for (const k of ["welcome", "empty", "org", "connected"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
     // A fresh install starts over: nothing filed, tried, skipped or dismissed.
     if (url.searchParams.get("welcome") === "1" || url.searchParams.has("gs")) {
-      Object.assign(hireMock, { filed: new Map(), dismissed: new Set(), trials: new Map(), chats: new Map() });
+      Object.assign(hireMock, { filed: new Map(), dismissed: new Set(), trials: new Map() });
       Object.assign(gsMock, { skipped: new Set(), dismissed: false, wanted: "", tipsHidden: false, tips: new Set(), picked: false });
     }
     if (url.searchParams.has("email")) mock.email = url.searchParams.get("email") ?? mock.email;

@@ -3,7 +3,7 @@
 ## What it does
 
 The Agent Architect designs, builds and improves agents for you, and onboards each new one on its first work. Describe who
-you need (the hiring page's "Describe who you need", or a chat) and it first looks in your team and every marketplace you
+you need (the Team page's hire bar, or a chat) and it first looks in your team and every marketplace you
 added (skill `look-first`): it answers with Extend one of your teammates, Install a listed one (you install it from the hiring
 page), or Build new. Building new, it designs a named teammate with a face, as a local module of your instance repo (`modules/<name>/`), from a template (`app`, `digest-writer`, `pr-review-chaser`, `triage-bot`; see
 `templates/README.md`). The change reaches the fleet only through the Engineer, behind an approval.
