@@ -97,17 +97,18 @@ export function createConnector(o: Options): HttpServer {
    * the connection's installed session, never a refetch: a refetch would move the session to the latest key, so the call would
    * pass its check and read a credential the owner saved after approving it. A newer revision gets no session here at all.
    */
-  async function checkCall(req: IncomingMessage, s: Served) {
+  async function checkCall(req: IncomingMessage, s: Served, addr: string) {
     const rev = revisionOf(req);
     if (rev !== undefined && rev !== s.revision) throw new Error(CHANGED);
     // Every call's vendor address is checked first (a DNS answer cached a minute): a connection whose address now resolves to a
-    // platform or private host never sends the owner's credential there, and its tools are not reachable through this route.
-    await guard(s.url ?? readFile(s.url_file), 60_000);
+    // platform or private host never sends the owner's credential there, and its tools are not reachable through this route. The
+    // address is the one the proxy was installed with, never a fresh read: a cleared `url_file` must not skip the guard on a
+    // live upstream.
+    await guard(addr, 60_000);
     await o.caller(req, s.module);
   }
 
-  function instanceFor(s: Served): Instance {
-    const url = s.url ?? readFile(s.url_file);
+  function instanceFor(s: Served, url: string): Instance {
     const secret = s.auth.mode === "header" ? readFile(s.auth.secret_file) : s.auth.mode === "oauth" ? readFile(s.auth.client_secret_file) : "";
     const { revision: _r, ...definition } = s;
     const sig = JSON.stringify([definition, url, secret]);
@@ -134,7 +135,7 @@ export function createConnector(o: Options): HttpServer {
       log,
       serviceKey: o.serviceKey,
       authKey: o.authKey,
-      caller: (req) => checkCall(req, entry.cur),
+      caller: (req) => checkCall(req, entry.cur, url),
       instructions: s.instructions,
       ...(s.timeout_s ? { callTimeoutMs: s.timeout_s * 1000 } : {}),
       stateDir,
@@ -232,14 +233,17 @@ export function createConnector(o: Options): HttpServer {
       const body = await readJson(req);
       const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: string }[];
       if (msgs.some((m) => m?.method === "tools/call")) {
-        try { await checkCall(req, s); } catch (err) {
+        try { await checkCall(req, s, s.url ?? readFile(s.url_file)); } catch (err) {
           const refused = (m?: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: refusal(`Refused: ${(err as Error).message}.`) });
           return json(res, 200, Array.isArray(body) ? msgs.map(refused) : refused(msgs[0]));
         }
       }
       return serveHttpMcp(s, o.policy, req, res, body);
     }
-    const inst = instanceFor(s);
+    // The address is read once for the whole request: the instance, the route guard and each call's own check must see the same
+    // one, so a `url_file` cleared mid-request never leaves an installed upstream unguarded.
+    const addr = s.url ?? readFile(s.url_file);
+    const inst = instanceFor(s, addr);
     if (rest === "/tools" && req.method === "POST") {
       if (!bearer(req, o.serviceKey)) return void res.writeHead(401).end();
       // A Refresh asks the vendor now, not the session's snapshot (up to 30 minutes old): the vendor's own annotations come back,
@@ -256,7 +260,7 @@ export function createConnector(o: Options): HttpServer {
     // (/auth/*) still runs, since it needs no vendor session. No address yet: the guard is skipped and the proxy answers
     // "isn't set up" for /healthz and a call alike.
     if (!rest.startsWith("/auth/")) {
-      const refused = await guard(s.url ?? readFile(s.url_file), 60_000).then(() => undefined, (e: Error) => e.message);
+      const refused = await guard(addr, 60_000).then(() => undefined, (e: Error) => e.message);
       // A health check says so plainly; a call or a list reads it as the refusal it is.
       if (refused) return rest === "/healthz" ? json(res, 503, { ok: false, detail: refused }) : refusedAnswer(req, res, refused);
     }
