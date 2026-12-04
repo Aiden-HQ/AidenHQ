@@ -384,6 +384,30 @@ describe("Gmail writes", () => {
     expect(pages.at(-1)!.next_cursor).toBeUndefined();
   });
 
+  it("fetches only the current page's message bodies, not the whole thread on every page", async () => {
+    // Ordering comes from metadata reads; the big full-message reads happen only for the page being returned, so reading a long
+    // thread page by page does not re-download every body each time.
+    const ids = Array.from({ length: 6 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...ids.map((id, i) => full(id, String(1700000000000 + i * 1000), 6000)).reduce((a, b) => ({ ...a, ...b }), {}) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/messages`) return Response.json({ messages: [] });
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: ids.map((id) => ({ id })) });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    await ws.gmailThread("t1");
+    const fullReads = g.calls.filter((c) => /^\/gmail\/v1\/users\/me\/messages\/m\d+$/.test(c.url.pathname) && c.url.searchParams.get("format") === "full");
+    const metaReads = g.calls.filter((c) => /^\/gmail\/v1\/users\/me\/messages\/m\d+$/.test(c.url.pathname) && c.url.searchParams.get("format") === "metadata");
+    // Page 1 of a 6-message thread: every id is dated once from metadata, and only this page's bodies are fetched in full.
+    expect(metaReads).toHaveLength(ids.length);
+    expect(fullReads.length).toBeLessThan(ids.length);
+  });
+
   it("keeps one message with huge headers under the page budget, with its next_cursor present", async () => {
     // A first message whose Cc lists thousands of addresses: uncapped it would push the cursor past the engine's cut, and the
     // caller would see a partial thread with no cursor. The row's headers are bounded, so the page fits and the cursor survives.

@@ -640,43 +640,49 @@ export class Workspace {
     // The cursor names the exact id set its page was cut from: a reply that arrived (or a message removed) since then changes
     // the fingerprint, and the continuation is refused rather than resumed onto a set the caller never saw.
     const fingerprint = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16);
-    // Fetch the set, order it by the messages' own dates (Gmail's search answers newest first, the thread resource oldest), then
-    // cut pages in that order: every page is a chronological run, and together the pages are the whole thread.
-    const fetched: GmailMessage[] = [];
-    for (const messageId of ids) {
-      const m = await this.gmailMessage(messageId);
-      if (m) fetched.push(m);
-    }
-    fetched.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
+    // Order the ids by each message's own date once, from tiny metadata reads (never the whole thread): the search answers newest
+    // first and the thread resource oldest, so both sources' orders are brought into one chronological run.
+    const dated = await Promise.all(ids.map((id) => this.gmailMessage(id, "metadata")));
+    const ordered = ids
+      .map((id, i) => ({ id, date: Number(dated[i]?.internalDate ?? 0) }))
+      .sort((a, b) => a.date - b.date)
+      .map((x) => x.id);
     let start = 0;
     if (cursor !== undefined) {
       const [first, hash] = cursor.split(":", 2);
-      const at = fetched.findIndex((m) => m.id === first);
+      const at = first ? ordered.indexOf(first) : -1;
       if (hash !== fingerprint || at < 0) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
       start = at;
     }
     // Size a page as main.ts sends it: pretty-printed JSON plus the reply's envelope (the untrusted notice, the account). A compact
-    // measurement undercounts and the engine then cuts ids the caller needs before its write.
+    // measurement undercounts and the engine then cuts ids the caller needs before its write. Only this page's bodies are fetched:
+    // a row is ~2.6x its body's length when pretty-printed, so a body at the cap fits a page on its own and the estimate can cut
+    // without over-downloading a long thread.
+    const cursorAt = (i: number) => `${ordered[i]}:${fingerprint}`;
     const replyChars = (page: unknown[], shown: string[], next?: string) => REPLY_ENVELOPE + JSON.stringify({ thread_id: id, me: profile.emailAddress, message_ids: shown, messages: page, ...(next ? { next_cursor: next } : {}) }, null, 2).length;
-    const rows = (page: GmailMessage[]) => page.map((m) => threadRow(m, maxCharsPerMessage));
-    const cursorAt = (m: GmailMessage) => `${m.id}:${fingerprint}`;
     let end = start;
-    while (end < fetched.length) {
-      const page = fetched.slice(start, end + 1);
-      if (end > start && replyChars(rows(page), page.map((m) => m.id), cursorAt(fetched[end]!)) > THREAD_REPLY_CHARS) break;
+    let page: GmailMessage[] = [];
+    while (end < ordered.length) {
+      const m = await this.gmailMessage(ordered[end]!);
+      end++;
+      if (!m) continue;
+      const rows = [...page, m].map((x) => threadRow(x, maxCharsPerMessage));
+      const next = end < ordered.length ? cursorAt(end) : undefined;
+      if (page.length && replyChars(rows, page.map((x) => x.id).concat(m.id), next) > THREAD_REPLY_CHARS) {
+        end--;
+        break;
+      }
       // One row can still outgrow a page on its own (a body at the cap): return it whole with `truncated` naming the cut and let
       // the cursor continue at the next message, so a page always moves forward.
-      end++;
+      page = [...page, m];
     }
-    const page = fetched.slice(start, end);
-    const next = end < fetched.length ? { next_cursor: cursorAt(fetched[end]!) } : {};
     return {
       thread_id: id,
       me: profile.emailAddress,
       // The ids whose bodies this page returned, never the whole thread: the guard refuses a caller that read only some pages.
       message_ids: page.map((m) => m.id),
-      messages: rows(page),
-      ...next,
+      messages: page.map((m) => threadRow(m, maxCharsPerMessage)),
+      ...(end < ordered.length ? { next_cursor: cursorAt(end) } : {}),
     };
   }
 
