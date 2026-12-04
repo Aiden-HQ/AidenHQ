@@ -327,7 +327,7 @@ export function createCodehost({ grants, repos, kind, secret, resolver, local = 
       req.on("timeout", () => req.destroy(fail(504, `${CODEHOST} didn't answer`))).on("error", (e) => no((e as { status?: number }).status ? e : fail(502, `${CODEHOST} is unreachable (${e.message})`))).end(data);
     });
     let j: { repo?: unknown; base?: unknown; private?: unknown; conflict?: unknown; existing?: unknown; error?: unknown } = {};
-    try { j = JSON.parse(got.body); } catch { /* no JSON: the status says it */ }
+    try { j = JSON.parse(got.body); } catch { /* ignore: no JSON: the status says it */ }
     if (got.status >= 300) throw fail(got.status >= 500 ? 502 : 422, String(j.error ?? `${CODEHOST} answered ${got.status}`).slice(0, 500));
     if (typeof j.base !== "string" || !/^[0-9a-f]{40}$/.test(j.base) || typeof j.repo !== "string") throw fail(502, `${CODEHOST} named no tip`);
     const existing = Array.isArray(j.existing) ? j.existing.filter((p): p is string => typeof p === "string") : [];
@@ -344,7 +344,7 @@ export function createCodehost({ grants, repos, kind, secret, resolver, local = 
     let said = "";
     for await (const c of r) said += c;
     let j: { token?: unknown; expires_at?: unknown; error?: unknown } = {};
-    try { j = JSON.parse(said); } catch { /* the status says it */ }
+    try { j = JSON.parse(said); } catch { /* ignore: the status says it */ }
     if ((r.statusCode ?? 502) >= 300) throw fail(r.statusCode === 409 ? 409 : 502, String(j.error ?? `${CODEHOST} answered ${r.statusCode}`).slice(0, 500));
     if (typeof j.token !== "string" || !j.token) throw fail(502, `${CODEHOST} sent no token`);
     return { token: j.token, expires_at: String(j.expires_at ?? "") };
@@ -375,6 +375,7 @@ export function createCodehost({ grants, repos, kind, secret, resolver, local = 
             const source = it;
             more = Readable.from((async function* () {
               try { yield head; for (;;) { const x = await source.next(); if (x.done) return; yield x.value; } }
+              // ignore: closing the source is best effort
               finally { void Promise.resolve(source.return?.()).catch(() => {}); }
             })());
             // Destroying the wrapper (pipeline does it when the caller hangs up) returns the upstream answer even while the
@@ -429,6 +430,7 @@ export const localFacts = (facts: Facts, projects?: { queue(task: string, repo: 
     const fill = f.type === "pr.opened" && f.task && typeof f.data?.repo === "string" ? { task: f.task, repo: f.data.repo } : undefined;
     if (fill) projects?.queue(fill.task, fill.repo);
     const fresh = facts.record({ ...f, version: `codehost-local/${f.version}`, task: f.task ?? undefined, actor: "module:codehost-local" });
+    // ignore: a project touch is best effort; a fact write never blocks the action
     if (fill && fresh) void projects?.touch(fill.task, fill.repo).catch(() => {});
-  } catch { /* a fact write never blocks the action */ }
+  } catch { /* ignore: a fact write never blocks the action */ }
 };

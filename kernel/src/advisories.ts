@@ -98,6 +98,7 @@ export function createAdvisories({ db, repo, catalog, ownerLine, log = () => {},
       const cred = fetch!.credentialHelper ? ["-c", "credential.helper=", "-c", `credential.helper=${fetch!.credentialHelper}`, "-c", "credential.useHttpPath=true"] : ["-c", "credential.helper="];
       const g = (a: string[]) => git(dir, ["-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", "protocol.file.allow=always", ...cred, ...a]);
       await g(["fetch", "-q", "--no-tags", "--", src.url, `+HEAD:${LOCAL_REF}`]).catch((e: Error) => log(`advisories: ${name}: fetch failed; reading the last head`, { err: e.message.slice(0, 300) }));
+      // ignore: no readable advisories file at that ref is handled below
       const t = await g(["show", `${LOCAL_REF}:${posix.join(src.path, "advisories.json")}`]).catch(() => undefined);
       if (t === undefined) {
         if (await g(["rev-parse", "--verify", "-q", LOCAL_REF]).then(() => false, () => true)) kept(name, modules);
@@ -131,6 +132,7 @@ export function createAdvisories({ db, repo, catalog, ownerLine, log = () => {},
     /** Reads again when a day has passed or an apply rewrote the catalog. */
     async tick() {
       let key = "";
+      // ignore: no catalog file: no key, so the pass runs
       try { const s = statSync(catalog); key = `${s.mtimeMs}:${s.size}`; } catch {}
       if (key === last.key && now() - last.at < DAY) return;
       last = { at: now(), key };

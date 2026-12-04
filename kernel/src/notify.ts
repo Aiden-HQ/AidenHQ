@@ -91,7 +91,7 @@ export function createNotify({ db, modules, secret, resolver, extra = () => [], 
           let text = "";
           res.setEncoding("utf8").on("data", (c) => { if (text.length < 100_000) text += c; }).on("end", () => {
             let j: { sent?: unknown; off?: unknown; note?: unknown } = {};
-            try { j = JSON.parse(text); } catch { /* not sent */ }
+            try { j = JSON.parse(text); } catch { /* ignore: not sent */ }
             // off: the channel isn't set up (no bot, nobody paired), so there is nothing to retry there.
             // `note`: what the transport says of this kind of message (the test's: whether approvals arrive here too).
             const note = typeof j.note === "string" && j.note.trim() ? { note: j.note.trim().slice(0, 200) } : {};

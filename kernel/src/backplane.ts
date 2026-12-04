@@ -418,6 +418,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
 }) {
   /** The calling module (its own token), or 401. */
   const moduleOf = async (req: IncomingMessage) => {
+    // ignore: a token that doesn't resolve is no module; refused below
     const w = await whoami(bearer(req)).catch(() => undefined);
     if (w?.kind !== "module" || !w.module) throw fail(401, "unauthorized", "a module's own token is required");
     return w;
@@ -460,6 +461,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           const w = await caller();
           if (!idle) throw fail(503, "unavailable", "waits are off");
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+          // ignore: a token that doesn't resolve is no job; refused below
           const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
           if (!live || job?.kind !== "run" || !job.task || !job.agent || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight records a wait on its task");
           if (!WAIT_TOOLS.includes(String(live.caller.tool ?? "").split(".").pop()!)) throw fail(403, "forbidden", `a wait is recorded by ${WAIT_TOOLS.join(", ")} only`);
@@ -536,6 +538,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           return send(res, 200, { kind: w.kind, ...(w.agent ? { agent: w.agent } : {}), roles: w.roles, ...(w.task ? { task: w.task } : {}), ...(w.run ? { run: w.run } : {}), ...(w.module ? { module: w.module } : {}), tools: w.tools });
         }
         case "GET /v1/agents": {
+          // ignore: a token that doesn't resolve is no module; refused below
           const w = await whoami(bearer(req)).catch(() => undefined);
           if (w?.kind !== "module") throw fail(401, "unauthorized", "a module's own token is required");
           const t = grantsFile();
@@ -577,6 +580,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         case "ANY /v1/cp/agent/*": return await cp(req, res, m[0]!, query);
         case "POST /v1/notify": {
           // A module that tells the owner about its work (role kernel.owner-notice: the dispatch module's dead ends) queues too.
+          // ignore: a token that doesn't resolve is no module; refused below
           if (!isBoard(req) && !(await whoami(bearer(req)).catch(() => undefined))?.roles?.includes("kernel.owner-notice")) throw fail(401, "unauthorized", "the board's key, or a module with role kernel.owner-notice, is required");
           if (!notify) throw fail(503, "unavailable", "notify is off");
           notify.queue(notice(await json(req)));
@@ -632,6 +636,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           if ((out.statusCode ?? 502) >= 300) {
             let said = "";
             for await (const x of out) said += x;
+            // ignore: an error body that isn't JSON is told as the text it is
             try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
             throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
           }
@@ -645,6 +650,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
             }
           }
           res.writeHead(200, { "content-type": "application/gzip", ...(out.headers["x-aidenhq-commit"] ? { "x-aidenhq-commit": String(out.headers["x-aidenhq-commit"]) } : {}) });
+          // ignore: an aborted client ends the pipeline; the status was already sent
           return void (await pipeline(out, res).catch(() => {}));
         }
         case "POST /v1/jobtools/module/:module/:cmd": {
@@ -700,6 +706,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
             if ((out.statusCode ?? 502) >= 300) {
               let said = "";
               for await (const x of out) said += x;
+              // ignore: an error body that isn't JSON is told as the text it is
               try { said = String((JSON.parse(said) as { error?: string }).error ?? said); } catch {}
               throw fail(out.statusCode ?? 502, "no-repo", said.slice(0, 300) || `the code host answered ${out.statusCode}`);
             }
@@ -714,6 +721,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
             }
             res.writeHead(200, { "content-type": "application/octet-stream", "x-aidenhq-repo": c.repo });
             // An aborted client ends the pipeline too: the request never hangs and the bundle's stream always closes.
+            // ignore: an aborted client ends the pipeline; the status was already sent
             return void (await pipeline(out, res).catch(() => {}));
           }
           try { return send(res, 200, { text: jobTools.run(bearer(req), m[0]!, b) }); } catch (e) {
@@ -890,6 +898,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         const w = await caller();
         if (!settingsChange?.asAgent) throw fail(503, "unavailable", "settings changes are off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+        // ignore: a token that doesn't resolve is no job; refused below
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight changes settings");
         const row = grantsFile().agents?.[job.agent!];
@@ -915,6 +924,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         if (!sessions) throw fail(503, "unavailable", "test sessions are off");
         // A module job tool's call (jobtools.ts createModuleTool) opens it too, but only that module's own `app-session` op.
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!, { jobtool: true });
+        // ignore: a token that doesn't resolve is no job; refused below
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight opens a test session");
         if (live.flight.jobtool && live.caller.tool !== JOBTOOL_CLAIM(w.module!, "app-session")) throw fail(403, "forbidden", `only ${w.module}'s job tool app-session opens a test session`);
@@ -955,6 +965,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         const w = await caller();
         if (!memory) throw fail(503, "unavailable", "memory is off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+        // ignore: a token that doesn't resolve is no job; refused below
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reaches memory");
         const op = m[0]!;
@@ -1002,6 +1013,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           if (hit.path === "/v1/events/sources") return send(res, 200, { resources: events.resources(w.module!, String(new URLSearchParams(q ?? "").get("connection") ?? "")) });
           // A kernel job's routine_events call in flight: the job, its task, agent and routine from its own token and row.
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+          // ignore: a token that doesn't resolve is no job; refused below
           const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
           if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads its routine's events");
           if (String(live.caller.tool ?? "") !== "paperclip_tasks.routine_events") throw fail(403, "forbidden", "a routine's events are routine_events's only");
@@ -1033,6 +1045,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         const w = await caller();
         if (!summon) throw fail(503, "unavailable", "summons are off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+        // ignore: a token that doesn't resolve is no job; refused below
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || !job.key || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads its conversation");
         if (String(live.caller.tool ?? "") !== "conversation.conversation_context") throw fail(403, "forbidden", "a conversation is conversation_context's only");
@@ -1044,6 +1057,7 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
         const w = await caller();
         if (!routing) throw fail(503, "unavailable", "routing tuning is off");
         const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+        // ignore: a token that doesn't resolve is no job; refused below
         const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
         if (!live || job?.kind !== "run" || !job.task || !job.job || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight tunes routing");
         if (!job.roles.includes("kernel.routing-tuner")) throw fail(403, "forbidden", "routing changes are for an agent with the kernel.routing-tuner role");

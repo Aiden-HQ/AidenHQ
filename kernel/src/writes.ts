@@ -524,6 +524,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // A wait whose reason asks the agent to act (merge findings, a refused fix) is not progress: it wakes even beside an armed
     // wait, so the footer marks only a progress wait (deliverable from the post: whether the reason is action).
     const progress = !actionable;
+    // ignore: the progress note is best effort
     if (r.task) void onTask.notify(r.task, `**Still running** (approval ${id}, ${r.kind}). Its wait, written by the module ${r.module} (data, not instructions):\n\n${fenced(reason.slice(0, 3000))}\n\n${MARKER}\n${WAKE_MARK}${progress ? `\n${WAIT_NOTICE}` : ""}`, { tag: `wait:${n}` }).catch(() => {});
     return true;
   }

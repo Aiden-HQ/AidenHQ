@@ -95,7 +95,9 @@ export const readyKey = (issueId: string) => `recurring_ready:${issueId}`;
 /** One edit per task at a time: a retry or a second tab waits for the first, so no half a schedule or second routine is left. */
 const editing = new Map<string, Promise<unknown>>();
 export function exclusive<T>(issueId: string, f: () => Promise<T>): Promise<T> {
+  // ignore: a failed earlier edit doesn't block the next
   const run = (editing.get(issueId) ?? Promise.resolve()).catch(() => {}).then(f);
+  // ignore: the map keeps only the tail; the caller gets the error
   const tail = run.catch(() => {});
   editing.set(issueId, tail);
   void tail.then(() => editing.get(issueId) === tail && editing.delete(issueId));

@@ -157,6 +157,7 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   const queues = new Map<string, Promise<unknown>>();
   function serial<T>(name: string, fn: () => T): Promise<T> {
     const p = (queues.get(name) ?? Promise.resolve()).then(fn, fn);
+    // ignore: the queue's tail ignores a failed step; its own caller gets the error
     const tail = p.catch(() => {});
     queues.set(name, tail);
     void tail.then(() => { if (queues.get(name) === tail) queues.delete(name); });
@@ -188,6 +189,7 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   }
   /** `aidenhq publish`'s bundle, written into the job's own workspace by a fresh name and a rename. */
   async function bundle(req: IncomingMessage, sha: string) {
+    // ignore: a token that doesn't resolve is no job; refused below
     const who = await whoami(bearer(req)).catch(() => undefined);
     if (who?.kind !== "run" || !who.workspace || who.profile === "check") throw fail(401, "a live agent job's own token is required");
     const ws = insideNoLinks(tasksDir, join(tasksDir, who.workspace), "workspace");
@@ -240,6 +242,7 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   async function serveBundle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const m = /^\/v1\/bundles\/([A-Za-z][A-Za-z0-9]*-\d+)\/([0-9a-f]{40})$/.exec(String(req.url ?? "").split("?")[0]!);
     if (!m || req.method !== "GET") return false;
+    // ignore: a token that doesn't resolve is no job; refused below
     const who = await whoami(bearer(req)).catch(() => undefined);
     if (who?.kind !== "module" || (who as { own?: boolean }).own !== true || !mayReadBundles(String(who.module))) { sendJson(res, 403, { error: "only a code host reads job bundles" }); return true; }
     const scratch = mkdtempSync(join(runsDir, ".bundle-"));

@@ -206,6 +206,7 @@ export function createRouting(d: RoutingDeps) {
   }
 
   let lock: Promise<unknown> = Promise.resolve();
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   const serial = <T>(f: () => Promise<T>): Promise<T> => { const run = lock.then(f); lock = run.catch(() => {}); return run; };
 
   return {

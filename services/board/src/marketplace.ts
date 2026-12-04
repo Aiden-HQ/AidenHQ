@@ -102,6 +102,7 @@ export function createResolver(fetchFn: typeof fetch, now: () => number = Date.n
   const lookup = async (repo: string, path?: string, at?: string) => {
     const until = new Date(now() - MIN_AGE_MS).toISOString().replace(/\.\d+Z$/, "Z");
     const q = new URLSearchParams({ per_page: "1", ...(at ? { sha: at } : { until }), ...(path ? { path } : {}) });
+    // ignore: an unreachable commit read is refused below
     const res = await fetchFn(`https://api.github.com/repos/${repo}/commits?${q}`, { headers: { accept: "application/vnd.github+json", "user-agent": "aidenhq-board" } }).catch(() => null);
     if (!res?.ok) throw new CommitUnreadable("can't read that repository's commits; it must be public or reachable");
     const [c] = (await res.json()) as { sha?: string; commit?: { committer?: { date?: string }; author?: { date?: string } } }[];
@@ -124,6 +125,7 @@ const repoOf = (url?: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:
 /** Whether `head` is ahead of `base` (GitHub's compare): false when it is behind, diverged or unreadable. */
 export type Descends = (repo: string, base: string, head: string) => Promise<boolean>;
 export const createDescends = (fetchFn: typeof fetch): Descends => async (repo, base, head) => {
+  // ignore: an unreachable compare reads as not ahead
   const res = await fetchFn(`https://api.github.com/repos/${repo}/compare/${base}...${head}`, { headers: { accept: "application/vnd.github+json", "user-agent": "aidenhq-board" } }).catch(() => null);
   return res?.ok ? ((await res.json().catch(() => ({}))) as { status?: string }).status === "ahead" : false;
 };
@@ -158,6 +160,7 @@ export async function marketplacesOf(catalog: Entry[], resolve: Resolve, descend
     const repo = repoOf(row.source);
     if (!repo || !row.sha) return;
     const path = row.path || undefined;
+    // ignore: an unreadable commit reads as none
     const [latest, held] = await Promise.all([resolve(repo, { path }).catch(() => undefined), resolve(repo, { path, at: row.sha }).catch(() => undefined)]);
     // An update only when the newest folder commit builds on what is pinned (a pin on a release branch is not moved sideways).
     if (latest && held) Object.assign(row, { latest, newer: latest.sha !== held.sha && (await descends(repo, held.sha, latest.sha)) });

@@ -42,6 +42,7 @@ export async function sessionDirs(root: string, agentId: string): Promise<string
 async function newestLocal(root: string, agentId: string, since: number): Promise<string | undefined> {
   let best: { file: string; at: number } | undefined;
   for (const f of (await Promise.all((await sessionDirs(root, agentId)).map(rolloutsUnder))).flat()) {
+    // ignore: an unreadable file counts as not newer
     const at = (await stat(f).catch(() => null))?.mtimeMs ?? 0;
     if (at >= since && (!best || at > best.at)) best = { file: f, at };
   }

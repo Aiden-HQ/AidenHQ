@@ -111,6 +111,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
   const [launched, setLaunched] = useState(false);
   const allWays = flow.ways;
   useEffect(() => {
+    // ignore: each list loads without it and reads as none
     void Promise.all([api.organisations().catch(() => null), allWays ? api.session().catch(() => null) : null]).then(([o, s]) => {
       const mine = o?.organisations.filter((x) => x.connections.includes(flow.module)) ?? [];
       // Whose app this module's client is now: the organisation applied to it, not the global pick (a pasted client clears it).

@@ -46,6 +46,7 @@ export function createConnectionHealth({ connections, resolver, timeoutMs = 4000
       const to = await resolver.resolve(new URL(served ? "healthz" : "/healthz", url).href);
       const r = await fetch(`http://${to.host}:${to.port}${to.path}`, { signal: AbortSignal.timeout(timeoutMs) });
       let j: Record<string, unknown> = {};
+      // ignore: an answer that isn't JSON has no detail
       try { j = JSON.parse(await r.text()); } catch {}
       const detail = typeof j.detail === "string" ? j.detail.slice(0, 200) : undefined;
       const channels = j.channels && typeof j.channels === "object" ? Object.fromEntries(Object.entries(j.channels as Record<string, unknown>).map(([k, v]) => [k, v === true])) : undefined;
@@ -102,6 +103,7 @@ export async function readHealth({ resolver, url, timeoutMs = 4000, maxBytes = 8
         });
         res.on("end", () => {
           let j: Record<string, unknown> = {};
+          // ignore: an answer that isn't JSON has no detail
           try { const p = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); if (p && typeof p === "object" && !Array.isArray(p)) j = p; } catch {}
           answer(res.statusCode ?? 0, j);
         });

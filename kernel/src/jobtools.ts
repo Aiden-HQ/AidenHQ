@@ -225,6 +225,7 @@ export function createModuleTool({ db, whoami, decl, asserter, resolver, secret,
   }
   /** The live kernel job this token names (whoami: on its own agent and task, admitted or running), or 401. */
   const liveJob = async (token: string) => {
+    // ignore: a token that doesn't resolve is no job; refused below
     const who = await whoami(token).catch(() => undefined);
     if (who?.kind !== "run" || !who.job || !who.task || !who.agent) throw new JobToolError(401, "unauthorized", "a kernel job's own token is required");
     return who as typeof who & { job: string; task: string; agent: string };

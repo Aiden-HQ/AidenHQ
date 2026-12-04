@@ -20,7 +20,7 @@ export function refuses(mode: Mode, method: string, url: string): boolean {
   const m = method.toUpperCase();
   if (mode === "read") return m !== "GET" && m !== "HEAD";
   let path = url;
-  try { path = new URL(url).pathname; } catch { /* not a URL: the whole string */ }
+  try { path = new URL(url).pathname; } catch { /* ignore: not a URL: the whole string */ }
   return m === "DELETE" || (!["GET", "HEAD", "OPTIONS"].includes(m) && DESTRUCTIVE.test(path));
 }
 
@@ -63,7 +63,7 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
   const targetOf = new Map<string, string>();
   const seeded = new Set<string>();
   let state = o.state ?? null;
-  const block = (b: Blocked) => { blocked.push(b); if (o.log) try { appendFileSync(o.log, JSON.stringify(b) + "\n"); } catch { /* the list still has it */ } };
+  const block = (b: Blocked) => { blocked.push(b); if (o.log) try { appendFileSync(o.log, JSON.stringify(b) + "\n"); } catch { /* ignore: the list still has it */ } };
   const seedScript = (s: StorageState) => `(() => { try {
     const all = ${JSON.stringify(Object.fromEntries(s.origins.map((x) => [x.origin, x.localStorage])))}, items = all[location.origin];
     if (items && !localStorage.getItem("__uiReviewSeeded")) { for (const i of items) localStorage.setItem(i.name, i.value); localStorage.setItem("__uiReviewSeeded", "1"); }
@@ -95,6 +95,7 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     const m = JSON.parse(String(ev.data)) as Msg;
     if (m.id !== undefined) { waiting.get(m.id)?.(m); waiting.delete(m.id); return; }
     const p = m.params ?? {};
+    // ignore: a target that detached has nothing to guard
     if (m.method === "Target.attachedToTarget") void attached(p.sessionId as string, p.targetInfo as never).catch(() => {});
     else if (m.method === "Target.detachedFromTarget") urls.delete(p.sessionId as string);
     else if (m.method === "Target.targetInfoChanged") { const t = p.targetInfo as { targetId: string; url: string }, s = targetOf.get(t.targetId); if (s) urls.set(s, t.url); }
@@ -116,7 +117,7 @@ export async function installGuard(cdp: string, mode: Mode, o: { log?: string; s
     mode,
     blocked: () => [...blocked],
     seed: (s) => { state = s; seeded.clear(); },
-    close: () => { closing = true; try { ws.close(); } catch { /* gone */ } },
+    close: () => { closing = true; try { ws.close(); } catch { /* ignore: gone */ } },
   };
 }
 

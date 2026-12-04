@@ -35,6 +35,7 @@ export function setTheme(t: Theme) {
   try {
     if (t === "system") localStorage.removeItem(KEY);
     else localStorage.setItem(KEY, t);
+  // ignore: no storage: the theme isn't kept
   } catch {}
   apply(t);
 }

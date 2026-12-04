@@ -62,8 +62,8 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
   const tabs = new Map<string, Tab>(), done: Recording[] = [], closing: Promise<void>[] = [];
   // Own clip names, so a second recorder in the folder never replaces the first's; a mark left by an earlier browser is not this one's flow.
   let n = 0, flow: string | undefined, markAt = 0;
-  try { if (o.marks) markAt = statSync(o.marks).mtimeMs; } catch { /* none yet */ }
-  const ack = (at: number) => { if (o.marks) try { writeFileSync(`${o.marks}.ack`, String(at)); } catch { /* the mark still applies */ } };
+  try { if (o.marks) markAt = statSync(o.marks).mtimeMs; } catch { /* ignore: none yet */ }
+  const ack = (at: number) => { if (o.marks) try { writeFileSync(`${o.marks}.ack`, String(at)); } catch { /* ignore: the mark still applies */ } };
   ack(markAt);
   const stamp = Date.now().toString(36);
   // The flow's motion samples are read into its clip. The request goes out at once so a sample taken before the cut lands in the closing clip; bounded so a vanished Chrome never blocks saving.
@@ -115,7 +115,7 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
     ticks++;
     if (o.marks) {
       let at = 0;
-      try { at = statSync(o.marks).mtimeMs; } catch { /* not marked yet */ }
+      try { at = statSync(o.marks).mtimeMs; } catch { /* ignore: not marked yet */ }
       if (at > markAt) {
         markAt = at;
         try { flow = readFileSync(o.marks, "utf8").replace(/\s+/g, " ").trim().slice(0, 200) || undefined; } catch { flow = undefined; }
@@ -141,12 +141,12 @@ export async function recordPages(cdp: string, dir: string, o: { marks?: string 
       clearInterval(timer);
       for (const t of tabs.values()) finish(t);
       await Promise.all(closing);
-      try { ws.close(); } catch { /* gone */ }
+      try { ws.close(); } catch { /* ignore: gone */ }
       if (o.marks) rmSync(`${o.marks}.ack`, { force: true });
       done.sort((a, b) => a.file.localeCompare(b.file));
       const list = join(dir, "recordings.json");
       let before: Recording[] = [];
-      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* the folder's first recorder */ }
+      try { before = JSON.parse(readFileSync(list, "utf8")) as Recording[]; } catch { /* ignore: the folder's first recorder */ }
       writeFileSync(list, JSON.stringify([...before, ...done], null, 2));
       return done;
     },
@@ -166,6 +166,7 @@ export async function recordFlow(url: string, steps: Step[], o: { out: string; m
     for (const s of steps) await runStep(page, url, s);
     await new Promise((ok) => setTimeout(ok, 400));
     const [clip] = await rec.stop();
+    // ignore: closing what is already closed
     await ctx.close().catch(() => {});
     return clip && { ...clip, file: join(o.out, clip.file) };
   } finally { await l.close(); }

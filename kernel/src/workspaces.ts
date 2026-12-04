@@ -37,7 +37,7 @@ const homeName = (agent: string, task: string) => `${agent}/${task}`.replace(/[^
 /** A session's frozen handbook for that engine and pair (boxes.ts FROZEN_HANDBOOK/readFrozen, which reads the same name). */
 const removeFrozen = (stateDir: string, kind: string, agent: string, task: string) => {
   const f = join(stateDir, "frozen-handbooks", `${kind}/${agent}/${task}`.replace(/[^\w.-]/g, "_"));
-  try { lstatSync(f).isFile() && unlinkSync(f); } catch { /* gone, or never kept: nothing to remove */ }
+  try { lstatSync(f).isFile() && unlinkSync(f); } catch { /* ignore: gone, or never kept: nothing to remove */ }
 };
 
 /** The fraction of each filesystem used (as `df` and the DiskSpaceLow rule count it), the fullest one. */
@@ -128,6 +128,7 @@ export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, l
           // Unknown is a thrown error, a lookup over LOOKUP_MS, or an answer that isn't one (undefined: a 5xx, a 404).
           const ask = (t: string) => {
             let timer: number | NodeJS.Timeout | undefined;
+            // ignore: a failed lookup reads as unknown
             return Promise.race([stillClosed(t), new Promise<undefined>((ok) => { timer = setTimeout(ok, LOOKUP_MS); })]).catch(() => undefined).finally(() => clearTimeout(timer));
           };
           const answers = await Promise.all(tasks.map(ask));

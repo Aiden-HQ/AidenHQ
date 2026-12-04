@@ -76,6 +76,7 @@ export function createReviews({ slot, secret, resolver, modelToken, timeoutMs = 
         res.on("end", () => {
           if ((res.statusCode ?? 500) >= 300) return reject(fail(502, "bad_reviewer", `${s.module} answered ${res.statusCode}`));
           let a: { accepted?: unknown; instance?: unknown } | null = null;
+          // ignore: an answer that isn't JSON doesn't accept the review
           try { a = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}") as { accepted?: unknown; instance?: unknown }; } catch {}
           // Only the contract's own answer accepts the review: a 200 that names no `accepted: true` is a misrouted or broken
           // endpoint, which is a failed dispatch now rather than a review that waits out its window for a verdict never sent.
@@ -156,6 +157,7 @@ export function createReviews({ slot, secret, resolver, modelToken, timeoutMs = 
         const live: { req?: http.ClientRequest; cancelled?: boolean } = {};
         const sending = dispatch(s, { id, token, model_token: modelToken(component), request }, live);
         // A dispatch left hanging by an ended review is dropped (its late answer is no one's), never an unhandled rejection.
+        // ignore: a dispatch dropped by an ended review has no one to tell
         sending.catch(() => {});
         const first = await Promise.race([sending.then((ack) => ({ ack })), answer.then((ended) => ({ ended }))]);
         // Ended first: the review is over, so a dispatch still resolving its target is told to stop and a sent one is dropped.

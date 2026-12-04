@@ -265,7 +265,7 @@ const ops: Record<string, (a: any) => unknown> = {
 };
 
 let last = 0;
-const timer = setInterval(() => { try { prune(); } catch { /* the next tick tries again */ } }, pruneEveryMs);
+const timer = setInterval(() => { try { prune(); } catch { /* ignore: the next tick tries again */ } }, pruneEveryMs);
 parentPort!.on("message", (m: { id: number; op: string; args: unknown } | { close: true }) => {
   if ("close" in m) { clearInterval(timer); db.close(); parentPort!.postMessage({ closed: true }); return; }
   try {

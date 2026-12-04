@@ -70,6 +70,7 @@ export async function requireAgentCaller(pc: Paperclip, req: IncomingMessage, ok
   let g: Grant | undefined;
   try {
     g = me && grantsTable(process.env.AIDENHQ_GRANTS_FILE)()[me.id];
+  // ignore: an unreadable grants file grants nothing; refused below
   } catch {}
   if (!me || !g || !ok(g)) throw new Refused(refusal);
   return { agent: { ...me, companyId: pc.companyId }, caller, grant: g };
@@ -150,6 +151,7 @@ export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_00
     if (!token) throw new Refused("refused: the apps internal token is not configured (APPS_INTERNAL_TOKEN_FILE)");
     headers.authorization = `Bearer ${token}`;
   }
+  // ignore: an unreachable apps-mcp is refused below
   const res = await fetch(`${APPS_URL}${path}`, { headers, signal: AbortSignal.timeout(timeoutMs) }).catch(() => undefined);
   if (!res) throw new Refused("apps-mcp is not reachable");
   const text = await res.text();

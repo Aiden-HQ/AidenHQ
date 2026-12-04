@@ -14,6 +14,7 @@ export interface EngineDecl { kind: string; bin: string; live_input?: boolean }
 function requireYaml(moduleDir: string) {
   try { return createRequire(join(moduleDir, "module.yaml"))("yaml"); } catch (e) {
     for (const dir of (process.env.NODE_PATH ?? "").split(":").filter(Boolean)) {
+      // ignore: a dir without the package is skipped; the first error is thrown below
       try { return createRequire(join(resolve(dir), "x.js"))("yaml"); } catch {}
     }
     throw e;

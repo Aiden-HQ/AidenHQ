@@ -149,6 +149,7 @@ export class SourceStore {
         await c.query("COMMIT");
         return r;
       } catch (err) {
+        // ignore: the rollback of a failed write; the write's own error is handled below
         await c.query("ROLLBACK").catch(() => undefined);
         // Two writers inserted the same new row at once: the second retries as an update.
         if ((err as { code?: string }).code === "23505" && attempt === 0) continue;

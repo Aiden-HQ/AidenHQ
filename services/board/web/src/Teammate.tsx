@@ -54,6 +54,7 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
     try {
       await api.pauseAgent(key, { paused: !paused });
       setNote("");
+      // ignore: the roster refreshes on the next event or poll
       void load(QUERIES.roster.key, QUERIES.roster.fetch, QUERIES.roster.persist, true).catch(() => {});
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();

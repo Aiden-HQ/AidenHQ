@@ -21,6 +21,7 @@ export function createBrake({ db, owner, timezone, now = Date.now }: { db: Datab
     const day = dayStart(ownerDay(t, timezone?.()), timezone?.());
     db.prepare("DELETE FROM notify_brake WHERE at < ?").run(day - 86_400_000);
     if (b.decision !== true) {
+      // ignore: unreadable comments read as none
       const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=100`).catch(() => undefined);
       if (r?.status === 200) {
         const list = (Array.isArray(r.json) ? r.json : (r.json?.comments ?? [])) as { body?: string; authorType?: string; authorAgentId?: string; createdAt?: string }[];

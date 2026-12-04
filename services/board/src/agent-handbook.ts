@@ -103,6 +103,7 @@ export async function history(key: string, instance: string | undefined, localMo
       const [sha, at, subject] = head!.split("\x1f");
       const touched = names.map((n) => n.trim()).filter(Boolean);
       const file = touched.includes(files[1]!) ? files[1]! : files[0]!;
+      // ignore: a revision without the file reads as none
       const show = (rev: string) => git("show", `${rev}:${file}`).catch(() => null);
       rows.push({ sha: sha!, at: at!, subject: subject!, files: touched, source: "instance", kind: file === files[1] ? "handbook" : "rules", after: await show(sha!), before: await show(`${sha}^`) });
     }

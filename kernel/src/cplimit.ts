@@ -34,6 +34,7 @@ export class TooLarge extends Error { status = 502; code = "too_large"; construc
 
 /** A response's body, read up to `max` bytes: a longer one is cancelled where it stands and refused (TooLarge). */
 export async function readCapped(r: Response, max = MAX_ANSWER): Promise<Buffer> {
+  // ignore: the body is only being freed
   if (Number(r.headers.get("content-length") ?? 0) > max) { await r.body?.cancel().catch(() => {}); throw new TooLarge(); }
   if (!r.body) return Buffer.alloc(0);
   const chunks: Uint8Array[] = [];

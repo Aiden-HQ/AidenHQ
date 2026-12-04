@@ -12,6 +12,7 @@ export function hashPath(): string {
   let decoded = path;
   try {
     decoded = decodeURIComponent(path);
+  // ignore: a malformed escape keeps the raw path
   } catch {}
   return q < 0 ? decoded : `${decoded}${raw.slice(q)}`;
 }
@@ -99,6 +100,7 @@ export const VIEW_CHUNKS = {
 };
 
 export function prefetchView(view: string) {
+  // ignore: a failed prefetch loads when the view opens
   void VIEW_CHUNKS[view as keyof typeof VIEW_CHUNKS]?.().catch(() => {});
   for (const x of VIEW_QUERIES[view] ?? []) prefetch(x.key, x.fetch, x.persist);
 }
@@ -115,6 +117,7 @@ export function landsOnBoard(): boolean {
  */
 export function preloadBoot() {
   adoptStoredAccount();
+  // ignore: a failed prefetch loads when the view opens
   const quiet = (p: Promise<unknown>) => void p.catch(() => {});
   quiet(load("session", api.session, false));
   if (landsOnBoard()) quiet(load("board", api.board));
@@ -122,5 +125,6 @@ export function preloadBoot() {
   if (!h || h.startsWith("approvals/")) quiet(load(QUERIES.home.key, QUERIES.home.fetch, false));
   // The other pages' code once the first screen is up, so a tab never waits on a download.
   const idle = globalThis.requestIdleCallback ?? ((f: () => void) => setTimeout(f, 2_000));
+  // ignore: a failed prefetch loads when the view opens
   setTimeout(() => idle(() => Object.values(VIEW_CHUNKS).forEach((f) => void f().catch(() => {}))), 3_000);
 }

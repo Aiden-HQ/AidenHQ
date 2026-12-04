@@ -59,6 +59,7 @@ async function complete(o: AskOptions, input: Message[], withImages: boolean): P
     return call();
   }
   const first = call();
+  // ignore: a failed probe is reported by the first call's own result
   probes.set(id, first.catch(() => {}));
   return first;
 }

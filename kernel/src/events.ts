@@ -553,6 +553,7 @@ export function createEvents(o: {
         const seen = await store.call<number | undefined>("seen", { connections: r.grants.map((g) => g.connection) });
         const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
         // A routine's own state, as Paperclip has it now (unknown when it can't be read): a paused reader's events wait.
+        // ignore: a routine that can't be read is unknown
         const st = r.routine ? await o.routine(r.routine.id).catch(() => null) : null;
         const conns = r.grants.map((g) => g.connection);
         out.push({

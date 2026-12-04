@@ -84,10 +84,12 @@ export class McpAuth {
   async scopes(which: { account?: string; client_id?: string } = {}): Promise<{ supported: string[]; recommended: string[] } | undefined> {
     // One account's or one new app's own offer: asked each time, never kept.
     const q = new URLSearchParams(Object.entries(which).flatMap(([k, v]) => (v ? [[k, v]] : [])));
+    // ignore: an unreachable proxy offers no scopes
     if (q.size) return this.call<{ supported: string[]; recommended: string[] }>("GET", `/auth/scopes?${q}`).catch(() => undefined);
     // The offer is the proxy's own config: kept ten minutes once it answers (every Connections and board load reads it). A
     // proxy without its address yet answers nothing, so that is asked again each time.
     if (this.offered && Date.now() - this.offered.at < 600_000) return this.offered.scopes;
+    // ignore: an unreachable proxy offers no scopes
     const scopes = await this.call<{ supported: string[]; recommended: string[] }>("GET", "/auth/scopes").catch(() => undefined);
     if (scopes) this.offered = { at: Date.now(), scopes };
     return scopes;

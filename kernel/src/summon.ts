@@ -107,6 +107,7 @@ export const httpCall = (secret: (n: string) => string, resolver: Resolver) => a
       res.on("error", reject).on("aborted", () => reject(new Error(`${op}: the answer broke off`)));
       res.setEncoding("utf8").on("data", (c) => { if (text.length < 1_000_000) text += c; }).on("end", () => {
         let json: unknown = {};
+        // ignore: a response that isn't JSON stays an empty object
         try { json = JSON.parse(text); } catch {}
         resolve({ status: res.statusCode ?? 502, json });
       });
