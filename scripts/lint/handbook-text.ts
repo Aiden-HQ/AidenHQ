@@ -190,7 +190,7 @@ test("the Steward handbook's monitor rule arms the next check and re-arms instea
 });
 
 test("the Steward handbook's catch-up posts one combined hold summary per task", () => {
-  const problems = combinedHoldProblems(stewardHandbook, "## Your log", [/one combined hold summary per task/, /one owner-facing comment per held area/]);
+  const problems = combinedHoldProblems(stewardHandbook, "## Your log", [/one combined hold summary per task/, /Never post one owner-facing comment per held area/]);
   assert.deepEqual(problems, []);
   assert.deepEqual(combinedHoldMessage("agents/fleet-steward/AGENTS.md", problems), "");
   // Removing the paragraph is what the lint must catch.
@@ -200,7 +200,7 @@ test("the Steward handbook's catch-up posts one combined hold summary per task",
 
 test("the chief of staff handbook's Approvals and fleet control carries the combined hold summary rule", () => {
   const heading = "## Approvals and fleet control";
-  const problems = combinedHoldProblems(chiefHandbook, heading, [/one combined summary/, /one message per held area/]);
+  const problems = combinedHoldProblems(chiefHandbook, heading, [/one combined summary/, /Never one message per held area/]);
   assert.deepEqual(problems, []);
   assert.ok(sectionBody(chiefHandbook, heading), "the section is present");
   // Removing the bullet is what the lint must catch.
