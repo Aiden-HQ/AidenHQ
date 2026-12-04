@@ -81,6 +81,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, fact
         const repliedAt = Date.now();
         void (async () => {
           if (!latency.has(timed)) {
+            // ignore: an unreadable comment list skips the latency sample
             const r = await owner("GET", `/api/issues/${encodeURIComponent(task)}/comments?order=desc&limit=100`).catch(() => undefined);
             const c = (Array.isArray(r?.json) ? r.json : []).find((x: { id?: unknown }) => x.id === timed) as { createdAt?: string } | undefined;
             const at = Date.parse(c?.createdAt ?? "");

@@ -426,6 +426,7 @@ function AgentPane({ task, member, focus, board, reload, onChanged, toast, moved
     try {
       const v = await api.issue(selected);
       if (live.current) setPart(v);
+    // ignore: the part keeps its last view; the next refresh reads again
     } catch {}
   }, [selected]);
   // The task itself is the part: follow the task's own reloads.
@@ -1050,6 +1051,7 @@ function Composer({ issue, reload, toast, to, crew = [], moved }: { issue: Issue
     try {
       if (text) localStorage.setItem(key, text);
       else localStorage.removeItem(key);
+    // ignore: no storage: the draft isn't kept
     } catch {}
   }, [key, text]);
   function add(list: FileList | null | undefined) {

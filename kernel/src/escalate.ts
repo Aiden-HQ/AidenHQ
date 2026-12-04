@@ -130,6 +130,7 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
   async function ownersCall(t: Issue) {
     if (!OWNER_CALL.test(String(t.title ?? ""))) return false;
     const d = await parentOf(t);
+    // ignore: an agent that can't be read has no roles
     const roles = d?.assigneeAgentId ? (await asker(d.assigneeAgentId).catch(() => undefined))?.roles : undefined;
     return Boolean(roles?.includes(SETTLER));
   }
@@ -140,6 +141,7 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
     return Boolean(p && !CLOSED.includes(String(p.status)) && p.assigneeUserId && !p.assigneeAgentId);
   }
   /** The task's agent, as the owner channel reads it; undefined when it has none or can't be read (never the chief then). */
+  // ignore: an agent that can't be read is none
   const agentOf = async (t: Issue) => (t.assigneeAgentId ? await asker(t.assigneeAgentId).catch(() => undefined) : undefined);
 
   /**

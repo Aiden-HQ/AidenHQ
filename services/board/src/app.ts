@@ -445,6 +445,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   async function runView(id: string) {
     const run = await runOf(id);
     if (!run) throw new HttpError(404, "the kernel has no such run");
+    // ignore: an unreadable task shows no issue
     const [agents, issue] = await Promise.all([pc.agents(), run.issueId ? pc.issueSummary(run.issueId).catch(() => undefined) : undefined]);
     return { ...run, agent: agents.find((a) => a.id === run.agentId)?.name ?? "Agent", issue: issue ? { identifier: issue.identifier, title: issue.title } : null };
   }
@@ -580,7 +581,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const issue = await pc.createIssue({ title: `${what} the ${name} connection`, description: `The owner's own change on the board: ${what.toLowerCase()} the connection ${name}. The kernel keeps its record.`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
     try {
       const done = await send(issue.id, credential);
-      await pc.updateIssue(issue.id, { status: "done" }).catch(() => {});
+      await pc.updateIssue(issue.id, { status: "done" }).catch((err) => log.warn({ issue: issue.identifier, connection: name, err: String((err as Error)?.message ?? err).slice(0, 300) }, "connection change filed but its task not closed"));
       log.info({ issue: issue.identifier, connection: name }, "connection change filed");
       return { ...done, identifier: issue.identifier, task: issue.id };
     } catch (e) {
@@ -588,10 +589,13 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const why = String((e as Error).message).slice(0, 300);
       // 0 or 5xx: the kernel may have written it, so the task stays open to show whatever it did.
       if (status === 0 || status >= 500) {
+        // ignore: the note is best effort; the error thrown below tells the caller
         await pc.addComment(issue.id, `**Outcome unknown:** ${why}. The kernel may still have recorded this change.`).catch(() => {});
         throw new HttpError(502, `couldn't tell whether the change was saved (${issue.identifier}): ${why}`);
       }
+      // ignore: the note is best effort; the error thrown below tells the caller
       await pc.addComment(issue.id, `**Not saved:** ${why}`).catch(() => {});
+      // ignore: the cancel is best effort; the error thrown below tells the caller
       await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
       throw new HttpError(status === 409 ? 409 : status === 401 || status === 403 ? status : 422, status === 409 ? "this connection changed elsewhere; reload it and save again" : why);
     }
@@ -634,11 +638,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (!(e as { refused?: boolean }).refused) {
         // A lost response, a timeout or a 5xx: the kernel may have filed it, so the task stays open to show whatever it did.
         const why = String((e as Error).message).slice(0, 300);
+        // ignore: the note is best effort; the error thrown below tells the caller
         await pc.addComment(issue.id, `**Outcome unknown:** ${why}. The kernel may still have filed this change.`).catch(() => {});
         log.warn({ issue: issue.identifier, err: why }, "settings change outcome unknown");
         throw new HttpError(502, `couldn't tell whether the change was written (${issue.identifier}): ${why}`);
       }
+      // ignore: the note is best effort; the error thrown below tells the caller
       await pc.addComment(issue.id, `**Not written:** ${String((e as Error).message).slice(0, 500)}`).catch(() => {});
+      // ignore: the cancel is best effort; the error thrown below tells the caller
       await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
       log.warn({ issue: issue.identifier, err: String((e as Error).message).slice(0, 300) }, "settings change not written");
       // 409: what the owner previewed moved (an install's plan): the page shows it again.
@@ -652,6 +659,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** The task a run is attached to, and the user's tasks it works on. */
   async function runContext(issueId: string | null, prefix: string): Promise<RunContext> {
     if (!issueId) return { run: null, tasks: [] };
+    // ignore: an unreadable issue shows no run
     const issue = await pc.issueSummary(issueId).catch(() => undefined);
     if (!issue) return { run: null, tasks: [] };
     const tasks = runTasks(issue, prefix);
@@ -660,6 +668,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   }
 
   /** Names the tasks that carry only an identifier, looked up at once. */
+  // ignore: a task whose title can't be read keeps its identifier
   const titled = (tasks: TaskRef[]) => Promise.all(tasks.filter((t) => t.title == null).map(async (t) => (t.title = (await refCache(t.identifier).catch(() => null))?.title)));
 
   async function activity(ctx: { agents: Awaited<ReturnType<typeof pc.agents>>; prefix: string }, withPast: boolean) {
@@ -817,6 +826,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const missing = [...new Set(open.filter((i) => i.parentId && crew(i) && !known.has(i.parentId)).map((i) => i.parentId!))];
     // Every board refresh asks again: a parent closed long ago changes rarely (a minute's cache), and a part's comments are
     // read again only when the part has changed.
+    // ignore: an unreadable parent is skipped
     for (const p of await Promise.all(missing.map((id) => pc.issueSummary(id).catch(() => null)))) if (p) known.set(p.id, p);
     const ownCommentAt = async (part: Issue) => {
       const stamp = part.lastActivityAt ?? part.updatedAt;
@@ -915,8 +925,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       pc.comments(issue.id),
       working(ctx),
       pc.attachments(issue.id).catch(() => []),
+      // ignore: an unreadable parent or tree is left out of the view
       issue.parentId ? pc.issueSummary(issue.parentId).catch(() => undefined) : undefined,
       // The crew works in sub-tasks of the user's task: read with their latest words in one call.
+      // ignore: an unreadable parent or tree is left out of the view
       issue.assigneeUserId === ctx.me ? pc.tree([issue.id], 1, 1, goneSignal()).catch(() => undefined) : undefined,
       bylines(),
       gradesOf([issue.id]),
@@ -956,6 +968,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       executor: executorOf(issue, ctx.assignees),
       replyTarget: replyTarget(issue, ctx.assignees, crew.length > 0),
       scheduled: store.schedules().get(issue.id) ?? null,
+      // ignore: an unreadable routine shows no schedule detail
       recurring: rec ? recurringView(rec, await pc.routine(rec.routineId).catch(() => undefined), timeFormat()) : null,
       working: busy.map.get(issue.identifier) ?? null,
       comments: comments.map((c) => ({ ...commentView(c, ctx.me, ctx.agents), ...byOf(names, c.id), ...(replyQuestions(c.body) ? { questions: replyQuestions(c.body) } : {}) })),
@@ -981,6 +994,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const todo = issues.filter((i) => !warming.has(i.id));
     for (const i of todo) warming.add(i.id);
     const next = async () => {
+      // ignore: a failed warm-up is read again when the view opens
       for (let i = todo.shift(); i; i = todo.shift()) await chatMessages(i, ctx).catch(() => {}).finally(() => warming.delete(i!.id));
     };
     return Promise.all([next(), next(), next(), next()]).then(() => swr.touch());
@@ -1006,6 +1020,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (i.assigneeAgentId || !i.descriptionTruncated) return chatAgent(i);
     // A row gone since the list was read (deleted) has no agent here; the next list leaves it out.
     if (!markers.has(i.id)) {
+      // ignore: a row that can't be read is left out
       const whole = await pc.issue(i.id).catch(() => undefined);
       if (!whole) return undefined;
       markers.set(i.id, chatAgent(whole));
@@ -1027,10 +1042,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       working(ctx),
       liveRuns(),
       pc.children(issue.id).catch(() => [] as Issue[]),
+      // ignore: an unreadable parent or tree is left out of the view
       issue.parentId ? pc.issueSummary(issue.parentId).catch(() => undefined) : undefined,
       bylines(),
       cardsOf("recent", { limit: 50 }),
       runLinks(issue.id, ctx.agents),
+      // ignore: a flow that can't be read shows none
       opts.flow?.task(issue.id).catch(() => null) ?? null,
     ]);
     const ids = new Set([issue.id, ...kids.map((k) => k.id)]);
@@ -1456,6 +1473,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (store.meta(readyKey(issue.id))) store.setMeta(bound, issue.id);
     });
     const have = store.recurring(issue.id);
+    // ignore: an unreadable routine shows no schedule detail
     const recurring = have ? recurringView(have, await pc.routine(have.routineId).catch(() => undefined), timeFormat()) : null;
     return { identifier: issue.identifier, schedule: recurring ? { words: recurring.summary, nextRunAt: recurring.nextRunAt } : null, recurring };
   }
@@ -1496,6 +1514,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           const words = relayableWords(source.comment, ctx.me);
           assertFresh(source.comment);
           if (!REF.test(target)) throw new Refused("refused: target must be a task identifier");
+          // ignore: an unreadable target is refused below
           const dest = await pc.issue(target).catch(() => undefined);
           const agent = dest && ctx.assignees.find((a) => a.key === dest.assigneeAgentId);
           if (!dest || !agent || dest.assigneeAgentId === cos.id) throw new Refused("refused: target must be a task assigned to an engineer");
@@ -1846,7 +1865,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   async function connectedOf(): Promise<(module: string) => boolean> {
     const catalog = readSources(settingsFiles()).catalog;
     // A states read that failed proves nothing: a module with a setup flow or a sign-in then reads not connected.
+    // ignore: a failed read proves nothing; the states read as unknown
     const flows = await (setupFlows?.states() ?? Promise.resolve([])).catch(() => undefined);
+    // ignore: a failed read proves nothing; the states read as unknown
     const signIns = await signInStates().catch(() => undefined);
     const flowed = (module: string) => (opts.setupFlows?.flows ?? []).some((f) => f.module === module);
     // A sign-in's id is its module's name (compile): its live state, "none" for one that needs no sign-in.
@@ -1880,6 +1901,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const jobsOf = (agentKey: string, triggeredAt: string) => {
       const id = agents.find((a) => a.metadata?.setupKey === `aidenhq:${agentKey}`)?.id;
       if (!id) return Promise.resolve(null);
+      // ignore: an unreadable run list shows no run
       return work.agent(id, new Date(Date.parse(triggeredAt) - JOB_AFTER_TRIGGER_MS).toISOString()).catch(() => null);
     };
     // Whether each need is connected now is the Library's own reading of it: a failed run offers to repair the one that isn't.
@@ -1904,6 +1926,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const repeats = await Promise.all(
       [...store.allRecurring()].map(async ([issueId, rec]): Promise<ScheduledRow | null> => {
         const r = byId.get(rec.routineId);
+        // ignore: an unreadable issue drops the row
         const issue = r && (await pc.issueSummary(issueId).catch(() => undefined));
         if (!r || !issue) return null;
         const v = recurringView(rec, r, timeFormat());
@@ -2174,6 +2197,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { ctx } = inv;
         // Who is working and the connections' states don't depend on the tasks: started with them, not after.
         const extras = Promise.all([working(ctx), opts.google?.status(), signInStates(), bylines(), spendSummary(opts.gateway)]);
+        // ignore: the failure surfaces where it is awaited below; this only marks it handled
         extras.catch(() => {}); // awaited below; this only keeps a failure there from going unhandled meanwhile
         // My day: the tasks the board shows (mine), a settled one kept off until something happens on it (the sweep unsettles it).
         const settledAt = store.settledAt();
@@ -2297,6 +2321,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       path: /^\/api\/routines\/([0-9a-f-]{36})\/pause$/,
       handle: async (m, body) => {
         const ask = parse(RoutinePauseSchema, body);
+        // ignore: an unreadable routine is a 404 below
         const t = await pc.routine(m[1]!).catch(() => undefined);
         if (!t || t.status === "archived") throw new HttpError(404, "no such routine");
         await setRoutinePaused(pc, t, ask.paused);
@@ -2311,6 +2336,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "POST",
       path: /^\/api\/routines\/([0-9a-f-]{36})\/run$/,
       handle: async (m) => {
+        // ignore: an unreadable routine is a 404 below
         const t = await pc.routine(m[1]!).catch(() => undefined);
         if (!t || t.status === "archived") throw new HttpError(404, "no such routine");
         await pc.request("POST", `/api/routines/${t.id}/run`, { source: "manual" });
@@ -2934,6 +2960,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
             full.map(async (i) => {
               const kept = store.meta(`settings-change:${i.id}`);
               const items = kept ? (JSON.parse(kept) as Change[]) : changesOf(i.description);
+              // ignore: an unreadable record list shows no stage
               return items ? [{ identifier: i.identifier, title: i.title, createdAt: i.createdAt, items, ...stageOf(i.status, await records.list("recent", { task: i.id, limit: 50, strict: true }).catch(() => undefined), i.createdAt) }] : [];
             }),
           )
@@ -2962,6 +2989,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     { method: "GET", path: /^\/api\/apps$/, handle: async () =>
         // `node.login_url`: the apps' Tailscale node waiting for its one-time sign-in. A bearer secret, so only here behind the owner's sign-in, never in a notice.
         appsApi("/internal/status").then(
+          // ignore: an apps node that can't be read shows no sign-in link
           async (apps) => ({ apps, node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined) }),
           (e: Error) => ({ apps: [], error: e.message }),
         ),
@@ -3565,6 +3593,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (face) {
         const dir = process.env.BOARD_FACES_DIR ?? "/config/faces";
         for (const [ext, type] of [["svg", "image/svg+xml"], ["png", "image/png"]] as const) {
+          // ignore: no face file with this extension: the next is tried
           const bytes = await readFile(join(dir, `${face[1]}.${ext}`)).catch(() => null);
           if (bytes) return void res.writeHead(200, { ...SECURITY_HEADERS, "content-type": type, "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "cache-control": "private, max-age=300" }).end(bytes);
         }
@@ -3776,6 +3805,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // A missing hashed asset is a 404, never the page: a tab from before a deploy then reloads itself (main.tsx).
     if (!isFile && rel.startsWith("/assets/")) throw new HttpError(404, "not found");
     if (!isFile) file = join(opts.staticDir, "index.html"); // client-side routes
+    // ignore: an unreadable file is a 404 below
     const data = await readFile(file).catch(() => undefined);
     if (!data) throw new HttpError(404, "not found");
     const immutable = rel.startsWith("/assets/");

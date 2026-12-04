@@ -116,6 +116,24 @@ test("an instance pause stops the jobs, the routines and the workloads, and resu
   assert.ok(lines.every((l) => JSON.parse(l).stream === "ops"));
 });
 
+test("a pause whose workload stop fails records what stayed down, and resume restores it", async (t) => {
+  const db = new DatabaseSync(":memory:");
+  const started: Workload[][] = [];
+  const ops = createOps({
+    db, key: () => "ops-key", owner: plane().owner, live: () => [], stop: () => {},
+    runtime: {
+      stopWorkloads: async () => { throw Object.assign(new Error("stopping the module services failed; slack-live left stopped"), { stopped: [{ kind: "deployment", name: "slack-live", replicas: 2 }] }); },
+      startWorkloads: async (w) => void started.push(w),
+    },
+    signins: () => [], agents: () => [], today: () => ({ day: "2026-12-01", month: "2026-12", start: Date.now() - 864e5 }),
+  });
+  const call = await serveOps(t, ops);
+  assert.equal((await call("POST", "/v1/ops/pause", {})).status, 500);
+  assert.deepEqual(JSON.parse(db.prepare("SELECT v FROM ops_state WHERE k = 'pause'").get().v).workloads, [{ kind: "deployment", name: "slack-live", replicas: 2 }]);
+  assert.equal((await call("POST", "/v1/ops/resume", {})).status, 200);
+  assert.deepEqual(started, [[{ kind: "deployment", name: "slack-live", replicas: 2 }]]);
+});
+
 test("an agent pause holds only that agent, and resume never undoes another's hold", async (t) => {
   const { ops, cp, stopped } = rig({ live: [] });
   const call = await serveOps(t, ops);

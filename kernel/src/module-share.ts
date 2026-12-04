@@ -160,7 +160,7 @@ export function vaultValues(dir: string): string[] {
         const st = statSync(p);
         if (st.isDirectory()) walk(p);
         else if (st.isFile() && st.size <= 1_048_576) out.push(readFileSync(p, "utf8"));
-      } catch { /* unreadable: nothing to compare */ }
+      } catch { /* ignore: unreadable: nothing to compare */ }
     }
   };
   walk(dir);

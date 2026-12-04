@@ -11,6 +11,7 @@ const execFileP = promisify(execFile);
 
 /** Removes a tree off the event loop: chmod first (read-only Go module caches, an overlay's mode-000 work dir), then rm. */
 export async function removeTree(dir: string) {
+  // ignore: chmod is best effort; the rm below says if it still can't remove
   await execFileP("chmod", ["-R", "u+rwx", dir]).catch(() => {});
   await rm(dir, { recursive: true, force: true, maxRetries: 2 });
 }

@@ -149,6 +149,7 @@ export class SourceStore {
         await c.query("COMMIT");
         return r;
       } catch (err) {
+        // ignore: the rollback of a failed write; the write's own error is handled below
         await c.query("ROLLBACK").catch(() => undefined);
         // Two writers inserted the same new row at once: the second retries as an update.
         if ((err as { code?: string }).code === "23505" && attempt === 0) continue;
@@ -211,9 +212,14 @@ export class SourceStore {
       error = String((err as Error).message ?? err).slice(0, 500);
       throw err;
     } finally {
-      await this.pool
-        .query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.complete?.total ?? null), error ? null : (pass.complete?.fetched ?? null)])
-        .catch(() => undefined);
+      try {
+        await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.complete?.total ?? null), error ? null : (pass.complete?.fetched ?? null)]);
+      } catch (insert) {
+        const why = String((insert as Error)?.message ?? insert).slice(0, 300);
+        // A failed insert never masks the pass's own error; a pass that succeeded reports it instead of its history being lost.
+        if (error !== null) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        else throw insert;
+      }
     }
   }
 

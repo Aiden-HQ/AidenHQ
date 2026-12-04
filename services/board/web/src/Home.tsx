@@ -142,6 +142,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     const f = requestAnimationFrame(() => {
       if (document.visibilityState !== "visible" || seen.current === asOf) return;
       seen.current = asOf;
+      // ignore: marking Home seen is best effort
       void api.homeSeen(asOf).catch(() => {});
     });
     return () => cancelAnimationFrame(f);
@@ -190,6 +191,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     try {
       if (act === "approve" && row.kind === "approval") (await api.decide(row.card.id, row.card.digest, "approve"), decided(row, "approve"));
       else if (act === "close" && row.kind === "open") (await api.update(row.task.identifier, { status: "done" }), receipt(row, { text: "Marked done" }));
+      // ignore: a failed answer was already said by fail()
       else if (typeof act === "object" && row.kind === "answer") await answer(row, act.answer).catch(() => {});
     } catch (e) {
       fail(e, "do that");
@@ -236,6 +238,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
     setNotify(false);
     try {
       localStorage.setItem(NOTIFY_KEY, "no");
+    // ignore: no storage: the choice isn't kept
     } catch {}
   };
 
@@ -441,6 +444,7 @@ function RowActions({ row, timezone, answer, decided, snooze, done, dismiss }: {
   const run = (f: () => Promise<void>) => async () => {
     setBusy(true);
     // A failed answer was already said (a toast); the buttons come back for another try.
+    // ignore: a failed answer was already said (a toast)
     await f().catch(() => {});
     setBusy(false);
   };
@@ -535,6 +539,7 @@ function RowDetail({ row, timezone, projects, onClose, receipt, ...acts }: { row
   const [busy, setBusy] = useState(false);
   const run = (f: () => Promise<void>) => async () => {
     setBusy(true);
+    // ignore: a failed action was already said by fail()
     await f().catch(() => {});
     setBusy(false);
   };

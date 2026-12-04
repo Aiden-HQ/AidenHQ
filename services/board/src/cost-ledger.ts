@@ -138,6 +138,7 @@ export async function ledgerSummary(d: LedgerDeps, r: LedgerRange, now = Date.no
   const names = Object.keys(W) as (keyof typeof W)[];
   const [agents, spend, s] = await Promise.all([
     d.agents().catch(() => [] as Agent[]),
+    // ignore: unreadable spend reads as unknown
     d.spend().catch(() => null),
     d.report<Summary>("summary", { from: r.from, to: r.to, bucket: r.bucket, offset: r.offset, windows: names.map((n) => W[n].map(iso)), order: [iso(month), iso(end)], top: d.issues ? TASK_SAMPLE : 0, loop: LOOP_CALLS }),
   ]);

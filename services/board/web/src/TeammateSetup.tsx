@@ -38,7 +38,7 @@ export function holdName(ref: string, name: string | null) {
     if (name) sessionStorage.setItem(NAME_KEY(ref), name);
     else sessionStorage.removeItem(NAME_KEY(ref));
   } catch {
-    /* no storage: the name is filed from this page's state */
+    /* ignore: no storage: the name is filed from this page's state */
   }
 }
 

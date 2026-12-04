@@ -57,6 +57,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
       if (pool && !holding.has(run.container)) { holding.add(run.container); pool.adopt(); }
       return await following(run, signal);
     },
+    // ignore: the process group is already gone
     stop({ pid, log }) { if (runAlive(pid, log)) try { process.kill(-pid, "SIGKILL"); } catch {} },
   };
   async function start({ check, image, workspace, cwd, argv, env: given, timeoutMs, readOnly, out, mint }: Parameters<CheckBox["launch"]>[0], boxed: (container: string) => void): Promise<BoxRun> {
@@ -111,6 +112,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
           return (await release(container), "gone");
         }
         if (Date.now() > deadline) {
+          // ignore: the process group is already gone
           try { process.kill(-pid, "SIGKILL"); } catch {}
           return (await release(container), { exit: null, out: logTail(log, KEEP), timedOut: true });
         }

@@ -67,6 +67,7 @@ export class Swr {
       return (await Promise.race([answer(), new Promise<never>((_, no) => (timer = setTimeout(no, waitMs)).unref())])) as Served<T>;
     } catch {
       reading.late = true;
+      // ignore: the last good one is shown
       reading.promise.catch(() => {}); // still on its way (or failed): the last good one is shown
       return { ...(have.value as T), stale: true };
     } finally {

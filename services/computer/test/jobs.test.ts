@@ -2,10 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { JOB_ENV_NAMES, controlAllowed, jobEnvFile, jobFolder } from "../lib.ts";
+import { JOB_ENV_NAMES, Jobs, controlAllowed, jobEnvFile, jobFolder, loadJobs } from "../lib.ts";
 
 const keys = { runner: "runner-key", kernel: "kernel-key", progress: "progress-key" };
 
@@ -59,5 +59,40 @@ test("a job box's env file holds only the allowlisted names: the job's token, it
     assert.equal(env.GIT_CONFIG_VALUE_2, "/opt/aidenhq/hooks");
   } finally {
     for (const k of Object.keys(added)) if (!had.includes(k)) delete process.env[k];
+  }
+});
+
+
+test("a restarted launcher loads saved job records; a corrupt jobs.json refuses the start; a missing one starts empty", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "aidenhq-jobs-file-"));
+  try {
+    const file = join(dir, "jobs.json");
+    const first = new Jobs();
+    first.add({ container: "aidenhq-computer-1", issueId: "PEN-7" });
+    writeFileSync(file, JSON.stringify(first.dump()));
+    const reloaded = new Jobs();
+    loadJobs(reloaded, file);
+    assert.deepEqual(reloaded.containers(), ["aidenhq-computer-1"]);
+    writeFileSync(file, "{not json");
+    assert.throws(() => loadJobs(new Jobs(), file), (e: Error) => {
+      assert.match(e.message, /jobs\.json isn't readable, refusing to start with no job records/);
+      assert.match(e.message, /jobs\.json/);
+      assert.equal((e as Error & { status?: number }).status, 500);
+      return true;
+    });
+    // A valid JSON document that isn't the array the launcher writes (e.g. null) would otherwise read as empty and wipe the records.
+    for (const bad of ["null", "{}", '"x"', "3"]) {
+      writeFileSync(file, bad);
+      assert.throws(() => loadJobs(new Jobs(), file), (e: Error) => {
+        assert.match(e.message, /jobs\.json isn't readable, refusing to start with no job records/);
+        assert.match(e.message, /not the array the launcher writes/);
+        return true;
+      }, `${bad} is corrupt`);
+    }
+    const missing = new Jobs();
+    loadJobs(missing, join(dir, "absent.json"));
+    assert.deepEqual(missing.containers(), []);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });

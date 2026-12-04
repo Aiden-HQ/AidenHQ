@@ -5,10 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openStore, type Store } from "../service/src/store.ts";
 import { apply, BUILTIN, settle, type Ctx, type Ev } from "../service/src/rules.ts";
-import { createJudgment, COALESCE_MS, REANNOUNCE_MS } from "../service/src/judgment.ts";
+import { BATCH_ITEMS, createJudgment, COALESCE_MS, REANNOUNCE_MS } from "../service/src/judgment.ts";
 import { drain, type Kernel } from "../service/src/effects.ts";
 import { corrections, ownerRule, proposeLearned, ruleExecutor } from "../service/src/learn.ts";
 import { lookback, lookbackRuns, settlePage } from "../service/src/reader.ts";
+import { intakeTools } from "../service/src/tools.ts";
 
 const T0 = Date.parse("2026-11-30T10:00:00Z");
 const dbPath = () => join(mkdtempSync(join(tmpdir(), "intake-")), "intake.db");
@@ -239,4 +240,36 @@ test("look-back settles replayed items through the same rules, once per object",
   assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "running", 12, true]]);
   settlePage(s, Array.from({ length: 12 }, (_, i) => replay(`n${i}`, "r9")), 20, () => ctx(s), T0);
   assert.deepEqual(lookbackRuns(s).map((r) => [r.connection, r.state, r.posted, r.complete]), [["google_workspace", "done", 12, true]]);
+});
+
+test("intake_decide refuses missing, empty and non-array decisions instead of deciding nothing", async () => {
+  const s = fresh();
+  const j = createJudgment(s);
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, lookback: async () => [], status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const caller = { agent: "inbox-agent", roles: [] };
+  const settles = async (args: Record<string, unknown>) => {
+    try { return await tool.run(args, caller); } catch (e) { return { error: (e as Error).message }; }
+  };
+  for (const [what, args] of [["missing", {}], ["empty", { decisions: [] }], ["non-array", { decisions: 5 }], ["null", { decisions: null }]] as const) {
+    const r = await settles(args);
+    assert.ok("error" in (r as object), `${what} decisions threw`);
+    assert.match((r as { error: string }).error, /decisions is required: an array of \{ item, outcome \}/, what);
+    assert.notDeepEqual(r, { decided: 0, already: [], unknown: [] }, `${what} decisions never answers decided:0`);
+  }
+});
+
+test("intake_decide accepts one full queue batch and refuses more than the batch ceiling", async () => {
+  const s = fresh();
+  const j = createJudgment(s);
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, lookback: async () => [], status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const caller = { agent: "inbox-agent", roles: [] };
+  const schema = tool.inputSchema as { properties: { decisions: { maxItems: number } } };
+  assert.equal(schema.properties.decisions.maxItems, BATCH_ITEMS, "the schema's cap is the queue's batch ceiling");
+  settlePage(s, Array.from({ length: BATCH_ITEMS + 1 }, (_, i) => mail({ id: `b${i}`, thread: "batch" })), 60, () => ctx(s), T0);
+  const [batch] = j.cut(T0 + COALESCE_MS + 1);
+  const items = j.items(batch, 0).items.map((i) => String(i.item));
+  assert.equal(items.length, BATCH_ITEMS);
+  const full = await tool.run({ decisions: items.map((item) => ({ item, outcome: "nothing" })) }, caller) as { decided: number };
+  assert.equal(full.decided, BATCH_ITEMS, "a full batch is decided, not refused");
+  await assert.rejects(async () => tool.run({ decisions: Array.from({ length: BATCH_ITEMS + 1 }, (_, i) => ({ item: `x${i}`, outcome: "nothing" })) }, caller), new RegExp(`at most ${BATCH_ITEMS} entries`));
 });

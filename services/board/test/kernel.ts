@@ -29,6 +29,8 @@ export async function fakeKernel(): Promise<{
   down: (on: boolean) => void;
   /** A POST to this URL applies, then drops the socket before answering (a kernel restarting mid-write): outcome unknown. */
   dropWrite: (url: string | null) => void;
+  /** The next sign-out answers this status (a kernel that refused to revoke), or drops the socket (null to answer again). */
+  refuseSignOut: (status: number | "drop" | null) => void;
 }> {
   const codes = new Map<string, { account: FakeAccount; origin: string; state: string }>();
   const sessions = new Map<string, FakeAccount>();
@@ -43,6 +45,7 @@ export async function fakeKernel(): Promise<{
   let down = false;
   /** The write route whose answer is lost after it applied (null: none), so only the write the test names drops. */
   let dropWrite: string | null = null;
+  let refuseSignOut: number | "drop" | null = null;
   const server: Server = createServer(async (req, res) => {
     if (down) return void req.socket.destroy();
     let text = "";
@@ -102,6 +105,8 @@ export async function fakeKernel(): Promise<{
         return send(200, { ok: true });
       }
       case "/v1/auth/sign_out":
+        if (refuseSignOut === "drop") return void req.socket.destroy();
+        if (typeof refuseSignOut === "number") return send(refuseSignOut, { error: { message: "the session was not ended" } });
         sessions.delete(body.token);
         return send(200, { ok: true });
       case "/v1/accounts/names":
@@ -147,5 +152,6 @@ export async function fakeKernel(): Promise<{
     refuseExchange: (on) => void (refuseExchange = on),
     down: (on) => void (down = on),
     dropWrite: (url) => void (dropWrite = url),
+    refuseSignOut: (v) => void (refuseSignOut = v),
   };
 }

@@ -472,6 +472,7 @@ const updates = createUpdates({
     try {
       return { record: (await writes.fileKernel("kernel.apply", { args: { repo: repos().instance, branch: r.branch, sha: r.sha, ...(r.reapply ? { reapply: true } : {}) }, task: task.id, requester: UPDATER })).id, task: task.id };
     } catch (e) {
+      // ignore: closing the task is best effort; the original error is rethrown
       await moduleTasks.close("kernel", task.id, { status: "cancelled", body: `Not filed: ${(e as Error).message.slice(0, 500)}` }).catch(() => {});
       throw e;
     }
@@ -506,6 +507,7 @@ const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => mod
 // instance repo's code host, filed as a kernel.apply.
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
+  // ignore: a task that can't be read is unknown
   task: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined) as never,
   owner: async () => (ownerUser ||= String(((await cpJson("/api/cli-auth/me")) as { userId?: string }).userId ?? "")),
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
@@ -569,7 +571,7 @@ const localMerge = () => localMergePass({
   log,
 });
 every(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e) => log("local auto-merge pass failed", { err: errText(e) })), 60_000);
-once(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch(() => {}), 90_000);
+once(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e) => log("local auto-merge pass failed", { err: errText(e) })), 90_000);
 // A kernel-admitted job's computer (boxes.ts): made below, once the gateway it needs is up; a job that ends releases it.
 let boxes: Boxes | undefined;
 const agentKey = (id: string) => String(grantsTable().agents?.[id]?.key ?? id);
@@ -776,6 +778,7 @@ listed = createListedConnections({
 // A shipped definition's first confirmed tool list (Glean, Lightdash): taken from the vendor once it answers (signed in),
 // then never again on its own; the owner's Refresh updates it.
 every(() => {
+  // ignore: the 10-minute pass asks again
   for (const [name, c] of Object.entries(compiledConnections())) if (c.remote && !listed!.schemas(name)) void listed!.refresh(name).catch(() => {});
 }, 600_000);
 const firstRun = {

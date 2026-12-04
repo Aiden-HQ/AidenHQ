@@ -235,6 +235,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
   /** The module's pairing as its endpoint reports it; a flow with no pairing is done, and a failed read is never "unpaired". */
   const pairedOf = async (f: SetupFlowPoint & { token?: string }): Promise<Pairing | undefined> => {
     if (!(f.pair_url ?? f.advanced?.pair_url)) return { paired: true };
+    // ignore: an unreadable pairing reads as unknown
     return readPairing(f).catch(() => undefined);
   };
   const dismissed = (): string[] => {
@@ -291,6 +292,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
   };
   const appStatusOf = async (f: SetupFlowPoint & { token?: string }): Promise<AppStatus | undefined> => {
     if (!f.app || !f.token || !f.via) return undefined;
+    // ignore: an unreachable app reads as no status
     const r = await appCall(f).catch(() => undefined);
     return r && {
       app_id: typeof r.app_id === "string" ? r.app_id : null,

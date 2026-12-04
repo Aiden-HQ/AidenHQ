@@ -72,6 +72,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
   if (!res.ok) {
     const text = await res.text().catch(() => "");
     let j: unknown;
+    // ignore: an error body that isn't JSON is reported by its status alone
     try { j = JSON.parse(text); } catch {}
     throw errorOf(res.status, j, `the model call answered ${res.status}`);
   }
@@ -113,6 +114,7 @@ async function once(o: RespondOpts): Promise<RespondResult> {
       for (const ev of events) event(ev.split(/\r?\n/).filter((l) => l.startsWith("data:")).map((l) => l.slice(l[5] === " " ? 6 : 5)).join("\n"));
       if (r.done || done) break;
     }
+  // ignore: the stream is over; a failed cancel only frees it
   } finally { await reader.cancel().catch(() => {}); }
   if (!done) throw new ModelError("unavailable", res.status, "the model's stream ended before the response completed");
   if (!text) text = output.flatMap((i) => (i.type === "message" && Array.isArray(i.content) ? (i.content as { type?: string; text?: string }[]).filter((c) => c.type === "output_text").map((c) => c.text ?? "") : [])).join("");
