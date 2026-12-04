@@ -27,6 +27,15 @@ RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 
         || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
     done \
  && rm -rf /var/lib/apt/lists/*
+# openssl 3.6.5-2 (uploaded 2026-12-02) fixes the ten high CVEs the base layer's 3.6.5-1 carries (CVE-2026-107493, -107494,
+# -107496, -120667, -121482, -124709, -84786, -88823, -95691, -95692). Naming the installed packages is what upgrades them; the
+# check fails the build below 3.6.5-2 rather than ship a stale mirror's copy.
+RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 openssl openssl-provider-legacy \
+ && for p in libssl3t64 openssl openssl-provider-legacy; do \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.6.5-2 \
+        || { echo "openssl: $p is ${v:-not installed}, need >= 3.6.5-2" >&2; exit 1; }; \
+    done \
+ && rm -rf /var/lib/apt/lists/*
 COPY --from=node /usr/local /usr/local
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --shell /bin/bash node
 ENV NODE_ENV=production

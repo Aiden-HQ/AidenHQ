@@ -581,7 +581,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const issue = await pc.createIssue({ title: `${what} the ${name} connection`, description: `The owner's own change on the board: ${what.toLowerCase()} the connection ${name}. The kernel keeps its record.`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] });
     try {
       const done = await send(issue.id, credential);
-      await pc.updateIssue(issue.id, { status: "done" }).catch(() => {});
+      await pc.updateIssue(issue.id, { status: "done" }).catch((err) => log.warn({ issue: issue.identifier, connection: name, err: String((err as Error)?.message ?? err).slice(0, 300) }, "connection change filed but its task not closed"));
       log.info({ issue: issue.identifier, connection: name }, "connection change filed");
       return { ...done, identifier: issue.identifier, task: issue.id };
     } catch (e) {
