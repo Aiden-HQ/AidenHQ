@@ -55,20 +55,20 @@ function material(kind: Kind): { title: string; text: string }[] {
   ];
 }
 
-/** Text cut into pages at line ends (a line longer than a page is cut where the page ends). */
+/** Text cut into pages at line ends, losing nothing: the pages joined are the text exactly (a line longer than a page is cut where the page ends). */
 export function paged(text: string, size = PAGE): string[] {
   const out: string[] = [];
   let cur = "";
-  for (let line of text.split("\n")) {
+  for (let line of text.match(/[^\n]*\n|[^\n]+$/g) ?? []) {
     while (line.length > size) {
       if (cur) (out.push(cur), (cur = ""));
       out.push(line.slice(0, size));
       line = line.slice(size);
     }
-    if (cur.length + line.length + 1 > size) (out.push(cur), (cur = ""));
-    cur += `${line}\n`;
+    if (cur.length + line.length > size) (out.push(cur), (cur = ""));
+    cur += line;
   }
-  if (cur.trim()) out.push(cur);
+  if (cur) out.push(cur);
   return out;
 }
 
@@ -80,10 +80,11 @@ export function guidePages(kind: Kind): string[] {
 // ---------------------------------------------------------------- the kit
 
 /**
- * A kit's own files: text only, never built output, a hidden file (the mount is a checkout: an ignored `.env` may sit there; only
- * `.dockerignore` is a module's) or a package-lock the starter doesn't use. The starter's `bun.lock` is served: its Dockerfile needs it.
+ * A kit's own files: text only, never built output, version control or a file that may hold a secret (the mount is a checkout: an
+ * ignored `.env` or `.npmrc` may sit there). The config dotfiles the starter builds, lints and tests with (`.oxlintrc.json`, ...)
+ * and its `bun.lock` (its Dockerfile needs it) are served; a package-lock the starter doesn't use is not.
  */
-const SKIP = /(^|\/)(node_modules|dist)(\/|$)|(^|\/)\.(?!dockerignore$)[^/]*|(^|\/)package-lock\.json$|(^|\/)[^/]*\.env[^/]*$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
+const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)\.(env[^/]*|npmrc|netrc|git-credentials)$|(^|\/)package-lock\.json$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
 
 function walk(root: string, rel = ""): string[] {
   return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {
@@ -96,7 +97,14 @@ function walk(root: string, rel = ""): string[] {
  * The kit's files by served path. An app: the `app` template (the module's shape) and the starter's tracked files; a teammate: every
  * other template. Templates are listed from the folder, so a new one appears here without a change.
  */
-function kitEntries(kind: Kind): { path: string; abs: string; bytes: number }[] {
+function kitEntries(kind: Kind, module?: string): { path: string; abs: string; bytes: number }[] {
+  // Improving: the instance's own local module as it is now (the instance checkout, as the board reads handbooks from it).
+  if (module) {
+    if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(module)) throw new Error("module is a local module's name");
+    const root = join(process.env.BOARD_INSTANCE_DIR ?? "/handbooks/instance", "modules", module);
+    if (!existsSync(join(root, "module.yaml"))) throw new Error(`this instance has no local module ${module}`);
+    return walk(root).map((f) => ({ path: `module/${f}`, abs: join(root, f), bytes: statSync(join(root, f)).size })).sort((a, b) => (a.path < b.path ? -1 : 1));
+  }
   const templates = join(modulesDir(), "agent-builder/templates");
   const roots: [string, string][] =
     kind === "app"
@@ -111,10 +119,10 @@ function kitEntries(kind: Kind): { path: string; abs: string; bytes: number }[] 
 }
 
 /** One kit file's text, or the index (every path with its size) when no path is given: the kit's pages. */
-export function kitPages(kind: Kind, path?: string): string[] {
-  const files = kitEntries(kind);
+export function kitPages(kind: Kind, path?: string, module?: string): string[] {
+  const files = kitEntries(kind, module);
   const missing = kind === "app" && !files.some((f) => f.path.startsWith("template/app/")) ? "\n\nThis product version has no app template: write module.yaml from the guide's material.\n" : "";
-  if (!path) return paged(`${files.length} files.${missing} Fetch one with its path (template/… is the module's shape, starter/… the app's code); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
+  if (!path) return paged(`${files.length} files.${missing} Fetch one with its path (template/… is the module's shape, starter/… the app's code, module/… the existing module); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
   const f = files.find((x) => x.path === path) ?? (() => { throw new Error(`no kit file ${path.slice(0, 120)}: read the index first (no path)`); })();
   return paged(readFileSync(f.abs, "utf8"));
 }

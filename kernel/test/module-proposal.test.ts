@@ -14,6 +14,7 @@ const j = (...p: string[]) => p.join("");
 const MODULE = (name: string, extra = "") => YAML.stringify({ name, description: "A tiny tracker.", agents: { [`${name}-agent`]: { name: "Tracker", description: "Keeps the tracker.", reports_to: "chief-of-staff", model: "~deepseek/deepseek-flash-latest", skills: ["tasks.delegate-work"] } } }) + extra;
 const files = (name: string, text = "You keep the tracker.\n") => ({ "module.yaml": MODULE(name), [`agents/${name}-agent/AGENTS.md`]: `# Tracker\n\n${text}` });
 
+const published: { args: any; task: string }[] = [];
 async function setup(t: any) {
   const r = await rig(t);
   const main = checkoutMain(r.checkout);
@@ -23,12 +24,13 @@ async function setup(t: any) {
     task: async (id) => ({ id, identifier: "WOR-9", createdByUserId: "owner-user", labels: [{ name: "settings-change" }], status: "todo" }), owner: async () => "owner-user", filed: () => false,
     write: (w) => r.host.write(w), file: (args, task, requester, owner) => r.k.writes.fileKernel("kernel.apply", { args, task, requester: requester ?? { agent: "", key: "", name: "settings", roles: [], kind: "settings" }, ...(owner ? { owner } : {}) }),
     credentialAccount: async () => "acct-1",
+    publishApp: async (args, task) => (published.push({ args, task }), { id: "k-00000000000000bb", tier: 1, state: "review" }),
     proposals: {
       list: () => r.k.records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 200, { kinds: ["kernel.apply"] }).map((x: any) => ({ id: x.id, branch: x.args.branch, state: x.state, tier: x.tier, sha: x.args.sha })),
       close: (id, text) => r.k.records.close(id, "cancelled", text),
     },
   });
-  const propose = (name: string, f: Record<string, string>, plan = "One page.", at?: string) => sc.proposeModule("00000000-0000-4000-8000-000000000a01", { name, base: at ?? base(), files: f, plan }, { board: "s" });
+  const propose = (name: string, f: Record<string, string>, plan = "One page.", at?: string, app_files?: Record<string, string>) => sc.proposeModule("00000000-0000-4000-8000-000000000a01", { name, base: at ?? base(), files: f, plan, ...(app_files ? { app_files } : {}) }, { board: "s" });
   const branches = () => git(r.bare, "for-each-ref", "--format=%(refname:short)", "refs/heads/module/").split("\n").filter(Boolean);
   return { ...r, sc, propose, branches, base };
 }
@@ -93,4 +95,21 @@ test("the module lands through kernel.apply; the same content is the same card; 
   const third = (await propose("acme-tracker", { "module.yaml": MODULE("acme-tracker").replace("A tiny tracker.", "A tracker."), "agents/acme-tracker-agent/AGENTS.md": "# Tracker\n\nShort.\n" })) as any;
   assert.ok(k.records.get(third.record).args.files.includes("modules/acme-tracker/module.yaml"));
   void checkout;
+});
+
+test("an app's code goes to its own repo as a publish_app write, and the module card holds only the module", async (t) => {
+  const { propose, branches } = await setup(t);
+  const withRepo = { ...files("acme-app"), "module.yaml": MODULE("acme-app", "apps:\n  - { name: acme-app, own_repo: acme-agents/acme-app, owner: acme-app-agent }\n") };
+  const code = { "server.mjs": "// serve\n", "src/App.tsx": "export const App = 1;\n", ".oxlintrc.json": "{}\n" };
+  published.length = 0;
+  await assert.rejects(propose("acme-app", files("acme-app"), "p", undefined, code), /own_repo/);
+  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".git/config": "x\n" }), /not a file path/);
+  await assert.rejects(propose("acme-app", withRepo, "p", undefined, { ".env": "A=1\n" }), /secrets/);
+  assert.deepEqual(published, [], "a refused proposal files no app write");
+  const r = (await propose("acme-app", withRepo, "p", undefined, code)) as any;
+  assert.equal(r.app.record, "k-00000000000000bb");
+  assert.equal(published[0]!.args.repo, "acme-agents/acme-app");
+  assert.match(published[0]!.args.branch, /^build\/[0-9a-f]{12}$/);
+  assert.deepEqual(published[0]!.args.files.map((f: any) => f.path).sort(), [".oxlintrc.json", "server.mjs", "src/App.tsx"]);
+  assert.equal(branches().length, 1, "the module is its own commit, without the app's files");
 });

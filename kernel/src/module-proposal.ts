@@ -14,10 +14,11 @@ const refuse = (msg: string): never => {
 const PROPOSAL_LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000 };
 const MODULE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const BASE = /^[0-9a-f]{40}$/;
+const APP_PATH = /^(?!.*(^|\/)\.{1,2}(\/|$))(?!\.git(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 /** Text only: no NUL or other control characters but tab, newline and carriage return. */
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 
-export type Proposal = { name: string; base: string; files: Record<string, string>; plan: string };
+export type Proposal = { name: string; base: string; files: Record<string, string>; plan: string; appFiles?: Record<string, string> };
 
 /** The proposal as sent, or why not. Paths are relative to `modules/<name>/`; every one must be a file an apply may land. */
 export function checkProposal(b: unknown): Proposal {
@@ -41,13 +42,32 @@ export function checkProposal(b: unknown): Proposal {
     if (maskSecrets(text) !== text) refuse(`${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
   }
   if (total > PROPOSAL_LIMITS.total) refuse(`files: ${total} characters in all, over ${PROPOSAL_LIMITS.total}`);
+  // An app's code (its own repository, which github.publish_app writes): any path a repo may hold, text only, no credential.
+  let appFiles: Record<string, string> | undefined;
+  if (p.app_files !== undefined) {
+    const af = p.app_files && typeof p.app_files === "object" && !Array.isArray(p.app_files) ? (p.app_files as Record<string, unknown>) : refuse("app_files: a map of path (in the app's repository) to text");
+    const apaths = Object.keys(af);
+    if (!apaths.length || apaths.length > PROPOSAL_LIMITS.files) refuse(`app_files: one to ${PROPOSAL_LIMITS.files} files`);
+    let atotal = 0;
+    for (const rel of apaths) {
+      const text = af[rel];
+      if (rel.includes("\\") || rel.length > 300 || !APP_PATH.test(rel)) refuse(`app_files ${rel.slice(0, 120)}: not a file path of a repository (a relative path of plain names; no .git, no .. segments)`);
+      if (/(^|\/)\.(env|npmrc|netrc)/.test(rel)) refuse(`app_files ${rel}: a file that holds secrets is never proposed`);
+      if (typeof text !== "string" || !TEXT.test(text)) return refuse(`app_files ${rel}: text only`);
+      if (text.length > PROPOSAL_LIMITS.file) refuse(`app_files ${rel}: over ${PROPOSAL_LIMITS.file} characters`);
+      if (maskSecrets(text) !== text) refuse(`app_files ${rel}: holds what looks like a credential`);
+      atotal += text.length;
+    }
+    if (atotal > PROPOSAL_LIMITS.total) refuse(`app_files: ${atotal} characters in all, over ${PROPOSAL_LIMITS.total}`);
+    appFiles = af as Record<string, string>;
+  }
   if (typeof files["module.yaml"] !== "string") refuse("files: a module has a module.yaml");
-  return { name, base, plan, files: files as Record<string, string> };
+  return { name, base, plan, files: files as Record<string, string>, ...(appFiles ? { appFiles } : {}) };
 }
 
 /** The proposal's identity: the same module, base, files and plan always give the same key (a retry), any change a new one (a refreshed base too: the commit must land on the main it names). */
 export const proposalHash = (p: Proposal): string =>
-  createHash("sha256").update(JSON.stringify([p.name, p.base, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
+  createHash("sha256").update(JSON.stringify([p.name, p.base, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1)), Object.entries(p.appFiles ?? {}).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
 
 /** One module's proposals are `module/<name>-<12 hex of its hash>` branches: the name is what a re-proposal supersedes by. */
 export const branchOf = (name: string, hash: string) => `module/${name}-${hash.slice(0, 12)}`;

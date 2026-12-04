@@ -402,6 +402,13 @@ export function createService(o: Options) {
       const shown = [...Object.keys(files).sort().map((p) => `--- ${a.module}/${p} (${Buffer.byteLength(files[p]!)} bytes)\n${files[p]}`), ...removed].join("\n");
       return { state: { ...base, repo: d.s.slug, ref: String(a.ref), base: String(a.base) }, facts: { target: `${d.s.slug} ${a.ref}`, sentence: `Publish the ${a.module} module to ${d.s.slug} (\`${a.ref}\`), as previewed.`, diff: shown } };
     }
+    if (kind.endsWith(".publish_app")) {
+      if (!access.connected()) throw fail(503, "GitHub isn't connected");
+      const s = slugOf(a.repo);
+      const files: { path: string; text: string }[] = Array.isArray(a.files) ? a.files : [];
+      const shown = files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`).join("\n");
+      return { state: { ...base, repo: s.slug, ref: String(a.branch) }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
+    }
     if (kind.endsWith(".create_repo")) {
       const repo = slugOf(a.repo).slug;
       // Never a quiet switch to `local`: a repo for GitHub while GitHub is signed out is refused, saying so.
@@ -610,6 +617,7 @@ export function createService(o: Options) {
       if (rec.kind.endsWith(".setup")) return access.connected() ? setupWrite.run(api, async (op) => { const actor = await actorOn(String(rec.args?.repo ?? ""), op); return (method: string, path: string, body?: unknown) => apiAs(actor, method, path, body); }, rec.args) : { ok: false, text: "GitHub isn't connected: ask again once it is." };
       // Nor is a share: it is bound to the tip the owner previewed, so it runs now or he previews again.
       if (rec.kind.endsWith(".publish_module")) return access.connected() ? publishModule(rec.args) : { ok: false, text: "GitHub isn't connected: preview again once it is." };
+      if (rec.kind.endsWith(".publish_app")) return access.connected() ? publishApp(rec.args) : { ok: false, text: "GitHub isn't connected: the owner's Claude proposes it again once it is." };
       // An approval or an enqueue is never held: its adoption and head are read again by the next round, which files a new one.
       if (/\.(approve|enqueue|repair)$/.test(rec.kind) && !access.connected()) return { ok: false, text: "GitHub isn't connected: the next round asks again once it is." };
       // GitHub signed out, or signed out mid-write: the approved record waits (held.json) and runs once by id after the reconnect.
@@ -2076,6 +2084,30 @@ export function createService(o: Options) {
     await push(pusher, dir, ["push", "--quiet", "--no-verify", `--force-with-lease=refs/heads/${a.ref}:${a.base}`, remote(s.slug), `${sha}:refs/heads/${a.ref}`]);
     log("module published", { repo: s.slug, ref: a.ref, module: a.module, sha });
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
+  }
+  /**
+   * An app's code from the owner's own Claude (publish_app): the app's repo is created when absent, the files are one commit on a
+   * new branch off its default head (a file the proposal leaves out is removed, but the README), and a pull request opens with the
+   * ship label so CI, code review and ship take it from there.
+   */
+  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[] }) {
+    const s = slugOf(a.repo);
+    await createRepo(s);
+    const def = await defaultBranch(s.slug);
+    const files = Object.fromEntries(a.files.map((f) => [f.path, f.text]));
+    const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (dir, head) => {
+      const had = (await git(dir, ["ls-tree", "-r", "-z", "--name-only", head])).split("\0").filter(Boolean);
+      if (had.some((p) => /[\n\r]/.test(p))) throw fail(422, `${s.slug} has a file whose name holds a line break: rename it there first`);
+      return { ...Object.fromEntries(had.filter((p) => p !== "README.md" && !Object.hasOwn(files, p)).map((p) => [p, null])), ...files };
+    });
+    const dir = await cache(s, "ws");
+    await push(await actorOn(s.slug, "push"), dir, ["push", "--quiet", "--no-verify", remote(s.slug), `${sha}:refs/heads/${a.branch}`]);
+    const pr = await apiAs(await actorOn(s.slug, "pr"), "POST", `/repos/${s.slug}/pulls`, { title: a.title, body: a.body, head: a.branch, base: def });
+    // The ship label hands the PR to ship: it merges on green CI and review. Best effort: a missing label write leaves a PR the owner can hand over.
+    // ignore: labelling is best effort; the PR stands
+    await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(pr.number)}/labels`, { labels: ["ship"] }).catch(() => undefined);
+    log("app published", { repo: s.slug, branch: a.branch, pr: pr.number });
+    return { ok: true, text: `Opened ${pr.html_url ?? `https://github.com/${s.slug}/pull/${pr.number}`} (branch ${a.branch}, ship label).`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
   const trainCommit = (repo: string, path: string, edit: (text: string) => string, message: string, base?: string) =>
     commitOnHead(repo, "release train", message, async (dir, head, def) => {

@@ -1,6 +1,6 @@
 // The AidenHQ MCP end to end: a bearer from the (fake) kernel, JSON-RPC over the board's own /mcp, the real route handlers
 // behind every tool. Tools act as the account, writes ask the kernel afresh about the bearer, a foreign Origin is refused.
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { request } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -196,7 +196,18 @@ describe("mcp end to end", () => {
     expect(kit.split("\n").some((l) => l.startsWith("starter/")), "a teammate has no starter").toBe(false);
     const appKit = (await call("build_kit", { kind: "app" })).json.result.content[0].text as string;
     expect(appKit, "the starter's Dockerfile needs its lockfile").toContain("starter/bun.lock");
-    expect(appKit.split("\n").some((l) => /(^|\/)\.env/.test(l)), "no hidden file").toBe(false);
+    expect(appKit, "the starter's lint config is part of the kit").toContain("starter/.oxlintrc.json");
+    expect(appKit.split("\n").some((l) => /(^|\/)\.(env|npmrc|git-credentials)/.test(l)), "no secret-bearing or VCS file").toBe(false);
+    const inst = mkdtempSync(join(tmpdir(), "mcp-inst-"));
+    mkdirSync(join(inst, "modules", "acme-tracker", "agents", "a"), { recursive: true });
+    writeFileSync(join(inst, "modules", "acme-tracker", "module.yaml"), "name: acme-tracker\n");
+    writeFileSync(join(inst, "modules", "acme-tracker", "agents", "a", "AGENTS.md"), "# A\n");
+    process.env.BOARD_INSTANCE_DIR = inst;
+    const mine = (await call("build_kit", { kind: "app", module: "acme-tracker" })).json.result.content[0].text as string;
+    expect(mine).toContain("module/module.yaml");
+    expect(mine).toContain("module/agents/a/AGENTS.md");
+    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "module/agents/a/AGENTS.md" })).json.result.content[0].text).toBe("# A\n");
+    expect((await call("build_kit", { kind: "app", module: "nope" })).json.result.isError).toBe(true);
     const listed = (await rpc("tools/list", {})).json.result.tools as { name: string; description: string }[];
     for (const name of ["build_guide", "build_kit", "source_sample", "propose_module"]) expect(listed.find((t) => t.name === name)!.description.length, name).toBeLessThan(600);
   });
@@ -212,6 +223,8 @@ describe("mcp end to end", () => {
     expect(tasks().at(-1), "the retry is on the same task").toBe(tasks().at(-2));
     expect(issues.length).toBe(made);
     expect(records.proposals.at(-1)!.credential).toEqual({ mcp: { token, resource: "https://board.example.com/mcp" } });
+    await call("propose_module", { ...args, app_files: { "server.mjs": "// x\n" } });
+    expect((records.proposals.at(-1)!.body as { app_files: unknown }).app_files, "an app's code rides with the proposal").toEqual({ "server.mjs": "// x\n" });
     await call("propose_module", { ...args, plan: "A different page." });
     expect(tasks().at(-1), "changed content is its own task").not.toBe(tasks().at(-2));
   });

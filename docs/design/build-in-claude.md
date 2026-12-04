@@ -34,10 +34,16 @@ The prompt carries no rules; the instructions are served, so they always match t
   after, and files one `kernel.apply` the AI reviewer decides. The same content is the same card; changed content closes the module's
   open card (cancelled) and files a new one. The code host's write accepts `module/<name>-<hash>` branches with a module's files.
 
-## Limits
+## An app's code
 
-The apply card shows at most `DIFF_MAX` characters of changed text (lockfiles excluded), so a module proposed this way stays lean; an
-app's whole starter does not fit one card.
+The apply card shows at most `DIFF_MAX` characters of changed text, so an app's code is not in the module card: the module's `apps:` entry
+names its own repository (`own_repo`, as fleet-built apps do), and `propose_module`'s `app_files` are filed as `github.publish_app`
+(`modules/github`): the repository is created when absent, the files are one commit on a `build/<hash>` branch, and a pull request opens
+with the `ship` label, so CI, code review and ship take it. The AI reviewer reads the files first (Tier 1). The answer carries the module
+card and the app's write (`app_record`); the pull request's address is in that record's outcome once it runs. A changed proposal closes
+the module's open card as `cancelled` (the records allow `stale` only from the owner state); an earlier app pull request stays open for
+its repository's own review. `build_kit` with `module` serves an existing local module's current files, to improve it; an app's repository
+files are not served (the board has no code host access).
 
 ## New installs
 

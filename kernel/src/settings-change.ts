@@ -525,6 +525,8 @@ type SettingsDeps = {
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
   /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
   proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
+  /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
+  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[] }, task: string) => Promise<{ id: string; tier: number; state: string }>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
   /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
@@ -681,7 +683,8 @@ export function createSettingsChanges(d: SettingsDeps) {
     try { p = checkProposal(body); } catch (e) { if (e instanceof ProposalRefused) refuse(e.message); throw e; }
     if ("PLAN.md" in p.files) refuse("PLAN.md: written by the kernel from `plan`; leave it out");
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
-    const branch = branchOf(p.name, proposalHash(p));
+    const hash = proposalHash(p);
+    const branch = branchOf(p.name, hash);
     const earlier = lists.list().filter((r) => branchNameOf(r.branch) === p.name);
     const again = earlier.find((r) => r.branch === branch && ["review", "owner", "approved", "claimed", "done"].includes(r.state));
     if (again) return { record: again.id, tier: again.tier, state: again.state, sha: again.sha, existing: true };
@@ -706,13 +709,22 @@ export function createSettingsChanges(d: SettingsDeps) {
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
       compiledAt("it doesn't compile");
+      // The app's code goes to its own repo (the module's `own_repo`) as a reviewed pull request; filed first, so a refusal files no card.
+      let app: { record: string; tier: number; state: string } | undefined;
+      if (p.appFiles) {
+        const repo = ((YAML.parse(p.files["module.yaml"]!)?.apps ?? []) as Dict[]).map((a) => a?.own_repo).find((r) => typeof r === "string");
+        if (!repo) refuse("app_files: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
+        const publish = d.publishApp ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
+        const r = await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: Object.entries(p.appFiles).map(([path, text]) => ({ path, text })) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`));
+        app = { record: r.id, tier: r.tier, state: r.state };
+      }
       const ident = String(issue.identifier ?? taskId).toLowerCase();
       const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `module: ${p.name} (${issue.identifier ?? taskId})\n\nProposed by the owner's own Claude (propose_module) on ${issue.identifier ?? taskId}; written by the kernel from the files it sent, which compile. The plan is modules/${p.name}/PLAN.md.` });
       const r = await d.file({ repo, branch, sha }, taskId as string);
       // The old card closes only once the new one stands, so a refused re-proposal leaves the old one to decide.
       for (const o of earlier) if (["review", "owner", "approved"].includes(o.state) && lists.close(o.id, `superseded: ${p.name} was proposed again as ${r.id} (${ident})`)) d.log?.("module proposal superseded", { module: p.name, record: o.id, by: r.id });
       d.log?.("module proposed", { task: issue.identifier, module: p.name, record: r.id, tier: r.tier });
-      return { record: r.id, tier: r.tier, state: r.state, sha };
+      return { record: r.id, tier: r.tier, state: r.state, sha, ...(app ? { app } : {}) };
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

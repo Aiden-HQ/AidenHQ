@@ -22,7 +22,9 @@ The plan is one page: what it is for, screens, its own data, sources, calls (rea
 
 ## App
 
-An app is a module with an `apps:` entry (and, when it answers questions or acts, its own agent and routine). The apply card shows the owner and reviewer at most about 55,000 characters of changed text (lockfiles excluded), so build lean: take from the kit only the files the app uses, leave out the starter's catalog and unused components. If the plan truly needs more, say so to the owner instead of splitting the module.
+An app is a module (manifest, owning agent, routines) plus its code in its own repository. Put the module's files in `files` with an `apps:` entry naming `own_repo: <fleet org>/<name>` (the kit's app template shows the shape), and the app's code in `app_files`, by path in that repository (start from the kit's `starter/…` files; its `bun.lock` and config dotfiles are part of it). `propose_module` then files the module card and opens a pull request on the app's repository (created when absent) that CI, code review and ship take from there; it returns both. The module card holds only the module.
+
+To improve an existing app or module, read its current files with `build_kit` and `module: <name>`, change them, and propose again: `files` replaces the module's files, `app_files` is a new pull request on its repository.
 
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
 

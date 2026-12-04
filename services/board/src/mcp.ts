@@ -89,7 +89,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   identifier: withLane(new RegExp(`^${TASK}$`)),
   chat: withLane(new RegExp(`^${TASK}$`)),
   task: withLane(new RegExp(`^(?:${TASK}|${UUID})$`, "i")),
-  record: re(new RegExp(`^${CARD}$`)),
+  record: re(new RegExp(`^${CARD}$`)), app_record: re(new RegExp(`^${CARD}$`)),
   ref: re(new RegExp(`^(?:(?:wait|task):${UUID}|record:${CARD}|job:${JOB}|${TASK}|${UUID}|${CARD})$`, "i")),
   teammate_ref: re(new RegExp(`^${TEAMMATE_REF}$`)), first: re(new RegExp(`^${TEAMMATE_REF}$`)),
   digest: re(/^[0-9a-f]{40,64}$/),
@@ -103,7 +103,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   access: oneOf("read", "write"),
   effort: oneOf(...new Set(Object.values(EFFORTS).flat())),
   kind: oneOf("done", "working", "waiting", "idle", "me", "assistant", "engineer", "agent", "board", "user", "connection", "service", ...CHANGE_KINDS),
-  state: oneOf(...STATES),
+  state: oneOf(...STATES), app_state: oneOf(...STATES),
   connection_state: oneOf(...STATES),
   status: oneOf("todo", "backlog", "in_progress", "in_review", "blocked", "done", "cancelled", "succeeded", "failed", "running", "queued", "healthy", "unhealthy", "rolled_back"),
   who: oneOf("owner", "agent", "reviewer"),
@@ -629,12 +629,12 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "build_kit",
-      "The starting files for a build, at this instance's product version: with no path, the index (each file with its size); with a path, that file's text, in pages. An app gets the app template (the module's shape) and the starter's code; a teammate gets the agent templates. Fetch only the files you use.",
-      { kind: z.enum(["app", "teammate"]), path: z.string().max(300).optional().describe("A path from the index"), cursor: z.string().max(20).optional() },
+      "The starting files for a build, at this instance's product version: with no path, the index (each file with its size); with a path, that file's text, in pages. An app gets the app template (the module's shape) and the starter's code; a teammate gets the agent templates. With `module`, the files of that existing local module as they are now, to improve it. Fetch only what you use.",
+      { kind: z.enum(["app", "teammate"]), path: z.string().max(300).optional().describe("A path from the index"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files instead"), cursor: z.string().max(20).optional() },
       { build: z.string(), path: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable() },
       "read",
       async (a) => {
-        const pages = kitPages(a.kind as Kind, a.path);
+        const pages = kitPages(a.kind as Kind, a.path, a.module);
         const i = at(a.cursor, pages.length);
         return out(pages[i]!, { build: a.kind, path: a.path ?? null, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
       },
@@ -655,12 +655,12 @@ export function createMcp(d: McpDeps) {
     tool(
       "propose_module",
       "Propose the module you built as a local module of this instance: `files` are every file of the module (paths relative to modules/<name>/; a file left out is removed; text only, no secrets), `base` the commit build_guide returned, `plan` the one-page plan. It compiles, files one card the AI reviewer decides, and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
-      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), plan: z.string().min(1).max(8000) },
-      { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional() },
+      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), app_files: z.record(z.string().max(300), z.string().max(400_000)).optional().describe("An app's code, by path in its own repository (the module's apps entry names it as own_repo): it opens a reviewed pull request there"), plan: z.string().min(1).max(8000) },
+      { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional(), app_record: z.string().optional(), app_state: z.string().optional() },
       "write",
       async (a) => {
-        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan });
-        return out(`${r.existing ? "Already filed" : "Filed"} ${r.record} for ${a.name}: ${r.state}. The AI reviewer decides it; read the outcome with approvals or status.`, { record: r.record, state: r.state, tier: r.tier, task: r.identifier, link: `${ctx.origin}/#/approvals/${r.record}`, ...(r.existing ? { existing: true } : {}) });
+        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan, ...(a.app_files ? { app_files: a.app_files } : {}) });
+        return out(`${r.existing ? "Already filed" : "Filed"} ${r.record} for ${a.name}: ${r.state}. The AI reviewer decides it; read the outcome with approvals or status.`, { record: r.record, state: r.state, tier: r.tier, task: r.identifier, link: `${ctx.origin}/#/approvals/${r.record}`, ...(r.existing ? { existing: true } : {}), ...(r.app ? { app_record: r.app.record, app_state: r.app.state } : {}) });
       },
     );
 
