@@ -4,7 +4,7 @@ The owner changes instance settings (a connection's URL, a kill switch, an agent
 typed changes below) from the board's Settings pages instead of editing `.env` or `instance.yaml` by hand. The change lands as
 an instance-repo commit through a `kernel.apply` record. Saved in the owner's signed-in board session, his Save is his approval
 (owner, 2026-11-20: "Owner saves skip AI review"), like tapping Approve on a card: the kernel checks that session and decides the
-record as his account. An agent's settings change is the AI reviewer's (Tier 1).
+record as his account. An agent's settings change is the AI reviewer's (Tier 1), except what only the owner grants (below).
 
 ## Where a value lives
 
@@ -60,9 +60,12 @@ number setting that declares none is any finite number (and, as before, not belo
    an owner; a credential that doesn't check out is refused) and the
    record is the owner's (computeTier `ownerSave`: Tier 2, no reviewer), decided at filing as `account:<id>` via `save`. The
    planner still reads it (`kernel/src/apply-tier.ts`), so its refusals hold and its merit tier stays on the record. An agent's own
-   change (`asAgent`) carries none and is tiered on its merits like any instance change: a setting is the panel's; raising a spend limit and any loosening of `autonomy` are the owner's; an agent's
-   `model` / `reasoning_effort` / `heartbeat` override is Tier 1; a module turned on or off or a grants override is judged by
-   the module authority diff. On approval the code host lands exactly that commit and the apply runs `ops/apply-config.sh`.
+   change (`asAgent`) carries none and is tiered on its merits like any instance change: Tier 1, the AI reviewer's, with the
+   module authority diff on the card for a module turned on or off. What only the owner grants goes to his card after the
+   reviewer (`owner-authority`, `apply-tier.ts`): a changed setting that declares `writers: [owner]` (autonomy, the spend
+   limits, sign-in and exposure, `agent_signature`, `auto_update`, `backup_repository` in kernel/settings.json; a module may
+   declare its own, as google_send_needs_owner and the GitHub trust scope, github_orgs and github_fleet_org, do), a grants override that gives an agent a tool it lacked, and a write
+   check or the reviewer that stops running (both sides compiled, so a local module turned off counts). On approval the code host lands exactly that commit and the apply runs `ops/apply-config.sh`.
 6. An owner-decided change's task closes with its apply's outcome notice (one delivery, `notices.ts` `close`: done when it
    landed, cancelled with the output when it failed), so it never waits on the owner. The Settings and Code review pages show
    progress from the apply record (filed, applying, applied or failed, with the output), then the connection's live status; for
@@ -101,9 +104,23 @@ routine`, `only kernel.fleet-admin (Aiden) changes the owner profile: ask Aiden`
 written on that same `base`, so a main that moved since is the code host's "main moved on … try again". The record is Tier 1:
 the AI reviewer reads it, with the agents each changed skill steers (apply-tier.ts).
 
-The owner's own skills change is `{ kind: all_skills, add?, remove? }` (the board's Settings → Skills; an agent never files it):
-it edits `instance.yaml` `overrides.all.skills.add`, the skills every agent gets. It is an owner save like any instance change,
-and its card lists each agent that newly enables a skill (`agent <k> enables skill <id>`, from the planner's two compiles).
+The skills every agent gets are `{ kind: all_skills, add?, remove? }` (the board's Settings → Skills, or the chief of staff's
+`change_settings`): it edits `instance.yaml` `overrides.all.skills.add`, and its card lists each agent that newly enables a
+skill (`agent <k> enables skill <id>`, from the planner's two compiles).
+
+## The chief of staff's change (`change_settings`)
+
+The agent holding `kernel.fleet-admin` (Aiden) holds `change_settings` (tasks module, `named`, granted by chief-of-staff's
+module.yaml): every kind the owner's Save takes (`setting`, `agent`, `module`, `routine`, `rules` for any agent, `handbook`,
+`unfork`, `pin`, `marketplace`, `grants`, `all_skills`), forwarded like `self_change` to `POST /v1/settings/agent`. The kernel
+refuses it from any other agent, from an untrusted agent and from a run fired by events, then takes the owner's own path
+(`write()`: `checkTyped` against the live compiled config, `planFiles`, the code host's commit) on Aiden's own task with Aiden
+as requester, never the owner's account, so the planner tiers it like any agent's change. A `setting` whose module names other
+writer roles (`code_review`, ship's and Aria's settings) is refused: it changes through that module's own tool, which keeps the
+module's own rules (ship refuses a loosening). Not open to it: a Library install and a module share (digest-bound saves of a
+plan the owner saw); it turns a module on with `module`. A setting's module `validate:` hook is asked as on the board's save
+(its errors are the refusal); the board's form checks (an engine's efforts, heartbeat hours) are the owner's feedback, and for
+Aiden's change the planner's head compile is the check.
 
 ## Routing tuning
 
@@ -141,6 +158,6 @@ never from the request.
 
 - **A changed URL keeps the old sign-in.** The proxies keep one token per connection; the declared host patterns (for example
   `*.glean.com`, `*.grafana.net`) bound that to the same vendor; a setting with no pattern has no such bound.
-- **The compiler's check runs after the commit lands.** A bad value the owner approved anyway lands on main and fails the
-  apply (revert to undo).
+- **A value the compile accepts but the service can't use** (an unreachable URL) lands and fails at run time: the planner
+  compiles the commit's head before it is filed, so a value compile refuses never lands.
 - DNS rebinding to private addresses is not checked (the URL is the owner's own input, approved on a card).

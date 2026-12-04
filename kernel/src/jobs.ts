@@ -551,7 +551,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const logError = !lastMessage && failed ? firstError(logPath) : "";
       // The exec's bare wait EOF is a symptom: only with its own 128/137 does it mean the process was killed; an engine that simply returned 128 keeps its log's error.
       const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
-      const box = !lastMessage && failed ? await boxState() : undefined;
+      // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
+      const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
       const caused = (box?.OOMKilled && box.Status !== "running") || killed;
       const sample = caused ? readSampler(jobDir) : undefined;
@@ -562,9 +563,13 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
             ...(sample?.length ? [`the last sample of the box's top processes (pid, pgid, RSS kB, command): ${sample.join(" | ")}`] : []),
           ].join("; ")
         : "";
-      // A kill always has the box's diagnosis, so its log's bare WaitPID EOF is never quoted.
-      const error = boxFailure(box, code, killed) || logError;
-      if (error) lastMessage = `The job failed: ${error}${evidence ? ` (${evidence})` : ""}`;
+      // A kill always has the box's diagnosis, so its log's bare WaitPID EOF is never quoted. An engine's own last words stay
+      // the reply: only a kill's diagnosis follows them (a healthy box adds no line), and it never replaces them.
+      const error = lastMessage ? (caused ? boxFailure(box, code, killed) : "") : boxFailure(box, code, killed) || logError;
+      if (error) {
+        const record = `${error}${evidence ? ` (${evidence})` : ""}`;
+        lastMessage = lastMessage ? `${lastMessage}\n\nThe job failed: ${record}` : `The job failed: ${record}`;
+      }
       if (lastMessage) writeLastMessage(logPath, lastMessage, log);
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;

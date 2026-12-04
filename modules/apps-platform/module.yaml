@@ -170,5 +170,6 @@ settings:
   # "header-jwt" = a front door's signed identity header over the tailnet (settings.edge.identity, edge.front).
   app_login:
     title: Shared apps sign-in
+    writers: [ owner ]
     default: access
     values: [ access, password, header-jwt ]

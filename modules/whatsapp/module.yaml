@@ -133,6 +133,7 @@ settings:
   # Which approval cards the Aiden group may decide (the kernel's generic <channel>_decide).
   whatsapp_decide:
     title: Approvals decided in WhatsApp
+    writers: [ owner ]
     default: all
     values: [ all, standard, none ]
 services:

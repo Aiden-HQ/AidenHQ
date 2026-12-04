@@ -20,7 +20,7 @@ const codehost = { kind: "module", module: "github", roles: ["kernel.tasks", "ke
 const NEW_AUTHORITY = { modules: { acme: { base: { name: "acme" }, head: { name: "acme", privileged: ["git-credential"] }, codeChanged: false } }, marketplaces: [] };
 
 /** One kernel: records, the planner over a fake code host and product git, the executor over a fake host that counts. */
-function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full", preflight = undefined, log = async () => "bbbbbbb feat: something (#1)", productRepo = undefined, product = "acme/aidenhq" } = {}) {
+function kernel({ sides = undefined, modules = { modules: {}, marketplaces: [] }, reviewer = "approve", texts = { base: yaml(OLD), head: yaml(NEW) }, files = ["instance.yaml"], verifyRelease = async () => null, autonomy = "full", preflight = undefined, log = async () => "bbbbbbb feat: something (#1)", productRepo = undefined, product = "acme/aidenhq" } = {}) {
   const h = { reads: 0, lands: [], launches: [], gens: [] };
   // The commit as the code host reads it, at plan and again at the land.
   const commit = () => ({ base: "e".repeat(40), files, texts: { base: { "instance.yaml": texts.base }, head: { "instance.yaml": texts.head } }, diff: files.length ? `-product: ${OLD}\n+product: ${NEW}\n` : "" });
@@ -28,7 +28,7 @@ function kernel({ modules = { modules: {}, marketplaces: [] }, reviewer = "appro
     instanceRepo: () => "acme/aidenhq-instance",
     read: async (s) => (h.reads++, h.read = s, commit()),
     productRepo, product: { onMain: async () => true, isAncestor: async (a, b) => a === OLD && b === NEW, log },
-    modules: () => modules, verifyRelease, ...(preflight ? { preflight } : {}),
+    modules: () => modules, verifyRelease, ...(preflight ? { preflight } : {}), ownerSettings: () => ["autonomy", "spend_day_usd"], ...(sides ? { sides: async () => sides } : {}),
   });
   const records = openRecords(join(mkdtempSync(join(tmpdir(), "apply-plan-")), "kernel.db"));
   const applies = createApply({
@@ -126,16 +126,26 @@ test("a job's kernel.apply is read from, and names, the job's own workspace", as
   await assert.rejects(k.writes.request({ ...job, writes: [] }, { kind: "kernel.apply", args: BUMP }), /no grant on kernel.apply/);
 });
 
-test("new module authority, loosened autonomy or raised spend is the AI reviewer's under full autonomy; autonomy off is the owner's", async () => {
+test("new module authority is the AI reviewer's under full autonomy; an owner-held setting or a wider grants override is the owner's after it; autonomy off is the owner's", async () => {
   const role = (official) => ({ modules: { acme: { base: { name: "acme" }, head: { name: "acme", roles: { requests: ["kernel.work-read"] } }, codeChanged: false, ...(official ? { official: true } : {}) } }, marketplaces: [] });
-  const tierOf = async (o) => { const r = await kernel(o).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }); return [r.tier, r.merit, r.state]; };
+  const tierOf = async (o) => { const r = await kernel(o).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" }); return [r.tier, r.merit, r.state, r.rule]; };
   // Settings move without the pin (a pin move lands alone).
   const settings = (b, h) => ({ base: `${yaml(OLD)}settings: ${b}\n`, head: `${yaml(OLD)}settings: ${h}\n` });
-  for (const o of [{ modules: NEW_AUTHORITY }, { modules: role(true) }, { modules: role(false) }, { texts: settings("{ autonomy: tier0 }", "{ autonomy: full }") }, { texts: settings("{ spend_day_usd: 10 }", "{ spend_day_usd: 20 }") }]) {
+  for (const o of [{ modules: NEW_AUTHORITY }, { modules: role(true) }, { modules: role(false) }, { texts: settings("{ timezone: UTC }", "{ timezone: Asia/Dubai }") }]) {
     const [tier, , state] = await tierOf(o);
     assert.deepEqual([tier, state], [1, "review"], JSON.stringify(o).slice(0, 80));
   }
-  assert.deepEqual(await tierOf({ modules: role(false), autonomy: "off" }), [2, 1, "owner"]);
+  // An owner-held setting (writers: [owner]) in either direction, and a grants override that gives an agent a tool it lacked.
+  const grant = (tools) => ({ base: `${yaml(OLD)}`, head: `${yaml(OLD)}overrides: { agents: { aide: { connections: { mail: [${tools}] } } } }\n` });
+  const widened = { before: {}, after: {}, files: [], tools: { before: { aide: ["mail.read"] }, after: { aide: ["mail.read", "mail.send"] } } };
+  // And a module turned off (a local one too: only instance.yaml changes) whose write check or reviewer then stops running.
+  const lost = (after) => ({ texts: { base: yaml(OLD), head: `${yaml(OLD)}modules_removed: [guard]\n` }, sides: { before: {}, after: {}, files: [], enforcement: { before: ["check guard.no-force-push", "the AI reviewer (ai-reviewer)"], after } } });
+  for (const o of [{ texts: settings("{ autonomy: tier0 }", "{ autonomy: full }") }, { texts: settings("{ spend_day_usd: 20 }", "{ spend_day_usd: 10 }") }, { texts: grant("read, send"), sides: widened }, lost(["the AI reviewer (ai-reviewer)"]), lost(["check guard.no-force-push"])])
+    assert.deepEqual(await tierOf(o), [1, 2, "review", "owner-authority"], JSON.stringify(o).slice(0, 80));
+  // A narrowing override is the reviewer's, and so is a change that keeps every check and the reviewer.
+  assert.deepEqual(await tierOf(lost(["check guard.no-force-push", "the AI reviewer (ai-reviewer)"])), [1, 1, "review", null]);
+  assert.deepEqual(await tierOf({ texts: grant("read"), sides: { before: {}, after: {}, files: [], tools: { before: { aide: ["mail.read", "mail.send"] }, after: { aide: ["mail.read"] } } } }), [1, 1, "review", null]);
+  assert.deepEqual(await tierOf({ modules: role(false), autonomy: "off" }), [2, 1, "owner", "autonomy-off"]);
   await assert.rejects(tierOf({ texts: { base: `${yaml(OLD)}settings: { a: 1 }\n`, head: `${yaml(NEW)}settings: { a: 2 }\n` } }), /a product pin move lands alone/);
   // The reviewer's yes runs it: no owner card.
   const k = kernel({ modules: NEW_AUTHORITY });
@@ -157,7 +167,7 @@ test("new authority from a marketplace's module or a fork: the AI reviewer reads
     // The reviewer's yes is a note and the owner decides; its reject goes back to the agent, as anywhere.
     const out = await k.writes.review(r.id, { verdict: { decision: verdict, code, reason: "read it", model: "~acme/model-a" }, request: {} });
     assert.equal(out.record.state, state, verdict);
-    if (verdict === "approve") assert.match(String(out.record.review), /^Shadow \(foreign authority: the owner decides\)/);
+    if (verdict === "approve") assert.match(String(out.record.review), /^Shadow \(authority only the owner grants: the owner decides\)/);
   }
   const local = await kernel({ modules: role(undefined) }).writes.request(codehost, { kind: "kernel.apply", args: BUMP, task: "TASK-1" });
   assert.deepEqual([local.tier, local.state, local.cap ?? null], [1, "review", null]);
@@ -329,7 +339,7 @@ test("a release verification that is temporarily unavailable is retried (503), n
 test("the owner's settings change is capped like anyone's, unless saved in his board session: then his save decides it", async () => {
   const texts = { base: `product: ${OLD}\nmodules: [core]\nsettings: { autonomy: "off" }\n`, head: `product: ${OLD}\nmodules: [core]\nsettings: { autonomy: "full" }\n` };
   const r = await kernel({ texts, autonomy: "off" }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: SETTINGS });
-  assert.deepEqual([r.tier, r.merit, r.rule, r.state], [2, 1, "autonomy-off", "owner"], "autonomy off: the owner's");
+  assert.deepEqual([r.tier, r.merit, r.rule, r.state], [2, 2, "autonomy-off", "owner"], "autonomy off: the owner's");
   // Any change is capped: under off it waits for the owner.
   const plain = { base: texts.base, head: `product: ${OLD}\nmodules: [core]\nsettings: { autonomy: "off", timezone: UTC }\n` };
   assert.equal((await kernel({ texts: plain, autonomy: "off" }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: SETTINGS })).tier, 2);
@@ -337,9 +347,12 @@ test("the owner's settings change is capped like anyone's, unless saved in his b
   // filing, never with the reviewer, and it runs.
   const k = kernel({ texts, autonomy: "off" });
   const saved = await k.writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: SETTINGS, owner: { account: "acct-1", via: "save" } });
-  assert.deepEqual([saved.tier, saved.merit, saved.state, saved.decided_by, saved.via], [2, 1, "approved", "account:acct-1", "save"]);
+  assert.deepEqual([saved.tier, saved.merit, saved.state, saved.decided_by, saved.via], [2, 2, "approved", "account:acct-1", "save"]);
   await settle();
   assert.equal(k.h.lands.length, 1, "landed on his save");
+  // An owner-held setting (autonomy is one) saved by the owner at full autonomy: his save decides it at filing, no card.
+  const full = await kernel({ texts }).writes.fileKernel("kernel.apply", { args: BUMP, task: "TASK-1", requester: SETTINGS, owner: { account: "acct-1", via: "save" } });
+  assert.deepEqual([full.state, full.decided_by], ["approved", "account:acct-1"]);
 });
 
 // The test-user sign-in identity (docs/design/access.md, "Test-user sign-in"): the apply that names one is the owner's own

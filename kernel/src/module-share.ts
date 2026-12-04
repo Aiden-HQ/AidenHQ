@@ -81,11 +81,11 @@ async function exportModule(name: string, d: ExportDeps): Promise<Export> {
 
   // Each agent's effective grants as compiled, and whether any writes: an importer runs the module trusted only when it says so.
   const grants = Object.fromEntries(agents.map((k) => [k, Object.entries<string[]>(d.compiled.agents?.[k]?.enabled_tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`)).sort()]));
-  // A write as the compiler counts one for an untrusted module (scripts/modules.ts): write and destructive tools, and self_change.
+  // A write as the compiler counts one for an untrusted module (scripts/modules.ts): write and destructive tools, self_change and change_settings.
   const writes = Object.values(grants).flat().some((ct) => {
     const [c, t] = ct.split(".") as [string, string];
     const tools = d.compiled.mcp_servers?.[c]?.tools ?? {};
-    return [...(tools.write ?? []), ...(tools.destructive ?? [])].includes(t) || ct === "paperclip_tasks.self_change";
+    return [...(tools.write ?? []), ...(tools.destructive ?? [])].includes(t) || ct === "paperclip_tasks.self_change" || ct === "paperclip_tasks.change_settings";
   });
 
   // Each service's build folder (`build: ./web`, or `.` the module's own): what an importer builds must arrive exactly, so a

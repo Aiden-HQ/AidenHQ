@@ -101,6 +101,8 @@ const RETIRED_NOTE_MARKER = "no longer reflects a published meeting";
 
 /** `meeting_resolve`'s explicit choice for a meeting the user says was not on the calendar. */
 const OFF_CALENDAR_CHOICE = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
+/** How far after an occurrence a Drive document may be first written and still be its own notes. */
+const FIRST_WRITE_MAX_LAG_MS = 48 * 60 * MINUTE;
 
 const UNREAD_REPLY =
   "I couldn't tell which event this transcript belongs to from that reply. Reply `pick 1` (or another number), `ignore`, or say it wasn't on the calendar (for example \"impromptu call with …\") to publish it without an event.";
@@ -461,7 +463,9 @@ export class MeetingService {
     const userChoice = staleUserDecision ? (existing?.chosen_event_id ?? undefined) : undefined;
 
     // A new revision of an already-matched file keeps its association.
-    const carried = this.carryForward(s);
+    // Carrying a delayed first write forward rests on the calendar's own answer that no occurrence
+    // fits this edit; an unavailable calendar returns no events and proves nothing.
+    const carried = this.carryForward(s, input.events, input.calendar_status === "ok");
     if (carried) {
       if (existing?.chosen_event_id && existing.chosen_event_id !== carried.event_id) this.unlinkSourceFromEvent(s.id, existing.chosen_event_id);
       return carried;
@@ -714,32 +718,122 @@ export class MeetingService {
     const editDate = localParts(ev.endMs, this.cfg.timezone).date;
     const explicit = candidates.filter((c) => c.explicit_link);
     const soleExplicit = explicit.length === 1 ? explicit[0]! : undefined;
-    // A file attached to an event is that meeting's document however much later it was written, but
-    // only while no other occurrence of the same series is offered: then the edit belongs to the later
-    // occurrence and last week's note must not be overwritten.
+    // A file attached to an event is that meeting's document when it was written a day or so later, the
+    // same lag a Gemini export lands within. It cannot prove ownership beyond that: a recurring series'
+    // later occurrence may be missing from a capped calendar page, and a standalone document may have
+    // been reused for a later meeting that is, or is not, in the offered list.
     const attached = (id: string): boolean => {
       if (!soleExplicit || id !== soleExplicit.event_id) return false;
-      const series = eventsById.get(id)?.series_id;
-      return series === undefined || !candidates.some((other) => other.event_id !== id && eventsById.get(other.event_id)?.series_id === series);
+      if (eventsById.get(id)?.series_id !== undefined) return false;
+      if (this.occurrenceHasAnotherSource(s, id)) return false;
+      if (ev.endMs! - Date.parse(eventsById.get(id)!.end) > FIRST_WRITE_MAX_LAG_MS) return false;
+      // Only a later meeting can be the revision target; one sharing the document's title or people is
+      // plausible, while an unrelated event that merely falls in the mtime window is not.
+      const start = Date.parse(eventsById.get(id)!.start);
+      return !candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && c.components.title + c.components.attendees >= 10);
     };
     const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
     // even when that is none of the offered ones (a window centred on the stale title offers only last
     // week). Otherwise last week's event would auto-match and its note be overwritten.
-    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter(keep);
+    if (titleDate !== undefined && titleDate !== editDate) {
+      const byEdit = candidates.filter(keep);
+      if (byEdit.length > 0) return byEdit;
+      // A first write exported just after its meeting (a "Notes by Gemini" doc saved the next day)
+      // lets the source's own start hint stand when the edit time fits no occurrence: nothing was
+      // ever published for this file, so a later re-save cannot overwrite another occurrence. The
+      // lag bound keeps a reused document that was never read before — title still naming last week,
+      // this week's edit — from claiming last week's occurrence.
+      if (!this.fileWasEverMatched(s))
+        return candidates.filter(
+          (c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id) && this.firstWriteLagFits(eventsById.get(c.event_id)!, ev.endMs!),
+        );
+      return [];
+    }
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached(id));
     if (!contradicts) return candidates;
     return candidates.filter(keep);
   }
 
-  private carryForward(s: SourceRow): Record<string, unknown> | undefined {
+  /**
+   * Whether a Drive edit is near enough to an occurrence to be its own first write saved late. A
+   * Gemini export lands within a day or so of its meeting; a reused document's edit a week after a
+   * stale title names is this week's notes, not last week's document being saved.
+   */
+  private firstWriteLagFits(e: CalendarEvent, editMs: number): boolean {
+    const endMs = Date.parse(e.end);
+    if (Number.isNaN(endMs)) return false;
+    return editMs - endMs <= FIRST_WRITE_MAX_LAG_MS;
+  }
+
+  /**
+   * Whether any revision of this file was ever matched to a meeting. A revision can be superseded
+   * before it is ever matched (a read while the calendar was unavailable), so `previous_source_id`
+   * alone does not mean the file has a published occurrence to protect.
+   */
+  private fileWasEverMatched(s: SourceRow): boolean {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) n FROM sources src JOIN match_decisions d ON d.source_id = src.id
+         WHERE src.source_type = ? AND src.external_id = ? AND src.id != ? AND d.status = 'matched'`,
+      )
+      .get(s.source_type, s.external_id, s.id) as { n: number };
+    return row.n > 0;
+  }
+
+  /**
+   * Whether an occurrence is already represented by a different file. An unseen document whose only
+   * evidence is its title's date may not take that occurrence over: the incumbent's note and summary
+   * would be rewritten by a file that says nothing about this meeting beyond a possibly stale title.
+   */
+  private occurrenceHasAnotherSource(s: SourceRow, eventId: string): boolean {
+    const meeting = this.meetingByEvent(eventId);
+    if (!meeting) return false;
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
+         WHERE ms.meeting_id = ? AND NOT (src.source_type = ? AND src.external_id = ?)`,
+      )
+      .get(meeting.id, s.source_type, s.external_id) as { n: number };
+    return row.n > 0;
+  }
+
+  /**
+   * A Drive document first written long after its meeting (a "Notes by Gemini" export saved the next
+   * day) matches on its title's start hint while its edit time fits no occurrence. Its later revisions
+   * keep that same gap, so a correction carries forward while all of these hold: the revision's own
+   * title date still fits the occurrence, it was edited on the same local day as the predecessor (a
+   * typo fix, not the next occurrence's notes), the predecessor was first matched the same way (its
+   * own edit time also landed outside the window), and no offered occurrence fits this edit time.
+   */
+  private delayedFirstWrite(s: SourceRow, meeting: MeetingRow, events: CalendarEvent[]): boolean {
+    if (s.source_type !== "google_drive" || !s.previous_source_id) return false;
+    const prevSource = this.sources.get(s.previous_source_id);
+    if (!prevSource) return false;
+    const ev = this.evidence(s, this.sources.metadata(s), { title_guesses: [], people: [] });
+    const { start, end } = this.meetingWindow(meeting);
+    const startMs = Date.parse(start);
+    const endMs = Date.parse(end);
+    if (ev.startMs === undefined || ev.endMs === undefined || Number.isNaN(startMs) || Number.isNaN(endMs)) return false;
+    if (dateRulesOut(ev.dateHint, startMs, this.cfg.timezone)) return false;
+    if (!fitsWindow(ev.startMs, startMs, endMs, this.cfg)) return false;
+    // The same occurrences scoring will consider: an all-day or cancelled event cannot be this edit's meeting.
+    const anyone = events.some((e) => !e.all_day && e.status !== "cancelled" && fitsWindow(ev.endMs, Date.parse(e.start), Date.parse(e.end), this.cfg));
+    if (anyone) return false;
+    const prevEv = this.evidence(prevSource, this.sources.metadata(prevSource), { title_guesses: [], people: [] });
+    if (prevEv.endMs === undefined || fitsWindow(prevEv.endMs, startMs, endMs, this.cfg)) return false;
+    // A correction to the delayed write lands around it; notes for a later occurrence come on its own day.
+    return localParts(ev.endMs, this.cfg.timezone).date === localParts(prevEv.endMs, this.cfg.timezone).date;
+  }
+
+  private carryForward(s: SourceRow, events: CalendarEvent[], calendarOk: boolean): Record<string, unknown> | undefined {
     if (!s.previous_source_id) return undefined;
     const prev = this.decision(s.previous_source_id);
     if (!prev || prev.status !== "matched" || !prev.chosen_event_id) return undefined;
     const meeting = this.meetingByEvent(prev.chosen_event_id);
     if (!meeting) return undefined;
     // A new occurrence is a different meeting even though it shares the document and series.
-    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting))) return undefined;
+    if (!this.revisionFitsOccurrence(s, this.meetingWindow(meeting)) && !(calendarOk && this.delayedFirstWrite(s, meeting, events))) return undefined;
     tx(this.db, () => {
       this.db
         .prepare(
