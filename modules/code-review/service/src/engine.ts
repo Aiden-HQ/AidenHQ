@@ -221,6 +221,8 @@ type EngineDeps = {
   provider?: () => string;
   deepsec: DeepsecStore;
   feed: Feed;
+  /** The fleet's scope watched with no entry of its own (main.ts): `admit` takes a repo a feed event names into the config (true: it is now watched), `discover` admits every fleet repo now (read at the feed's start and after a gap). */
+  fleet?: { admit(repo: string): boolean; discover(): Promise<void> };
   emit?: (f: FactIn) => void; log?: Log; now?: () => number;
 };
 export class RequestError extends Error {
@@ -1674,18 +1676,25 @@ export function createEngine(d: EngineDeps) {
 
   /** Reads the kernel's github change-feed log (module.yaml `subscribes:`) after the last seq handled: a PR event makes its repo hot (reconciled every tick for HOT_MS), a comment is a command, a review reply reads that PR's threads, a resync reads the repo whole. A failed handler marks its repo to be read whole next tick (a 4xx is final and logged). The kernel keeps the cursor (a read without one answers where the last read left it), and a comment is queued in \`due\` before the next read moves it: a start (also after any apply) and a gap in the log read every repo whole, and a comment lost to a gap (the log keeps 3 days) is not read again. */
   async function feed() {
-    const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
+    const watched = () => new Map(d.config().repos.map((c) => [c.repo, c]));
     if (after === undefined) {
+      await d.fleet?.discover();
+      const repos = watched();
+      listed = true;
       // A repo taken off the watched list forgets its first look: adding it again is a new first look.
       for (const r of all<{ repo: string }>("SELECT repo FROM cursors")) if (!repos.has(r.repo)) { run("DELETE FROM cursors WHERE repo = ?", r.repo); run("DELETE FROM cutoffs WHERE repo = ?", r.repo); }
       after = (await d.feed()).next;
       for (const r of repos.keys()) boot.add(r);
     }
     const page = await d.feed(after);
-    if (page.gap) { log("the feed's log skipped past events (retention): every repo is read whole; comments in the gap are not handled", {}); for (const r of repos.keys()) boot.add(r); }
+    if (page.gap) { await d.fleet?.discover(); listed = true; log("the feed's log skipped past events (retention): every repo is read whole; comments in the gap are not handled", {}); for (const r of watched().keys()) boot.add(r); }
+    let repos = watched();
     const threads = new Map<string, { cfg: Entry; n: number }>();
     for (const e of page.events) {
-      const cfg = repos.get(e.resource.toLowerCase());
+      const res = e.resource.toLowerCase();
+      // A repo of the fleet's scope that isn't watched yet: watched from its event on, read whole first.
+      if (!repos.has(res) && d.fleet?.admit(res)) { repos = watched(); boot.add(res); }
+      const cfg = repos.get(res);
       if (!cfg) continue;
       const n = Number(e.data?.number);
       if (e.kind === "github.resync") boot.add(cfg.repo);
@@ -1753,6 +1762,8 @@ export function createEngine(d: EngineDeps) {
   const said = (key: string, msg: string, what: string, f: Record<string, unknown>) => { if (errors.get(key) !== msg) log(what, { ...f, err: msg }); errors.set(key, msg); };
   /** Feed cursor: last log seq handled, undefined until this process's first read. */
   let after: number | undefined;
+  /** Whether the watched list has been read whole at least once (a fleet discovery succeeded): only then is a repo missing from it known to be outside the watch set, never merely not yet listed. */
+  let listed = false;
   const boot = new Set<string>(), claimsDue = new Set<string>();
   /** Repos reconciled every tick until the time given (a feed event named them, or a caller asked about a head the rows don't have yet). */
   const hot = new Map<string, number>();
@@ -1772,8 +1783,9 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
-    const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
     try { await feed(); errors.delete("feed"); } catch (e) { said("feed", String((e as Error).message).slice(0, 200), "the feed's log not read; the next tick asks again", {}); }
+    // After the feed: it may have admitted a fleet repo this tick.
+    const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
     for (const r of [...boot]) {
       const cfg = repos.get(r);
       if (!cfg) { boot.delete(r); continue; }
@@ -1783,7 +1795,10 @@ export function createEngine(d: EngineDeps) {
     for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
       const cfg = repos.get(x.repo), c = JSON.parse(x.json) as PrComment;
       if (cfg && boot.has(cfg.repo)) continue;
-      try { if (cfg) await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
+      // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
+      // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
+      if (!cfg) { if (listed) run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); continue; }
+      try { await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
     }
     for (const k of [...claimsDue]) {
       const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
@@ -2055,13 +2070,16 @@ export function createEngine(d: EngineDeps) {
   const SPEND_LIMIT = /spend limit (?:was )?reached|spend cap reached|cap_reached/i;
   /** The tier the verdict serves (ship and the merge queue read it): classified with its rule and why, pending, or unwatched. */
   type TierView = { state: "unwatched" | "pending" } | { state: "classified"; tier: Tier; rule: number; why: string };
-  type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier: TierView; policy?: string };
+  type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier: TierView; policy?: string; unwatched?: boolean };
   /** Whether a PR may merge at `head`, judged against the head's tier: pass once mandatory reviewers are done (a review that failed past its retries or wasn't posted is a wait that names `aiden review`) and no important finding from a mandatory run is open; else wait with each reason and how it unblocks. A tier with no mandatory combo passes unless an earlier mandatory run's important finding is open; an unclassified head waits. No fail: the merge queue asks again. `live` is the caller's read of the base branch; a differing one is pending (author-access loss is compared one-directionally: see tierState). */
   function verdict(repo: string, n: number, head: string, live: { base?: string; association?: string } = {}): Verdict {
     const t = tierState(repo, n, head, live);
     const tier: TierView = t.state === "classified" ? { state: t.state, tier: t.tier, rule: t.rule, why: t.why } : { state: t.state };
     const wait = (...reasons: Reason[]) => ({ verdict: "wait" as const, reasons, requires_review: t.state !== "classified" || gated(t.c), tier, ...(t.state === "classified" ? { policy: t.policy } : {}) });
-    if (t.state === "unwatched") return { ...wait({ code: "config", text: `${repo} isn't watched by code review${d.config().errors.length ? ` (the setting has errors: ${d.config().errors.join("; ").slice(0, 300)})` : ""}`, unblock: "watch it on the Reviews page, or fix settings.code_review" }), requires_review: false };
+    // A repo outside the watch set (an unlisted fork of the fleet org, say): no review is coming, so the gate must not wait on one.
+    // `unwatched` only once the watch list has been read whole: while fleet discovery is still failing, the repo may be a fleet one not
+    // listed yet, and the gate must wait rather than pass it unreviewed.
+    if (t.state === "unwatched") return { ...wait({ code: "config", text: `${repo} isn't watched by code review${d.config().errors.length ? ` (the setting has errors: ${d.config().errors.join("; ").slice(0, 300)})` : ""}`, unblock: "watch it on the Reviews page, or fix settings.code_review" }), requires_review: false, ...(listed ? { unwatched: true } : {}) };
     const p = prRow(repo, n);
     if (!p) return wait({ code: "not_started", text: "the review hasn't started: code review hasn't seen this pull request yet", unblock: "it starts by itself within a minute or two" });
     if (p.head !== head) {

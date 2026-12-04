@@ -20,7 +20,7 @@ services:
         # The runner group another org's runners (@<org>-<n> units) join; the fleet org's join its Default group.
         AIDENHQ_ORG_RUNNER_GROUP: ${settings.ci_org_runner_group}
         RUNNER_URL: https://github.com/${settings.github_fleet_org} # ops/ci-runner.sh sets another org's URL for @<org>-<n> units
-        # Not a secret: where the template's code-review job trades its OIDC token for a CI token (unset = the repo secret).
+        # Not a secret: the gateway's CI listener (the template's code-review job that traded its OIDC token here is gone: the code review module reviews app repos).
         AIDENHQ_GATEWAY_URL: http://10.231.4.1:8201
         # Silences the runner's own debug log (it went to the journal and syslog and filled /var/log); the job's own output still reaches GitHub.
         ACTIONS_RUNNER_PRINT_LOG_TO_STDOUT: "0"
@@ -67,8 +67,7 @@ settings:
   ci_org_runner_group:
     title: Runner group
     default: ""
-  # The model and reasoning effort of the template's code review (codex review), `<OpenRouter id>:<effort>`: the gateway
-  # hands it to the job with its CI token. Sensitive PRs (the repo's code review tier rules) and reviewer-addressed diffs run one effort higher (xhigh).
+  # The model and reasoning effort the gateway's CI token names (`<OpenRouter id>:<effort>`); no template job asks for one now. Sensitive PRs (the repo's code review tier rules) and reviewer-addressed diffs run one effort higher (xhigh).
   ci_review_model:
     title: CI review model
     default: "~deepseek/deepseek-flash-latest:high"

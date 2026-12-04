@@ -8,6 +8,8 @@
 //   INSTANCE_REPO, PRODUCT_REPO
 //   GITHUB_LISTED_REPOS     the listed repos (compile's listed_repos: the Maintainer's and Ship's lists, comma-separated):
 //                           the fleet merges and closes there as in the fleet org
+//   GITHUB_CODE_REVIEW_REPOS the repos code review watches by an entry of its own (compile's code_review_repos): the change feed
+//                           watches them too, so an outside-org repo listed only there still gets its PR snapshots and events
 //   GITHUB_REVIEW_GATED     the repos code review gates (comma-separated; compile derives it): their merges need its
 //                           `aidenhq/review` status green on the head; its API (the module's own token) gives findings and tier
 // Its loops start here: the change feed (feed.ts: the one timer-driven reader of GitHub, which also schedules the src_github sync
@@ -16,7 +18,7 @@
 // ship module's (modules/ship): it reaches GitHub, code review's verdict and pr-tasks.json through /internal/ship/* here
 // (ship-routes.ts), with its own module token.
 import { existsSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mergeable } from "./git-auth.ts";
 // github-mcp's built entry (the image builds it beside this tree): it starts both connections and hands back the owner's access.
 import { startGithubMcp } from "../../connections/github-mcp/dist/src/main.js";
@@ -39,6 +41,7 @@ const { access, app: githubApp, reportNeed, sync, sources, useFeed } = await sta
 const fleetOrg = env.GITHUB_FLEET_ORG ?? "";
 
 const listed = (env.GITHUB_LISTED_REPOS ?? "").split(",").map((r) => r.trim()).filter(Boolean);
+const reviewRepos = (env.GITHUB_CODE_REVIEW_REPOS ?? "").split(",").map((r) => r.trim()).filter(Boolean);
 // Whether code review gates a repo, and its findings and pass for the merge queue and ship's decision (the status is the gate).
 const reviewGate = createReviewGate({ gated: (env.GITHUB_REVIEW_GATED ?? "").split(",").filter(Boolean), url: "http://code-review:8098", key: () => key });
 const handle = createService({
@@ -61,11 +64,11 @@ access.withCaller("train", () => handle.startReleases());
 const kernelUrl = env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
 const feed = createFeed({
   gh: access.rest, cacheDir, kernel: kernelClient(kernelUrl, key), events: kernelEvents(kernelUrl, key, "github"), log,
-  // The repos the code host manages, the listed ones included: always watched.
+  // The repos the code host manages, the listed ones and code review's own entries included: always watched.
   // Signed out, the set can't be read: the feed keeps what it watched (and its state) until GitHub is back.
   managed: async () => {
     if (!access.connected()) throw new Error("GitHub isn't connected");
-    return [...new Set([...(await handle.managedRepos()), ...listed.map((r) => r.toLowerCase())])];
+    return [...new Set([...(await handle.managedRepos()), ...listed.map((r) => r.toLowerCase()), ...reviewRepos.map((r) => r.toLowerCase())])];
   },
   kindOf: (who, association, repo, seen) => handle.flow.kindOf(who, association, repo, seen),
   member: (who, association, repo) => handle.flow.isMember(who, association, repo),
@@ -101,7 +104,20 @@ const routeCaller = (url = "") => {
   const op = /^\/ops\/(\w+)/.exec(url)?.[1];
   return url.startsWith("/internal/ship/") ? "ship" : op ? `ops:${op}` : url.startsWith("/aidenhq/v1/apply/") ? "apply" : "codehost";
 };
-const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), () => ship(req, res).then((done) => done || handle(req, res))));
+// The fleet's repos (the agents org, the product and instance repos) for the modules that watch them by default (ship, code review): read at their
+// start and after a gap in the feed, never on a timer. A repo created later reaches them as a feed event.
+async function fleet(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  if (req.method !== "GET" || new URL(req.url ?? "/", "http://x").pathname !== "/internal/fleet") return false;
+  const auth = String(req.headers.authorization ?? "");
+  const ok = (await isModuleToken(kernelUrl, auth, "ship")) || (await isModuleToken(kernelUrl, auth, "code-review"));
+  if (!ok) return void res.writeHead(401).end(), true;
+  try {
+    const repos = await handle.managedRepos();
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ repos }));
+  } catch { res.writeHead(502).end(); }
+  return true;
+}
+const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), async () => (await fleet(req, res)) || (await ship(req, res)) || handle(req, res)));
 server.listen(Number(env.PORT ?? 8100), "0.0.0.0");
 // Queued Flow facts go to the kernel before exit (a hung kernel never blocks the shutdown past 5 s).
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => {

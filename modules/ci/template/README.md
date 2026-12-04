@@ -1,8 +1,17 @@
 # App CI template
 
-Every app repo's CI comes from `.github/` here: the workflow on the self-hosted runners, the AI code review and its gate, and
+Every app repo's CI comes from `.github/` here: the workflow on the self-hosted runners (tests, secret scan, image scan) and
 the supply-chain checks (canonical here, in `.github/supply-chain/`; the product's own CI runs these copies).
 An `apt install pkg=version` needs a line above it saying where the pin is dated from: `# apt-source: debian bookworm` (the
 distro's own pockets) or `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component); `pins.ts` fails
 without one and prints the line to add.
 Apps start from the apps platform's starter (`modules/apps-platform/starter/`).
+
+## Updating an app repo from the old template
+
+The template no longer runs a `code-review` job: the code review module reviews the fleet org's repos (and any repo
+`settings.code_review` lists) and writes the `aidenhq/review` status the merge gate reads. An app repo that required the old
+Actions check blocks on a check that will never report once it takes this template, so change its ruleset in the same pass:
+remove the required `code-review` check and, if the module reviews the repo, add `aidenhq/review` in its place. A repo outside
+the fleet org that isn't in `settings.code_review` gets no module review: list it there (or keep its own review job) before you
+remove the required check, or its merges lose the review they had.

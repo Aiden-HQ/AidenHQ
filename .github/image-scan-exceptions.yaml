@@ -19,6 +19,9 @@
 # Several entries for one image and path: each Dockerfile using the image must meet one of them.
 exceptions:
   - { image: node, path: /usr/local/lib/node_modules/npm/**, when: "RUN npm install -g npm@", reason: "node's bundled npm (vulnerable undici, brace-expansion): the Dockerfile replaces it with a pinned npm" }
+  - { image: node, path: /var/lib/dpkg/status, when: build-stage, reason: "only /usr/local (node and npm) and the app's built files are copied out of the node stages; its Debian packages never ship" }
+  - { image: oven/bun, path: /var/lib/dpkg/status, when: build-stage, reason: "only /usr/local/bin/bun is copied out of the bun image; its Debian packages never ship" }
+  - { image: debian, path: /var/lib/dpkg/status, when: "RUN apt-get upgrade", reason: "the sid-slim base lags sid (glibc, openssl); the Dockerfile upgrades every installed package and fails below the fixed versions, so the base's package list never ships" }
   - { image: node, path: /usr/local/lib/node_modules/npm/**, when: "RUN rm -rf /usr/local/lib/node_modules/npm", reason: "node's bundled npm: the Dockerfile deletes it (modules/apps-platform/gate)" }
   - { image: docker, path: /lib/apk/db/installed, when: build-stage, reason: "only the docker CLI and compose binaries are copied out of the docker stage (modules/apps-platform/apps-mcp); its Alpine packages never ship" }
   - { image: docker, path: /usr/local/libexec/docker/cli-plugins/docker-buildx, when: build-stage, reason: "buildx is never copied out of the docker stage" }

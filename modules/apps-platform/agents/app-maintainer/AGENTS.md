@@ -76,8 +76,8 @@ the app's owning agent, not here. You handle every app's access requests (`app_r
   `.github/workflows/ci.yml` gets the product's `modules/ci/template/` as it is (the product repo is the one
   `app_status warehouse` builds from), changing only the `Test` step: an Engineer task. A repo whose CI has no
   `.github/supply-chain/` (the 7-day rule and pin checks, run in `tests`) gets that folder and the template's `tests` job
-  the same way. Its `tests` and `code-review` jobs run on our runners (`runs-on: [self-hosted, aidenhq]`) and are the named
-  checks a merge needs. A `.github/` exactly the template's (byte for byte, nothing added) runs at once (Tier 0); with the
+  the same way. Its `tests` job runs on our runners (`runs-on: [self-hosted, aidenhq]`) and is the named
+  check a merge needs (the code review module reviews the repo: no review job). A `.github/` exactly the template's (byte for byte, nothing added) runs at once (Tier 0); with the
   `Test` step changed, the AI reviewer decides (Tier 1). An app's `REVIEW.md` (its house rules for the code review) is its
   own: a template sync never overwrites or removes it, and with it the copy goes to the AI reviewer (Tier 1).
 - **Every app meets the app standards** in skill `write-code` (`references/apps.md`): the app starter and design system, an

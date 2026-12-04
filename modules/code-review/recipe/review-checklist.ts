@@ -8,8 +8,7 @@
 // paths come from git's own file headers, never from a changed line (diffFiles).
 // Globs: `**` any path segments, `*` within one segment, `?` one character.
 //
-// Canonical copy: ci/template/.github/review-checklist.ts (MIT, the CI template's). The AI reviewer module holds a
-// byte-identical copy (the product's scripts/sync-shared.ts).
+// Canonical: this file (the code review recipe, MIT).
 
 /** One checklist item (the base's .github/code-review-checklist.json). */
 export interface ChecklistItem { id: string; trigger?: { paths?: string[]; lines?: string }; check: string; why?: string }

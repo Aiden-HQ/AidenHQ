@@ -15,7 +15,7 @@ import { shipEffects } from "./effects.ts";
 import { effectRefusal } from "./safe.ts";
 import { followFeed, startLoop, watchSet } from "./loop.ts";
 import { createMcp, pageHtml, serveMcp } from "@aidenhq/sdk/module-mcp";
-import { effective, scopeFrom } from "./settings.ts";
+import { effective, inFleet, scopeFrom } from "./settings.ts";
 import { openState } from "./state.ts";
 import { generationOf } from "./handoff.ts";
 import { isModule } from "./module-caller.ts";
@@ -63,16 +63,28 @@ const gh = async (method: string, path: string, body?: unknown, o?: { deadline?:
 };
 
 const dataDir = dirname(stateFile);
-// The repos the loop watches, from Ship's own entries (loop.ts watchSet): no other module's list is read.
+// The repos the loop watches (loop.ts watchSet): no other module's list is read.
+const entryRepos = () => [...(env.SHIP_PRODUCT_REPO ? [env.SHIP_PRODUCT_REPO] : []), ...Object.keys((raw().repos as Record<string, unknown>) ?? {})];
+// Whether the loop still tracks a Dependabot task it filed on this repo (its loop.json): the same lookup for a configured repo and a
+// discovered one, so turning Ship and Dependabot off never strands an open task on a fleet repo.
+const tracked = (repo: string) => { try { return Object.keys(JSON.parse(readFileSync(join(dataDir, "loop.json"), "utf8"))[repo.toLowerCase()]?.dependabot ?? {}).length > 0; } catch { return false; } };
+const duties = (repo: string) => watchSet({ repos: [repo], settings: (r) => effective(raw(), r, scope()), tracked }).get(repo) ?? null;
 const repos = watchSet({
-  repos: [...(env.SHIP_PRODUCT_REPO ? [env.SHIP_PRODUCT_REPO] : []), ...Object.keys((raw().repos as Record<string, unknown>) ?? {})],
+  repos: entryRepos(),
   settings: (repo) => effective(raw(), repo, scope()),
-  // Whether the loop still tracks a Dependabot task it filed on this repo (its loop.json).
-  tracked: (repo) => { try { return Object.keys(JSON.parse(readFileSync(join(dataDir, "loop.json"), "utf8"))[repo.toLowerCase()]?.dependabot ?? {}).length > 0; } catch { return false; } },
+  tracked,
 });
 const effects = shipEffects(kernel, { codeReview: "http://code-review:8098", key: token });
 const loop = startLoop({
-  repos: [...repos].map(([repo, v]) => ({ repo, ...v })), kernelUrl, get key() { return token(); }, cacheDir: dataDir, gh, log, paused,
+  repos: [...repos].map(([repo, v]) => ({ repo, ...v })), kernelUrl,
+  // The fleet's scope (the agents org) is watched with no entry of its own: a repo the feed names, and every fleet repo at the feed's start and after a gap.
+  admit: (repo) => (inFleet(repo, scope()) ? duties(repo) : null),
+  discover: async () => {
+    const r = await fetch(`${githubUrl}/internal/fleet`, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) throw new Error(`github /internal/fleet: ${r.status}`);
+    return ((await r.json()) as { repos: string[] }).repos.filter((x) => inFleet(x, scope()));
+  },
+  get key() { return token(); }, cacheDir: dataDir, gh, log, paused,
   // An open PR's adoption that isn't held (a cancelled task's kept PR too: its task may resume) or whose report is still to post, or a
   // closed one gone() hasn't ended or settled (a task close the kernel refused is retried until it lands).
   busy: (repo, open) => (state.all() as Kept[]).some((a) => a.repo.toLowerCase() === repo.toLowerCase() && (open.has(a.number) ? !a.hold || (a.hold.kind === "stalled" && !!a.hold.onChange) || !!a.reportStale || !!a.closing?.length : !ended(a) || !!a.closing?.length || !a.tasksClosed)),
@@ -101,7 +113,7 @@ const prStore = {
 const prLog = { info: (o: object, m: string) => log(m, o as Record<string, unknown>), warn: (o: object, m: string) => log(m, o as Record<string, unknown>) };
 const prs = contributorPrs({
   url: env.SHIP_CONTRIBUTOR_PRS_URL ?? "http://github:8086/internal/ship/contributor-prs", token,
-  repos: () => [...new Map([...(env.SHIP_PRODUCT_REPO ? [env.SHIP_PRODUCT_REPO] : []), ...Object.keys((raw().repos as Record<string, unknown>) ?? {})].map((r) => [r.toLowerCase(), r])).values()].flatMap((repo) => { const d = effective(raw(), repo, scope())?.quiet_pr_days; return d ? [{ repo, quiet_pr_days: d }] : []; }),
+  repos: () => [...new Map([...entryRepos(), ...loop.repos].map((r) => [r.toLowerCase(), r])).values()].flatMap((repo) => { const d = effective(raw(), repo, scope())?.quiet_pr_days; return d ? [{ repo, quiet_pr_days: d }] : []; }),
 });
 const firePr = contributorPrAct({
   comment: async (repo, n, text) => (await gh("POST", `/repos/${repo}/issues/${n}/comments`, { body: withFooter(text, "Ship") })).status < 300,

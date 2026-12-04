@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
 import { engineEntries } from "../modules.ts";
-import { chatBlock, checkEntries, codeReviewGated, compile, writeKinds, grantEntry, kernelModuleTable, LEGACY_ENDPOINTS } from "../modules.ts";
+import { chatBlock, checkEntries, codeReviewGated, codeReviewRepos, compile, writeKinds, grantEntry, kernelModuleTable, LEGACY_ENDPOINTS } from "../modules.ts";
 import { here, mods, finst, pinst, product, owner } from "./module-instances.ts";
 
 test("destructive tools: `write` never grants them, a list must name them; compile refuses a delete-looking tool tagged write", () => {
@@ -171,8 +171,13 @@ test("code review: a repo with a mandatory reviewer in any tier is gated (its st
   const c = (mandatory?: boolean) => ({ engine: "codex", model: "~a/b", effort: "low", ...(mandatory ? { mandatory } : {}) });
   const advice = { on_open: [c()], on_push: [] };
   assert.deepEqual(codeReviewGated({ repos: [{ repo: "Acme/App" }, { repo: "acme/lib", by_tier: { trivial: advice } }, { repo: "acme/docs", by_tier: { trivial: advice, standard: advice, sensitive: advice } }] }), ["acme/app", "acme/lib"]);
+  assert.deepEqual(codeReviewGated({ repos: [{ repo: "Fleet/quiet", by_tier: { trivial: advice, standard: advice, sensitive: advice } }] }, "Fleet"), ["fleet/*", "!fleet/quiet"], "the fleet org is gated by default; a listed repo of it that is not stays out");
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", on_open: [c(true)] }] }), /per tier now: by_tier/);
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [c()], on_push: [c(true)] } } }] }), /needs a mandatory on_open one/);
+  // The repos code review watches by an entry of its own are listed for the change feed (its subscription "*" watches the managed repos
+  // alone), so an outside-org repo listed only there still gets snapshots and events; it never becomes merge authority.
+  assert.deepEqual(codeReviewRepos({ repos: [{ repo: "Partner/Widget" }, { repo: "acme/lib", by_tier: { trivial: advice } }] }), ["partner/widget", "acme/lib"]);
+  assert.deepEqual(codeReviewRepos({}), []);
 });
 
 test("subscribes: one selector, compiled from settings into the kernel's module table; * resolves to what the module's agents may read", () => {

@@ -991,6 +991,64 @@ test("the change feed drives the passes: every repo once at the start, then a re
   assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "a resume reads every repo");
 });
 
+test("a feed event on a new repo of the fleet's org gets it watched, and the start lists the fleet's repos (passed, swept, kept in the set); another org's repo is not", async () => {
+  const passed = [];
+  const o = { repos: [{ repo: "acme/app", duties: "all" }], kernelUrl: "http://x", key: "k", cacheDir: mkdtempSync(join(tmpdir(), "ship-")), gh: async () => ({ status: 200, body: {} }), openers: async () => ({}), sweep: async () => ({ deleted: [], kept: [] }), recover: async () => ({}), adopted: { begin() {}, see() {}, open: async () => {}, gone: async () => {} }, admit: (r) => (r.startsWith("fleet/") ? { duties: "all", dependabot: "all" } : null), discover: async () => ["fleet/old"] };
+  const loop = startLoop(o);
+  const spy = Object.create(loop, { pass: { value: async (r) => { passed.push(r); return undefined; } } });
+  let seq = 0;
+  const queue = [];
+  const feed = followFeed(spy, { paused: () => false, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
+  feed.stop();
+  await feed.pump();
+  assert.deepEqual(passed.splice(0).sort(), ["acme/app", "fleet/old"], "the start lists the fleet's repos, so one created while ship was down is passed too");
+  queue.push({ resource: "fleet/velocity", kind: "pull_request.labeled" }, { resource: "elsewhere/x", kind: "push" });
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["fleet/velocity"], "the new fleet repo is passed, the other org's is not");
+  assert.deepEqual(loop.repos, ["acme/app", "fleet/old", "fleet/velocity"], "and it joins the watch set, so sweeps and ticks reach it");
+});
+
+test("a refused fleet listing never holds the repos Ship already knows: they still get their first pass, and discovery is retried", async () => {
+  const passed = [];
+  let fails = 1;
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app"], pass: async (r) => { passed.push(r); return undefined; }, discover: async () => { if (fails-- > 0) throw new Error("github /internal/fleet: 502"); } };
+  let seq = 0;
+  let t = 0;
+  const feed = followFeed(loop, { paused: () => false, now: () => t, kernel: { call: async () => ({ events: [], next: ++seq, gap: false }) } });
+  feed.stop();
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["acme/app"], "the known repo is passed though discovery failed");
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), [], "discovery is not retried before RETRY_MS");
+  t += RETRY_MS;
+  await feed.pump();
+  assert.deepEqual(passed.splice(0), ["acme/app"], "RETRY_MS on, discovery is retried (and the known repo passed meanwhile)");
+});
+
+test("a fleet listing that fails after an earlier success (a log gap) is still retried, not left until a restart", async () => {
+  const passed = [];
+  let calls = 0;
+  const loop = { sweepDaily: async () => {}, repos: ["acme/app"], pass: async (r) => { passed.push(r); return undefined; }, discover: async () => { calls++; if (calls === 2) throw new Error("github /internal/fleet: 502"); } };
+  let seq = 0, t = 0;
+  const queue = [];
+  const feed = followFeed(loop, { paused: () => false, now: () => t, kernel: { call: async (_m, url) => {
+    if (!url.includes("&after=")) return { events: [], next: seq, gap: false };
+    const evs = queue.splice(0);
+    return { events: evs.map((e) => ({ seq: ++seq, ...e })), next: seq, gap: evs.some((e) => e.gap) };
+  } } });
+  feed.stop();
+  await feed.pump();
+  assert.equal(calls, 1, "the start's discovery succeeds");
+  queue.push({ gap: true }); // a pruned gap: onGap runs everyRepo, whose discovery fails
+  await feed.pump();
+  assert.equal(calls, 2, "the gap's discovery failed");
+  await feed.pump();
+  assert.equal(calls, 2, "not retried before RETRY_MS");
+  t += RETRY_MS;
+  await feed.pump();
+  assert.equal(calls, 3, "after RETRY_MS it is retried, though an earlier discovery had succeeded");
+});
+
 test("repos pass side by side: a slow repo's pass never holds another's, and an event during a pass passes that repo again", async () => {
   const passed = [];
   let release;
