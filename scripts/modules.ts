@@ -26,7 +26,7 @@ import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
-import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
+import { checkAppSources, sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
 import { APPS_FILE, appsOf, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
@@ -1164,6 +1164,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (serviceShares.some((sh) => sh.name === j)) fail(`module ${v.module}: ${k} joins ${j}, whose service is shared through the gate: shared services are reached only through the gate`);
     }
   }
+  checkAppSources(apps, compiled.warehouse?.sources ?? []);
   // Networks get fixed subnets (Docker's default pools run out); a duplicate fails here, never at compose up.
   const subnets: Obj = {};
   for (const [k, n] of Object.entries<Obj>(compose.networks)) {
@@ -2252,7 +2253,7 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
 function checkDeclared(app: Obj, mod: string) {
   const at = `module ${mod}: app ${app.name}`;
   const strings = (v: unknown, re = /./) => Array.isArray(v) && v.every((x) => typeof x === "string" && re.test(x));
-  if (app.sources !== undefined && !strings(app.sources)) fail(`${at}: sources is a list of warehouse source names`);
+  if (app.sources !== undefined && !strings(app.sources, /^[a-z][a-z0-9_]{0,30}$/)) fail(`${at}: sources is a list of warehouse source names without src_ (sources: [github])`);
   if (app.calls !== undefined && (!app.calls || typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
   const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs === undefined || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
   if (app.actions !== undefined && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);

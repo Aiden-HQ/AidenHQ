@@ -1,4 +1,6 @@
 import * as React from "react"
+import { RowsFallback } from "@/components/blocks/states"
+import { useRows } from "@/hooks/use-rows"
 import { cn } from "@/lib/utils"
 
 // Three charts that cover most internal tools, with no chart library: `BarList` to compare a few
@@ -49,6 +51,24 @@ export function BarList({
       </ul>
     </figure>
   )
+}
+
+type BarListProps = React.ComponentProps<typeof BarList>
+
+/** A BarList whose bars come from the app's own API: `path` answers `{ items: [...] }` (useRows), `bar` turns each row into a bar and `takeaway` says what the rows show. */
+export function BarListFromRows<T>({
+  path,
+  bar,
+  takeaway,
+  ...rest
+}: {
+  path: string
+  bar: (row: T) => BarListProps["data"][number]
+  takeaway: (rows: T[]) => string
+} & Pick<BarListProps, "title" | "format" | "color">) {
+  const r = useRows<T>(path)
+  if (r.status !== "ready") return <RowsFallback rows={r} label={rest.title} />
+  return <BarList takeaway={takeaway(r.rows)} data={r.rows.map(bar)} {...rest} />
 }
 
 export function TrendChart({

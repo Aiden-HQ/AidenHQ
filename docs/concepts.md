@@ -65,7 +65,8 @@ small tools. Each runs sandboxed with no host access unless its registry entry g
 can be shared with colleagues through the gate. See [design/access.md](design/access.md).
 
 **Warehouse.** A shared Postgres (`modules/warehouse`) that every source writer ingests into (`src_slack`,
-`src_github`, `src_jira`, `src_docs`, `src_meetings`, ...) and apps can read. Agents query it read-only. See
+`src_github`, `src_jira`, `src_docs`, `src_meetings`, ...). Agents query it read-only; an app reads only the sources its
+entry declares (`sources: [github]`), through its own warehouse login. See
 [design/sources.md](design/sources.md).
 
 **Board.** The owner's daily web surface (`services/board`): tasks, chats with agents, approvals, connections, apps,

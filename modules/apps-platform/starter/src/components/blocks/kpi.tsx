@@ -2,6 +2,8 @@ import * as React from "react"
 import { ArrowDownRightIcon, ArrowUpRightIcon } from "lucide-react"
 import { Card } from "@/components/ui/card"
 import { Sparkline } from "@/components/blocks/sparkline"
+import { RowsFallback } from "@/components/blocks/states"
+import { useRows } from "@/hooks/use-rows"
 import { cn } from "@/lib/utils"
 
 // A KPI card (after Tremor's KPI cards): one figure, its change against a stated period, and an optional trend line. For
@@ -47,4 +49,25 @@ export function KpiCard({
       )}
     </Card>
   )
+}
+
+type KpiProps = React.ComponentProps<typeof KpiCard>
+
+/** A KpiCard whose figure comes from the app's own API: `path` answers `{ items: [...] }` (useRows), and `value`, `delta` and `trend` compute from those rows. Loading and failure show in place of the card. */
+export function KpiFromRows<T>({
+  path,
+  value,
+  delta,
+  trend,
+  label,
+  ...rest
+}: {
+  path: string
+  value: (rows: T[]) => React.ReactNode
+  delta?: (rows: T[]) => KpiProps["delta"]
+  trend?: (rows: T[]) => number[]
+} & Pick<KpiProps, "label" | "period" | "card" | "className">) {
+  const r = useRows<T>(path)
+  if (r.status !== "ready") return <RowsFallback rows={r} label={label} />
+  return <KpiCard label={label} value={value(r.rows)} delta={delta?.(r.rows)} trend={trend?.(r.rows)} {...rest} />
 }

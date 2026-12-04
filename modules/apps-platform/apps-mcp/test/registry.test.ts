@@ -14,7 +14,7 @@ describe("the compiled registry", () => {
     expect(loadRegistry(join(dir, "absent.yaml"))).toEqual([]);
   });
   it("takes an app's sources, calls, actions and read paths, and refuses a bad action", () => {
-    const app = parseApp({ name: "metrics", repo: "example-org/metrics", owner: "a", description: "d", health: { url: "http://app:8080/health" }, sources: ["github"], calls: { github_official: ["pull_request_read"] }, actions: [{ name: "nudge_reviewer", inputs: ["pr"], does: "Ping the reviewer" }], api: { callers: ["a"], paths: ["/api/agent"], reads: ["/api/agent"] } });
+    const app = parseApp({ name: "metrics", repo: "example-org/metrics", owner: "a", description: "d", health: { url: "http://app:8080/health" }, database: "warehouse", sources: ["github"], calls: { github_official: ["pull_request_read"] }, actions: [{ name: "nudge_reviewer", inputs: ["pr"], does: "Ping the reviewer" }], api: { callers: ["a"], paths: ["/api/agent"], reads: ["/api/agent"] } });
     expect([app.sources, app.calls, app.actions[0]!.name, app.api?.reads]).toEqual([["github"], { github_official: ["pull_request_read"] }, "nudge_reviewer", ["/api/agent"]]);
     expect(() => parseApp({ name: "metrics", repo: "example-org/metrics", owner: "a", description: "d", actions: [{ name: "Nudge!", does: "x" }] })).toThrow(/action name/);
   });
