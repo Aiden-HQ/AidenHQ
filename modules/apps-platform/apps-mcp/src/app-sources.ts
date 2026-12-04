@@ -45,6 +45,25 @@ function appSourcesScript(points: string, sql: string, logins: Login[], strict?:
   return { script: `SELECT set_config('aidenhq.app_sources', '${JSON.stringify({ sources: [...readable].map(([schema, views]) => ({ schema, views })), apps, ...(strict ? { strict } : {}) })}', false);\n${sql}`, unknown };
 }
 
+/**
+ * A deploy's readiness check, run on its own after the reconcile has committed: a failure here must never roll back the shared
+ * pass's revocations (one run is one transaction per statement). Fails while a source the login declares has nothing to read.
+ */
+const READY_SQL = `DO $$
+DECLARE a jsonb; s text;
+BEGIN
+  FOR a IN SELECT jsonb_array_elements(current_setting('aidenhq.app_sources')::jsonb->'apps') LOOP
+    CONTINUE WHEN a->>'role' IS DISTINCT FROM current_setting('aidenhq.app_sources')::jsonb->>'strict';
+    FOR s IN SELECT jsonb_array_elements_text(a->'sources') LOOP
+      IF NOT EXISTS (SELECT FROM pg_roles r, pg_class c WHERE r.rolname = 'read_' || s AND c.relnamespace = to_regnamespace(s) AND has_table_privilege('read_' || s, c.oid, 'SELECT')) THEN
+        RAISE EXCEPTION 'source % has no views to read yet: its writer has not started (the deploy is retried)', s;
+      END IF;
+    END LOOP;
+  END LOOP;
+END $$;
+SELECT set_config('aidenhq.app_sources', '', false);
+`;
+
 interface AppSourcesDeps {
   points: string; // config/points/warehouse.json
   sql: string; // sql/app-sources.sql
@@ -72,5 +91,6 @@ export function appSourcesProvisioner(d: AppSourcesDeps): (strict?: string) => P
       d.log.warn(u, "an app declares a source that is not a readable warehouse source: no grant");
     }
     await d.run(script);
+    if (strict) await d.run(`${script.slice(0, script.indexOf("\n"))}\n${READY_SQL}`); // the preamble line again, then the check
   };
 }

@@ -123,6 +123,17 @@ describe("apps read the sources they declare", () => {
     await t.tick(); // the loop's own tick does not fail
   });
 
+  it("a deploy that waits never undoes another app's revocation in the same pass", async () => {
+    const t = await setup();
+    t.set(appLogins([app("tracker", ["alpha"]), app("other", ["beta"])], []));
+    await t.tick();
+    expect(await t.as("app_other", "SELECT id FROM src_beta.items")).toEqual([{ id: 2 }]);
+    await t.pg.exec("DROP VIEW src_alpha.items"); // tracker's source has nothing to read: its deploy waits
+    t.set(appLogins([app("tracker", ["alpha"]), app("other", [])], [])); // other dropped beta
+    await expect(t.tick("app_tracker")).rejects.toThrow(/has no views to read yet/);
+    await expect(t.as("app_other", "SELECT id FROM src_beta.items")).rejects.toThrow(/permission denied/); // the revoke committed
+  });
+
   it("a source that isn't readable is never granted and is reported once; a login that doesn't exist yet waits", async () => {
     const t = await setup();
     t.set([...appLogins([app("tracker", ["tasks", "alpha"]), app("later", ["alpha"])], [])]);

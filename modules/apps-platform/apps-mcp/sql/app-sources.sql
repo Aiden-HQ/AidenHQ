@@ -1,6 +1,6 @@
 -- Apps read the warehouse sources they declare (registry `sources:`, docs/design/sources.md). Run as the warehouse superuser on
 -- every apps-mcp loop tick (src/app-sources.ts), after sources.sql, with a preamble that sets `aidenhq.app_sources`:
--- { sources: [{ schema, views: [catalogued view names] }], apps: [{ role, sources: [schema] }], strict?: a login }, role = an app's (or a preview's) warehouse login.
+-- { sources: [{ schema, views: [catalogued view names] }], apps: [{ role, sources: [schema] }], strict?: a login (checked by src/app-sources.ts in its own run) }, role = an app's (or a preview's) warehouse login.
 --
 -- Each readable source gets a NOLOGIN read role read_<schema> (read_src_github: outside the src_* writer and app_* login namespaces) holding USAGE on the schema and SELECT on exactly its catalogued
 -- views (warehouse.sources views) that agents_open can SELECT (its writer grants them at start). Memberships are INHERIT only, never SET,
@@ -54,10 +54,6 @@ BEGIN
     CONTINUE WHEN a->>'role' !~ '^app_[a-z][a-z0-9_]{0,58}$' OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = a->>'role'); -- its first deploy provisions the login
     FOR s IN SELECT jsonb_array_elements_text(a->'sources') LOOP
       rd := 'read_' || s;
-      -- A deploy (cfg.strict = its login) waits until the source has views to read: its startup may query them.
-      IF a->>'role' = cfg->>'strict' AND NOT EXISTS (
-        SELECT FROM pg_roles r, pg_class c WHERE r.rolname = rd AND c.relnamespace = to_regnamespace(s) AND has_table_privilege(rd, c.oid, 'SELECT')
-      ) THEN RAISE EXCEPTION 'source % has no views to read yet: its writer has not started (the deploy is retried)', s; END IF;
       CONTINUE WHEN NOT EXISTS (SELECT FROM pg_roles WHERE rolname = rd);
       -- A membership an earlier version made (SET allowed) is re-granted with the options too.
       IF NOT EXISTS (
