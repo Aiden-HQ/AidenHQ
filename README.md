@@ -26,10 +26,8 @@ and keeps the list of what is open. Here is a day.
 - **After a meeting.** Your action items become tasks, one each, with no duplicates.
 - **Anything else.** "Follow up with Sam on the audit by Thursday." "Research this vendor." Aiden hands it to the agent
   that owns it, checks the result and tells you when it is done.
-- **It just works.** It fixes its own problems, learns from every correction and builds what's missing. The Fleet Steward
-  unsticks stalled work, restarts or rolls back services and repairs the causes of needless interruptions; the DevOps
-  Engineer keeps your apps up; a "not right" is recorded and can lead to a reviewed change to the agent's handbook, rules or skills; Engineers build a missing routine, skill, agent or app as a pull request on your instance repo, applied
-  once it passes the review and approval your autonomy setting calls for.
+- **It just works.** It fixes its own problems, learns from your corrections and builds what's missing: the Fleet
+  Steward unsticks stalled work and fixes the cause, and Engineers add a missing skill, agent or app as a reviewed change.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
 [docs/setup.md](docs/setup.md#slack) and [docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day:
@@ -47,16 +45,14 @@ Aiden leads a team, and the team is yours to extend.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
-passes an approval gate that code enforces, below the model (the documented exception: in a repo where the GitHub App is installed, an agent's job pushes and writes pull requests with a
-repo-narrowed token: [conventions-safety-delivery](docs/conventions-safety-delivery.md)).
+goes through approval gates that code enforces, below the model ([details](docs/conventions-safety-delivery.md)).
 
 ## Trust
 
 - **Approvals in code.** Merges, deploys, config changes and messages sent as you are approval records, decided once. Code decides the risk: some run at once, an AI reviewer settles others, and the rest wait for your tap.
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
-- **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it. A job on a Claude plan's own
-  engine reserves a job budget against the same limits.
+- **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
 - **Your data stays on your server,** and your secrets sit in an encrypted vault; agents are never handed your sign-ins. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
   connect sensitive accounts.
