@@ -12,13 +12,14 @@ async function setup() {
     CREATE TABLE src_meta.ingest_run (
       id bigserial PRIMARY KEY, source text NOT NULL, scope text NOT NULL, started_at timestamptz NOT NULL,
       finished_at timestamptz NOT NULL DEFAULT now(), rows integer NOT NULL DEFAULT 0, error text, commit text, status text,
-      total integer, fetched integer);`);
+      total integer, fetched integer, finished boolean);`);
   let t = Date.now();
   // One pass: `ago` hours before now. `error` null is a good pass; `retired` writes the non-error marker.
-  const run = async (scope: string, ago: number, o: { error?: string; status?: string; total?: number; fetched?: number; source?: string } = {}) =>
+  // `finished` defaults to true: an old-style completed row. Pass null to write a row from before the column existed.
+  const run = async (scope: string, ago: number, o: { error?: string; status?: string; total?: number; fetched?: number; finished?: boolean | null; source?: string } = {}) =>
     pg.query(
-      `INSERT INTO src_meta.ingest_run (source, scope, started_at, finished_at, rows, error, status, total, fetched) VALUES ($7, $1, $2, $2, 0, $3, $4, $5, $6)`,
-      [scope, new Date(t - ago * H), o.error ?? null, o.status ?? null, o.total ?? null, o.fetched ?? null, o.source ?? "github"],
+      `INSERT INTO src_meta.ingest_run (source, scope, started_at, finished_at, rows, error, status, total, fetched, finished) VALUES ($7, $1, $2, $2, 0, $3, $4, $5, $6, $8)`,
+      [scope, new Date(t - ago * H), o.error ?? null, o.status ?? null, o.total ?? null, o.fetched ?? null, o.source ?? "github", o.finished === undefined ? true : o.finished],
     );
   const deps = { pool: { query: (text: string, values?: unknown[]) => pg.query(text, values as never[]) as never } } as unknown as Pick<WarehouseDeps, "pool">;
   return { pg, run, deps };
@@ -52,6 +53,27 @@ it("a retired scope is in neither list; the same scope failing again returns to 
   const again = await scopeIssues(deps);
   expect(again.failing.map((r) => r.scope).sort()).toEqual(["org:kept", "org:removed"]);
   expect(again.short.map((r) => r.scope)).toEqual(["org:short"]);
+});
+
+it("the short list compares only finished passes: an unfinished pass between two finished ones changes nothing", async () => {
+  const { run, deps } = await setup();
+  // Two finished short passes flag on their own.
+  await run("org:plain", 30, { total: 10, fetched: 8 });
+  await run("org:plain", 2, { total: 10, fetched: 8 });
+  // The same pair with an unfinished pass (budget out) in between that read the whole total it saw: it is not compared, so the
+  // two finished ones still flag (a query that took the last two rows reporting a total would see this one as full and go quiet).
+  await run("org:between", 30, { total: 10, fetched: 8 });
+  await run("org:between", 20, { total: 10, fetched: 10, finished: false });
+  await run("org:between", 2, { total: 10, fetched: 8 });
+  // Two finished passes that read the whole scope do not flag.
+  await run("org:whole", 30, { total: 10, fetched: 10 });
+  await run("org:whole", 2, { total: 10, fetched: 10 });
+  // Rows from before the column existed (finished NULL) are never compared, even short of the total.
+  await run("org:old", 30, { total: 10, fetched: 8, finished: null });
+  await run("org:old", 2, { total: 10, fetched: 8, finished: null });
+
+  const out = await scopeIssues(deps);
+  expect(out.short.map((r) => r.scope).sort()).toEqual(["org:between", "org:plain"]);
 });
 
 it("a re-added scope starts fresh: failures and short passes from before its retirement never reopen its key", async () => {
