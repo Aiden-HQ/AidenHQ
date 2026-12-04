@@ -243,7 +243,7 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
     if (typeof ch.value !== "string" || !/^[A-Za-z0-9~][\w.\/~:@-]{0,119}$/.test(ch.value)) throw new ChangeRefused("a model is its id as the provider lists it, or a role (role:default)");
   } else if (ch.field === "reasoning_effort") {
     const efforts = effortsOf(a.engine);
-    if (efforts && !efforts.includes(String(ch.value))) throw new ChangeRefused(`effort is one of ${efforts.join(", ")}`);
+    if (efforts ? !efforts.includes(String(ch.value)) : !/^[a-z]{1,20}$/.test(String(ch.value))) throw new ChangeRefused(efforts ? `effort is one of ${efforts.join(", ")}` : "an effort is a lowercase word (its model variant)");
   } else if (ch.field === "max_parallel") {
     if (!Number.isInteger(ch.value) || (ch.value as number) < 1 || (ch.value as number) > 10) throw new ChangeRefused("parallel jobs are 1 to 10");
   } else if (ch.field === "name") {

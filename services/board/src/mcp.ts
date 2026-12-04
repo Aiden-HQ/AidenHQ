@@ -5,6 +5,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
+import { effortsOf } from "@aidenhq/sdk/efforts";
 import { z } from "zod";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
 import { isRefusal, refusalText, scheduleSpec } from "@aidenhq/sdk/schedule";
@@ -100,7 +101,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   model: re(/^~?[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,63}$/i),
   class: oneOf("read", "write", "destructive"),
   access: oneOf("read", "write"),
-  effort: oneOf("low", "medium", "high", "xhigh", "max"),
+  effort: oneOf(...new Set(["codex", "claude", "openrouter"].flatMap((e) => effortsOf(e) ?? []))),
   kind: oneOf("done", "working", "waiting", "idle", "me", "assistant", "engineer", "agent", "board", "user", "connection", "service", ...CHANGE_KINDS),
   state: oneOf(...STATES), app_state: oneOf(...STATES),
   connection_state: oneOf(...STATES),
