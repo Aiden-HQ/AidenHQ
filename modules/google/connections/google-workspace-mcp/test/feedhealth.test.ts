@@ -43,6 +43,28 @@ describe("feed health rows", () => {
     expect(t.passes).toHaveLength(2);
   });
 
+  it("a gap whose write rejects is not recorded in state, so a later pass is not read as its recovery", async () => {
+    let at = 1_000_000;
+    const state = new Map<string, { at?: number; gap?: true }>();
+    const store = {
+      lastPass: (k: string) => state.get(k)?.at,
+      gapOpen: (k: string) => state.get(k)?.gap === true,
+      markGap: (k: string) => { const e = state.get(k) ?? {}; e.gap = true; state.set(k, e); },
+      markPass: (k: string, t: number) => { const e = state.get(k) ?? {}; e.at = t; delete e.gap; state.set(k, e); },
+    };
+    const passes: string[] = [];
+    const health = feedHealth({
+      sources: { gap: async () => { throw new Error("warehouse down"); }, run: async (s: string, a: string) => (passes.push(`${s}:${a}`), 0) },
+      state: store, log: { warn: () => {} }, now: () => at, everyMs: 5 * 60_000,
+    });
+    await health.gap("gmail_feed", "me@x.com", "history expired");
+    expect(store.gapOpen("gmail_feed\0me@x.com")).toBe(false);
+    await health.pass("gmail_feed", "me@x.com"); // no gap recorded: a normal pass, inside the interval's first write
+    at += 1_000;
+    await health.pass("gmail_feed", "me@x.com"); // and still bounded by the interval, not treated as a recovery
+    expect(passes).toEqual(["gmail_feed:me@x.com"]);
+  });
+
   it("no warehouse store makes every call a no-op", async () => {
     const state = new Map<string, { at?: number; gap?: true }>();
     const health = feedHealth({

@@ -19,8 +19,14 @@ export function feedHealth(o: { sources?: HealthWrites; state: HealthState; log:
     gap: async (source: string, account: string, why: string) => {
       o.log.warn({ source, account, why }, "feed gap");
       if (!o.sources) return;
-      o.state.markGap(keyOf(source, account));
-      await o.sources.gap(source, account, why);
+      try {
+        await o.sources.gap(source, account, why);
+        // Only after the row landed: `pass()` takes the flag as proof a gap row exists. A marker whose insert failed is not
+        // written in state either, so no later pass can clear a gap that was never recorded.
+        o.state.markGap(keyOf(source, account));
+      } catch (err) {
+        o.log.warn({ source, account, err: String((err as Error).message).slice(0, 200) }, "feed gap row not written; recorded again if the gap recurs");
+      }
     },
     /** Records a normal pass: always after a gap (that row is the recovery), else at most once per `everyMs`. */
     pass: async (source: string, account: string) => {
