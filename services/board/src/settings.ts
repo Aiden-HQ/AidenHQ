@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { EFFORTS, compiledEngine } from "./board.js";
+import { effortsOf } from "@aidenhq/sdk/efforts";
 
 /** The hours a heartbeat may run every (scripts/modules.ts HEARTBEAT_HOURS), and the tools it needs (HEARTBEAT_TOOLS). */
 export const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
@@ -279,7 +279,7 @@ export function settingsView(s: Sources) {
       canHeartbeat: a.profile !== "engineer" && a.profile !== "session" && !a.team && !a.member_of && HEARTBEAT_TOOLS.every((t) => a.enabled_tools?.paperclip_tasks?.includes(t)),
       teammate: Boolean(a.teammate?.job),
       // Only an engine that takes an effort shows the setting; an engine without efforts, none.
-      efforts: EFFORTS[compiledEngine(a) ?? "codex"] ?? [],
+      efforts: effortsOf(a.engine) ?? [],
       department: a.department ?? { id: "general", name: "General", order: 1_000 },
       ...(a.profile === "engineer" ? { maxParallel: a.max_parallel ?? 1 } : {}),
       // A team record's agent-level settings are its team's defaults, a member's its own entry; a member has no cap of its own.

@@ -12,7 +12,6 @@ import { RecurringSchema } from "./recurring.js";
 import type { KernelAuth } from "./kernel-auth.js";
 import { ChangeSchema } from "./settings-change.js";
 import type { SetupFlowPoint } from "./setup-flows.js";
-import { EFFORTS } from "./board.js";
 import { BUCKETS } from "./store.js";
 import { VIEW_MIME, type PagePoint } from "./module-views.js";
 import { OWNER_TOOLS } from "./mcp-tools.js";
@@ -101,7 +100,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   model: re(/^~?[a-z0-9][a-z0-9._-]{0,63}\/[a-z0-9][a-z0-9._:-]{0,63}$/i),
   class: oneOf("read", "write", "destructive"),
   access: oneOf("read", "write"),
-  effort: oneOf(...new Set(Object.values(EFFORTS).flat())),
+  effort: oneOf("low", "medium", "high", "xhigh", "max"),
   kind: oneOf("done", "working", "waiting", "idle", "me", "assistant", "engineer", "agent", "board", "user", "connection", "service", ...CHANGE_KINDS),
   state: oneOf(...STATES), app_state: oneOf(...STATES),
   connection_state: oneOf(...STATES),

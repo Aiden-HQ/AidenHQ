@@ -16,7 +16,7 @@
     "lint": "oxlint web/src --deny-warnings && stylelint \"web/src/**/*.css\""
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.32",
+    "@aidenhq/sdk": "0.5.36",
     "@modelcontextprotocol/sdk": "1.32.2",
     "pino": "10.4.0",
     "yaml": "2.9.1",

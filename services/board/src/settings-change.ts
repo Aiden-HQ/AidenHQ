@@ -7,7 +7,7 @@ import { isRefusal, parseSchedule, refusalText } from "@aidenhq/sdk/schedule";
 import type { Approval } from "./records.js";
 import { BUILT_IN } from "./marketplace.js";
 import { HEARTBEAT_HOURS, HEARTBEAT_TOOLS, type Compiled } from "./settings.js";
-import { EFFORTS, compiledEngine } from "./board.js";
+import { effortsOf } from "@aidenhq/sdk/efforts";
 import { urlSettingProblem } from "@aidenhq/sdk/url-setting";
 import { hasBounds, numberProblem } from "@aidenhq/sdk/number-setting";
 import { teammateNameProblem } from "@aidenhq/sdk/teammate-name";
@@ -242,8 +242,8 @@ export function checkChange(ch: Change | InstallChange, compiled: Compiled | nul
   if (ch.field === "model") {
     if (typeof ch.value !== "string" || !/^[A-Za-z0-9~][\w.\/~:@-]{0,119}$/.test(ch.value)) throw new ChangeRefused("a model is its id as the provider lists it, or a role (role:default)");
   } else if (ch.field === "reasoning_effort") {
-    const efforts = EFFORTS[compiledEngine(a) ?? "codex"] ?? [];
-    if (!efforts.includes(String(ch.value))) throw new ChangeRefused(efforts.length ? `effort is one of ${efforts.join(", ")}` : `${a.name ?? ch.agent} has no effort setting`);
+    const efforts = effortsOf(a.engine);
+    if (efforts && !efforts.includes(String(ch.value))) throw new ChangeRefused(`effort is one of ${efforts.join(", ")}`);
   } else if (ch.field === "max_parallel") {
     if (!Number.isInteger(ch.value) || (ch.value as number) < 1 || (ch.value as number) > 10) throw new ChangeRefused("parallel jobs are 1 to 10");
   } else if (ch.field === "name") {
