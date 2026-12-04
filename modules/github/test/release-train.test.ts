@@ -244,7 +244,7 @@ test("a refused target is checked again once the instance changes, not only on a
   // With no instance change, it stays refused: no further check until something moves.
   await t.step();
   assert.deepEqual(asked, [NEW, NEW], "and is not checked again in a loop");
-  // A push that moves the instance without editing instance.yaml (apps.yaml, a local module) is still an instance change.
+  // A push that moves the instance without editing instance.yaml (a local module) is still an instance change.
   f.state.instanceTip = "2".repeat(40);
   f.compile = async (to) => (asked.push(to), { ok: false, error: "compile: settings.code_review: per tier now", base: f.state.instanceTip });
   clock.t = new Date("2026-11-18T11:20:00Z");

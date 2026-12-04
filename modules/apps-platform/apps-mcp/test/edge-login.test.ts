@@ -9,13 +9,13 @@ import { createPlatform } from "../src/platform.js";
 // `decision` notice (no link: the login link is a bearer secret) and the link is on the board-only /internal/apps-node.
 it("a keyless apps node is no door until it logs in, and its login link never goes through notify", async () => {
   const dir = mkdtempSync(join(tmpdir(), "edge-login-"));
-  const registryPath = join(dir, "apps.yaml");
+  const registryPath = join(dir, "apps.modules.yaml");
   writeFileSync(registryPath, "apps:\n  - { name: notes, repo: local/notes, owner: a, description: d, port: 8123 }\n");
   writeFileSync(join(dir, "apps-node"), "tailnet\n");
   const sent: { text: string; key: string }[] = [];
   let state: { BackendState?: string; AuthURL?: string } = { BackendState: "NeedsLogin", AuthURL: "https://login.tailscale.com/a/abc123" };
   const p = createPlatform(
-    { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "https://aidenhq-apps.example.ts.net", appsNodeFile: join(dir, "apps-node"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, nodeStatus: async () => state, notify: async (text, key) => void sent.push({ text, key }) },
+    { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "https://aidenhq-apps.example.ts.net", appsNodeFile: join(dir, "apps-node"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, nodeStatus: async () => state, notify: async (text, key) => void sent.push({ text, key }) },
     { warn: () => {}, info: () => {} },
   );
   const edge = () => p.syncEdge().catch(() => {}); // no docker here: the node's status is read first

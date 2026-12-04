@@ -38,7 +38,6 @@ apps:
     secrets:
       - POSTGRES_PASSWORD
       - READONLY_PASSWORD
-    repo: ${settings.product_repo}
     path: apps/warehouse
     # The shared-sources network (compose.yaml `sources`): source writers and apps-mcp reach Postgres there, on a network no app shares with them.
     connects: [sources]

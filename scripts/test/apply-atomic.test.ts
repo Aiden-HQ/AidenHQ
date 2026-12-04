@@ -672,10 +672,10 @@ test("a failed switch step is named in the generation's reason and the switch lo
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {
   const w = world({ deadline: "0" });
   assert.equal((await w.run()).status, 0);
-  // An app registered after the last known good (apps-mcp commits apps.yaml straight to the instance's main).
-  writeFileSync(w.d("iw", "apps.yaml"), "apps:\n  - name: hello\n");
-  git(w.d("iw"), "add", "apps.yaml");
-  git(w.d("iw"), "commit", "-q", "-m", "apps: add hello");
+  // An instance change pushed after the last known good (an owner's push to the instance's main).
+  writeFileSync(w.d("iw", "notes.md"), "hello\n");
+  git(w.d("iw"), "add", "notes.md");
+  git(w.d("iw"), "commit", "-q", "-m", "notes");
   git(w.d("iw"), "push", "-q", "origin", "HEAD:main");
   writeFileSync(w.d("ctrl/break"), "");
   const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
@@ -689,7 +689,7 @@ test("A14: a post-apply health failure reverts to the LKG's product, keeps what 
   assert.deepEqual([g[3].product, g[3].revert_of, g[3].lkg], [w.p1, 3, 2]);
   assert.equal(w.head("prod"), w.p1, "the product is back at the last known good");
   w.revertedTo(w.p1);
-  assert.equal(readFileSync(w.d("inst/apps.yaml"), "utf8"), "apps:\n  - name: hello\n", "the app registered since the last known good is kept");
+  assert.equal(readFileSync(w.d("inst/notes.md"), "utf8"), "hello\n", "what the instance gained since the last known good is kept");
   assert.equal(git(w.d("inst"), "rev-parse", "origin/main"), i2, "the instance's origin/main is not moved");
   const reverted = w.head("inst");
   assert.equal(readFileSync(w.d("prod/data/applied-product"), "utf8").trim(), w.p1);

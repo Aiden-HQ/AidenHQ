@@ -27,6 +27,7 @@ import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplace
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
 import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
+import { APPS_FILE, appsOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -956,8 +957,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // instance.yaml `projects:` (name → repos): the kernel puts each listed repo's tasks in that project (kernel/src/projects.ts); an unlisted repo gets its own.
   if (instance.projects != null) paperclip.projects = productsOf(instance.projects);
   const apps: Obj[] = [];
-  const instanceAppDefs = existsSync(join(instanceDir, "apps.yaml")) ? (readYaml(join(instanceDir, "apps.yaml")).apps ?? []) : [];
-  const instanceApps = instanceAppDefs.map((a: Obj) => a.name);
+  /** One module app into the registry: its code in its own repo (`repo:`, deployed from its branch like any repo app), else in its module's folder at the applied commit. */
+  const addApp = (app: Obj, mod: string, { root, local, isolation }: { root?: string; local: boolean; isolation?: unknown }) => {
+    const { isolation: iso, ...rest } = app;
+    const untrusted = isolationOf(iso ?? isolation, `app ${app.name}`, ["trusted", "untrusted"]) === "untrusted";
+    for (const f of OWNER_FIELDS) if (app[f] != null) fail(`app ${app.name}: ${f} is the owner's setting: set it in instance.yaml apps.${app.name}.${f}, never in module ${mod}`);
+    if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
+    if (rest.repo != null) return void apps.push({ ...rest, ...(untrusted ? { untrusted: true } : {}) });
+    // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
+    const pin = local ? instanceRevision : revision;
+    // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
+    const modRoot = resolve(root!), appDir = resolve(modRoot, String(app.path ?? "."));
+    if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${mod}'s folder`);
+    // `repo` names where the source is published, for people; the deploy reads the checkout (source, pin).
+    apps.push({ ...rest, repo: String(settings.product_repo || "local/instance"), path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: mod, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
+  };
   const compose: Obj = { services: {}, secrets: {}, volumes: {}, networks: {} };
   // instance_name is optional and modules take it as text: unset it is "" so Slack's setup still renders. Set after the board's settings snapshot, which shows only values the instance has.
   settings.instance_name ??= "";
@@ -1104,20 +1118,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
       if (def.kind === "recipe") recipeNeeds.set(key, def.needs);
     }
-    for (const app of def.apps ?? []) {
-      const { isolation: iso, ...rest } = app;
-      const untrusted = isolationOf(iso ?? def.isolation, `app ${app.name}`, ["trusted", "untrusted"]) === "untrusted";
-      if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
-      if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
-      if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
-      const local = all.get(name)!.tier === "local";
-      const pin = local ? instanceRevision : revision;
-      // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
-      const modRoot = resolve(root), appDir = resolve(modRoot, String(app.path ?? "."));
-      if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${name}'s folder`);
-      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
-    }
+    for (const app of def.apps ?? []) addApp(app, name, { root, local: all.get(name)!.tier === "local", isolation: def.isolation });
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {
       if (KERNEL_DEFAULTS.generated_secrets.includes(sec)) fail(`module ${name} declares the secret ${sec}, which is the kernel's`);
@@ -1169,12 +1170,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   }
 
   // Shared access: the gate and cloudflared when `edge` is set, else the gate's door (scripts/edge.ts, docs/design/app-doors.md); a shared module service is a shared app to the gate.
-  for (const sh of serviceShares) if ([...instanceApps, ...apps.map((a) => a.name)].includes(sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
+  // A leftover apps.yaml (an install not yet moved to apps in modules): its apps exactly as the move writes them (compiler/apps-move.ts).
+  const others = new Set([...all.values()].filter((m) => m.tier !== "local").map((m) => m.name));
+  const ownerSettings: Obj = { ...(instance.apps ?? {}) };
+  for (const e of appsOf(existsSync(join(instanceDir, APPS_FILE)) ? readFileSync(join(instanceDir, APPS_FILE), "utf8") : undefined)) {
+    const { app, settings: owned } = splitApp(e);
+    addApp(app, moduleFor(e.name, new Set(locals), others), { local: true });
+    if (owned) ownerSettings[e.name] = Object.hasOwn(ownerSettings, e.name) ? fail(`app ${e.name}: instance.yaml apps.${e.name} and apps.yaml both set it`) : owned;
+  }
+  ownerAppSettings(ownerSettings, apps, [...all.values()].flatMap((m) => (m.def.apps ?? []).map((a: Obj) => a.name)));
+  for (const sh of serviceShares) if (apps.some((a) => a.name === sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
   // The board reads its points once at start: their hash recreates it on the apply that changes them.
   mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   // apps-mcp likewise reads the warehouse's sources once at start: a changed list recreates it (before compile.ts adds the logins, so staged and real agree).
   mergeService(compose.services, "apps-mcp", { environment: { WAREHOUSE_POINTS_REV: createHash("sha256").update(JSON.stringify(points.warehouse ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
-  const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
+  const edge = edgeConfig(settings, [...apps, ...serviceShares], door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);
     Object.assign(compose.secrets, edge.compose.secrets);
@@ -1195,7 +1205,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (other || Object.hasOwn(base.services ?? {}, n)) fail(`module ${name}: the service name ${n} is already ${other ? `module ${other}'s` : "a root service's"}`);
     claimed[n] = name;
   }
-  checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...[...instanceAppDefs, ...apps].filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
+  checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...apps.filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
 
   expandTeams(instance, paperclip, warnings);
 
@@ -1319,7 +1329,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const faces: Record<string, string> = {};
   compileTeammates(paperclip.agents, enabled, faces);
   heartbeatRoutines(paperclip, settings, instance.overrides?.agents ?? {}, routineTitles); // before the overrides, which may change their schedules
-  appFeedbackRoutines(paperclip, instanceAppDefs, routineTitles, new Set(defaultGrants.flatMap((g) => g.tools)));
+  appFeedbackRoutines(paperclip, apps, routineTitles, new Set(defaultGrants.flatMap((g) => g.tools)));
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) if (!paperclip.agents[r.agent]) fail(`routine ${key}: agent ${r.agent} is not enabled`);
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
@@ -2225,6 +2235,33 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
       model: "role:default", reasoning_effort: "low",
       schedules: [{ schedule: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
     }, "routine");
+  }
+}
+
+/** The owner's settings for apps (instance.yaml `apps.<name>`: share, panel), checked and merged into the compiled apps. An entry for an app of a module that is off is kept for when it is on. */
+const PANEL = /^[A-Za-z0-9][A-Za-z0-9 .&-]{0,23}$/;
+const SHARE_KEYS = ["host", "aud", "default_role"];
+/** The board's own nav labels (apps-mcp registry.ts BOARD_TABS): a pin can't pose as one. */
+const BOARD_TABS = ["chat", "approvals", "agents", "apps", "tasks", "activity", "costs", "brief", "settings"];
+function ownerAppSettings(owned: Obj, apps: Obj[], declared: string[]) {
+  if (owned == null || typeof owned !== "object" || Array.isArray(owned)) fail("instance.yaml apps: a map of app name to its settings (share, panel)");
+  for (const [name, s] of Object.entries<Obj>(owned)) {
+    const at = `instance.yaml apps.${name}`;
+    if (s == null || typeof s !== "object" || Array.isArray(s)) fail(`${at}: a map of share and panel`);
+    const extra = Object.keys(s).filter((k) => !(OWNER_FIELDS as readonly string[]).includes(k));
+    if (extra.length) fail(`${at}: ${extra.join(", ")} ${extra.length === 1 ? "is" : "are"} not an owner setting (share, panel); the rest of an app is its module's`);
+    if (s.share != null) {
+      if (typeof s.share !== "object" || Array.isArray(s.share)) fail(`${at}.share: a map of ${SHARE_KEYS.join(", ")}`);
+      const bad = Object.keys(s.share).filter((k) => !SHARE_KEYS.includes(k));
+      if (bad.length) fail(`${at}.share: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not a share setting (${SHARE_KEYS.join(", ")})`);
+    }
+    if (s.panel != null && (typeof s.panel !== "string" || !PANEL.test(s.panel) || BOARD_TABS.includes(s.panel.toLowerCase()))) fail(`${at}.panel: a label of 1-24 letters, digits, spaces, . & -, and not one of the board's own tabs`);
+    const app = apps.find((a) => a.name === name);
+    if (!app) {
+      if (!declared.includes(name)) fail(`${at}: no module has an app ${name}`);
+      continue;
+    }
+    for (const f of OWNER_FIELDS) if (s[f] != null) app[f] = s[f];
   }
 }
 

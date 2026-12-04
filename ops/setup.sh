@@ -822,8 +822,7 @@ set_env AIDENHQ_SECRETS_DIR "$SECRETS"
 # The host's apply state (generations.jsonl): the board reads it, read-only, for fleet_generation_status.
 set_env AIDENHQ_STATE_DIR "$H/.local/state/aidenhq"
 set_env AIDENHQ_INSTANCE_DIR "$INST"
-set_env AIDENHQ_INSTANCE_REMOTE "$REMOTE"        # apps-mcp mounts it (compose.yaml)
-set_env AIDENHQ_INSTANCE_PUSH_URL "$REMOTE"      # apps-mcp pushes registry commits here, not to GitHub
+set_env AIDENHQ_INSTANCE_REMOTE "$REMOTE"        # the kernel's codehost-local serves it as the instance repo
 # Meetings' vault: a host that lists folders keeps them (an empty list would leave the module no /vault mount), and only
 # a host with a vault path gets the default. The module runs as the owner (uid 1000), so its folders are made as the owner.
 # The value is read the way the apply's `set -a; . .env` reads it (quotes, a ' #' comment, $HOME, ~), but never by running
@@ -974,10 +973,6 @@ runner_set() { # key value
 runner_set timeout_minutes "$TIMEOUT_MINUTES"
 [ -z "$CI_RUNNERS" ] || set_env AIDENHQ_CI_RUNNERS "$CI_RUNNERS"   # kept for reruns: the units start once the App exists
 
-# apps-mcp mounts a deploy key for GitHub instance repos; this one is local, so the file is only there (empty), as the
-# user, so Docker doesn't create a root-owned directory in its place.
-as_user sh -c 'mkdir -p -m 700 "$1/.ssh" && { [ -e "$1/.ssh/aidenhq_instance_deploy" ] || install -m 600 /dev/null "$1/.ssh/aidenhq_instance_deploy"; }' _ "$H"
-
 phase secrets
 say "Secrets directory, data directories (scripts/bootstrap.sh)"
 as_user bash "$REPO/scripts/bootstrap.sh"
@@ -1033,7 +1028,6 @@ $AUTO_UPDATE
 ${FLEET_ORG:+  github_fleet_org: $FLEET_ORG}
 $(p="$(sed -n 's/^AIDENHQ_PRODUCT_REPO=//p' "$ENVF" | head -1)"; [ -z "$p" ] || echo "  product_repo: $(json "$p")")
 EOF
-  echo "apps: []" | write_user_file "$INST/apps.yaml" 644
   as_user mkdir -p "$INST/agents"
   write_user_file "$INST/agents/engineer.md" 644 <<'EOF'
 This instance repo is local to this VM: `aidenhq repo local/aidenhq-instance` (not a GitHub repository). There is

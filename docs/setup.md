@@ -134,7 +134,7 @@ One run sets up the whole machine. It is idempotent: if it stops partway, fix th
    folders);
 4. creates your **instance repo**: a local git repo at `~/aidenhq-instance`, whose `origin` is a bare repo at
    `~/aidenhq-instance.git` on the same VM (no GitHub needed). It contains `instance.yaml` (pinned to the product
-   commit you checked out, your name, email, timezone and modules), an empty `apps.yaml` and `agents/`. There is no
+   commit you checked out, your name, email, timezone and modules) and `agents/`. There is no
    separate template: setup writes these files itself;
 5. makes your OpenRouter key: with `OPENROUTER_MANAGEMENT_KEY`, a new key named `aidenhq-<you>` with no
    limit of its own (the install's spend limits apply); with `OPENROUTER_KEY`, that key as given;
@@ -501,7 +501,7 @@ if `ops/setup.sh` doesn't fit.
 ```sh
 cp .env.example .env                 # host paths; AIDENHQ_SECRETS_DIR=~/.config/aidenhq
 scripts/bootstrap.sh                 # secrets dir, data dirs
-# create your private instance repo (instance.yaml, apps.yaml, agents/), check it out, and set
+# create your private instance repo (instance.yaml, agents/), check it out, and set
 # AIDENHQ_INSTANCE_DIR=<checkout> in .env
 ops/apply-config.sh                  # instance -> pinned product -> compile -> compose up -> setup
 mkdir -p ~/.config/systemd/user && cp ops/units/aidenhq-{kernel,computers}.service ops/units/prune-docker.* ~/.config/systemd/user/
@@ -513,8 +513,8 @@ Paperclip account. Then `sudo bash ops/vault/init.sh` for the secret vault
 ([ops/vault/README.md](../ops/vault/README.md)).
 
 The instance repo may live anywhere git can reach. `ops/setup.sh` makes a local one (`~/aidenhq-instance`, with the
-bare repo `~/aidenhq-instance.git` as its origin). A GitHub-hosted one is an ordinary clone: apps-mcp pushes registry
-changes to its `origin` unless `AIDENHQ_INSTANCE_PUSH_URL` says otherwise (see `.env.example`).
+bare repo `~/aidenhq-instance.git` as its origin). A GitHub-hosted one is an ordinary clone; changes land on it through
+the code host.
 
 ## Connecting accounts
 
@@ -599,17 +599,16 @@ If your organisation wants change control on Access policies, agree the process 
 - Vault: the credentials file at `$AIDENHQ_SECRETS_DIR/cloudflared_credentials.json` (mode 600, owned by `PUID`).
 - `instance.yaml` settings: `edge: { team_domain: <team>.cloudflareaccess.com, tunnel_id: <UUID>, my_apps: { host, aud } }`
   and `owner_email`.
-- The instance `apps.yaml` entry of each shared app (only there; modules can't share an app, `app_create` refuses it as
-  sensitive, and only the owner's apply lands it):
+- Each shared app's `share` in `instance.yaml` `apps.<name>` (only there; a module can't share its app). The app itself
+  (with its `port`) is a module's `apps:` entry:
 
   ```yaml
-  - name: roadmap-keeper
-    # ...
-    port: 4100
-    share:
-      host: roadmap.example.com
-      aud: <the Access application's AUD tag>
-      default_role: member   # optional: what people get with no role set (else the app's manifest, else blocked)
+  apps:
+    roadmap-keeper:
+      share:
+        host: roadmap.example.com
+        aud: <the Access application's AUD tag>
+        default_role: member   # optional: what people get with no role set (else the app's manifest, else blocked)
   ```
 
   Who may use the app is set per app, not here: the owner names the app's admins on the board (Accounts, App admins),

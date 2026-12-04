@@ -1,0 +1,65 @@
+// The upgrade from the instance's apps.yaml to apps in modules (docs/configuration.md "Apps"). Each apps.yaml entry becomes an
+// app of a local module (modules/<name>/module.yaml: added to the module of that name, else a new module holding only it) with
+// the owner's settings (share, panel) in instance.yaml `apps.<name>`; apps.yaml goes. Compile reads a leftover apps.yaml the same
+// way until the kernel lands this change (kernel/src/settings-change.ts moveApps). Removed once a checkpoint contains it.
+import YAML from "yaml";
+
+type Obj = Record<string, any>;
+/** The fields that are the owner's settings for an app, kept in instance.yaml `apps.<name>`, never in a module. */
+export const OWNER_FIELDS = ["share", "panel"] as const;
+export const APPS_FILE = "apps.yaml";
+
+/** An apps.yaml entry as a module's app and the owner's settings for it (undefined when it has none). */
+export function splitApp(entry: Obj): { app: Obj; settings?: Obj } {
+  const app = Object.fromEntries(Object.entries(entry).filter(([k]) => !(OWNER_FIELDS as readonly string[]).includes(k)));
+  const settings = Object.fromEntries(OWNER_FIELDS.filter((k) => entry[k] != null).map((k) => [k, entry[k]]));
+  return { app, ...(Object.keys(settings).length ? { settings } : {}) };
+}
+
+/** The local module an app moves into: the local module of its name, else a new one of its name, or `<name>-app` when another module has that name. */
+export function moduleFor(app: string, locals: Set<string>, taken: Set<string>): string {
+  if (locals.has(app) || !taken.has(app)) return app;
+  if (!taken.has(`${app}-app`) && !locals.has(`${app}-app`)) return `${app}-app`;
+  throw new Error(`app ${app}: modules ${app} and ${app}-app both exist: rename the app in apps.yaml`);
+}
+
+/** apps.yaml's entries (none when it is absent or empty). */
+export const appsOf = (text: string | undefined): Obj[] => {
+  const list = text === undefined ? [] : (YAML.parse(text) ?? {}).apps ?? [];
+  if (!Array.isArray(list) || list.some((a) => !a || typeof a !== "object" || typeof a.name !== "string")) throw new Error("apps.yaml: apps is a list of apps, each with a name");
+  return list;
+};
+
+/**
+ * The files the move writes, from the instance as it is: path → new text, or null to delete. `module(name)` reads a local
+ * module's module.yaml (undefined when there is none); `taken` names every other module (official, marketplace). Comments
+ * in instance.yaml and module.yaml are kept.
+ */
+export function moveApps({ apps, instance, module, taken }: { apps: string; instance: string; module: (name: string) => string | undefined; taken: Set<string> }): Map<string, string | null> {
+  const files = new Map<string, string | null>([[APPS_FILE, null]]);
+  const entries = appsOf(apps);
+  const inst = YAML.parseDocument(instance);
+  const docs = new Map<string, YAML.Document>();
+  const locals = new Set(entries.map((e) => e.name as string).filter((n) => module(n) !== undefined));
+  for (const e of entries) {
+    const { app, settings } = splitApp(e);
+    const name = moduleFor(e.name, locals, taken);
+    const path = `modules/${name}/module.yaml`;
+    let doc = docs.get(path);
+    if (!doc) {
+      const text = module(name);
+      doc = text === undefined ? new YAML.Document({ name, description: String(e.description ?? name) }) : YAML.parseDocument(text);
+      docs.set(path, doc);
+    }
+    if (!doc.has("apps")) doc.set("apps", doc.createNode([]));
+    (doc.get("apps") as YAML.YAMLSeq).add(doc.createNode(app));
+    if (settings) {
+      if (inst.hasIn(["apps", e.name])) throw new Error(`app ${e.name}: instance.yaml apps.${e.name} is already set`);
+      if (!inst.has("apps")) inst.set("apps", inst.createNode({}));
+      inst.setIn(["apps", e.name], inst.createNode(settings, { flow: true }));
+    }
+  }
+  for (const [p, d] of docs) files.set(p, d.toString({ lineWidth: 0 }));
+  if (entries.some((e) => splitApp(e).settings)) files.set("instance.yaml", inst.toString({ lineWidth: 0 }));
+  return files;
+}

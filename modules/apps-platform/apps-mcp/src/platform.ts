@@ -46,8 +46,7 @@ export interface PlatformConfig {
   /** Hosted: where apps run (kube-runtime.ts) and how their images build (local-build.ts contextBuilder). */
   kube?: ReturnType<typeof kubeRuntime>;
   buildContext?: (b: { app: string; service: string; dir: string }) => Promise<string>;
-  registryPath: string;
-  modulesRegistryPath: string;
+  registryPath: string; // the compiled registry (config/apps.modules.yaml)
   appsData: string;
   secretsDir: string;
   hostSecretsDir: string;
@@ -74,7 +73,7 @@ export interface PlatformConfig {
 export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void }) {
   const sign = agentSigner(cfg.identityKeyFile);
   const store = openStore(cfg.dbPath);
-  const apps = (): App[] => loadRegistry(cfg.registryPath, cfg.modulesRegistryPath);
+  const apps = (): App[] => loadRegistry(cfg.registryPath);
   const find = (name: string): App => apps().find((a) => a.name === name) ?? (() => { throw new Error(`unknown app ${name}`); })();
   const healthy = new Map<string, boolean>();
   // Each app's quality checks from its last probe (quality.ts): findings only, never part of `healthy`.

@@ -39,7 +39,7 @@ See [design/access.md](design/access.md#exposure-modes).
 - "Run the brief now" / "Pause the Slack scout until Monday" / "Resume it". Admin actions only run on your own
   words, never on something forwarded.
 - **Changing the fleet:** "make the brief shorter", "add a Friday check on X", "use a cheaper model for the scout". Aiden
-  hands it to the Engineer, which edits your instance repo (`instance.yaml`, `apps.yaml`, `agents/`) and shows you the
+  hands it to the Engineer, which edits your instance repo (`instance.yaml`, `modules/`, `agents/`) and shows you the
   diff. It applies once it has passed the review and approval your autonomy setting calls for (see [concepts](concepts.md)).
 - **"Install X"** means enable module X: the Engineer adds it to `modules:` in `instance.yaml` (and any settings it
   needs) and it goes through approval. Disabling pauses the module's agents and routines; nothing is deleted.
@@ -63,7 +63,7 @@ See [design/access.md](design/access.md#exposure-modes).
   `http://<app>.localhost:3130` through the tunnel (SSH tunnel); see [design/app-doors.md](design/app-doors.md). The board
   lists them under Fleet, Apps.
 - Every app runs sandboxed: it gets nothing outside its own containers (host files, other services, extra privileges)
-  unless its registry entry (instance `apps.yaml`, or the module's own for module apps) grants it.
+  unless its module's `apps:` entry grants it.
 
 ## Secrets
 

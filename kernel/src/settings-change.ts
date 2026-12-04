@@ -23,7 +23,8 @@ import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
-import type { Requester } from "./records.ts";
+import { APPS_MOVE, type Requester } from "./records.ts";
+import { APPS_FILE, appsOf, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
 export type Credential = { board: string } | { mcp: { token: string; resource: string } };
@@ -730,7 +731,30 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
   }
-  return Object.assign(apply, { asAgent, ownerTask, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
+  /**
+   * A leftover apps.yaml moved into modules (scripts/compiler/apps-move.ts): written by the code host on a branch named for that
+   * apps.yaml's text and filed as a kernel.apply on the kernel task `task` gives it (one per text), tiered like any instance change.
+   * Nothing while the instance has no apps.yaml, or once that task holds an apply.
+   */
+  async function moveApps({ task, filed }: { task: (t: { title: string; description: string; source: string; role: string; quiet: true }) => Promise<{ id: string }>; filed: (task: string) => boolean }) {
+    const repo = d.instanceRepo();
+    if (!repo) return undefined;
+    const names = appsOf((await d.main([APPS_FILE])).texts.get(APPS_FILE)).map((e) => String(e.name));
+    const { base, texts } = await d.main([APPS_FILE, "instance.yaml", ...names.flatMap((n) => [`modules/${n}/module.yaml`, `modules/${n}-app/module.yaml`])]);
+    const apps = texts.get(APPS_FILE);
+    if (apps === undefined) return undefined;
+    const key = blobSha(apps).slice(0, 12);
+    const t = await task({ title: "Move apps.yaml into modules", source: `apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in the instance's apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and removes apps.yaml: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes when the apply ends." });
+    if (filed(t.id)) return undefined;
+    const taken = new Set(sources().catalog.filter((m) => m.tier !== "local").map((m) => String(m.name)));
+    const files = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), taken });
+    const branch = `settings/apps-move-${key}`;
+    const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
+    const r = await d.file({ repo, branch, sha }, t.id, APPS_MOVE);
+    d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });
+    return r;
+  }
+  return Object.assign(apply, { asAgent, ownerTask, moveApps, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {

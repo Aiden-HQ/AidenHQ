@@ -111,8 +111,8 @@ if (!stage) for (const d of ["apps-edge/state", "apps-edge/serve", "previews", "
 if (!stage) mkdirSync(join(hostDirs(repo).work_dir, "tasks"), { recursive: true });
 // Code never starts on data newer than it (spec §6.4.1): staged, only checked; for real, each data module's marker is set to its data_version before compose starts it.
 try { for (const [m, d] of Object.entries(out.dataModules)) checkDataVersion(m, d.data_version, join(dataDir, "modules", m), !stage); } catch (e) { die((e as Error).message); }
-// The security scanner's copy of the app registry (its data dir, read-only there): no module mounts the instance checkout.
-if (!stage && out.compose.services["security-scanner"]) writeFileSync(join(dataDir, "modules/security/registry/apps.yaml"), existsSync(join(instanceDir, "apps.yaml")) ? readFileSync(join(instanceDir, "apps.yaml")) : "apps: []\n");
+// The security scanner's copy of the compiled app registry (its data dir, read-only there): no module mounts the config dir.
+if (!stage && out.compose.services["security-scanner"]) writeFileSync(join(dataDir, "modules/security/registry/apps.yaml"), YAML.stringify(out.apps));
 
 // The public front door (exposure public): Caddy on the host's public IPv4 from .env (setup.sh writes it with the board and admin URLs). Its service must be named `caddy`: ops/vm/setup.sh opens 443 and 8446 only once compose.modules.yaml has it. The mode is the host's, so an instance edit through apply can't move the board's door; a host set up before the line existed has none: no check.
 const hostMode = env("AIDENHQ_EXPOSURE");

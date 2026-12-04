@@ -35,6 +35,17 @@ test("the triage and digest templates compile as event routines on a schedule, r
   }
 });
 
+test("the app template compiles as a local module: its app from its own folder, its owning agent with a chat lane and a routine", () => {
+  const dir = mkdtempSync(join(tmpdir(), "inst-"));
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: owner }));
+  cpSync(join(product, "modules/agent-builder/templates/app"), join(dir, "modules", "app-template"), { recursive: true });
+  const r = compile(product, dir);
+  const app = r.apps.apps.find((a) => a.name === "app-template");
+  assert.deepEqual([app.module, app.source, app.path, app.owner], ["app-template", "instance", "modules/app-template/app", "app-agent"]);
+  assert.ok(r.paperclip.agents["app-agent"].chat, "the owning agent answers in the fast lane");
+  assert.equal(r.paperclip.routines["app-agent-daily"].agent, "app-agent");
+});
+
 test("the Architect: high effort, only its own role, no fleet tools, reads every source; it changes the fleet only by delegating", () => {
   const a = compile(product, withAgents({}, ["slack", "github"])).paperclip.agents.architect;
   assert.deepEqual([a.model, a.reasoning_effort], [undefined, "high"]); // the provider's default model

@@ -21,7 +21,7 @@ test("a local module has the official schema: only the control plane is the prod
   // would be what the gateway, the board and the kernel read (the kernel's spend limit here).
   assert.throws(() => compile(product, withAgents({ x: { manifest: { settings: { spend_day_usd: { title: "Spend", default: 999999 } } } } })), /module x: setting spend_day_usd is the kernel's/);
   // A local app's folder is its own module's: never another module's or outside the instance.
-  for (const path of ["../other", "../../etc", "/etc"]) assert.throws(() => compile(product, withAgents({ x: { manifest: { apps: [{ name: "x-ui", owner: "a", repo: "acme/x", path }] } } })), /app x-ui: path .* is outside module x's folder/, path);
+  for (const path of ["../other", "../../etc", "/etc"]) assert.throws(() => compile(product, withAgents({ x: { manifest: { apps: [{ name: "x-ui", owner: "a", path }] } } })), /app x-ui: path .* is outside module x's folder/, path);
 });
 
 test("a local agent compiles like today's instance agent, with no trial", () => {

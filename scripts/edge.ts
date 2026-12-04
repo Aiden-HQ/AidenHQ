@@ -39,25 +39,24 @@ type Obj = Record<string, any>;
 const fail = (m: string): never => { throw new Error(m); };
 const emails = (l: unknown[] | null | undefined, where: string): string[] => (Array.isArray(l ?? []) ? l ?? [] : fail(`${where} must be a list`)).map((e: unknown) => (typeof e === "string" && e.includes("@") ? e.trim().toLowerCase() : fail(`${where}: ${e} is not an email`)));
 
-/** → { gate, cloudflared, compose, urls }, or a door's { gate, cloudflared: null, ... } without `edge`, or null. `urls`: shared module service compose key → address people open it at (AIDENHQ_APP_URL). `share` lives only in instance apps.yaml and module services; a module app may not declare it. */
-export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[], door: Door = {}) {
-  for (const a of moduleApps) if (a.share) fail(`app ${a.name}: share is set only in the instance apps.yaml, never by a module`);
-  const shared = instanceApps.filter((a: Obj) => a.share?.host);
+/** → { gate, cloudflared, compose, urls }, or a door's { gate, cloudflared: null, ... } without `edge`, or null. `apps`: the compiled apps (an app's `share` is the owner's instance.yaml `apps.<name>.share`) and the modules' shared services (`service: true`). `urls`: shared module service compose key → address people open it at (AIDENHQ_APP_URL). */
+export function edgeConfig(settings: Obj, apps: Obj[], door: Door = {}) {
+  const shared = apps.filter((a: Obj) => a.share?.host);
   // A shared app is reached only through the gate: no other app may join its network (apps-mcp refuses it too).
-  for (const a of [...instanceApps, ...moduleApps]) {
+  for (const a of apps) {
     const t = (a.connects ?? []).find((c: string) => shared.some((x: Obj) => x.name === c));
     if (t) fail(`app ${a.name} connects to ${t}, a shared app: shared apps are reached only through the gate`);
   }
   if (settings.exposure === "gateway") {
     if (shared.length) fail(`app ${shared[0]!.name} has share.host, which exposure gateway doesn't serve: its door is AIDENHQ_APPS_HOST's`);
-    return gatewayConfig(settings, door, instanceApps.filter((a) => a.service && !a.share?.host));
+    return gatewayConfig(settings, door, apps.filter((a) => a.service && !a.share?.host));
   }
   const edge = settings.edge;
   const portal = portalHosts(settings);
   const domain = domainOf(settings);
   if ((portal.length || domain) && !edge) fail("settings.board_hostname, admin_hostname and domain need settings.edge (the tunnel): sudo ops/setup.sh --unattended --exposure cloudflare --domain <your domain>");
   const urls: Obj = Object.fromEntries(shared.filter((a) => a.service).map((a) => [a.service, `https://${a.share.host}`]));
-  const moduleDoors = instanceApps.filter((a) => a.service && !a.share?.host);
+  const moduleDoors = apps.filter((a) => a.service && !a.share?.host);
   if (!edge) {
     if (shared.length) fail(`app ${shared[0]!.name} has share.host, but settings.edge isn't set (docs/setup.md, Shared access)`);
     return doorConfig(settings.exposure, door, moduleDoors);
@@ -135,7 +134,7 @@ export function edgeConfig(settings: Obj, instanceApps: Obj[], moduleApps: Obj[]
       if (typeof a !== "string" || !/^[a-z][a-z0-9-]{1,30}$/.test(a)) fail(`settings.edge.test_user.apps: ${a} is not an app name`);
       if (seen.has(a)) fail(`settings.edge.test_user.apps names ${a} twice`);
       seen.add(a);
-      const shared = instanceApps.find((x: Obj) => x.name === a && x.share?.host) ?? fail(`settings.edge.test_user.apps: ${a} isn't a shared app with a share.host`);
+      const shared = apps.find((x: Obj) => x.name === a && x.share?.host) ?? fail(`settings.edge.test_user.apps: ${a} isn't a shared app with a share.host`);
       // A module service shared through the gate isn't resolvable by apps-mcp's registry: the canary would fail before minting.
       if (shared.service) fail(`settings.edge.test_user.apps: ${a} is a module service, not an app app_page_canary can open`);
     }

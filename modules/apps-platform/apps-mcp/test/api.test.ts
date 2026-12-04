@@ -6,7 +6,7 @@ import { describe, expect, it } from "bun:test";
 import { apiTarget, authorize, callApi, targetContainer, type ApiRequest, type ResponseHeaders, type Resolve } from "../src/api.js";
 import { agentSigner } from "../src/identity.js";
 import { feedbackOnly } from "../src/mcp.js";
-import { isSensitive, parseApp } from "../src/registry.js";
+import { parseApp } from "../src/registry.js";
 
 const api = { callers: ["roadmap-keeper"], paths: ["/api/agent/roadmap"] };
 const app = (o: object = {}) => parseApp({ name: "roadmap-keeper", repo: "example-org/roadmap-keeper", owner: "app-maintainer", description: "d", health: { url: "http://app:8080/api/health" }, api, ...o });
@@ -30,7 +30,6 @@ describe("registry: api", () => {
   it("validates the block; a static token is gone", () => {
     expect(app().secrets).toEqual([]);
     expect(app({ database: "warehouse", secrets: ["ROADMAP_DATABASE_URL"] }).secrets).toEqual(["ROADMAP_DATABASE_URL", "DATABASE_URL"]);
-    expect(isSensitive(app(), [])).toBe(false);
     expect(() => app({ api: { ...api, token: "ROADMAP_AGENT_TOKEN" } })).toThrow(/api.token is gone/);
     expect(() => app({ secrets: ["AIDENHQ_IDENTITY_KEYS"] })).toThrow(/platform/);
     expect(() => app({ api: { ...api, callers: [] } })).toThrow();

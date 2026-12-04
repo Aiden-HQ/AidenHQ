@@ -1,0 +1,50 @@
+# Role template: a local module (modules/<name>/ in the instance repo) holding one app and the agent that owns it. The
+# Engineer copies it, renames it (module, app, agent and routine), copies the app starter
+# (modules/apps-platform/starter) into app/ and fills in the app. Declare only what the app's plan names: the warehouse
+# sources it reads, the connection tools its code calls as the app, the actions people send its agent, the paths agents
+# read. An app with no Ask, actions or routines needs no agent of its own: drop `agents:`, `routines:` and the `actions:`,
+# and set `owner: app-maintainer`. Sharing it with people and pinning it in the nav are the owner's settings, in
+# instance.yaml `apps.<name>` (share, panel), never here.
+name: app-template
+description: One app and the agent that owns it.
+apps:
+  - name: app-template
+    description: What the app is for, in one line.
+    path: app
+    owner: app-agent
+    port: 8080 # a free host port (no other app's)
+    health: { url: http://app:8080/api/health }
+    database: warehouse # its own schema app_<name>; drop it for an app with no data of its own
+    sources: [] # warehouse sources it reads, e.g. [ github ]
+    calls: {} # connection tools its code calls as the app, e.g. { github_official: [ pull_request_read ] }
+    actions: [] # e.g. [ { name: nudge_reviewer, inputs: [ pr ], does: "Ping the requested reviewer about this PR" } ]
+agents:
+  app-agent:
+    name: App Agent
+    description: "Owns one app's domain: answers questions asked in the app, carries out its actions and keeps its data current with a daily routine; does not deploy or repair the app (the DevOps Engineer does)."
+    reports_to: chief-of-staff
+    teammate:
+      job: Runs your app
+      sample: "The app's numbers are fresh; two questions answered today."
+      face: { hair: curly, accessory: none, body: notepad, skin: 2, hair_color: 3, palette: 1 }
+    skills: [ tasks.delegate-work ]
+    graded: true
+    connections:
+      # Read-only views of the app and the warehouse; app_api writes through the app's own agent API (add api: callers on the app).
+      apps: [ app_list, app_status, app_view, web_view, warehouse_query, app_requests ]
+      paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_comment, task_handoff, task_finish, task_block, task_cancel, task_delegate ]
+    # The fast chat lane: questions about the app answered in seconds; anything slow goes to its own task.
+    chat:
+      reasoning: low
+      tools:
+        - apps.warehouse_query
+        - apps.app_status
+routines:
+  app-agent-daily:
+    title: Refresh the app's data
+    agent: app-agent
+    description: |
+      Today is {{date}}. Follow "Each run" in your instructions for the app named in your handbook.
+    concurrency: skip_if_active
+    schedules:
+      - { schedule: "0 7 * * *", timezone: "${settings.timezone}", label: "every morning" }

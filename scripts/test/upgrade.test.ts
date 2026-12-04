@@ -4,12 +4,13 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
+import { moveApps } from "../compiler/apps-move.ts";
 import { markedKey, resumeQuietStart, routinePlan, syncRoutines } from "../paperclip-diff.ts";
 import { moveMemory } from "../../ops/memory-move.ts";
 import { createMemory } from "../../kernel/src/memory.ts";
@@ -179,4 +180,40 @@ test("a routine with needs gets its schedules off (the kernel turns them on); qu
   assert.equal(await resumeQuietStart({ api: api as any, plans, live, quiet: () => true, step: () => {} }), true);
   assert.deepEqual(["gated", "plain", "mine"].map((t) => by(t).status), ["active", "active", "paused"]);
   assert.deepEqual([by("gated").triggers[0].enabled, by("plain").triggers[0].enabled], [false, true], "a gated schedule waits for the kernel; another is re-saved on");
+});
+
+test("apps.yaml moves into modules: every app compiles exactly as before, its owner settings in instance.yaml, apps.yaml gone", () => {
+  const dir = mkdtempSync(join(tmpdir(), "apps-move-"));
+  const write = (p: string, t: string) => (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
+  const edge = { team_domain: "acme.cloudflareaccess.com", tunnel_id: "6ff42ae2-765d-4adf-8112-31c55c1551ef", my_apps: { host: "apps.example.com", aud: "aud-apps-0001" } };
+  write("instance.yaml", `# the owner's instance\n${YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings: { ...settings, edge } })}`);
+  // The app's agent already has a local module of the app's name; its feedback agent is another one, held to the feedback tools.
+  const keeper = { name: "Keeper", description: "Keeps the roadmap.", reports_to: "chief-of-staff", connections: { apps: ["app_status", "app_api"] } };
+  write("modules/roadmap/module.yaml", `name: roadmap\ndescription: The roadmap.\n# its agent\n${YAML.stringify({ agents: { keeper } })}`);
+  write("modules/roadmap/agents/keeper/AGENTS.md", "# Keeper\n\nYou keep the roadmap.\n");
+  const feedback = { name: "Feedback", description: "Handles roadmap feedback.", reports_to: "keeper", connections: { apps: ["app_view", "app_api"], paperclip_tasks: ["task_current", "task_get", "task_finish"] } };
+  write("modules/feedback/module.yaml", YAML.stringify({ name: "feedback", description: "Feedback.", agents: { feedback } }));
+  write("modules/feedback/agents/feedback/AGENTS.md", "# Feedback\n\nYou handle feedback.\n");
+  const roadmap = {
+    name: "roadmap", repo: "acme-agents/roadmap", branch: "main", owner: "keeper", feedback_to: "feedback", description: "The roadmap dashboard.",
+    port: 8080, expose: true, health: { url: "http://app:8080/api/health" }, database: "warehouse", stateful: true, secrets: ["ROADMAP_DATABASE_URL"],
+    api: { callers: ["keeper", { agent: "feedback", paths: ["GET /api/agent/intake"] }], paths: ["/api/agent/roadmap", "/api/agent/intake"], member_paths: ["/intake"] },
+    share: { host: "roadmap.example.com", aud: "aud-roadmap-0001", default_role: "member" },
+  };
+  const notes = { name: "notes", repo: "acme-agents/notes", owner: "app-maintainer", description: "Notes.", port: 8081, panel: "Notes" };
+  write("apps.yaml", YAML.stringify({ apps: [roadmap, notes] }));
+  const before = compile(product, dir);
+  const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
+  const taken = new Set(before.catalog.filter((m) => m.tier !== "local").map((m) => m.name));
+  const files = moveApps({ apps: read("apps.yaml")!, instance: read("instance.yaml")!, module: (n) => read(`modules/${n}/module.yaml`), taken });
+  for (const [p, t] of files) t === null ? rmSync(join(dir, p)) : write(p, t);
+  const after = compile(product, dir);
+  const byName = (l: { name: string }[]) => [...l].sort((a, b) => a.name.localeCompare(b.name));
+  assert.deepEqual(byName(after.apps.apps), byName(before.apps.apps)); // name, port, secrets, schema, share, api callers: the same registry
+  assert.deepEqual(after.edge.gate.hosts, before.edge.gate.hosts);
+  assert.deepEqual(after.paperclip.routines["app-feedback-roadmap"], before.paperclip.routines["app-feedback-roadmap"]);
+  assert.ok(!existsSync(join(dir, "apps.yaml")));
+  assert.deepEqual(YAML.parse(read("instance.yaml")!).apps, { roadmap: { share: roadmap.share }, notes: { panel: "Notes" } });
+  assert.match(read("modules/roadmap/module.yaml")!, /# its agent/); // the module the app joined keeps its comments
+  assert.equal(YAML.parse(read("modules/notes/module.yaml")!).apps[0].name, "notes"); // a new local module of its own
 });

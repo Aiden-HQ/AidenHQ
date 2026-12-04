@@ -521,7 +521,13 @@ const settingsChange = createSettingsChanges({
     const who = await accounts?.uiSession("board", c.board);
     return who?.ready && who.account.role === "admin" ? who.account.id : undefined;
   },
-});
+});// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous kernel has exited.
+const moveApps = () => void settingsChange.moveApps({
+  task: (t) => moduleTasks.file("kernel", t),
+  filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 1, { task, kinds: ["kernel.apply"] }).length > 0,
+}).catch((e) => log("apps.yaml move failed", { err: errText(e) }));
+afterPrevious(() => { once(moveApps, 90_000); every(moveApps, 60 * 60_000); });
+
 // The routing learning loop (routing-tune.ts): the Fleet Steward's typed routing changes, written by the same code host and
 // filed as kernel.apply records with the Steward as their requester.
 const routing = createRouting({

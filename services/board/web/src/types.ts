@@ -392,7 +392,7 @@ export interface AppRow {
   url?: string;
   /** Serves a port but its browser door doesn't open (yet): why, in words for the owner (older apps-mcp: true). */
   unpublished?: string | boolean;
-  /** Pinned into the nav under this label (apps.yaml `panel`). */
+  /** Pinned into the nav under this label (instance.yaml `apps.<name>.panel`). */
   panel?: string;
   incident?: { opened_at: string; kind: string; detail: string };
   stats?: { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number };

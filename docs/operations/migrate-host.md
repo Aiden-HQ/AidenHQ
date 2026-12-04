@@ -437,7 +437,7 @@ task links and the app links people have.
    ops/app-deploy.sh deploy warehouse
    ```
 
-   Then deploy each app in `apps.yaml`. apps-mcp sets up the source roles and schemas once the warehouse runs.
+   Then deploy each app (`app_list`). apps-mcp sets up the source roles and schemas once the warehouse runs.
 4. Check everything:
    - `scripts/healthcheck.sh`: all `ok`.
    - `scripts/verify-security.sh`: passes.

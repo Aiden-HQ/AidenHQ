@@ -2,7 +2,7 @@ import { mkdtempSync, readFileSync, statSync, writeFileSync, mkdirSync } from "n
 import { tmpdir } from "node:os";
 import { describe, expect, it } from "bun:test";
 import { provisionDatabase } from "../src/database.js";
-import { isSensitive, parseApp } from "../src/registry.js";
+import { parseApp } from "../src/registry.js";
 
 const app = (o: object = {}) => parseApp({ name: "roadmap-keeper", repo: "example-org/roadmap-keeper", owner: "a", description: "d", database: "warehouse", ...o });
 
@@ -23,11 +23,9 @@ function fakePg() {
   return { roles, schemas, sent, sql };
 }
 
-it("database apps mount DATABASE_URL, join the warehouse network and are sensitive", () => {
+it("database apps mount DATABASE_URL and join the warehouse network", () => {
   expect(app({ secrets: ["ROADMAP_DATABASE_URL"] })).toMatchObject({ secrets: ["ROADMAP_DATABASE_URL", "DATABASE_URL"], connects: ["warehouse"] });
   expect(() => app({ database: "other" })).toThrow();
-  expect(isSensitive(app(), [])).toBe(true);
-  expect(isSensitive(app({ database: undefined }), [])).toBe(false);
 });
 
 describe("provisionDatabase", () => {

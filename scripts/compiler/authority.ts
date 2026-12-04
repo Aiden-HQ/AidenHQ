@@ -376,6 +376,13 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
   for (const [n, a] of hap) {
     const was = bap.get(n);
     if (iso(a.isolation ?? head.isolation) > iso(was ? was.isolation ?? b.isolation : base ? head.isolation : "untrusted")) owner(`app ${id(n)}: isolation ${id(a.isolation ?? head.isolation ?? "trusted")}`);
+    // What the app's own code and people reach through it: warehouse sources, connection tools as the app, actions its agent runs, read paths agents query.
+    const at = `app ${id(n)}`, w = was ?? {};
+    const calls = (x: Dict) => Object.entries(map(x.calls)).flatMap(([c, ts]) => list(ts).map((t) => `${c}.${t}`));
+    for (const x of added(w.sources, a.sources)) owner(`${at}: reads source ${id(x)}`);
+    for (const x of added(calls(w), calls(a))) owner(`${at}: calls ${id(x)} as the app`);
+    for (const x of added(w.actions, a.actions)) review(`${at}: action ${id(x)} for its agent`);
+    for (const x of added(map(w.api).reads, map(a.api).reads)) review(`${at}: agents read ${id(x)}`);
   }
 
   const engines = (x: Dict) => new Map(list(map(x.providers).engine).map((e) => [String(map(e).kind), map(e)]));
@@ -572,6 +579,27 @@ export function withGrantOverrides(defs: Record<string, ModuleDef>, instance: Di
 export const grantOverrides = (instance: Dict) => Object.fromEntries(Object.entries(map(map(instance.overrides).agents)).filter(([, o]) => map(o).connections != null).map(([k, o]) => [k, map(o).connections]));
 
 /** instance.yaml `marketplaces:` changes (§5.7, §6.4): a new or moved marketplace is where code comes from: the owner's; a sha bump or a removal is the reviewer's (modules' own diffs carry authority; compile refuses a removal whose modules are still listed). The official `aidenhq` marketplace moving between ./modules and the official repository is no line (modules' diffs by folder tree id, sources.ts officialSides); pointed anywhere else it is the owner's. */
+/** Who reaches each app beyond agents, as the owner set it: instance.yaml `apps.<name>` (and a leftover apps.yaml entry's own share and panel, compiler/apps-move.ts). */
+const sharingOf = (instance: Dict, appsYaml: Dict) => {
+  const out = new Map<string, Dict>();
+  for (const e of list(appsYaml.apps).map(map)) if (e.share != null || e.panel != null) out.set(String(e.name), { share: e.share, panel: e.panel });
+  for (const [n, s] of Object.entries(map(instance.apps))) out.set(n, { ...out.get(n), ...map(s) });
+  return out;
+};
+/** The apps' effective sharing that changes between the sides, as card lines: a new or moved share host and a nav pin. */
+export function appSharingChanges(base: { instance: Dict; apps?: Dict }, head: { instance: Dict; apps?: Dict }): ModuleDiff[] {
+  const [b, h] = [sharingOf(base.instance, base.apps ?? {}), sharingOf(head.instance, head.apps ?? {})];
+  const changes: Change[] = [];
+  for (const [n, now] of h) {
+    const was = b.get(n) ?? {};
+    const host = map(now.share).host;
+    if (host != null && host !== map(was.share).host) changes.push({ what: `app ${id(n)}: shared with people at ${id(host)}`, owner: true });
+    else if (now.share != null && !eq(now.share, was.share)) changes.push({ what: `app ${id(n)}: changes its sharing`, owner: true });
+    if (now.panel != null && now.panel !== was.panel) changes.push({ what: `app ${id(n)}: pinned in the board's nav`, owner: false });
+  }
+  return changes.length ? [{ module: "apps", changes, code: false }] : [];
+}
+
 export function marketplaceChanges(base: Dict, head: Dict): ModuleDiff[] {
   const [b, h] = [marketplacesOf(base), marketplacesOf(head)].map((l) => new Map(l.map((m) => [m.name, m.at])));
   const changes: Change[] = [];
