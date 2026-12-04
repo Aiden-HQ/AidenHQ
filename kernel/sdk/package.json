@@ -1,6 +1,6 @@
 {
   "name": "@aidenhq/sdk",
-  "version": "0.5.35",
+  "version": "0.5.36",
   "description": "The shared code of AidenHQ modules: contract types, engine IO, the caller check and fence, write executors, the reviewer side, the judges' models and call, the source writer and the vendor MCP pass-through.",
   "license": "MIT",
   "repository": { "type": "git", "url": "git+https://github.com/Aiden-HQ/AidenHQ.git", "directory": "kernel/sdk" },
@@ -52,6 +52,7 @@
     "./url-setting": "./dist/src/url-setting.js",
     "./number-setting": "./dist/src/number-setting.js",
     "./teammate-name": "./dist/src/teammate-name.js",
+    "./efforts": "./dist/src/efforts.js",
     "./face-kit": "./dist/src/face-kit.js",
     "./requested-parent": "./dist/src/requested-parent.js",
     "./vendor/needs": "./dist/src/vendor/needs.js",
