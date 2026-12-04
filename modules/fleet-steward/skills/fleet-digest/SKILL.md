@@ -18,16 +18,23 @@ description: "Works the day's deep-look log lines, gives every owner interruptio
    repair at the agent that produced it (the rule fix, or a product bug for code that sends it): why didn't an agent settle it,
    and why didn't the agent that owns the problem fix it itself. A wait on a third party the owner was reminded of becomes a
    chaser task for the responsible agent.
-4. **Spend, from the gateway's counters** (never `fleet_status.summary.spend` or `fleet_costs`: both read the board's usage
-   rollup, which understates by about a quarter). On the `prometheus` datasource run `query_prometheus`,
-   `queryType: instant`, once per day for the last 7 days, at the last second before the owner's midnight that ends it (the owner's `timezone`, as a UTC instant: a day is not always 24 hours; scrapes are
+4. **Spend, from the fleet summary and the gateway's counters.** Yesterday's spend, the 7-day average and the top three
+   agents come from `fleet_status` `summary.spend` (`yesterdayUsd`, `avg7dUsd`, `top`), the kernel's recorded ledger spend
+   (settled calls only), not a verified total. The
+   live intraday series is the only part that needs `query_prometheus` on the `prometheus` datasource: `queryType: instant`,
+   once per day for the last 7 days, at the last second before the owner's midnight that ends it (the owner's `timezone`, as a UTC instant: a day is not always 24 hours; scrapes are
    30 s apart, so that second carries the day's last scrape, where the minute before it can miss it), for
    `sum by (kind) (aidenhq_gateway_spend_usd_today)`; each value is that owner day's last sampled total, not its final bill (a call settling after the last scrape is in none of them). Per day, `check`
    plus `ci-code-review` is CI/check spend, `agent` is agent work, the rest is fleet overhead. Cross-check yesterday with
    `aidenhq_gateway_install_spend_usd{period="day"}` at the same boundary (the counter the caps enforce; where it is higher,
-   the excess is in-flight reservations, not billed spend). One line: "Spend: $X yesterday (check $A / agent $B / other
-   $C), $Y/day over 7 days." Without a `prometheus` grant (no grafana or monitoring module) say spend is unavailable and
-   why, never zero and never the rollup.
+   the excess is in-flight reservations, not billed spend). One line: "Spend (recorded ledger, settled calls; not a verified
+   total): $X yesterday, $Y/day over 7 days; top agents A $a, B $b, C $c" — with "; sampled split check $A / agent $B /
+   other $C" only when the gauge samples are there. The split is sampled from the gauge, not the ledger: label it sampled
+   and never present it as a breakdown of the `summary.spend` totals. Without a `prometheus` grant (no
+   grafana or monitoring module) keep the numeric yesterday and 7-day figures and say the live intraday series needs
+   monitoring. When a figure is genuinely missing, name which one; never write "Spend: unavailable" while `fleet_status`
+   returns the figures. A verified `0` is a figure, not a missing one. When `summary` comes back dropped (`truncated`
+   names `summary: dropped`), retry `fleet_status` with `full: true` before treating a figure as missing.
 5. One `notify` (`kind: digest`): what tripped and was done, open items, rules filed, open product-bug issues, fixes waiting on a
    pin bump, anything waiting on the owner but a card, the spend line, and the day's interruptions (counted, needless ones with their repair).
    Quiet: "Fleet quiet: nothing tripped".
