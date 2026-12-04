@@ -600,13 +600,48 @@ export class Workspace {
     return out;
   }
 
+  /**
+   * Every message id a thread holds, the one set both the read and the write guards use. `threads.get` cannot be trusted for it:
+   * it answered a 16-message thread with 3 (the reported partial read), and its subsets varied between calls, which the guard saw
+   * as a thread that changed. A search on `thread:<id>` lists the thread's messages instead, Trashed ones included, so it pages
+   * the whole set; only when Gmail lists none (it won't run the query, or an empty thread) does the thread resource answer.
+   */
+  private async threadMessageIds(threadId: string): Promise<string[]> {
+    const ids = new Set<string>();
+    let pageToken: string | undefined;
+    try {
+      // A thread far past this many pages is not one an agent read; stopping keeps a repeated page token from looping forever.
+      for (let page = 0; page < 20; page++) {
+        const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
+        // Only this thread's rows: a query Gmail answers loosely must never put another thread's message in this set.
+        for (const m of listed.messages ?? []) if (m.threadId === undefined || m.threadId === threadId) ids.add(m.id);
+        pageToken = listed.nextPageToken;
+        if (!pageToken) break;
+      }
+    } catch (err) {
+      if (!(err instanceof GoogleApiError && err.status === 400)) throw err;
+    }
+    if (ids.size) return [...ids];
+    const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
+    return messages.map((m) => m.id);
+  }
+
   async gmailThread(id: string, maxCharsPerMessage = 6000): Promise<Record<string, unknown>> {
-    const t = await this.g.get<{ id: string; messages?: GmailMessage[] }>(`https://gmail.googleapis.com/gmail/v1/users/me/threads/${encodeURIComponent(id)}`, { format: "full" });
-    const profile = await this.g.get<{ emailAddress: string }>("https://gmail.googleapis.com/gmail/v1/users/me/profile");
+    const [ids, profile] = await Promise.all([
+      this.threadMessageIds(id),
+      this.g.get<{ emailAddress: string }>("https://gmail.googleapis.com/gmail/v1/users/me/profile"),
+    ]);
+    const messages: GmailMessage[] = [];
+    for (const messageId of ids) {
+      const m = await this.gmailMessage(messageId);
+      if (m) messages.push(m);
+    }
+    // `threads.get` answers oldest first; the search answers newest first, so order by the message's own date.
+    messages.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
     return {
-      thread_id: t.id,
+      thread_id: id,
       me: profile.emailAddress,
-      messages: (t.messages ?? []).map((m) => {
+      messages: messages.map((m) => {
         const text = messageText(m.payload);
         return {
           id: m.id,
@@ -769,8 +804,7 @@ export class Workspace {
    * write waited for review would otherwise be archived or trashed unseen.
    */
   private async assertSameMessages(threadId: string, messageIds: string[]): Promise<void> {
-    const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
-    const now = messages.map((m) => m.id).sort();
+    const now = (await this.threadMessageIds(threadId)).sort();
     const read = [...messageIds].sort();
     if (now.length !== read.length || now.some((id, i) => id !== read[i])) {
       throw new Error("the thread changed since you read it: re-read it and ask the owner again");
@@ -815,17 +849,15 @@ export class Workspace {
    * the reviewed thread and ids can be reached, even by a mistyped `messageIds`.
    */
   private async assertDeletableMessages(threadId: string, messageIds: string[]): Promise<void> {
-    const { messages = [] } = await this.g
-      .get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" })
-      .catch((err) => {
-        // Every message the caller read already deleted leaves no thread to read; that is the peaceful end of a permanent delete.
-        if (err instanceof GoogleApiError && err.status === 404) return { messages: [] };
-        return Promise.reject(err);
-      });
+    const messages = await this.threadMessageIds(threadId).catch((err) => {
+      // Every message the caller read already deleted leaves no thread to read; that is the peaceful end of a permanent delete.
+      if (err instanceof GoogleApiError && err.status === 404) return [];
+      return Promise.reject(err);
+    });
     const read = new Set(messageIds);
-    const added = messages.map((m) => m.id).filter((id) => !read.has(id));
+    const added = messages.filter((id) => !read.has(id));
     if (added.length) throw new Error("the thread gained a message since you read it: re-read it and ask the owner again");
-    const current = new Set(messages.map((m) => m.id));
+    const current = new Set(messages);
     for (const id of messageIds) {
       if (current.has(id)) continue;
       const held = await this.g
