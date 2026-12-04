@@ -41,7 +41,8 @@ is `kernel/src/updates.ts`.
   (never after the owner's rollback): the hop when it never landed, else a re-apply of its landed pin. Compile refuses to run
   when the host's newest good generation or the data's `applied-product` (a restored backup brings its own back) is older
   than the checkpoint; the planner's preflight sees the same, and the installer's pin move refuses first, so no path starts
-  code on data it no longer reads. The rule for moving the checkpoint
+  code on data it no longer reads. A hosted kernel image has no git history, so compile can't answer there: the hosted
+  platform rolls releases out in order. The rule for moving the checkpoint
   is in `docs/conventions-safety-delivery.md`.
 - **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. They compare part by part as numbers.
 - **When it is filed.** The owner asked (Update now), or auto-updates are on, it is 02:00-05:00 in `settings.timezone` (`NIGHT`)

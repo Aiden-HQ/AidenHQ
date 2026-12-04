@@ -29,9 +29,10 @@ const composeOut = join(repo, stage ? "compose.modules.next.yaml" : "compose.mod
 // Before anything is written: this product never starts on a host older than its checkpoint (it no longer reads that data).
 try {
   // Both what last ran well (a failed apply leaves data/applied-product ahead of it) and what the data was last applied with
-  // (a restored backup brings back its own): either one older than the checkpoint refuses.
+  // (a restored backup brings back its own): either one older than the checkpoint refuses. A hosted kernel image carries no
+  // history to answer with: its platform rolls releases out in order.
   const floor = parseFloor(readFileSync(join(repo, FLOOR_FILE), "utf8"));
-  if (floor) for (const ran of [goodProduct(env("AIDENHQ_STATE_DIR")), appliedProduct(resolve(repo, env("AIDENHQ_DATA_DIR") ?? "data"))]) {
+  if (floor && existsSync(join(repo, ".git"))) for (const ran of [goodProduct(env("AIDENHQ_STATE_DIR")), appliedProduct(resolve(repo, env("AIDENHQ_DATA_DIR") ?? "data"))]) {
     const why = floorRefusal(floor, ["-C", repo], ran);
     if (why) die(why);
   }
