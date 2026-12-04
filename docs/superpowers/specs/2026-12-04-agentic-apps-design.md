@@ -55,7 +55,9 @@ registry, approval path or app-to-agent channel beside the ones below.
 8. **Build in Claude** (owner, 2026-12-04): the Apps page and the hiring page offer a button that copies a prompt; the
    user's own Claude builds the first version in Aiden's format over the owner MCP, and Aiden then runs, manages and
    improves it.
-9. The tracker: official opt-in module app, shared with engineering leads, team-level figures only (no per-person
+9. Any app may declare any warehouse source, shared or not; the AI reviewer decides with the sharing in view.
+10. `source_sample` sends capped real rows of any source to the user's own Claude.
+11. The tracker: official opt-in module app, shared with engineering leads, team-level figures only (no per-person
    views, no leaderboards). Starts with PR throughput and open-to-merge time; DORA figures are labelled proxies until
    deploy and incident data exist.
 
@@ -134,7 +136,7 @@ routines: { ... }              # its background jobs, on schedules or its source
 
 Unchanged in kind: `database: warehouse` gives role and schema `app_<name>` with full rights, `DATABASE_URL` in the vault;
 repo-app previews keep their own schema; module apps have no previews (`previews.ts` excludes them) and this design adds
-none: a first version is tested locally on fixtures (7b) and iterated after it lands. New: the starter gets the helpers every data app rewrites today
+none: a first version is tested locally on sample rows (7b) and iterated after it lands. New: the starter gets the helpers every data app rewrites today
 (see 8): a pooled client reading `/run/secrets/DATABASE_URL`, a migrations folder run at startup, and a typed `sql` tag.
 
 ### 3. Layer 1: declared sources
@@ -142,9 +144,9 @@ none: a first version is tested locally on fixtures (7b) and iterated after it l
 - `sources: [github]` grants the app's login `USAGE` on that source schema and `SELECT` on its catalog views (the curated
   views agents read), nothing else. apps-mcp's loop reconciles the exact grants from the compiled declarations on every
   tick, not only on deploy: added views, recreated views and removals (revoke) included.
-- **Which sources a shared app may declare: OWNER DECISION PENDING** (see "Open for the owner"). Recommended: a source
-  carries a `shareable` flag in its module (github, jira, the tasks catalog: yes; slack, gmail, telegram, whatsapp: no);
-  an app shared beyond the owner may declare only shareable sources, checked at compile.
+- **Any app may declare any source, shared or not** (owner, 2026-12-04). The AI reviewer sees each declared source and
+  the app's effective sharing together on the module card, so a shared app reading private messages is a visible line,
+  not a hidden one.
 - Declaring a source is an authority line on the module card (section 1). The `docs/concepts.md` claim gets fixed in the
   same PR.
 
@@ -229,9 +231,9 @@ reference, the design-system guidelines and review checklist. No rule is copied 
 - `build_guide(kind: app|teammate)`: the guide above, plus this instance's facts: connected sources and their view
   columns, connection tools by read/write, existing apps and teammates (look first), the design-system tokens.
 - `build_kit(kind)`: the `app` template and the starter as files, pinned to the instance's product version.
-- `source_fixtures(source)`: synthetic rows generated from the source catalog's view columns and types, so the first
-  version runs locally on the real shapes. **Whether real sample rows may go to the user's own Claude: OWNER DECISION
-  PENDING** (see "Open for the owner"); the default here sends none.
+- `source_sample(source, view, limit)`: a few real rows of a view of any connected source (owner, 2026-12-04), capped
+  (small row and byte limits), fenced as untrusted, through the same warehouse read agents use, so the first version
+  runs locally on real data.
 - `propose_module(name, base, files, plan)`: an owner-MCP write with fresh authorization (an admin account's token). It
   stages a bounded, canonical file set under `modules/<name>/` against an explicit base commit, refusing symlinks,
   secrets (the secret scanner), path escapes and name collisions; commits it through the code host; files the existing
@@ -248,13 +250,13 @@ reference, the design-system guidelines and review checklist. No rule is copied 
    what they do in it, what "done" looks like. Write the plan's outline back to them.
 2. **Look first.** Read existing apps and teammates (`build_guide` lists them). If one fits, propose extending it instead
    and stop unless the user still wants a new one.
-3. **Research.** Prior art and the data available: the declared sources' columns, `source_fixtures`, the connection
+3. **Research.** Prior art and the data available: the declared sources' columns, `source_sample` rows, the connection
    tools it would call.
 4. **Design.** The plan (screens, its own data, sources, calls, actions, the agent's jobs, who can open it), then
    wireframes the user can see (HTML mockups rendered locally or as an artifact), checked against the design-system
    guidelines. One wireframe pick by the user.
 5. **Build.** From `build_kit`, in a local folder: the module, the app, its agent's handbook and routines. Run it locally
-   against fixtures; pass the starter's lint and tests. Declare only the sources, calls and actions the plan names.
+   against sample rows; pass the starter's lint and tests. Declare only the sources, calls and actions the plan names.
 6. **Hand over.** `propose_module`; report the card to the user; once it lands, check the live app with them (`apps`,
    screenshots through `ask`) and fix through another `propose_module` while they iterate.
 7. **Let Aiden take over.** Tell the user Aiden now owns it: improvements go through Aiden (or another "Build in Claude"
@@ -337,13 +339,13 @@ and veto unchanged), and the lane's "app" speaker (fencing, narrowed tools, no o
 4. Agent layers: one intake with kinds, app threads on the lane, Ask, enforced actions, `app_query`; retire
    notify/feedback_to/app-request.
 5. Asking for apps and teammates: New app and the Primer plan, the richer Apps page; Build in Claude (`build_guide`,
-   `build_kit`, `source_fixtures`, `propose_module`, the button and prompt on the Apps and hiring pages).
+   `build_kit`, `source_sample` rows, `propose_module`, the button and prompt on the Apps and hiring pages).
 6. Dogfood: the owner asks for the tracker through New app.
 
 ## Calls I made (from the reviews)
 
 - Every install's `apps.yaml` apps are converted automatically (one way, no shim), not only Roadmap Keeper.
-- No previews for module apps; first versions test locally on fixtures.
+- No previews for module apps; first versions test locally on sample rows.
 - Ask threads are per viewer on the app task; free-text Ask is read-only; actions are tool-scoped in code.
 - App writes get a Tier 1 floor (the AI reviewer); the app task is context, never authority.
 - GitHub backfill: 90 days of baseline for the repos in the github module's coverage setting, within the background
