@@ -259,7 +259,7 @@ const TYPES: Record<string, string> = {
 };
 
 class HttpError extends Error {
-  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[], readonly redo?: Redo) {
+  constructor(readonly status: number, message: string, readonly errors?: { field: string; message: string }[], readonly redo?: Redo, /** A retryable refusal: seconds until the caller may save again (an apply mid-flight). */ readonly retryAfter?: number) {
     super(message);
   }
 }
@@ -639,6 +639,18 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     try {
       filed = sharing ? await records.share(issue.id, sharing, credential) : installing ? await records.install(issue.id, installing, credential) : await records.settingsChange(issue.id, changes, credential);
     } catch (e) {
+      // A retryable refusal (an apply is between its detach and the kernel's restart): the kernel compiled nothing, so nothing was
+      // written and the same change can be saved again. The task is closed with the reason, and the answer says when to retry.
+      const retry = (e as { retry_after_s?: number }).retry_after_s;
+      if (retry !== undefined) {
+        const why = String((e as Error).message).slice(0, 300);
+        // ignore: the note and the cancel are best effort; the error thrown below tells the caller
+        await pc.addComment(issue.id, `**Not written:** ${why}`).catch(() => {});
+        // ignore: the cancel is best effort; the error thrown below tells the caller
+        await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
+        log.info({ issue: issue.identifier, retry }, "settings change deferred by an apply");
+        throw new HttpError(503, `not written: ${why}`, undefined, undefined, retry);
+      }
       if (!(e as { refused?: boolean }).refused) {
         // A lost response, a timeout or a 5xx: the kernel may have filed it, so the task stays open to show whatever it did.
         const why = String((e as Error).message).slice(0, 300);
@@ -685,6 +697,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       log.info({ issue: issue.identifier, module: body.name, record: r.record }, "module proposed");
       return { identifier: issue.identifier, task: issue.id, ...r };
     } catch (e) {
+      // A confirmed retryable no-write (an apply mid-flight, `retry_after_s`): nothing was filed, the task is closed with the reason,
+      // and the answer says when to propose again, exactly as a settings save does.
+      const retry = (e as { retry_after_s?: number }).retry_after_s;
+      if (retry !== undefined) {
+        const why = String((e as Error).message).slice(0, 300);
+        // ignore: the note and the cancel are best effort; the error thrown below tells the caller
+        await pc.addComment(issue.id, `**Not filed:** ${why}`).catch(() => {});
+        // ignore: the cancel is best effort; the error thrown below tells the caller
+        await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
+        throw new HttpError(503, `not filed: ${why}`, undefined, undefined, retry);
+      }
       if (!(e as { refused?: boolean }).refused) {
         // ignore: the note is best effort; the error thrown below tells the caller
         await pc.addComment(issue.id, `**Outcome unknown:** ${String((e as Error).message).slice(0, 300)}. The kernel may still have filed this module.`).catch(() => {});
@@ -2876,7 +2899,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "GET",
       path: /^\/api\/library\/plan$/,
       // `settings`: JSON of the values the dialog asked for (a plan with settings it still needs says so instead of planning).
-      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? ""), parse(InstallSchema.shape.settings, (() => { try { return JSON.parse(url.searchParams.get("settings") ?? "null") ?? undefined; } catch { return null; } })())).catch((e: Error & { refused?: boolean }) => { throw new HttpError(e.refused ? 422 : 502, e.message); }),
+      handle: async (_m, _b, url) => records.libraryPlan(parse(z.string().regex(NAME_Q), url.searchParams.get("entry") ?? ""), parse(InstallSchema.shape.settings, (() => { try { return JSON.parse(url.searchParams.get("settings") ?? "null") ?? undefined; } catch { return null; } })())).catch((e: Error & { refused?: boolean; status?: number; retry_after_s?: number }) => { throw new HttpError(e.refused ? 422 : e.retry_after_s !== undefined ? 503 : 502, e.message, undefined, undefined, e.retry_after_s); }),
     },
     {
       method: "POST",
@@ -4138,7 +4161,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     } catch (err) {
       const status = statusOf(err);
       if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
-      if (!res.headersSent) send(res, status, JSON.stringify({ error: messageOf(err), ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json");
+      if (!res.headersSent) send(res, status, JSON.stringify({ error: messageOf(err), ...(err instanceof HttpError && err.errors ? { errors: err.errors } : {}), ...(err instanceof HttpError && err.redo ? { redo: err.redo } : {}), ...(err instanceof HttpError && err.retryAfter !== undefined ? { retry_after_s: err.retryAfter } : {}), ...(err instanceof ViewConflict ? { current: err.current } : {}) }), "application/json", "no-store", err instanceof HttpError && err.retryAfter !== undefined ? { "retry-after": String(err.retryAfter) } : undefined);
     }
   });
   // A session's terminal and phone UI speak WebSocket: the same sign-in, origin and creator checks as its HTTP (sessions.ts).
@@ -4257,8 +4280,8 @@ function signInFailed(res: ServerResponse, id: string, message: string, redo?: R
   res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=${id}${target}&error=${encodeURIComponent(why)}${step}`, "cache-control": "no-store" }).end();
 }
 
-function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store") {
-  res.writeHead(status, { ...SECURITY_HEADERS, "content-type": type, "cache-control": cache });
+function send(res: ServerResponse, status: number, body: string | Buffer, type: string, cache = "no-store", headers: Record<string, string> = {}) {
+  res.writeHead(status, { ...SECURITY_HEADERS, "content-type": type, "cache-control": cache, ...headers });
   res.end(body);
 }
 

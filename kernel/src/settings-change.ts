@@ -5,7 +5,7 @@
 // any other filing (an agent's asAgent, the chief of staff's change_settings included) is tiered on its merits by the planner. No model writes the commit.
 // An agent's change to itself (self_change) takes the same path, checked and compiled at the main it fetched, filed with the agent as requester.
 import { createHash } from "node:crypto";
-import { execFile } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -17,6 +17,7 @@ import { teammateNameProblem } from "../sdk/src/teammate-name.ts";
 import { effortsOf } from "../sdk/src/efforts.ts";
 import { MEMORY_MAX, compile, numberBounds } from "../../scripts/modules.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
+import { closureOf } from "../../scripts/imports.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import { remoteBuild } from "../../scripts/compiler/services.ts";
@@ -540,8 +541,10 @@ export function planFiles(changes: Change[], { read, localOf, teamOf, moduleHand
 
 type SettingsDeps = {
   product: string; configDir: string;
-  /** The product commit this kernel's compiler was loaded from (main.ts records it at start); absent, read from the checkout at first use. */
-  startRevision?: string;
+  /** The compiler closure's stamp when this kernel loaded it (main.ts records it at start; compilerStamp); absent, the live checkout's own. */
+  startStamp?: string;
+  /** Whether an apply holds the host's write lock now (applyLockHeld); absent, the stamp alone. */
+  applying?: () => boolean;
   instanceRepo: () => string | undefined;
   main: (paths: string[]) => Promise<{ base: string; texts: Map<string, string> }>;
   tree: (base: string, to: string) => Promise<void>;
@@ -591,15 +594,68 @@ export class Applying extends Error {
   retry_after_s = 30;
   constructor() { super("an apply is running, retry shortly"); }
 }
+
+/**
+ * Whether an apply holds the host's write lock now (data/apply.lock, ops/apply-config.sh). The lock covers the whole apply,
+ * detach included, so a settings compile that sees it taken must not read the tree: git writes the working files before it moves
+ * HEAD, so between the two the closure stamp still names the old compiler over the new manifests. `undefined`: no probe here (no
+ * data dir, or no flock), which falls back to the stamp alone.
+ */
+export const applyLockHeld = (dir: string): (() => boolean) | undefined => {
+  const lock = join(dir, "data", "apply.lock");
+  if (!existsSync(lock)) return undefined;
+  return () => {
+    // ignore: a probe that can't run at all (no flock) leaves the stamp as the guard: not "held"
+    try { execFileSync("flock", ["-n", lock, "true"], { stdio: "ignore" }); return false; } catch (e) { return (e as { status?: unknown }).status !== undefined; }
+  };
+};
+
+/**
+ * The identity of the compiler a kernel imports at start: every file its closure reads (its own modules and what they import,
+ * transitively, `scripts/imports.ts`), by content. An apply only restarts the kernel when that closure changed
+ * (`ops/apply-config-work.sh` kernelInputs), so two pins sharing a stamp compile identically: a checkout at another commit with
+ * the same stamp is safe to compile with this kernel's compiler (a README move, a manifest-only pin), and one with another stamp
+ * is mid-apply and must not be. Content, not `HEAD`: git updates a working tree before `HEAD`, so a checkout being detached reads
+ * its old `HEAD` over the new files for a moment, and the stamp catches that where a revision comparison would not.
+ */
+export function compilerStamp(product: string): string {
+  // ignore: a checkout without the compiler's files has no stamp, and never equals one this kernel was loaded from
+  try {
+    const hash = createHash("sha256");
+    // The files the compiler reads by path rather than by import (scripts/modules.ts kernelJson, CODEHOST_SCHEMA): a pin that
+    // changes one mid-apply must refuse like a compiler change, and a pin that leaves all of them identical need not.
+    for (const f of ["kernel/settings.json", "kernel/defaults.json", ...filesUnder(join(product, "kernel", "schemas")).map((p) => `kernel/schemas/${p}`)]) {
+      hash.update(f);
+      hash.update("\0");
+      hash.update(readFileSync(join(product, f)));
+      hash.update("\0");
+    }
+    for (const f of closureOf(product, "scripts/modules.ts")) {
+      hash.update(f);
+      hash.update("\0");
+      hash.update(readFileSync(join(product, f)));
+      hash.update("\0");
+    }
+    return hash.digest("hex");
+  } catch { return ""; }
+}
 /** The product commit the compiler in this checkout was loaded from (scripts/compiler/inputs.ts), or undefined without a git checkout. */
 export const compilerRevision = (product: string) => loadInputs(product).revision;
-/** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. `startRevision`: the product commit the kernel's compiler was loaded from; a checkout at another commit is an apply between its detach and the restart, and is never compiled with the loaded compiler. */
-export const compileTree = (product: string, dir: string, startRevision?: string) => {
-  const inputs = loadInputs(product);
-  if (startRevision !== undefined && inputs.revision !== startRevision) throw new Applying();
-  const out = compile(product, dir, inputs);
-  // The manifests were read over the compile: a checkout that moved while it ran is the same mixed pair, so its answer is discarded.
-  if (startRevision !== undefined && compilerRevision(product) !== startRevision) throw new Applying();
+/**
+ * A compile taken only while the checkout still holds the compiler this kernel imported. `startStamp`: the closure's stamp when
+ * the kernel loaded it (compilerStamp; absent, the compiler is the live checkout's own, so no guard). The stamp is checked before
+ * the compile, again even when it throws (a manifest read mid-move must not become "the instance doesn't compile"), and after
+ * the compile (the manifests were read over it, so a move mid-compile discards the answer).
+ */
+export const compileTree = (product: string, dir: string, startStamp?: string, run: () => ReturnType<typeof compile> = () => compile(product, dir, loadInputs(product)), locked?: () => boolean) => {
+  const moved = () => locked?.() === true || (startStamp !== undefined && compilerStamp(product) !== startStamp);
+  if (moved()) throw new Applying();
+  let out: ReturnType<typeof compile>;
+  try { out = run(); } catch (e) {
+    if (moved()) throw new Applying();
+    throw e;
+  }
+  if (moved()) throw new Applying();
   return out;
 };
 
@@ -607,7 +663,7 @@ export const compileTree = (product: string, dir: string, startRevision?: string
  * through `self_change`, a self kind about the agent itself; through `change_settings`, the chief of staff's (kernel.fleet-admin) change of any kind the owner's Save takes;
  * through any other tool, a `setting` whose module lets one of the agent's roles write it (settings.<key>.writers). */
 export function createSettingsChanges(d: SettingsDeps) {
-  const startRevision = d.startRevision ?? compilerRevision(d.product);
+  const startStamp = d.startStamp;
   const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")) });
   const count = (changes: unknown) => ((Array.isArray(changes) && changes.length && changes.length <= 10) || refuse("changes: one to ten typed changes"));
   const bundle = (): string[] => JSON.parse(readFileSync(join(d.product, "modules", "marketplace.json"), "utf8")).bundle ?? [];
@@ -680,7 +736,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-self-"));
     try {
       await d.tree(base, dir);
-      const compiled = (() => { try { return compileTree(d.product, dir, startRevision); } catch (e) { if (e instanceof Applying) throw e; return refuse(`the instance doesn't compile at ${base.slice(0, 12)}: ${(e as Error).message}`); } })();
+      const compiled = (() => { try { return compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; return refuse(`the instance doesn't compile at ${base.slice(0, 12)}: ${(e as Error).message}`); } })();
       const skillModule = moduleSkillOwner([join(d.product, "modules"), join(dir, "modules")]);
       const src: Sources = { compiled: compiled.paperclip, catalog: compiled.catalog, self: { key, roles: requester.roles }, skillModule };
       for (const ch of changes) checkTyped(ch, src);
@@ -696,7 +752,7 @@ export function createSettingsChanges(d: SettingsDeps) {
         if (t === null) rmSync(join(dir, p), { force: true });
         else (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
       }
-      try { compileTree(d.product, dir, startRevision); } catch (e) { if (e instanceof Applying) throw e; refuse(`it doesn't compile: ${(e as Error).message}`); }
+      try { compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; refuse(`it doesn't compile: ${(e as Error).message}`); }
       return commit(repo, base, taskId, issue, typed, files, requester, undefined, why);
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -737,6 +793,10 @@ export function createSettingsChanges(d: SettingsDeps) {
     return turn.finally(() => { if (committing.get(`${taskId}:${changeContent(files)}`) === turn) committing.delete(`${taskId}:${changeContent(files)}`); });
   }
   async function commitOne(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
+    // The branch is written by the code host before the planner sees it: a compiler that no longer matches the checkout is refused
+    // here too, so a mid-apply write leaves no half-filed branch behind (the planner's own guard is the one that catches the rest
+    // of the window: ops/apply-config-work.sh detaches after this read, before the file lands).
+    if (d.applying?.() === true || (startStamp !== undefined && compilerStamp(d.product) !== startStamp)) throw new Applying();
     // One open card per unchanged change: the same content key already waiting (review, owner, approved or claimed) is that
     // card, returned before a branch is written. A card whose own land failed is not open, so a refile after a real failure works.
     // A card written on an older main can no longer land (the code host refuses a moved base): it is closed as superseded and the
@@ -747,8 +807,10 @@ export function createSettingsChanges(d: SettingsDeps) {
       if (prior) d.supersede?.(prior.record, "superseded: the instance's main moved on, so this card could no longer land; the same change is filed on the new main");
     }
     const ident = String(issue.identifier ?? taskId).toLowerCase();
-    // An agent may change settings more than once on its task: each change its own branch.
-    const branch = requester ? `settings/${ident}-${Date.now().toString(36)}` : `settings/${ident}`;
+    // An agent may change settings more than once on its task: each change its own branch. The branch is named for the change's own
+    // content (and the main it is written on), so a retry after a refusal that landed no card reuses it rather than leaving an
+    // orphan; a different change on the same task gets a different branch.
+    const branch = requester ? `settings/${ident}-${changeContent(files).slice(0, 12)}-${base.slice(0, 12)}` : `settings/${ident}`;
     const by = requester ? `${requester.key || requester.name}'s` : "the owner's";
     const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `settings: ${typed.map((c) => c.kind).join(", ")} (${issue.identifier ?? taskId})\n\n${why ? `${why}\n\n` : ""}Written by the kernel from ${by} typed change on ${issue.identifier ?? taskId}; no agent wrote it.` });
     const r = await d.file({ repo, branch, sha }, taskId, requester, owner);
@@ -791,7 +853,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       await d.tree(base, dir);
       const root = join(dir, "modules", p.name);
       const had = filesUnder(root);
-      const compiledAt = (what: string) => { try { return compileTree(d.product, dir, startRevision); } catch (e) { if (e instanceof Applying) throw e; return refuse(`${what}: ${(e as Error).message}`); } };
+      const compiledAt = (what: string) => { try { return compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; return refuse(`${what}: ${(e as Error).message}`); } };
       const before = compiledAt(`the instance doesn't compile at ${base.slice(0, 12)}`);
       const row = before.catalog.find((m: Dict) => m.name === p.name);
       if (row && row.tier !== "local") refuse(`${p.name} is already ${row.tier === "official" ? "an official" : "a marketplace"} module: pick another name`);
@@ -882,7 +944,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       const typed: Change[] = [...own, ...Object.entries(values).map(([key, value]) => ({ kind: "setting", key, value }))];
       const files = planFiles(typed, { read, localOf: () => undefined, teamOf: () => undefined, moduleHandbook: () => undefined, bundle: bundle() });
       for (const [p, t] of files) if (t !== null) writeFileSync(join(dir, p), t);
-      const head = (() => { try { return compileTree(d.product, dir, startRevision); } catch (e) { if (e instanceof Applying) throw e; return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
+      const head = (() => { try { return compileTree(d.product, dir, startStamp, undefined, d.applying); } catch (e) { if (e instanceof Applying) throw e; return refuse(`${entry} doesn't install here: ${(e as Error).message}`); } })();
       const headRow = head.catalog.find((m: Dict) => m.name === name && m.enabled) ?? refuse(`${entry} isn't on after the install`);
       // The tuple is what compiled (its source and commit), so a listing that moved between the dialog and the save moves the digest.
       const tuple: Tuple = official ? { url: "aidenhq", path: `modules/${name}`, sha: String(headRow.revision ?? "") } : isMap(headRow.at) ? { url: String(headRow.at.url), path: String(headRow.at.path ?? ""), sha: String(headRow.at.sha) } : refuse(`${entry} has no source after the install`);
@@ -928,7 +990,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo();
     if (!repo) return undefined;
     // It writes an apply on the checkout's own manifests: mid-pin-change that is the mixed pair (compileTree), so it waits for the next tick.
-    if (startRevision !== undefined && compilerRevision(d.product) !== startRevision) throw new Applying();
+    if (d.applying?.() === true || (startStamp !== undefined && compilerStamp(d.product) !== startStamp)) throw new Applying();
     const names = appsOf((await d.main([APPS_FILE])).texts.get(APPS_FILE)).map((e) => String(e.name));
     const localPaths = sources().catalog.filter((m) => m.tier === "local").map((m) => `modules/${m.name}/module.yaml`);
     const { base, texts } = await d.main([...new Set([APPS_FILE, "instance.yaml", ...localPaths, ...names.flatMap((n) => [`modules/${n}/module.yaml`, `modules/${n}-app/module.yaml`])])]);
@@ -984,8 +1046,8 @@ function wrongRefs(before: Map<string, { name: string; tools: string[] }>, after
   return wrong.length ? [...new Set(wrong)].join("; ") : undefined;
 }
 
-/** `listed`: the owner's board connections and their tools now (listed-connections.ts), for wrongRefs. `startRevision`: the product commit this kernel's compiler was loaded from, as compileTree's. */
-export function applySides({ product, fetch, tree, listed = () => ({}), startRevision }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void>; listed?: () => Record<string, string[]>; startRevision?: string }) {
+/** `listed`: the owner's board connections and their tools now (listed-connections.ts), for wrongRefs. `startStamp`: the compiler closure's stamp this kernel loaded, as compileTree's. */
+export function applySides({ product, fetch, tree, listed = () => ({}), startStamp, applying }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void>; listed?: () => Record<string, string[]>; startStamp?: string; applying?: () => boolean }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
     await fetch();
@@ -998,12 +1060,12 @@ export function applySides({ product, fetch, tree, listed = () => ({}), startRev
       const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
       // Each side's agents' skill lists and granted tools (`<connection>.<tool>`), the write checks and reviewer that run, and its registry's apps (the owner's sharing merged in).
       const side = () => {
-        const out = compileTree(product, dir, startRevision);
+        const out = compileTree(product, dir, startStamp, undefined, applying);
         const agents = Object.entries<Dict>(out.paperclip.agents);
         const reviewer = (out.kernelModules as Dict).reviewer?.module;
         return { lists: Object.fromEntries(agents.map(([k, a]) => [k, (a.skills ?? []) as string[]])), tools: Object.fromEntries(agents.map(([k, a]) => [k, Object.entries<string[]>(a.enabled_tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`))])), enforcement: [...Object.keys(out.checks ?? {}).map((id) => `check ${id}`), ...(reviewer ? [`the AI reviewer (${reviewer})`] : [])], apps: (out.apps.apps ?? []) as Dict[], refs: runtimeRefs(out) };
       };
-      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, tools: {} as Record<string, string[]>, enforcement: [] as string[], apps: [] as Dict[], refs: new Map<string, { name: string; tools: string[] }>() }; } })();
+      const was = (() => { try { return side(); } catch (e) { if (e instanceof Applying) throw e; return { lists: {} as Record<string, string[]>, tools: {} as Record<string, string[]>, enforcement: [] as string[], apps: [] as Dict[], refs: new Map<string, { name: string; tools: string[] }>() }; } })();
       const before = was.lists;
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;

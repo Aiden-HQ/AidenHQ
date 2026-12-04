@@ -31,15 +31,20 @@ writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { pe: { key: "f
 process.env.AIDENHQ_GRANTS_FILE = join(dir, "grants.json");
 
 const created: Record<string, any>[] = [];
+const comments: { id: string; body: string }[] = [];
+const patchStatus: { id: string; patch: Record<string, unknown> }[] = [];
 const pc = {
   me: async () => "owner-user",
   agents: async () => [{ id: "pe", name: "Platform Engineer", status: "idle", metadata: { engine: "openrouter", setupKey: "aidenhq:fleet-engineer" } }],
   labels: async () => [{ id: "l1", name: "settings-change", color: "#000" }],
   company: async () => ({ issuePrefix: "WOR" }),
-  createIssue: async (b: Record<string, any>) => (created.push(b), { id: "i1", identifier: "WOR-9", ...b }),
+  // Each filing its own task, as the board's does (a cancelled change is not the next change's task).
+  createIssue: async (b: Record<string, any>) => (created.push(b), { id: `i${created.length}`, identifier: `WOR-${8 + created.length}`, ...b }),
   // The list cuts descriptions short; the task itself has the whole one.
-  labelled: async () => created.map((b) => ({ id: "i1", identifier: "WOR-9", title: b.title, status: "in_progress", createdAt: new Date().toISOString(), description: b.description.slice(0, 40), descriptionTruncated: true })),
-  issue: async () => ({ id: "i1", identifier: "WOR-9", title: created.at(-1)!.title, status: "in_progress", createdAt: new Date().toISOString(), description: created.at(-1)!.description }),
+  labelled: async () => created.map((b, i) => ({ id: `i${i + 1}`, identifier: `WOR-${9 + i}`, title: b.title, status: "in_progress", createdAt: new Date().toISOString(), description: b.description.slice(0, 40), descriptionTruncated: true })),
+  issue: async (id: string) => ({ id, identifier: `WOR-${8 + Number(String(id).slice(1))}`, title: created.at(-1)!.title, status: "in_progress", createdAt: new Date().toISOString(), description: created.at(-1)!.description }),
+  addComment: async (id: string, body: string) => (comments.push({ id, body }), { id: "c1" }),
+  updateIssue: async (id: string, patch: Record<string, unknown>) => (patchStatus.push({ id, patch }), { id }),
 } as unknown as Paperclip;
 
 describe("POST /api/settings/change", () => {
@@ -111,8 +116,8 @@ describe("POST /api/settings/change", () => {
     expect(t).toMatchObject({ labelIds: ["l1"], status: "todo" });
     expect(t.assigneeAgentId).toBeUndefined();
     expect(changesOf(t.description)?.map((c) => c.kind)).toEqual(["setting", "agent", "grants"]);
-    expect(store.meta("settings-change:i1")).toBe(JSON.stringify(changes));
-    expect(records.settings).toEqual([{ task: "i1", changes }]);
+    expect(store.meta(`settings-change:i${created.length}`)).toBe(JSON.stringify(changes));
+    expect(records.settings.at(-1)).toEqual({ task: `i${created.length}`, changes });
   });
 
   it("asks the module's validate hook first: its refusal is the field's error and nothing is filed", async () => {
@@ -143,6 +148,29 @@ describe("POST /api/settings/change", () => {
     expect(await install("triage@aidenhq")).toMatchObject({ status: 422, body: { error: "Connect jira first: triage@aidenhq reads from it." } });
     expect(await install("nope@library")).toMatchObject({ status: 422, body: { error: "there is no nope@library in the Library" } });
     expect(created).toHaveLength(before);
+  });
+
+  it("an apply mid-flight is a retryable 503: nothing was written, and the answer says when to save again", async () => {
+    const was = records.settingsChange;
+    records.settingsChange = async () => { throw Object.assign(new Error("an apply is running, retry shortly"), { refused: false, status: 503, retry_after_s: 30 }); };
+    const before = created.length;
+    const r = await new Promise<{ status: number; retry: string | undefined; body: any }>((resolve, reject) => {
+      const req = request({ host: "127.0.0.1", port, method: "POST", path: "/api/settings/change", headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1" } }, (res) => {
+        let out = "";
+        res.on("data", (c) => (out += c));
+        res.on("end", () => resolve({ status: res.statusCode ?? 0, retry: res.headers["retry-after"] as string | undefined, body: JSON.parse(out) }));
+      });
+      req.on("error", reject);
+      req.end(JSON.stringify({ changes: [{ kind: "setting", key: "glean_mcp_url", value: "https://acme.glean.com/mcp/default" }] }));
+    });
+    records.settingsChange = was;
+    // The task is closed with the reason: a retry reuses it, so the owner's page shows one attempt, and the 503 keeps its hint.
+    expect(r).toMatchObject({ status: 503, retry: "30", body: { error: "not written: an apply is running, retry shortly", retry_after_s: 30 } });
+    expect(comments.at(-1)!.body).toBe("**Not written:** an apply is running, retry shortly");
+    expect(patchStatus.at(-1)!.patch).toEqual({ status: "cancelled" });
+    expect(created.length).toBeGreaterThan(before);
+    // The failed attempt's row is cancelled, so the later "where it stands" read is still the first filed change's.
+    created.length = before;
   });
 
   it("lists a filed change with where it stands", async () => {

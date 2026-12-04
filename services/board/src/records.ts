@@ -251,12 +251,14 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
   };
   const settingsChange: Records["settingsChange"] = async (task, changes, credential) => {
     if (!k) throw Object.assign(new Error("the board has no kernel to write the change"), { refused: true });
-    // Only the kernel's own 4xx says nothing was written; a refused connection never reached it, but a lost response, a timeout or a 5xx may follow a write.
+    // The kernel's own 4xx says nothing was written, and so does a retryable 503 (an apply mid-flight, `retry_after_s`); a refused
+    // connection never reached it, but a lost response, a timeout or any other 5xx may follow a write.
     const res = await kernelCall(k, "/v1/settings/change", { body: { task, changes, ...(credential ? { credential } : {}) }, ms: 180_000 }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
-    const j = (await res.json().catch(() => ({}))) as { record?: string; tier?: number; state?: string; message?: string; error?: string };
-    // The backplane's refusal is { error: { code, type, message } }.
+    const j = (await res.json().catch(() => ({}))) as { record?: string; tier?: number; state?: string; message?: string; error?: string; retry_after_s?: number };
+    // The backplane's refusal is { error: { code, type, message } }; a retryable one (an apply moved the product checkout) also
+    // says when to try again, and nothing was written, so it is not an "unknown outcome".
     const err = j.error as { message?: unknown } | string | undefined;
-    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500 });
+    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500, status: res.status, ...(j.retry_after_s !== undefined ? { retry_after_s: j.retry_after_s } : {}) });
     return { record: String(j.record), tier: Number(j.tier), state: String(j.state) };
   };
   /** POST to the kernel: its answer, or its reason thrown (`refused`: the kernel's own 4xx or never reached, so nothing was filed). */
@@ -264,9 +266,10 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     if (!k) throw Object.assign(new Error("the board has no kernel to ask"), { refused: true });
     const res = await kernelCall(k, path, { body, ms }).catch((e: Error & { cause?: Cause }) => { throw Object.assign(e, { refused: neverConnected(e.cause) }); });
     const j = (await res.json().catch(() => ({}))) as Record<string, unknown>;
-    // The backplane's refusal is { error: { code, type, message } }.
+    // The backplane's refusal is { error: { code, type, message } }; a retryable one (an apply between its detach and the restart)
+    // also says when to try again, and nothing was written, so it is not an unknown outcome either.
     const err = j.error as { message?: unknown } | string | undefined;
-    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500, status: res.status });
+    if (!res.ok) throw Object.assign(new Error(String((typeof err === "object" ? err?.message : err) ?? j.message ?? `the kernel answered ${res.status}`)), { refused: res.status < 500, status: res.status, ...(typeof j.retry_after_s === "number" ? { retry_after_s: j.retry_after_s } : {}) });
     return j;
   };
   const libraryPlan: Records["libraryPlan"] = (entry, settings) => post("/v1/library/plan", { entry, ...(settings ? { settings } : {}) }, 180_000);

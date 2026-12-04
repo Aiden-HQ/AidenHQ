@@ -359,10 +359,12 @@ export function providerRemovalRefusal(headText: string | undefined, baseText: s
   return `${activeModule} provides the active model provider (${active}): switch providers first (Settings, Model), then turn it off`;
 }
 
-/** A plan that couldn't be made now (the module side unreadable): a 503, so a caller tries again rather than taking it as a no. */
+/** A plan that couldn't be made now (the module side unreadable, or an apply mid-flight): a 503, so a caller tries again rather than taking it as a no. `retry_after_s`: the wait when the cause is known (an apply), so the caller can say when. */
 export class Unread extends Error {
   status = 503;
   type = "unavailable";
+  retry_after_s?: number;
+  constructor(message: string, retry_after_s?: number) { super(message); this.retry_after_s = retry_after_s; }
 }
 /**
  * The diff as the card and the reviewer read it: each package manager's lockfile section (LOCKFILES, by exact file name: a
@@ -484,8 +486,12 @@ export function createApplyPlanner(h: {
     if ("unread" in st && st.unread) throw new Unread(`couldn't read the module changes (${st.modulesError}); try again`);
     // Both sides compiled: a head that doesn't compile is refused here, before it could land on main.
     // A checkout that moved off the kernel's compiler mid-apply is retryable, never the instance's refusal (settings-change.ts Applying).
-    const sides = tree && !bump && h.sides ? await h.sides(c).catch((e: Error & { status?: number }) => {
-      if (e.status === 503) throw new Unread(`${e.message}; try again`);
+    const sides = tree && !bump && h.sides ? await h.sides(c).catch((e: Error & { status?: number; retry_after_s?: number }) => {
+      if (e.status === 503) {
+        // A retryable no-write (an apply moved the checkout) keeps its hint: the caller must read it as "not filed, retry", never
+        // as an unknown outcome that may have filed something.
+        throw new Unread(`${e.message}; try again`, e.retry_after_s);
+      }
       throw new Refused(`it doesn't compile: ${String(e.message).split("\n")[0]!.slice(0, 300)}`);
     }) : undefined;
     const skills = sides ? skillLines(sides) : [];

@@ -86,7 +86,7 @@ import { createWrites, type Kind } from "./writes.ts";
 import { createTaskIdentifier } from "./task-identifier.ts";
 import type { Executor } from "../sdk/src/executor.ts";
 import { createApply, hostApply } from "./apply.ts";
-import { applySides, checkoutMain, checkoutTree, createSettingsChanges } from "./settings-change.ts";
+import { applyLockHeld, applySides, checkoutMain, checkoutTree, compilerStamp, createSettingsChanges } from "./settings-change.ts";
 import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { createCompileCheck } from "./compile-check.ts";
 import { appBuildOf, appService, dockerRun, ensureContextImage, ensureUploadedImage } from "./local-images.ts";
@@ -275,10 +275,23 @@ const localHost = () => catalog().some((m) => m.name === "codehost-local" && m.e
 // A module that replaced another carries its finished records along: they move to its kinds (kind-rename.ts).
 renameKinds(records.db, catalog(), registry());
 const baseRepos = { product: env("AIDENHQ_PRODUCT_REPO") || undefined, instance: env("AIDENHQ_INSTANCE_REPO") || undefined };
-// The product commit this process's compiler was loaded from. An apply detaches the checkout at its start, before the kernel
-// restarts: a settings compile compares this with the live checkout, and while they differ answers a retryable "an apply is
-// running" instead of compiling the new pin's manifests with the old compiler (settings-change.ts compileTree).
-const compilerStart = loadInputs(repo).revision;
+// The compiler closure this process imports, by content, as the apply hashes it (ops/apply-config-work.sh kernelInputs). An apply
+// detaches the checkout at its start, before the kernel restarts: a settings compile compares this with the live closure, and while
+// they differ answers a retryable "an apply is running" instead of compiling the new pin's manifests with the old compiler
+// (settings-change.ts compileTree). Content, not HEAD, so a pin move that leaves the compiler identical (a README, a manifest) does
+// not lock settings out when the apply skips the restart.
+const compilerStart = compilerStamp(repo);
+// An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
+// (ops/aidenhq-apply's transient units, before they reach the lock). The settings guard reads the same lock before every compile.
+const lockHeld = applyLockHeld(env("AIDENHQ_DIR", repo));
+// The fast half (the lock only), which the settings paths can ask synchronously; the full probe below also sees a queued unit.
+const applyLockStart = () => lockHeld?.() === true;
+const applyProbe = async () => {
+  if (applyLockStart()) return true;
+  const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
+  // A unit starting or running, or a start job still pending for one.
+  return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
+};
 const repos = () => ({ ...baseRepos, agentsOrg: fleetOrg(), agentsOrgs: [fleetOrg(), ...(localHost() ? [LOCAL_ORG] : [])].filter((o): o is string => Boolean(o)) });
 /** Every code-host org the instance reaches (codehostRepos' list, by org): a connection need naming any other org is stale. */
 function codehostOrgs(): string[] {
@@ -305,7 +318,7 @@ const hostedApply = hostedRuntime(env) ? kubeApply({ base: hostApplyBase, stateD
 const applyHost = hostedApply ?? hostApplyBase;
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools(), startRevision: compilerStart }),
+const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools(), startStamp: compilerStart, applying: applyLockStart }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
   preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)),
@@ -525,7 +538,7 @@ const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => mod
 const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b), repo));
 let appRepo: ReturnType<typeof createAppRepo> | undefined;
 const settingsChange = createSettingsChanges({
-  product: repo, configDir, startRevision: compilerStart, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
+  product: repo, configDir, startStamp: compilerStart, applying: applyLockStart, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
   // ignore: a task that can't be read is unknown
   task: (id) => cpJson(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined) as never,
   owner: async () => (ownerUser ||= String(((await cpJson("/api/cli-auth/me")) as { userId?: string }).userId ?? "")),
@@ -789,13 +802,7 @@ const fleetOps = createFleetOps({
   launch: (unit, args) => applyHost.launch(unit, args),
   // An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
   // (ops/aidenhq-apply's transient units, before they reach the lock).
-  applying: hostedApply?.applying ?? (async () => {
-    const locked = await new Promise<boolean>((ok) => execFile("flock", ["-n", path.join(env("AIDENHQ_DIR", repo), "data", "apply.lock"), "true"], (err) => ok(Boolean(err))));
-    if (locked) return true;
-    const any = (args: string[]) => new Promise<boolean>((ok) => execFile("systemctl", ["--user", ...args, "--no-legend", "aidenhq-apply-*"], (err, out) => ok(Boolean(err) || String(out).trim() !== "")));
-    // A unit starting or running, or a start job still pending for one.
-    return (await any(["list-units", "--type=service", "--state=activating,active"])) || (await any(["list-jobs"]));
-  }),
+  applying: hostedApply?.applying ?? applyProbe,
   recreate: (services) => (hosted ? hosted.restart(services) : composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services)),
 });
 const work = createWork({ db: records.db, records, timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String((g as { profile?: unknown }).profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"), capacity: () => Number(computers().max) || 0 });
