@@ -79,7 +79,8 @@
         say(proposed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
       },
       // A draft the tool refuses is not proposed; the page keeps what the owner typed so the field to fix stays visible (it says why).
-      (e) => say(e.message, true));
+      // A superseded draft's refusal no longer counts: a correction answered first must not be reported as refused.
+      (e) => { if (rev === sentRev) say(e.message, true); });
   }
   const set = (key, value, live) => { draft[key] = value; if (!live) soon(redraw); propose(); };
   const patch = (key, p, live) => set(key, { ...draft[key], ...p }, live);

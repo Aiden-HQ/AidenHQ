@@ -64,9 +64,11 @@ test("saving one weekday's hours still proposes it when another setting in the p
   const r = (await t.aria_configure!.run({ changes: draft }, owner)) as any;
   assert.deepEqual(r._aidenhq.settings_change.map((x: any) => [x.key, x.value.mon, x.value.tue]), [["aria_working_hours", "07:00-15:00", "08:00-16:00"]]);
   assert.deepEqual(r.problems, { aria_preferences: problem("aria_preferences", saved.aria_preferences) });
-  // A field the owner changes to a value the service can't use refuses the draft whole: a partial save would drop the rest of it
-  // on reload, and the page keeps what they typed so the field to fix stays visible.
-  await assert.rejects(t.aria_configure!.run({ changes: { ...saved, aria_working_hours: { ...(saved.aria_working_hours as object), mon: "9am" } } }, owner), /wouldn't work/);
+  // A field the owner changes to a value the service can't use refuses the draft whole, as an empty proposal: a partial save
+  // would drop the rest of it on reload, and an empty proposal clears the board's bar so an older draft can't be saved instead.
+  const altered = (await t.aria_configure!.run({ changes: { ...draft, aria_working_hours: { ...(saved.aria_working_hours as object), mon: "9am" } } }, owner)) as any;
+  assert.deepEqual(altered._aidenhq.settings_change, []);
+  assert.equal(altered.problems.aria_working_hours, problem("aria_working_hours", { ...(saved.aria_working_hours as object), mon: "9am" }));
   // An agent's change is asked for whole: the same invalid change is refused, never partly filed.
   await assert.rejects(tools().aria_configure!.run({ changes: { ...saved, aria_preferences: { lines: ["x".repeat(320)] } } }, agent), /wouldn't work/);
 });
