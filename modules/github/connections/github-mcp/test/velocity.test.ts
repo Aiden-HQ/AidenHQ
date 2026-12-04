@@ -316,6 +316,24 @@ it("velocity: a field GitHub refuses on a PR keeps the stored row instead of wri
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["61"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
 });
 
+it("velocity: a refused review field keeps the stored review while the PR's other rows land", async () => {
+  const { store, tables, scopes } = fake();
+  // First read stores review RV81 whole.
+  const first = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(81, "2026-11-21T09:00:00Z")] }) });
+  await syncVelocity(store, first.gh, "o", { now: NOW });
+  expect(tables.get("pr_review")!.get("o/a/RV81")).toMatchObject({ reviewer: "bob" });
+
+  // A re-read of the walk refuses the reviews connection, and the PR's size changed: the review keeps bob, the PR stat takes 99.
+  const changed = pr(81, "2026-11-21T12:00:00Z", { additions: 99, reviews: { nodes: [{ id: "RV81", state: "APPROVED", submittedAt: "2026-11-20T12:00:00Z", author: null, commit: { oid: "head81" } }] } });
+  scopes.set("velocity:o/a", { ...scopes.get("velocity:o/a")!, cursor: JSON.stringify({ ...JSON.parse(scopes.get("velocity:o/a")!.cursor!), rev: 0 }) });
+  const bad = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [changed] }),
+    walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0, "reviews"], message: "Resource not accessible by integration" }] });
+  await syncVelocity(store, bad.gh, "o", { now: NOW + 3_600_000 });
+  expect(tables.get("pr_review")!.get("o/a/RV81")).toMatchObject({ reviewer: "bob" }); // not overwritten with null
+  expect(tables.get("pr_stat")!.get("o/a/81")).toMatchObject({ additions: 99 }); // the rest of the PR's rows land
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["81"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
+});
+
 it("velocity: a refused release/deployment node is recorded and the page replays instead of dropping it", async () => {
   const { store, scopes } = fake();
   let refused = true;
@@ -401,6 +419,39 @@ it("velocity: a null PR node is replayed, and after its tries recorded and walke
   expect(state.prs.unread["page:start#0"]).toMatchObject({ tries: 3, error: expect.stringContaining("Resource not accessible") });
   expect(tables.get("pr_stat")!.get("o/a/2")).toMatchObject({ state: "merged" });
   expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a live window's null PR is replayed, then walked past so the PRs after it land", async () => {
+  const { store, tables } = fake();
+  // The repo baselines with no PRs; the issue-less live window then returns a null node followed by a real PR.
+  const base = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  let nulled = true;
+  const live = () => ({ pageInfo: { hasNextPage: false }, nodes: [nulled ? null : pr(91, "2026-11-22T00:10:00Z"), pr(92, "2026-11-22T00:05:00Z")] });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0], message: "Resource not accessible by integration" }] });
+  const orig = g.gh.request;
+  (g.gh as any).request = async (o: any, m: any, path: string, body: any) => path === "/graphql" && body.query.includes("pullRequests(first:")
+    ? { data: { repository: { pullRequests: live() } }, errors: body.query.includes("pullRequest(number:") ? [] : (nulled ? [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0], message: "Resource not accessible by integration" }] : []) }
+    : orig(o, m, path, body);
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000, pass });
+  expect(pass).toMatchObject({ finished: false }); // replayed, not yet past it
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 7_200_000, pass });
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 10_800_000, pass });
+  // Its tries ran out: the walk went past it and the real PRs on the page landed.
+  expect(tables.get("pr_stat")!.get("o/a/92")).toMatchObject({ state: "merged" });
+});
+
+it("velocity: a first refused release connection still lands the window as baseline, never as news", async () => {
+  const { store, tables, scopes } = fake();
+  let refused = true;
+  const rel = { id: "REL1", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } };
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), releases: () => refused ? null : { pageInfo: { hasNextPage: false }, nodes: [rel] } });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(tables.get("gh_release")?.get("o/a/REL1")).toBeUndefined(); // refused: nothing read
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 }); // the hourly walk reads it
+  expect(tables.get("gh_release")!.get("o/a/REL1")).toMatchObject({ baseline: true }); // the point of the baseline window, not news
 });
 
 it("velocity: a release/deployment item that stays unread is recorded when the walk goes past it", async () => {
