@@ -298,7 +298,7 @@ export function sanitizeToolText(raw: string): string {
       continue;
     }
     // An opening element goes whole with its payload; a lone closing tag goes alone, leaving the prose before it.
-    drop(at, tag.closing || tag.selfClosing ? tag.end : elementEnd(raw, at, tag.name, starts, fenced));
+    drop(at, tag.closing || tag.selfClosing ? tag.end : elementEnd(raw, at, tag, starts, fenced));
   }
   out += raw.slice(from);
   const clean = sanitizeReply(out);
@@ -312,25 +312,42 @@ const quotedLine = (text: string, starts: number[], line: number, at: number) =>
   if (at - start > QUOTE_PREFIX) return false;
   return /^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*>(?:[ \t>]|$)/.test(text.slice(start, at));
 };
+/** The tags that name a tool after them (`<tool_call>glean`, `<invoke>search`), as against a payload's own tags. */
+const CALL_CONTAINER = (name: string) => /(?:^|[\uff5c|])(?:tool_calls?|invoke|function_calls)$/.test(name) || /^[\uff5c|]*dsml/.test(name);
 /**
- * Where a call element opened at `at` ends, payload included: its balanced closer when the call has one (its payload may hold
- * blank lines, as a drafted argument does), else the blank line that ends a cut-off call's block, else the text's end.
+ * Where a call element opened at `tag` ends, payload included: its balanced closer, when the call has one before a blank line
+ * that separates whole paragraphs (a payload inside a child element may hold blank lines, as a drafted argument does).
+ * Otherwise only the tag goes, with the tool name right after a container tag, so a block never swallows the reply's own prose:
+ * an unclosed call ends at its own line, and a tag used in prose ("Wrap it in <parameter> tags.") leaves the words around it.
  */
-const elementEnd = (text: string, at: number, name: string, starts: number[], fenced: boolean[]) => {
-  let blank: number | undefined;
-  for (let p = tagAt(text, at)!.end; p < text.length;) {
+const elementEnd = (text: string, at: number, tag: { end: number; name: string }, starts: number[], fenced: boolean[]) => {
+  const child: string[] = [];
+  for (let p = tag.end; p < text.length;) {
     const next = text.indexOf("<", p);
-    const gap = /\n[ \t]*\n/.exec(text.slice(p));
-    if (blank === undefined && gap && (next < 0 || p + gap.index < next)) blank = p + gap.index;
+    const newline = text.indexOf("\n", p);
+    if (newline >= 0 && (next < 0 || newline < next)) {
+      // A blank line at the call's own depth ends its block: a closer below it belongs to the reply's prose.
+      if (child.length === 0 && /^[ \t]*\n/.test(text.slice(newline + 1))) break;
+      p = newline + 1;
+      continue;
+    }
     if (next < 0) break;
-    const tag = tagAt(text, next);
-    if (!tag || fenced[lineOf(starts, next)]) { p = next + 1; continue; }
-    if (tag.closing && tag.name === name) return tag.end;
-    p = tag.end;
+    const inner = tagAt(text, next);
+    // A literal "<" in a payload ("1 < 2") is content, not the start of a tag or of the reply's prose.
+    if (!inner) { p = next + 1; continue; }
+    if (fenced[lineOf(starts, next)]) break;
+    if (inner.selfClosing) { p = inner.end; continue; }
+    if (inner.closing) {
+      if (inner.name === tag.name && child.length === 0) return inner.end;
+      if (child.pop() !== inner.name) break;
+    } else child.push(inner.name);
+    p = inner.end;
   }
-  return blank ?? text.length;
+  const stop = text.indexOf("\n", tag.end);
+  const rest = text.slice(tag.end, stop < 0 ? text.length : stop);
+  const name = CALL_CONTAINER(tag.name) ? /^[ \t]*([^\s<]+)/.exec(rest)?.[1] : undefined;
+  return name ? tag.end + rest.indexOf(name) + name.length : tag.end;
 };
-
 /**
  * A model-format role tag written bare as text: `<system>`, `<|user|>`, `</assistant>`. Some templates emit it without the
  * sentinel spelling `stripSentinels` knows.

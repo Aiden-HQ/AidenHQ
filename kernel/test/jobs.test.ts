@@ -289,6 +289,11 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeToolText("Working. <tool_cal"), "Working.", "a call name cut short mid-reply goes");
   const drafted = `<tool_call>draft<arg_value>One.\n\nTwo.</arg_value></tool_call>\nHere is the answer.`;
   assert.equal(sanitizeToolText(drafted), "Here is the answer.", "a closed call's two-paragraph payload goes whole");
+  // A tag the reply's prose names is prose: a later same-name closer, across a blank line, never pairs with it.
+  assert.equal(sanitizeToolText("Wrap the value in <parameter> tags.\n\nThe second step is to save.\n\nClose with </parameter>."), "Wrap the value in tags.\n\nThe second step is to save.\n\nClose with.", "prose naming a call tag keeps its words, and its paragraphs");
+  // An unclosed call ends at its own line, not the reply's: the tool name goes, the answer under it stays.
+  assert.equal(sanitizeToolText("Found it: <tool_call>glean\nThe directory is /people."), "Found it:\nThe directory is /people.", "an unclosed call keeps the prose on the next line");
+  assert.equal(sanitizeToolText("Found it: <tool_call>glean\nThe directory is /people.\n\nDone."), "Found it:\nThe directory is /people.\n\nDone.", "an unclosed call never reaches a blank line's later text");
   // A reply with no markup comes back byte-identical, Markdown and all.
   const markdown = "Line one  \nline two\n\n```js\nconst a = 1;\n\nconsole.log(a);\n```";
   assert.equal(sanitizeToolText(markdown), markdown, "Markdown whitespace stays when nothing is removed");
