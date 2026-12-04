@@ -119,12 +119,17 @@ export function createJudgment(store: Store) {
         if (!(s.n > DIGEST_PENDING || (s.oldest !== null && s.oldest < now - DIGEST_AGE_MS))) return 0;
         const rows = q("SELECT id, refs FROM pending WHERE state IN ('queued', 'offered') AND low = 1 AND at < ?").all(now - DIGEST_LOW_MS) as { id: string; refs: string }[];
         if (!rows.length) return 0;
+        // Today's digest is already owed or went: leave these rows queued for the next owner-local day, so none is marked digested
+        // without reaching the owner (a second aged batch the same day waits rather than disappearing).
+        const key = `notify:digest:${day}`;
+        const owed = q("SELECT 1 FROM outbox WHERE key = ?").get(key) ?? q("SELECT 1 FROM effects WHERE key = ?").get(key);
+        if (owed) return 0;
         const by = new Map<string, number>();
         for (const r of rows) { const c = (JSON.parse(r.refs) as Ev).connection; by.set(c, (by.get(c) ?? 0) + 1); }
         const parts = [...by].sort((a, b) => b[1] - a[1]).map(([c, n]) => `${n} from ${c}`).join(", ");
         const text = `Intake is behind, so it set aside ${rows.length} lower-priority item${rows.length === 1 ? "" : "s"} older than 12 hours (${parts}): mail you were only copied on, muted chats and group messages not addressed to you. Intake's page shows the queue.`;
         q(`UPDATE pending SET state = 'digested' WHERE id IN (${rows.map(() => "?").join(",")})`).run(...rows.map((r) => r.id));
-        store.enqueue("notify", `notify:digest:${day}`, { kind: "digest", text, dedupe_key: `intake:digest:${day}` }, now);
+        store.enqueue("notify", key, { kind: "digest", text, dedupe_key: `intake:digest:${day}` }, now);
         store.count("digested", now, rows.length, day);
         return rows.length;
       });

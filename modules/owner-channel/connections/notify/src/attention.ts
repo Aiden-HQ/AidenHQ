@@ -21,11 +21,17 @@ export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { co
 }
 
 export function queueDigest(store: Store, item: Item, now = Date.now()): void {
-  const q = JSON.parse(store.getKv("digest:queue") || "[]") as Item[];
+  // Nothing waits more than a day (the retry store's own policy): an item older than that is dropped, never a newer one, so a
+  // full day of notices is delivered and nothing is lost to a queue cap.
+  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => now - (i.at ?? now) < 24 * 60 * 60_000);
   // One line per item: agent-supplied whitespace and newlines collapse so an item can't forge another agent's line.
   q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: clip(item.text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}) });
-  store.setKv("digest:queue", JSON.stringify(q.slice(-100)));
+  store.setKv("digest:queue", JSON.stringify(q));
 }
+
+/** The owner's local date (YYYY-MM-DD): a connection need told in one day's digest is listed again on the next local day, even if
+ * daylight saving made the two 9:00 slots 23 hours apart. */
+const ownerDate = (cfg: AttentionConfig, now: number): string => new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(now);
 
 export function slotNow(cfg: AttentionConfig, now: number): string | undefined {
   const p = Object.fromEntries(new Intl.DateTimeFormat("en-CA", { timeZone: cfg.timezone, year: "numeric", month: "2-digit", day: "2-digit", hour: "numeric", hourCycle: "h23" }).formatToParts(now).map((x) => [x.type, x.value]));
@@ -49,9 +55,11 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
   // Lines of this slot a failed attempt already delivered are not sent again.
   const done = JSON.parse(store.getKv("digest:needs-sent") || "{}") as { slot?: string; ids?: string[] };
   const delivered = new Set(done.slot === slot ? done.ids : []);
-  // A need told in a digest within a day is suppressed while its key (connection + cause + scope/account) is unchanged.
-  const toldNeeds = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, number>;
-  const fresh = needLines.filter((n) => !delivered.has(extra(n).id!) && !(typeof toldNeeds[n.key ?? n.line] === "number" && now - toldNeeds[n.key ?? n.line]! < 24 * 60 * 60_000));
+  // A need told in today's digest is suppressed while its key (connection + cause + scope/account) is unchanged; the next
+  // owner-local day lists it again.
+  const date = ownerDate(cfg, now);
+  const toldNeeds = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, string>;
+  const fresh = needLines.filter((n) => !delivered.has(extra(n).id!) && toldNeeds[n.key ?? n.line] !== date);
   const failed = asked === undefined && q.length ? [{ key: "unreachable", line: "couldn't check connections" }] : [];
   const items = [...q, ...fresh.map(extra), ...failed.map(extra)];
   const batches: Item[][] = [];
@@ -63,6 +71,8 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
   for (const [n, b] of batches.entries()) {
     const head = `Digest${batches.length > 1 ? ` (${n + 1}/${batches.length})` : ""}: ${b.length} update${b.length > 1 ? "s" : ""}`;
     const out = await send(`${head}\n\n${b.map(line).join("\n")}`);
+    // No channel is set up: hold the items for the next tick (a channel added within a day still gets them), never clear them unheard.
+    if (out === "off") return false;
     if (out === false) return false;
     // Only what was sent goes: a notice queued during the send (or a trim that shifted the queue) stays for the next digest.
     const sent = new Set(b.map((i) => i.id));
@@ -72,9 +82,10 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
     if (out === true) {
       for (const i of b) if (!i.told) store.told({ source: i.source ?? "kernel", task: i.task, kind: i.kind ?? "fyi", text: clip(i.text, 300) }); // stamped once delivered (notify.ts)
       // A connection need told now is not told again until it changes (a new key) or a day passes; older keys are pruned.
-      const seen = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, number>;
-      for (const i of b) if (i.id?.startsWith("need:") && i.id !== "need:unreachable") seen[i.id.slice("need:".length)] = now;
-      store.setKv("digest:needs-told", JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([, at]) => now - at < 25 * 60 * 60_000))));
+      const seen = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, string>;
+      for (const i of b) if (i.id?.startsWith("need:") && i.id !== "need:unreachable") seen[i.id.slice("need:".length)] = date;
+      const keep = new Set([date]);
+      store.setKv("digest:needs-told", JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([, d]) => keep.has(d)))));
     }
   }
   store.setKv("digest:slot", slot);

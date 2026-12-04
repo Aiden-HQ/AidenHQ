@@ -1008,7 +1008,8 @@ test("a filed flag is not counted unheard, and a recovery clears its mark so the
   const old = new Date(NOW - 2 * 86_400_000).toISOString();
   const fired = { reason: "r", at: old, fired: true };
   assert.deepEqual(unheardFlags({ "x:filed": fired }, NOW), [], "filed to a task: heard");
-  assert.deepEqual(unheardFlags({ "x:task": { reason: "r", at: old, fired: false, task: "t1" } }, NOW), [], "a flag that names its task is carried by it");
+  // A flag naming the task it is about (a review card's) was not filed to a task: until `fired`, it is still unheard.
+  assert.deepEqual(unheardFlags({ "x:task": { reason: "r", at: old, fired: false, task: "t1" } }, NOW), ["x:task"], "an affected task is not a filing");
   assert.deepEqual(unheardFlags({ "x:unheard": { reason: "r", at: old, fired: false } }, NOW), ["x:unheard"], "never filed, a day old: unheard");
   assert.deepEqual(unheardFlags({ "x:fresh": { reason: "r", at: new Date(NOW - 3_600_000).toISOString(), fired: false } }, NOW), [], "not yet a day");
 

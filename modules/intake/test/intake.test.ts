@@ -293,13 +293,14 @@ test("intake's backlog digest dedupes to one per owner-local day", () => {
     // Three low-value items aged past DIGEST_LOW_MS: the first digest sets those aside.
     assert.equal(j.digest(first, false), 3);
     add(2, second);
-    // A second batch the same owner-local day still leaves the queue, but adds no second message.
-    assert.equal(j.digest(second, false), 3);
+    // A second aged batch the same owner-local day is left queued (not marked digested without reaching the owner) and adds no
+    // second message: today's digest is already owed.
+    assert.equal(j.digest(second, false), 0);
     assert.equal(outbox(s).filter((o) => o.op === "notify").length, 1, "one digest per owner-local day");
-    // The next owner-local day has its own digest.
+    // The next owner-local day: yesterday's held batch goes with today's into one new digest.
     const next = Date.parse("2026-12-01T01:00:00Z");
     add(3, next);
-    assert.ok(j.digest(next, false) > 0, "the next owner-local day gets a new digest");
+    assert.ok(j.digest(next, false) >= 3, "the next owner-local day gets a new digest");
     assert.equal(outbox(s).filter((o) => o.op === "notify").length, 2);
     const keys = outbox(s).filter((o) => o.op === "notify").map((o) => o.body.dedupe_key);
     assert.deepEqual(keys, ["intake:digest:2026-11-30", "intake:digest:2026-12-01"]);

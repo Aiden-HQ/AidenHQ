@@ -220,11 +220,11 @@ export function dispatchDecision(o: { stalled: boolean; paged: boolean; healthyS
   return { page: false, healthySince: since, forget: false };
 }
 
-/** An open flag the owner should hear about: never filed to a task (`fired`, or a flag that names its `task`), never told, and
- * older than a day. A flag that was filed to a task is already heard by the Steward, so it is never counted unheard. A flag that
- * recovers leaves `open` (and its `told` with it), so a genuinely new incident is told again. */
-export function unheardFlags(open: Record<string, { at: string; fired: boolean; told?: boolean; task?: string }>, t: number, max = DAY_MS): string[] {
-  return Object.entries(open).filter(([, o]) => !o.fired && !o.told && !o.task && t - Date.parse(o.at) > max).map(([key]) => key);
+/** An open flag the owner should hear about: never filed to a task (`fired`), never told, and older than a day. `fired` is the
+ * only evidence a flag was heard: a flag's `task` names the task it is *about* (a review card's), not a task it was filed to, so it
+ * does not count. A flag that recovers leaves `open` (and its `told` with it), so a genuinely new incident is told again. */
+export function unheardFlags(open: Record<string, { at: string; fired: boolean; told?: boolean }>, t: number, max = DAY_MS): string[] {
+  return Object.entries(open).filter(([, o]) => !o.fired && !o.told && t - Date.parse(o.at) > max).map(([key]) => key);
 }
 
 type Check = () => Promise<Incident[] | undefined>;

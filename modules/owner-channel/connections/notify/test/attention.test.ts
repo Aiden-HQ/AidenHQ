@@ -205,3 +205,47 @@ it("an unchanged connection line is not re-listed until its state changes or a d
   expect(await state.run(18, [changed])).toBe(true);
   expect(state.sent.at(-1)).toContain("sign-in expired");
 });
+
+// A day of routine notices is delivered whole: the queue is not capped, it sheds only items older than the retry store's own day,
+// never the newest (AidenHQ#2684).
+it("a day of digest items is kept, and only items past a day are shed", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  for (let n = 0; n < 250; n++) queueDigest(store, { agent: "Worker", text: `${n} ${"x".repeat(20)}` }, at - 3600_000);
+  expect(JSON.parse(store.getKv("digest:queue")!).length).toBe(250);
+  let out = "";
+  await flushDigest(store, cfg, async (t) => ((out = t), true), at);
+  expect(store.recentTold(3, 400, at)).toHaveLength(250);
+  // An item past a day does not hold the queue; a fresh one queued after it still lands.
+  queueDigest(store, { agent: "Worker", text: "stale" }, at);
+  queueDigest(store, { agent: "Worker", text: "fresh" }, at + 2 * 86_400_000);
+  const texts = (JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text);
+  expect(texts).toEqual(["fresh"]);
+});
+
+// No channel set up at 9:00 keeps the day's items for the next tick, so one added soon after still gets them.
+it("a digest with no channel set up keeps its items for the next tick", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  queueDigest(store, { agent: "Worker", text: "kept" }, at - 1000);
+  expect(await flushDigest(store, cfg, async () => "off", at)).toBe(false);
+  expect(JSON.parse(store.getKv("digest:queue")!).length).toBe(1);
+  let out = "";
+  await flushDigest(store, cfg, async (t) => ((out = t), true), at + 60_000);
+  expect(out).toContain("kept");
+  expect(JSON.parse(store.getKv("digest:queue")!)).toEqual([]);
+});
+
+// Two 9:00 digests across a spring-forward are 23 hours apart: the unchanged need is still listed on the next local day.
+it("an unchanged connection line returns on the next local day across a DST change", async () => {
+  const cfg = { timezone: "America/New_York" };
+  const need = { key: "lightdash:not_connected:", line: "Lightdash isn't connected (not connected): http://board/connect/lightdash" };
+  const store = openStore(":memory:");
+  const sent: string[] = [];
+  const run = (at: number) => flushDigest(store, cfg, async (t) => (sent.push(t), true), at, async () => [need]);
+  expect(await run(Date.parse("2027-03-13T14:00:00Z"))).toBe(true); // 09:00 EST
+  expect(await run(Date.parse("2027-03-14T13:00:00Z"))).toBe(true); // 09:00 EDT, 23h later
+  expect(sent.join("\n").split("Lightdash isn't connected").length - 1).toBe(2);
+});
