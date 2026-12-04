@@ -327,3 +327,22 @@ it("velocity: a synced org the coverage no longer names still gets its pass, whi
   expect(ran).toContain("o");
   expect(dropped).toContain("velocity:o/a");
 });
+
+it("velocity: a coverage-only owner's live window starts where its baseline walk began, so a PR that changed mid-walk is read again", async () => {
+  const { store, tables } = fake();
+  let blocked = true;
+  const g = github({ walk: (after) => {
+    if (after === "cur1") {
+      if (blocked) throw Object.assign(new Error("rl"), { need: { cause: "rate_limited", until: "x" } });
+      return { pageInfo: { hasNextPage: false }, nodes: [pr(72, "2026-11-10T00:00:00Z")] };
+    }
+    // The newest page: #80 changed a few hours after the walk began (during the first pass's wait), and is read as the live window's page.
+    return { pageInfo: { hasNextPage: true, endCursor: "cur1" }, nodes: [pr(80, "2026-11-22T00:30:00Z")] };
+  } });
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW }); // the walk reads page 1, then stops
+  blocked = false;
+  tables.get("pr_stat")!.delete("o/a/80");
+  // Days later the walk finishes; its live window must reach back to when the walk began (NOW), not to this pass's time less the overlap.
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 5 * 86_400_000 });
+  expect(tables.get("pr_stat")!.get("o/a/80")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z" });
+});

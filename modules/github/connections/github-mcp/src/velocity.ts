@@ -139,7 +139,7 @@ const deploymentRow = (repo: string, d: any): Row => {
 
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
 type State = {
-  prs?: { from: string; after?: string | null; done?: boolean; live?: string };
+  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
   releases?: { through?: string; after?: string | null; top?: string };
   deployments?: { through?: string; after?: string | null; top?: string };
@@ -434,7 +434,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     for (const r of repos) {
       const s = states.get(r.full)!;
       if (s.prs?.done) continue;
-      const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY) });
+      const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       while (!walk.done) {
         if (over()) { cut = true; break; }
         let res;
@@ -453,7 +453,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if ((await writePr(r, n, true)) === "retry") retry = true;
         }
         if (retry) { await save(r); break; } // the page is read again next pass (what landed is a no-op then)
-        if (old || !conn?.pageInfo?.hasNextPage) walk.done = true;
+        if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did
         else walk.after = conn.pageInfo.endCursor;
         await save(r);
       }
