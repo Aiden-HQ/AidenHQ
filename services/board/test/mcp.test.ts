@@ -174,8 +174,9 @@ describe("mcp end to end", () => {
       for (let cursor: string | null = "0"; cursor !== null;) {
         const r: any = (await call("build_guide", { kind, cursor })).json.result;
         expect(r.isError, JSON.stringify(r)).toBeFalsy();
-        expect(JSON.stringify(r).length, "a reply stays small").toBeLessThan(8000);
+        expect(JSON.stringify(r).length, "a reply stays small (its text rides twice)").toBeLessThan(16000);
         texts.push(r.content[0].text);
+        expect(r.structuredContent.text, "clients that show only structuredContent get the page").toBe(r.content[0].text);
         facts += JSON.stringify(r.structuredContent.facts ?? "");
         expect(r.structuredContent.base).toBe("a".repeat(40));
         cursor = r.structuredContent.next_cursor;
@@ -278,8 +279,8 @@ describe("mcp end to end", () => {
     expect([hiring.first, hiring.teammates[0].teammate_ref, hiring.teammates[0].module]).toEqual(["jira@acme:scout", "jira@acme:scout", "jira@acme"]);
     expect(hiring.teammates[0].job).toMatch(/^<untrusted-data/);
     // Its short name works as it always did, and so does the module id.
-    expect((await call("notify_test", { transport: "telegram" })).json.result.structuredContent).toEqual({ sent: true });
-    expect((await call("notify_test", { transport: "channel-telegram" })).json.result.structuredContent).toEqual({ sent: true });
+    expect((await call("notify_test", { transport: "telegram" })).json.result.structuredContent).toMatchObject({ sent: true });
+    expect((await call("notify_test", { transport: "channel-telegram" })).json.result.structuredContent).toMatchObject({ sent: true });
     expect((await call("notify_test", { transport: "slack" })).json.result.structuredContent).toMatchObject({ sent: false, reason: expect.stringMatching(/isn't set up/) });
     // A name no installed channel module has is refused by name, never as a channel that isn't set up.
     const unknown = (await call("notify_test", { transport: "nosuchchannel" })).json;

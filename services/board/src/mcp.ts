@@ -168,12 +168,15 @@ export function createMcp(d: McpDeps) {
       const [roster, modules] = await Promise.all([call("GET", "/api/agents/roster").catch(() => ({ roster: [] })), call("GET", "/api/modules").catch(() => ({ modules: [] }))]);
       return { origin: ctx.origin, known: new Set([...(roster.roster as any[]).flatMap((r) => [r.key, r.id]), ...(modules.modules as any[]).flatMap((m) => [m.name, m.id])].filter(Boolean)) };
     };
-    const out = (text: string, data: Record<string, unknown>) => ({ content: [{ type: "text" as const, text }], structuredContent: data });
+    /** Clients show only structuredContent when it is present, so the text rides in it too (as `text`, beside the data). */
+    const out = (text: string, data: Record<string, unknown>) => ({ content: [{ type: "text" as const, text }], structuredContent: { ...data, text } });
     const tool = (name: (typeof OWNER_TOOLS)[number], description: string, input: z.ZodRawShape, output: z.ZodRawShape, hint: "read" | "write" | "destructive", fn: (a: any) => Promise<ReturnType<typeof out>>) =>
-      server.registerTool(name, { description, inputSchema: input, outputSchema: output, annotations: { readOnlyHint: hint === "read", destructiveHint: hint === "destructive", openWorldHint: false }, _meta: MODEL_ONLY }, async (a: any) => {
+      server.registerTool(name, { description, inputSchema: input, outputSchema: { ...output, text: z.string() }, annotations: { readOnlyHint: hint === "read", destructiveHint: hint === "destructive", openWorldHint: false }, _meta: MODEL_ONLY }, async (a: any) => {
         try {
           const r = await fn(a);
-          return { ...r, structuredContent: fenceAll(r.structuredContent, await fenceCtx(r.structuredContent)) as Record<string, unknown> };
+          // The text is the content part's own (the board's words, as the content path serves it); the data beside it is fenced.
+          const { text, ...data } = r.structuredContent;
+          return { ...r, structuredContent: { ...(fenceAll(data, await fenceCtx(data)) as Record<string, unknown>), text } };
         } catch (e) {
           // A refused value comes back as the field's error, beside the fenced message.
           const errors = (e as { errors?: unknown }).errors;
