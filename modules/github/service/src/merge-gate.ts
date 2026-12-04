@@ -8,7 +8,7 @@
 // for a new merge at its new head. Missing evidence (no checks, a truncated page of checks, the base's aggregate gate
 // check not yet on the head) never counts as passing.
 
-import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks, contextStatus, gateJudgedNothing, latestChecks, namedChecks, newestGateSkipped, skippedImageScan } from "./aidenhq-sdk/checks.ts";
+import { CODE_REVIEW_STATUS, GATE_CHECK, ROLLUP_FIELDS, rollupOf, contextChecks, contextStatus, gateJudgedNothing, latestChecks, namedChecks, skippedImageScan } from "./aidenhq-sdk/checks.ts";
 import type { ReviewGate } from "./review-gate.ts";
 
 /** A check on a head, by name (service.ts checksAt, checks.ts namedChecks): `kind` and `rank` are what pick the newest of a name. */
@@ -162,7 +162,8 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (rollup?.contexts?.pageInfo?.hasNextPage) return { do: "fail", why: "more than 100 checks on its head, so not all of them can be read" };
     // Each name by its newest run (headChecks), as GitHub's branch protection does: a superseded run's check stays on the head forever. A name whose only runs were cancelled passes nothing and doesn't wait: it is red.
     const all = namedChecks(rollup);
-    const named = headChecks(all);
+    // The aggregate is judged by its newest run that judged something: a skipped or cancelled one never masks an earlier failure (judgedCheck).
+    const named = headChecks(all.filter((c) => !gateJudgedNothing(c)));
     // A repo with no checks never reports one: the caller says nothing is coming (noChecksOk), and the rest of the gate still runs.
     if (!named.length && !noChecksOk) return { do: "wait", why: "no checks on its head yet" };
     // Check names are set by whoever can push to the repo: counted, never quoted.
@@ -170,7 +171,7 @@ export function decide(data: Json, head: string, ship?: ShipContext, noChecksOk 
     if (red.length) return { do: "fail", why: `${red.length} check(s) failed on its head (\`gh pr checks ${pr.number}\` names them)` };
     if (named.some((c) => c.pending)) return { do: "wait", why: "checks are still running on its head" };
     // The newest aggregate judged nothing and no run replaced it: nothing here is a pass.
-    if (newestGateSkipped(all) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
+    if (all.some((c) => c.name === GATE_CHECK) && !judgedCheck(all, GATE_CHECK)) return { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" };
   }
   if (skippedImageScan(pr)) return { do: ship ? "fix_ci" : "fail", why: "it changes an image but its image-scan check was skipped" };
   // Code review gates the repo: its final status on the head is the review. Red (open findings, or a review that couldn't run) is the

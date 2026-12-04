@@ -74,18 +74,14 @@ export function namedChecks(rollup: Json): Check[] {
 /** A check is the aggregate gate reporting it judged nothing: `ci-required` skipped or cancelled before it started. GitHub counts a skip as a pass for branch protection; nothing here does. A suite's own skip is a real result. */
 export const gateJudgedNothing = (c: { name?: string; status?: string | null }) => c.name === GATE_CHECK && ["SKIPPED", "CANCELLED"].includes(String(c.status ?? "").toUpperCase());
 
-/** Whether the head's newest aggregate report judged nothing (a skipped or cancelled `ci-required`): no verdict. */
-export function newestGateSkipped<T extends { name?: string; kind?: "run" | "status"; rank?: number; status?: string | null }>(checks: T[]): boolean {
-  const runs = checks.filter((c) => c.name === GATE_CHECK && (c.kind ?? "run") === "run" && typeof c.rank === "number");
-  const newest = runs.reduce<T | undefined>((a, b) => (a === undefined || (b.rank as number) > (a.rank as number) ? b : a), undefined);
-  return newest !== undefined && gateJudgedNothing(newest);
-}
-
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 /** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
 export function skippedImageScan(pr: Json): boolean {
   const nodes = rollupOf(pr)?.contexts?.nodes ?? [];
-  const scans = latestChecks(contextChecks({ contexts: { nodes } }).filter((c) => c.name === "image-scan"));
+  const reports = contextChecks({ contexts: { nodes } }).filter((c) => c.name === "image-scan");
+  // A skip newer than a real scan (a run an earlier edit made, or a retarget) says nothing about the scan the head already has.
+  const real = reports.filter((c) => c.status === "SUCCESS");
+  const scans = latestChecks(real.length ? real : reports);
   if (!scans.some((c) => c.status === "SKIPPED")) return false;
   // No file list at all (ship's list read carries none) is no evidence: the full PR read answers instead.
   if (!Array.isArray(pr.files?.nodes)) return true;

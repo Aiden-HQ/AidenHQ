@@ -1139,6 +1139,18 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
     "a skipped suite is a pass, as before");
 });
 
+test("a skipped aggregate or image-scan newer than a real result never masks it", () => {
+  const H = "a".repeat(40);
+  const data = (runs, files = [{ path: "lib/x.mjs" }]) => ({ repository: { defaultBranchRef: { name: "main" }, pullRequest: {
+    number: 1, state: "OPEN", headRefOid: H, baseRefName: "main", mergeStateStatus: "CLEAN", reviewDecision: null, isDraft: false, isInMergeQueue: false,
+    labels: { nodes: [] }, latestOpinionatedReviews: { nodes: [] }, files: { pageInfo: { hasNextPage: false }, nodes: files },
+    commits: { nodes: [{ commit: { statusCheckRollup: rollup("SUCCESS", { runs }) } }] },
+    baseRef: { target: { oid: "b".repeat(40), statusCheckRollup: rollup("SUCCESS", { names: ["ci-required"] }) } },
+  } } });
+  assert.equal(decide(data([{ name: "ci-required", state: "FAILURE", rank: 1 }, { name: "ci-required", state: "SKIPPED", rank: 2 }]), H).do, "fail", "a failed aggregate stays failed under a later skip");
+  assert.equal(decide(data([{ name: "ci-required", state: "SUCCESS", rank: 1 }, { name: "image-scan", state: "SUCCESS", rank: 2 }, { name: "image-scan", state: "SKIPPED", rank: 3 }], [{ path: "services/x/Dockerfile" }]), H).do, "merge", "a scan that ran is not undone by a later skip");
+});
+
 test("the title workflow's check is an ordinary check: red blocks, running waits, green merges", () => {
   // `title` (title.yml, in the product and in the CI template) is a separate workflow's check: no gate code special-cases it.
   const H = "a".repeat(40);
