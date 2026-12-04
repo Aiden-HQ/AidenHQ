@@ -347,7 +347,7 @@ export function createAppAccess(d: AppAccessDeps) {
       const who = asEmail(email);
       const role = effectiveRole(app, who);
       if (role === "blocked") throw new AccessError(403, "this app isn't shared with you");
-      // Every new item counts against the sender's hourly rate and the app's open-item cap (feedback joining an open item doesn't).
+      // Every new ask, action or access request counts against the sender's hourly rate and the app's open-item cap.
       const admit = () => {
         const key = `${app}|${who}`;
         const t = Date.now();
@@ -365,7 +365,7 @@ export function createAppAccess(d: AppAccessDeps) {
           d.requested?.(app, cur.id, "feedback"); // the same event id: the log keeps one, and one that never got there is sent now
           return { id: cur.id, status: "open" };
         }
-        admit();
+        // No rate or cap here: at most one unread item per app exists, and a refused signal would be a lost wake.
         const id = insertRequest(app, who, role, "feedback", "1", null);
         d.requested?.(app, id, "feedback");
         return { id, status: "open" };
