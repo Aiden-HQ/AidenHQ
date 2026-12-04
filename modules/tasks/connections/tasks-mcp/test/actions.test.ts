@@ -117,6 +117,31 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
   }
 });
 
+test("task_comment reopen says the comment is posted when the move fails", async () => {
+  const failMove = (req, res) => {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const url = req.url ?? "";
+      const send = (x, status = 200) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(x)));
+      const task = { id: "old", identifier: "WOR-5", title: "My done child", status: "done", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "me" };
+      if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
+      if (url.endsWith("/agents")) return send([{ id: "eng", name: "Kai", metadata: { setupKey: "aidenhq:engineer-openrouter" }, status: "idle", reportsTo: "me" }]);
+      const m = /^\/api\/issues\/([^/?]+)(\/comments)?$/.exec(url);
+      if (m && m[2] && req.method === "POST") return send({ id: "c1" }, 201);
+      if (m && m[2]) return send([]);
+      if (m && req.method === "PATCH") return send({ error: "upstream" }, 502);
+      if (m) return send(task);
+      send([]);
+    });
+  };
+  const { call } = bridge({ handler: failMove, agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur" });
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out, undefined);
+  assert.match(r.error, /the comment is posted, but the reopen could not be confirmed \(.*upstream/);
+  assert.match(r.error, /a retry posts the comment again/);
+});
+
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {
   const { call, writes } = world();
   parse(await call("task_finish", { issue: "WOR-4", comment: "Accepted." }));

@@ -49,6 +49,11 @@ test("an assignee that ships work needs a deliverable; the rubric goes to the gr
   assert.deepEqual(ok.filed, [{ issue: "new", rubric, deliverable: { kind: "pr", ref: "acme/app" }, as: "caller" }]);
   assert.match(ok.created[0].description, /Rubric \(pr: acme\/app\), checked against your done report after you finish:\n1\. merged into main/);
 
+  // An apply deliverable (the instance repo's only path) files its rubric the same way.
+  const applied = await call("task_delegate", { ...ask, deliverable: { kind: "apply", ref: "acme/instance" }, rubric });
+  assert.equal(applied.r.result?.isError, undefined, applied.text);
+  assert.deepEqual(applied.filed.map((f) => f.deliverable), [{ kind: "apply", ref: "acme/instance" }]);
+
   const none = await call("task_delegate", { ...ask, deliverable: { kind: "none" } });
   assert.equal(none.filed.length, 0);
   // Read-only work (a diagnosis, research) files no rubric: its answer is the deliverable, read by the delegator.

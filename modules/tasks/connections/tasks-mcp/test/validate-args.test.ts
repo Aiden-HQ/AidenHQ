@@ -65,6 +65,8 @@ test("the check is generic over every tasks tool: a missing required argument an
   // A typo on task_comment's declared key is refused, not silently dropped.
   assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", reopne: true })).error ?? "", /unexpected key `reopne` at reopne/);
   assert.match(parse(await call("task_list", { status: "todo" })).error ?? "", /unexpected key `status` at status/);
+  // A key Object.prototype has is still an unknown key.
+  assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", toString: "y" })).error ?? "", /unexpected key `toString`/);
   // A wrong type on a non-required field, and a value outside an enum.
   assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", reopen: "false" })).error ?? "", /expected boolean, received string at reopen/);
   assert.match(parse(await call("task_list", { attention: "everyone" })).error ?? "", /expected one of any, owner, agent, reviewer, received "everyone" at attention/);
@@ -82,6 +84,9 @@ test("an `anyOf` field accepts any one matching branch, and task_create still ta
     const err = parse(await call("self_change", { changes: [{ kind: "routine_def", key: "k", routine: { title: "t", event: { connection: "slack", resource } } }], why: "w" })).error ?? "";
     assert.doesNotMatch(err, /expected .* at resource/, `resource ${JSON.stringify(resource)} is a valid branch`);
   }
+  // A list with a wrong item is named by the item, not as a wrong type for the whole union.
+  const bad = parse(await call("self_change", { changes: [{ kind: "routine_def", key: "k", routine: { title: "t", event: { connection: "slack", resource: ["C1", 2] } } }], why: "w" })).error ?? "";
+  assert.match(bad, /expected string, received number at changes\[0\]\.routine\.event\.resource\[1\]/);
   // task_create requires `marker`, or `recurring` in its place (its run checks that, before anything is written).
   assert.match(parse(await call("task_create", { title: "t", description: "d" })).error ?? "", /marker is required/);
   const recurring = parse(await call("task_create", { title: "t", description: "d", recurring: { owner_words: "11111111-2222-4333-8444-555555555555" } }));

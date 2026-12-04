@@ -17,7 +17,7 @@ Engineers take code jobs from any agent (`task_delegate`; `task_team` lists them
 - The PR body names each issue it closes as `Fixes <owner>/<repo>#<number>`, one line each.
 - Brief and PR body are plain facts addressed to the Engineer; a note aimed at the reviewer is treated as steering and rejects the card.
 - A new app's repository is asked for explicitly: "create the repository `<agents org>/<app-name>` with `aidenhq create-repo`" (a card). Use `local/<name>` for one on this server.
-- The instance repo (`aidenhq-alpha/aidenhq-instance`) changes only through apply: `deliverable: apply` with a rubric on the apply card, never a `pr`. Archived repositories refuse pushes.
+- The instance repo (`<agents org>/aidenhq-instance`, skill `fleet-change`) changes only through apply: `deliverable: apply` with a rubric on the apply card, never a `pr`. Archived repositories refuse pushes.
 - Name a CI job the repository runs (read its default-branch workflows). The product repo runs `ci-required`; `image-scan`'s findings are advisory there (it fails only when the scan couldn't run) and blocking in app repos built from the CI template. Name a selector and its rule ("pin what `best-version.ts` prints"), not a version.
 - Skill `write-code` is the Engineer's rulebook; name in the brief which of its rules the change touches (a data app's schema, a security fix, sensitive-path rules, an app's `AGENTS.md` map) so the rubric lists them.
 

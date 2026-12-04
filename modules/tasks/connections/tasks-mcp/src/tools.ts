@@ -113,7 +113,12 @@ const isType: Record<string, (v: Json) => boolean> = {
  */
 function schemaMismatch(s: Json, v: Json, path: string): string | undefined {
   const at = (k: string | number) => (typeof k === "number" ? `${path}[${k}]` : path ? `${path}.${k}` : k);
-  if (s.anyOf) return s.anyOf.some((b: Json) => !schemaMismatch(b, v, path)) ? undefined : `expected ${s.anyOf.map((b: Json) => b.type).join(" or ")}, received ${kindOf(v)} at ${path}`;
+  if (s.anyOf) {
+    const errors: (string | undefined)[] = s.anyOf.map((b: Json) => schemaMismatch(b, v, path));
+    // A branch of the value's own type names what is wrong inside it (an array's bad item); otherwise name the types it takes.
+    if (errors.includes(undefined)) return undefined;
+    return errors.find((_, i) => isType[s.anyOf[i].type]?.(v)) ?? `expected ${s.anyOf.map((b: Json) => b.type).join(" or ")}, received ${kindOf(v)} at ${path}`;
+  }
   if (s.type && !isType[s.type]!(v)) return `expected ${s.type}, received ${kindOf(v)} at ${path || "arguments"}`;
   if (s.enum && !s.enum.includes(v)) return `expected one of ${s.enum.join(", ")}, received ${JSON.stringify(v)} at ${path}`;
   if (Array.isArray(v) && s.items) for (const [i, x] of v.entries()) { const e = schemaMismatch(s.items, x, at(i)); if (e) return e; }
@@ -121,7 +126,7 @@ function schemaMismatch(s: Json, v: Json, path: string): string | undefined {
   const props: Json = s.properties ?? {};
   for (const k of s.required ?? []) if (v[k] == null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(v[k])} at ${at(k)}`;
   for (const [k, x] of Object.entries(v)) {
-    if (!props[k]) { if (s.additionalProperties === false) return `unexpected key \`${k}\` at ${at(k)}`; }
+    if (!Object.hasOwn(props, k)) { if (s.additionalProperties === false) return `unexpected key \`${k}\` at ${at(k)}`; }
     else if (x !== undefined) { const e = schemaMismatch(props[k], x, at(k)); if (e) return e; }
   }
   return undefined;
@@ -1244,7 +1249,7 @@ const TOOLS: Record<string, Tool> = {
         required: ["owner_words"],
         additionalProperties: false,
       },
-      marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05 (a recurring request uses its message id instead)" },
+      marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05; required unless `recurring` (a recurring request uses its message id instead)" },
       labels: { type: "array", items: { type: "string" } },
       priority: { type: "string", enum: PRIORITIES },
       assignee: { type: "string", description: "an agent's key or name (fleet_catalog, task_team) instead of the owner; wakes it" },
@@ -1754,9 +1759,10 @@ const TOOLS: Record<string, Tool> = {
           const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);
           await api("POST", `/api/issues/${issueRef(issue)}/comments`, { body: last });
           // The control plane's PATCH takes no expected status, so a close landing around it isn't refused there: the read-back decides.
-          const moveError = await patchIssue(issue, { status: "todo" }).then(() => "", (err: Error) => ` (the move failed: ${String(err.message ?? err).slice(0, 200)})`);
-          const after = await api("GET", `/api/issues/${issueRef(issue)}`);
-          if (["done", "cancelled"].includes(after.status)) throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} is still ${after.status}: the reopen did not land${moveError}. File a new task for anything still wanted.`);
+          const after = await patchIssue(issue, { status: "todo" }).then(() => api("GET", `/api/issues/${issueRef(issue)}`)).catch((err: Error) => {
+            throw new Error(`Refused: the comment is posted, but the reopen could not be confirmed (${String(err.message ?? err).slice(0, 200)}). Read the task's status before retrying: a retry posts the comment again.`);
+          });
+          if (["done", "cancelled"].includes(after.status)) throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} is still ${after.status}: the reopen did not land. File a new task for anything still wanted.`);
           return { reopened: true, ...(await brief(after)) };
         }
       }
