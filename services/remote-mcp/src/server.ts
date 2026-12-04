@@ -180,6 +180,7 @@ export function createConnector(o: Options): HttpServer {
     } catch (err) {
       return json(res, 200, { ok: false, error: String((err as Error).message).slice(0, 300) });
     } finally {
+      // ignore: closing the client is best effort
       void client.close().catch(() => undefined);
     }
   }
@@ -187,6 +188,7 @@ export function createConnector(o: Options): HttpServer {
   /** A refused address as the caller reads a refusal: a JSON-RPC error for a POST message, a plain 403 else. */
   async function refusedAnswer(req: IncomingMessage, res: ServerResponse, why: string) {
     if (req.method !== "POST") return void res.writeHead(403).end();
+    // ignore: a body that can't be read is answered as empty
     const body = await readJson(req).catch(() => undefined);
     const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: string }[];
     const one = (m?: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: refusal(`Refused: ${why}.`) });
@@ -207,6 +209,7 @@ export function createConnector(o: Options): HttpServer {
         cursor = page.nextCursor;
       } while (cursor);
     } finally {
+      // ignore: closing the client is best effort
       void client.close().catch(() => undefined);
     }
     return tools;

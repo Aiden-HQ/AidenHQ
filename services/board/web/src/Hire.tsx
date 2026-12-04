@@ -234,7 +234,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
     try {
       sessionStorage.setItem(nextKey, JSON.stringify({ kind: "installed", ref }));
     } catch {
-      /* nothing kept */
+      /* ignore: nothing kept */
     }
   };
   useEffect(() => {
@@ -243,7 +243,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
       const row = saved?.kind === "installed" && saved.ref ? data.rows.find((r) => r.ref === saved.ref && r.onTeam) : undefined;
       if (row) location.replace(`#/team/${row.key}`);
     } catch {
-      /* nothing kept */
+      /* ignore: nothing kept */
     }
     // Only on arrival: the same visit shows its own result.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -253,7 +253,7 @@ function Describe({ data, chat: chatId, owner, onBack, reload, onSignIn }: { dat
     try {
       sessionStorage.setItem(nextKey, JSON.stringify("row" in n ? { kind: n.kind, ref: n.row.ref } : n));
     } catch {
-      /* no storage: the path holds for this page only */
+      /* ignore: no storage: the path holds for this page only */
     }
   };
   const [trial, setTrial] = useState<TrialView | null>(null);

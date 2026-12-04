@@ -38,14 +38,14 @@ const SETTLE = async () => {
       } else if ("cssRules" in r) walk((r as CSSGroupingRule).cssRules);
     }
   };
-  for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* cross-origin */ } }
+  for (const sheet of document.styleSheets) { try { walk(sheet.cssRules); } catch { /* ignore: cross-origin */ } }
   const longFrames: number[] = [];
   try {
     const po = new PerformanceObserver((l) => { for (const e of l.getEntries()) longFrames.push(Math.round(e.duration)); });
     po.observe({ type: "long-animation-frame", buffered: true });
     await new Promise((ok) => setTimeout(ok, 100));
     po.disconnect();
-  } catch { /* not supported */ }
+  } catch { /* ignore: not supported */ }
   longFrames.splice(20);
   return { transitions, animations, hover, active, keyframes, longFrames };
 };
@@ -55,6 +55,7 @@ const RISKY = /delete|remove|destroy|pay|purchase|buy|submit|confirm|send|reset|
 
 export async function measureMotion(page: PwPage, opts: { click?: string } = {}): Promise<Motion> {
   const base = (await page.evaluate(SETTLE)) as Omit<Motion, "shifts">;
+  // ignore: a page that refuses the observer reports no shifts
   await page.evaluate(() => {
     const w = window as unknown as { __shift?: number };
     w.__shift = 0;
@@ -66,10 +67,12 @@ export async function measureMotion(page: PwPage, opts: { click?: string } = {})
   let tried = 0;
   for (const c of controls) {
     if (tried >= 5) break;
+    // ignore: an unmeasurable control is skipped
     const box = await c.boundingBox().catch(() => null);
     if (!box || box.y > (page.viewportSize()?.height ?? 900) || box.y < 0) continue;
     tried++;
     await read();
+    // ignore: a control that vanished or won't take the action is skipped
     await c.hover({ timeout: 1000 }).catch(() => {});
     await page.waitForTimeout(150);
     const hovered = await read();
@@ -77,13 +80,16 @@ export async function measureMotion(page: PwPage, opts: { click?: string } = {})
     // Only buttons (a link would navigate), never one in a form or named like a write.
     const label = ((await c.innerText().catch(() => "")) || (await c.getAttribute("aria-label").catch(() => "")) || "").trim();
     if (opts.click && new URL(page.url()).origin === opts.click && (await c.evaluate((e) => !(e as HTMLButtonElement).form && (e.tagName === "BUTTON" || e.getAttribute("role") === "button")).catch(() => false)) && !RISKY.test(label)) {
+      // ignore: a control that vanished or won't take the action is skipped
       await c.click({ timeout: 1000 }).catch(() => {});
       await page.waitForTimeout(250);
       const clicked = await read();
       if (clicked > 0) shifts.push(Math.round(clicked * 10000) / 10000);
+      // ignore: a control that vanished or won't take the action is skipped
       await page.keyboard.press("Escape").catch(() => {});
     }
   }
+  // ignore: a control that vanished or won't take the action is skipped
   await page.mouse.move(0, 0).catch(() => {});
   return { ...base, shifts };
 }

@@ -43,6 +43,27 @@ const rules = {
     ...["VariableDeclarator > Identifier.id", "FunctionDeclaration > Identifier.id", "MethodDefinition > Identifier.key", "PropertyDefinition > Identifier.key", "Property > Identifier.key", "TSPropertySignature > Identifier.key", "TSTypeAliasDeclaration > Identifier.id", "TSInterfaceDeclaration > Identifier.id"]
       .map((where) => ({ selector: `${where}[name=${legacyName}]`, message: "A name with legacy, compat, fallback or until marks a second path or a transition: delete the old path (one way), or name what the code does." })),
   ]),
+  // A swallowed failure needs its reason on record: `// ignore: <why>` on the catch or the line above it (or inside an empty block).
+  "no-silent-catch": {
+    meta: { type: "problem", schema: [] },
+    create: (context) => {
+      const message = "Say why this failure is expected with a `// ignore: <why>` comment on or just above it, or handle the error."
+      const marked = (from, to) => context.sourceCode.getAllComments().some((c) => /^\s*ignore:\s*\S/.test(c.value) && c.loc.start.line >= from - 1 && c.loc.start.line <= to)
+      const noop = (fn) => (fn?.type === "ArrowFunctionExpression" || fn?.type === "FunctionExpression") && fn.params.length === 0 && (fn.body.type === "BlockStatement"
+        ? fn.body.body.length === 0
+        : (fn.body.type === "Identifier" && fn.body.name === "undefined") || (fn.body.type === "Literal" && fn.body.value === null && fn.body.raw === "null"))
+      return {
+        CatchClause(node) {
+          if (node.body.body.length === 0 && !marked(node.loc.start.line, node.loc.end.line)) context.report({ node, message })
+        },
+        CallExpression(node) {
+          const callee = node.callee
+          if (callee.type !== "MemberExpression" || callee.computed || callee.property.name !== "catch" || !noop(node.arguments[0])) return
+          if (!marked(node.loc.start.line, node.loc.end.line)) context.report({ node, message })
+        },
+      }
+    },
+  },
   // The convention is an upper-case marker at the start of a comment; prose that says "todo" (a status) is fine.
   "no-todo-comments": {
     meta: { type: "problem", schema: [] },

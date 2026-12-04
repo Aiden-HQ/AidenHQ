@@ -398,6 +398,7 @@ export function createMcp(d: McpDeps) {
         const { approvals } = (await call("GET", "/api/approvals")) as { approvals: any[] };
         const all = approvals.filter((c) => (a.id ? c.id === a.id : a.state === "recent" || c.state === "pending"));
         const p = page(all, a.cursor, a.limit);
+        // ignore: an explanation that can't be read is left out
         const explanation = a.id ? (await call("GET", `/api/approvals/${a.id}/explain`).catch(() => undefined))?.explanation : undefined;
         return out(`${p.items.length} of ${all.length} cards.`, { approvals: p.items.map(cardRow(ctx.origin)), next_cursor: p.next_cursor, explanation: (explanation) });
       },
@@ -627,7 +628,9 @@ const slimTask = (t: any) => ({ identifier: t.identifier, title: t.title, status
 
 /** A sign-in with no setup flow: its state, Connect link and, when connected, the live check (the board's Test button). */
 async function signinState(call: CallRoute, origin: string, module: string, id: string) {
+  // ignore: an unreadable state reads as unknown
   const si = await call("GET", `/api/sign-ins/${id}`).catch(() => undefined);
+  // ignore: an unreadable state reads as unknown
   const check = si?.state === "ok" ? await call("POST", `/api/sign-ins/${id}/check`).catch(() => undefined) : undefined;
   const connect = si?.connect ? `${origin}${si.connect}` : undefined;
   return { module, signin: id, title: si?.label ?? id, state: si?.state ?? "unknown", ...(si?.detail ? { detail: si.detail } : {}), ...(connect ? { link: connect, connect_link: connect } : {}), ...(check ? { check } : {}) };
@@ -635,10 +638,12 @@ async function signinState(call: CallRoute, origin: string, module: string, id: 
 
 /** One setup flow with the state of its sign-in and the board link that does it. */
 async function flowState(call: CallRoute, origin: string, f: SetupFlowPoint, done: boolean) {
+  // ignore: an unreadable state reads as unknown
   const signin = f.signin ? await call("GET", `/api/sign-ins/${f.signin}`).catch(() => undefined) : undefined;
   // A connected sign-in is tested live (the board's Test button); a finished flow's link reopens it as "Change setup".
   // Google's Connect is the board's own route, not a sign-in: its Test is /api/google/check.
   const checkPath = f.signin ? `/api/sign-ins/${f.signin}/check` : f.connect_url === "/google/connect" && done ? "/api/google/check" : undefined;
+  // ignore: an unreadable state reads as unknown
   const check = checkPath && (!f.signin || signin?.state === "ok") ? await call("POST", checkPath).catch(() => undefined) : undefined;
   return { module: f.module, title: f.title, why: f.why, effort: f.effort, state: signin?.state ?? (f.signin ? "unknown" : "open_link"), link: `${origin}/#/setup/${f.module}${done ? "?change=1" : ""}`, ...(check ? { check } : {}), ...(signin?.connect ? { connect_link: `${origin}${signin.connect}` } : {}) };
 }

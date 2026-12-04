@@ -151,6 +151,7 @@ export function watched<T>(file: string, pick: (j: Record<string, unknown>) => T
     try { st = statSync(file); } catch { return fallback; }
     if (!cache || cache.mtimeMs !== st.mtimeMs || cache.size !== st.size) {
       let v = fallback;
+      // ignore: an unreadable file keeps the fallback
       try { v = pick(JSON.parse(readFileSync(file, "utf8")) as Record<string, unknown>); } catch {}
       cache = { mtimeMs: st.mtimeMs, size: st.size, v };
     }
@@ -378,6 +379,7 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
           chars += str(d?.content) + str(d?.refusal) + Math.max(str(d?.reasoning) + str(d?.reasoning_content), details) + str((d?.function_call as { arguments?: unknown } | undefined)?.arguments); // chat completions
           for (const t of (d?.tool_calls as { function?: { arguments?: unknown } }[] | undefined) ?? []) chars += str(t.function?.arguments);
         }
+      // ignore: a chunk that isn't JSON counts no characters
       } catch {}
     }
     if (data !== "[DONE]") last = eventType(data) ?? "chunk";
@@ -406,6 +408,7 @@ export function usageTap(sse: boolean): { feed(text: string): void; done(): Usag
       const r = j?.type === "response.completed" || j?.type === "response.incomplete" ? j.response : j?.type === "message_start" ? j.message : j; // an answer cut at its output limit is billed too
       // A whole JSON body is the answer itself, so its usage counts without an id (an embedding's may carry none).
       if (r?.usage && (typeof r.id === "string" || !sse)) { found = r as Answer & { usage: UsageBlock }; final = j?.type !== "message_start"; }
+    // ignore: a chunk that isn't JSON carries no usage
     } catch {}
   };
   return {
@@ -875,10 +878,11 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     try {
       for (let x = await rd.read(); !x.done; x = await rd.read()) {
         text += dec.decode(x.value, { stream: true });
+        // ignore: the body is cut; a failed cancel only frees it
         if (text.length > 64 * 1024) { await rd.cancel().catch(() => {}); break; }
       }
     } catch {
-      // cut or aborted: what arrived is classified
+      // ignore: cut or aborted: what arrived is classified
     } finally { clearTimeout(timer); }
     return text.slice(0, 64 * 1024);
   }
@@ -1099,6 +1103,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     log("ci token issued", { repo: claims.repo, pr: claims.pr, run: claims.runId });
     // The repo's risk tier rules and class (its code review entry; none: the template's default rules) and the instance App's login.
     const entry = (c.tiers ?? {})[claims.repo.toLowerCase()] as { rules?: unknown; repo_class?: unknown } | undefined;
+    // ignore: an App login that can't be read leaves the field unset
     sendJson(res, 200, { token, expires_at: exp, review, tiers: { rules: entry?.rules ?? null, repo_class: entry?.repo_class, self: await appLogin().catch(() => undefined) } });
   }
 
@@ -1117,6 +1122,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
       if (task) await to(`Task spend cap reached: this task's calls have spent $${over.spent.toFixed(2)} of $${over.cap.toFixed(2)} (settings.task_usd), so its agent stops here. Split what is left into new tasks, or the owner can raise task_usd in Settings.`);
       else await to(`AidenHQ reached its ${over.scope === "day" ? "daily" : "monthly"} spend limit ($${over.spent.toFixed(2)} of $${over.cap.toFixed(2)}, settings.spend_${over.scope}_usd), so every model call is refused until the ${over.scope === "day" ? "next day" : "next month"} (${zone(tz())}). Raise it in Settings to carry on now.`);
     } catch (e) {
+      // ignore: the unfile is best effort; the notice failure is logged below
       try { q.unfile.run(...key); } catch {} // the next refusal tells again
       log("spend limit notice failed", { err: String((e as Error).message).slice(0, 300) });
     }
@@ -1402,6 +1408,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         const backoff = failed ? Math.random() * Math.min(inBandRetry.capMs, inBandRetry.baseMs * 2 ** n) : retryDelaysMs[n]! * (0.75 + Math.random() / 2);
         const wait = Math.min(Math.max(Math.min(after ?? backoff, failed ? Math.max(inBandRetry.capMs, 1) : 20_000), until - now()), COOLDOWN_MAX_MS);
         log("upstream retry", { model: body.model, attempt: n + 1, ...(failed ? { stream_error: failed.reason } : { status: up?.status ?? String((err as Error).message).slice(0, 100) }), wait_ms: Math.round(wait) });
+        // ignore: the body is abandoned; a failed cancel changes nothing
         await reader?.cancel().catch(() => {});
         // The wait ends on a stop too (a check its module stopped does not sit out a retry delay): the reservation is then
         // settled at once, so the caller's cost is final and not frozen as a hold.
@@ -1450,6 +1457,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
     }
     // A vendor error the adapter named (not a passing one): nothing billed, told to the caller in the gateway's own words.
     if (classified && classified.kind !== "unavailable") {
+      // ignore: the body is abandoned; a failed cancel changes nothing
       await reader?.cancel().catch(() => {});
       // A refusal that still carries what the vendor billed (a repair the plan limit cut off after a billed first attempt) settles
       // at that, so the ledger sees the spend; one with nothing billed stays free.
@@ -1473,6 +1481,7 @@ export function createGateway({ dbFile, legacyDbFile, grantsFile, settingsFile, 
         yield* head;
         if (pending) { const x = await pending; if (x.done) return void (ended = true); yield x.value; }
         while (!ended) { const x = await rd!.read(); if (x.done) return void (ended = true); yield x.value; }
+      // ignore: the body is abandoned; a failed cancel changes nothing
       } finally { if (!ended) await rd!.cancel().catch(() => {}); }
     };
     // Read to the end even if the caller hung up, so what OpenRouter billed still lands in the ledger. A stream that goes quiet

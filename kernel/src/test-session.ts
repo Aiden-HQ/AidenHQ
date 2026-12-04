@@ -118,6 +118,7 @@ export function createTestSessions(d: TestSessionsDeps) {
     if (!r) return false;
     if (r.revoked) return true;
     d.db.prepare("UPDATE test_session SET revoked = 1 WHERE id = ?").run(id);
+    // ignore: the session row is already revoked
     await d.deleteSession(id).catch(() => undefined);
     audit("test_session_revoked", r, reason);
     d.log.info({ agent: r.agent_key, task: r.identifier || r.task, app: r.app, session: r.id, expires: iso(r.expires), reason }, "test session revoked");
@@ -232,6 +233,7 @@ export function createTestSessions(d: TestSessionsDeps) {
       }
       // A task read that fails (Paperclip briefly unreachable) is not a closure: keep the session, but say the check could not
       // be made (503), so the listener answers a retryable error rather than 401 "sign in first".
+      // ignore: a failed read is answered 503 below
       const t = await d.task(r.task).catch(() => null);
       if (t === null) throw new TestSessionError(503, "the task could not be read");
       if (!t || ["done", "cancelled"].includes(String(t.status)) || t.assigneeAgentId !== r.agent_id) {
@@ -278,6 +280,7 @@ export function createTestSessions(d: TestSessionsDeps) {
           continue;
         }
         // A lookup that failed says nothing about the task: leave the session for the next pass.
+        // ignore: a failed lookup leaves the session for the next pass
         const t = await d.task(r.task).catch(() => null);
         if (t === null) continue;
         if (!t || ["done", "cancelled"].includes(String(t.status)) || t.assigneeAgentId !== r.agent_id) {

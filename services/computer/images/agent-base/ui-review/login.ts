@@ -59,6 +59,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
   await pw.fill(password);
   await pw.press("Enter");
+  // ignore: a page with no load event is read as it is
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await ready(page);
   const c = await visible(page, CODE);
@@ -67,6 +68,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
     const codeAt = page.url();
     await c.fill(code!());
     await c.press("Enter");
+    // ignore: a page with no load event is read as it is
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await ready(page);
     // Still on the code step's address with its field showing: refused.
@@ -191,6 +193,7 @@ export async function signupLogin(o: { url: string; out: string }) {
     const signupAt = { path: pathOf(new URL(page.url())), title: await page.title() };
     const submit = await visible(page, "button[type=submit], input[type=submit]");
     if (submit) await submit.click(); else await e.press("Enter");
+    // ignore: a page with no load event is read as it is
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await ready(page);
     const mail = await mailTo(email), origin = new URL(o.url).origin;

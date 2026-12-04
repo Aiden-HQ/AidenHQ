@@ -80,6 +80,7 @@ export function createOps(d: {
   const record = (): Record_ | undefined => { const v = get("pause"); return v ? (JSON.parse(v) as Record_) : undefined; };
   let chain: Promise<unknown> = Promise.resolve();
   /** One platform action at a time: two pauses or a pause and a resume never interleave. */
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   const serial = <T>(f: () => Promise<T>): Promise<T> => { const p = chain.then(f, f); chain = p.catch(() => {}); return p; };
 
   const paused = () => get("paused") === "1";

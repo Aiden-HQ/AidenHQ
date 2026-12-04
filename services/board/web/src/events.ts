@@ -25,6 +25,7 @@ function open() {
       let issue: string | undefined;
       try {
         issue = JSON.parse((e as MessageEvent).data)?.issue;
+      // ignore: an event with no JSON carries no issue
       } catch {}
       for (const h of handlers.get(name) ?? []) h(issue);
     });

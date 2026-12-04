@@ -43,7 +43,7 @@ export function SetupPaths({ flow, board, org, reload, fail, restartFor, onSaved
       if (on) localStorage.setItem(key, "1");
       else localStorage.removeItem(key);
     } catch {
-      /* no storage: this page only */
+      /* ignore: no storage: this page only */
     }
   };
   const path: Path = initial ?? "basic";

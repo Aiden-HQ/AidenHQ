@@ -32,7 +32,7 @@ function logTail(dir: string, n: number | null): string | null {
   } catch {
     return null;
   } finally {
-    if (fd !== undefined) { try { closeSync(fd); } catch { /* already closed */ } }
+    if (fd !== undefined) { try { closeSync(fd); } catch { /* ignore: already closed */ } }
   }
 }
 

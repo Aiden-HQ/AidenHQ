@@ -27,7 +27,7 @@ function errorMessage(text: string): string {
       if (typeof message === "string" && message) return typeof type === "string" && type ? `${type}: ${message}` : message;
       return JSON.stringify(error).slice(0, 300);
     }
-  } catch { /* not JSON */ }
+  } catch { /* ignore: not JSON */ }
   return text.slice(0, 300);
 }
 
@@ -60,7 +60,7 @@ export function paperclipClient({ url, token, lane, headers, timeoutMs = 20_000,
   const fail = async (res: Response, method: string, path: string): Promise<never> => {
     const text = await res.text();
     let body: unknown;
-    try { body = text ? JSON.parse(text) : undefined; } catch { /* not JSON */ }
+    try { body = text ? JSON.parse(text) : undefined; } catch { /* ignore: not JSON */ }
     throw new PaperclipError(`Paperclip ${method} ${path.split("?")[0]} → ${res.status}: ${errorMessage(text)}`, res.status, body);
   };
   return {

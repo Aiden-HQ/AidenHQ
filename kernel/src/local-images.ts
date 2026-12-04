@@ -239,6 +239,7 @@ async function buildOne(builder: string, b: LocalBuild, d: LocalImageDeps) {
       const l = await d.docker(["logs", "--tail", "400", box.container], { timeoutMs: 60_000 });
       tail = `${l.stdout}${l.stderr}`.slice(-TAIL);
     } finally {
+      // ignore: releasing the box is best effort after the run ended
       await d.call("/job/release", { container: box.container, destroy: true }).catch(() => {});
     }
     if (waitFailed) fail(`${b.service}: the build box was lost before it finished: ${waitFailed}`);

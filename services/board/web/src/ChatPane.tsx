@@ -198,6 +198,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       if (chat) unsentEdit(draftKeyOf(chat.id), (m) => Object.fromEntries(Object.entries(m).filter(([k]) => k !== sendId)));
       if (view.movedTo) (toast(`Sent to ${view.movedTo}`), setOutbox(refId, (p) => p.filter((x) => x.sendId !== sendId)));
       else setOutbox(refId, (p) => p.map((x) => (x.sendId === sendId ? { ...x, text, state: "sent" } : x)));
+      // ignore: the next event or poll refreshes it
       await Promise.all([loadCached(chatQuery(refId).key, chatQuery(refId).fetch, false, true), reloadList()]).catch(() => {});
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
@@ -234,6 +235,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       }
       // Sent: a refresh that fails is never a Retry (that would post it twice); the next event or poll brings it.
       // Through the cache, not this view: it may have closed by now.
+      // ignore: the next event or poll refreshes it
       await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
     };
     liveSends.add(sendId);
@@ -252,6 +254,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       if (!waitSince) throw new Error("This question was already answered or has changed.");
       await api.answer(refId, t, waitSince);
       const q = chatQuery(refId);
+      // ignore: the next event or poll refreshes it
       await Promise.all([loadCached(q.key, q.fetch, false, true), reloadList()]).catch(() => {});
     },
     [refId, waitSince, reloadList],
@@ -263,6 +266,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       () => toast(on ? `Settled “${shortTitle(chat!.title)}”` : "Back in the active list"),
       (e: Error) => toast(`Couldn't ${on ? "settle" : "reopen"}: ${e.message}`),
     );
+    // ignore: the next event or poll refreshes it
     await Promise.all([load(), reloadList()]).catch(() => {});
   }
 
@@ -867,6 +871,7 @@ export function Composer({ initialText, placeholder, draftKey, mobile, crew = []
     try {
       if (text) localStorage.setItem(draftKey, text);
       else localStorage.removeItem(draftKey);
+    // ignore: no storage: the draft isn't kept
     } catch {}
   }, [draftKey, text]);
   // The box grows with its text. Resetting its height lays out the whole conversation above it, so that happens only

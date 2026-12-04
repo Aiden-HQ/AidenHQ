@@ -133,6 +133,7 @@ export function createModuleSecrets(deps: {
     try {
       const v = JSON.parse(raw);
       if (v && typeof v === "object" && !Array.isArray(v)) return v;
+    // ignore: a value that isn't JSON is refused below
     } catch {}
     throw fail(409, "conflict", "the stored value isn't a JSON map, so no key is merged into it");
   };
@@ -183,6 +184,7 @@ export function createModuleSecrets(deps: {
         deps.log("module secret key saved", { module, secret, key, cleared: !entry });
       };
       const p = mapLock.then(run, run);
+      // ignore: the lock's tail ignores a failed step; its own caller gets the error
       mapLock = p.catch(() => {});
       return p;
     },

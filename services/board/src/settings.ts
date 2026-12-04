@@ -199,6 +199,7 @@ export function readSources(files: { compiled?: string; catalog?: string; grants
   let lastRev = null;
   try {
     lastRev = last ? JSON.parse(last) : null;
+  // ignore: an unreadable last revision reads as none
   } catch {}
   return { compiled, catalog, grants, lastRev };
 }

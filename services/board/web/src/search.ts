@@ -83,6 +83,7 @@ export function useTaskSearch(text: string, keep: (c: WorkCard) => boolean, acti
     const timer = setInterval(() => {
       if (document.hidden || running) return;
       running = true;
+      // ignore: a failed refresh runs again on the next tick
       refresh().catch(() => {}).finally(() => (running = false));
     }, REFRESH_MS);
     return () => { gone = true; clearInterval(timer); };
