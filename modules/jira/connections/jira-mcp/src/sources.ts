@@ -1,7 +1,9 @@
-// src_jira writer (docs/design/sources.md), run inside jira-mcp to share its OAuth token pair. It reads through Atlassian's MCP server (searchJiraIssuesUsingJql, site pinned by the proxy):
-// the sign-in's "agent-interface" scopes are refused by Jira's REST and Agile APIs, so issue sprints come from the issues' sprint field and the boards list and board-to-sprint mapping hourly from the MCP board tools.
-// Every 15 minutes: issues updated since the cursor (first pass: the last BASELINE_DAYS days, as baseline). Weekly: issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal).
-// Optional one-time history backfill per listed project (history_projects, 365 days; syncHistory). Confluence pages share this schema, DDL and sign-in (src/confluence.ts). No LLM.
+// src_jira writer (docs/design/sources.md), run inside jira-mcp to share its OAuth token pair. It reads through Atlassian's MCP server (site pinned by the proxy): the sign-in's "agent-interface" scopes are refused by Jira's REST and Agile APIs.
+// Every 15 minutes: issues updated since the cursor (first pass: the last BASELINE_DAYS days, as baseline), read with view "full" and the field ids named: the default "compact" view drops resolution, parent and every custom field. The sprint and story-point
+// custom field ids differ per site: found once a day from a sample of sprint issues (discoverFields). Hourly: boards, and every non-kanban board's sprints (id, name, state, dates, goal) and board-to-sprint mapping from the MCP board tools.
+// Then the changelog queue (syncChangelogs): every issue whose changelog was not read at its current updated time, newest first, time-bounded: the backfill of old rows and the incremental follow-up are the same query.
+// Weekly: issues updated in the last 30 days that Jira no longer returns are marked deleted (no delete signal). Optional one-time history backfill per listed project (history_projects, 365 days; syncHistory).
+// Confluence pages share this schema, DDL and sign-in (src/confluence.ts). No LLM.
 import type { Logger } from "pino";
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
@@ -12,9 +14,9 @@ const ISSUE: Table = {
     key: "text", project: "text", issue_type: "text", summary: "text", description: "text", description_truncated: "boolean", status: "text",
     status_category: "text", assignee_id: "text", assignee: "text", reporter_id: "text", priority: "text", labels: "text[]", fix_versions: "text[]",
     parent_key: "text", sprint: "text", sprint_ids: "integer[]", due_date: "date", resolution: "text", resolved_at: "timestamptz",
-    created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text", deleted: "boolean",
+    created_at_src: "timestamptz", source_updated_at: "timestamptz", url: "text", deleted: "boolean", story_points: "double precision",
   },
-  tracked: ["summary", "status", "assignee_id", "priority", "labels", "fix_versions", "parent_key", "sprint", "due_date", "resolution", "deleted"],
+  tracked: ["summary", "status", "assignee_id", "priority", "labels", "fix_versions", "parent_key", "sprint", "due_date", "resolution", "story_points", "deleted"],
   scope: "project",
   url: "url",
   search: ["summary", "description"],
@@ -42,6 +44,20 @@ const BOARD_SPRINT: Table = {
   scope: "board_id",
 };
 
+/** One field change from an issue's history: entry_no is the entry's position in Jira's oldest-first list (history only grows, so it is stable), item_no the item inside it. */
+const ISSUE_CHANGE: Table = {
+  name: "issue_change",
+  key: ["issue_key", "entry_no", "item_no"],
+  cols: {
+    issue_key: "text", entry_no: "integer", item_no: "integer", project: "text", changed_at: "timestamptz", author_id: "text", author: "text",
+    field: "text", field_id: "text", from_id: "text", from_value: "text", to_id: "text", to_value: "text",
+  },
+  tracked: [],
+  scope: "project",
+};
+/** Per issue: the updated time its changelog was read at and the field ids it was read with (the queue in syncChangelogs: stale, read with other ids, or missing means read it). */
+const CHANGELOG_SYNC: Table = { name: "issue_changelog_sync", key: ["issue_key"], cols: { issue_key: "text", synced_for: "timestamptz", fields_key: "text" }, tracked: [] };
+
 export const PAGE_T: Table = {
   name: "confluence_page",
   key: ["page_id"],
@@ -63,13 +79,16 @@ ${tableDdl("src_jira", SPRINT)}
 ${tableDdl("src_jira", USERS)}
 ${tableDdl("src_jira", BOARD)}
 ${tableDdl("src_jira", BOARD_SPRINT)}
+${tableDdl("src_jira", ISSUE_CHANGE)}
+${tableDdl("src_jira", CHANGELOG_SYNC)}
+ALTER TABLE src_jira.issue ADD COLUMN IF NOT EXISTS story_points double precision;
 CREATE OR REPLACE VIEW src_jira.issues AS
   SELECT key, project, issue_type, summary, description, description_truncated, status, status_category, assignee_id, assignee, reporter_id, priority,
-    labels, fix_versions, parent_key, sprint, sprint_ids, due_date, resolution, resolved_at, created_at_src, source_updated_at, url, deleted, ${common}, tsv
+    labels, fix_versions, parent_key, sprint, sprint_ids, due_date, resolution, resolved_at, created_at_src, source_updated_at, url, deleted, ${common}, tsv, story_points
   FROM src_jira.issue;
-COMMENT ON VIEW src_jira.issues IS 'Jira issues on the configured site. source_updated_at is Jira''s; first_seen_at ours; baseline = from the first sync (not a recent change). sprint = the active (else latest) sprint''s name; sprint_ids join src_jira.sprints. description is plain text capped at 4 KB (description_truncated; url for the rest). deleted = gone from Jira (weekly check). People: assignee_id/reporter_id join src_jira.users. Field changes: src_jira.changes.';
+COMMENT ON VIEW src_jira.issues IS 'Jira issues on the configured site. source_updated_at is Jira''s; first_seen_at ours; baseline = from the first sync (not a recent change). sprint = the active (else latest) sprint''s name; sprint_ids (every sprint the issue was in) join src_jira.sprints; resolved_at/resolution/parent_key/story_points as Jira has them. description is plain text capped at 4 KB (description_truncated; url for the rest). deleted = gone from Jira (weekly check). People: assignee_id/reporter_id join src_jira.users. Field changes since we started watching: src_jira.changes; the full history (status, sprint, resolution, assignee, story points): src_jira.issue_changelog.';
 CREATE OR REPLACE VIEW src_jira.sprints AS SELECT sprint_id, board_id, name, state, start_date, end_date, complete_date, goal, ${common} FROM src_jira.sprint;
-COMMENT ON VIEW src_jira.sprints IS 'Jira sprints seen on issues (board_id = the Jira board); the full list is src_jira.board_sprints.';
+COMMENT ON VIEW src_jira.sprints IS 'Every sprint of every board the signed-in account can list (board_id = the board it was created on): name, state active/future/closed, start, end, complete dates, goal. Hourly. Sprints on boards the account cannot see are missing (their ids stay in issues.sprint_ids).';
 CREATE OR REPLACE VIEW src_jira.boards AS SELECT board_id, name, type, project_keys, filter_id, filter_jql, ${common} FROM src_jira.board;
 COMMENT ON VIEW src_jira.boards IS 'Every Jira board the signed-in owner can see (type scrum or kanban; project_keys and filter_jql = what the board shows). Hourly.';
 CREATE OR REPLACE VIEW src_jira.board_sprints AS SELECT board_id, sprint_id, state, start_date, end_date, complete_date, ${common} FROM src_jira.board_sprint;
@@ -77,13 +96,16 @@ COMMENT ON VIEW src_jira.board_sprints IS 'Board to sprint mapping from the boar
 CREATE OR REPLACE VIEW src_jira.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_jira.change;
 COMMENT ON VIEW src_jira.changes IS 'Field changes after the baseline: entity issue (scope = project key), confluence_page (scope = space key), sprint, board or board_sprint (scope = board id), with observed_at (when the sync saw it; Jira''s own time is the row''s source_updated_at).';
+CREATE OR REPLACE VIEW src_jira.issue_changelog AS
+  SELECT issue_key, project, changed_at, field, from_value, to_value, from_id, to_id, author_id, author, field_id, entry_no, item_no, seq FROM src_jira.issue_change;
+COMMENT ON VIEW src_jira.issue_changelog IS 'Jira''s own change history per issue (Jira''s time, not ours): status transitions (field status, from_value to to_value, e.g. In Progress to Done), sprint changes (field Sprint: from/to are the comma-separated sprint names, from_id/to_id the sprint ids that join src_jira.sprints), resolution, assignee and story points, with the author (join src_jira.users). Read from the first sync, oldest issues last; a changed issue is re-read within the hour. Time in a status = the gap between consecutive status rows of one issue.';
 CREATE OR REPLACE VIEW src_jira.confluence_pages AS
   SELECT page_id, space, title, url, owner_id, owner_name, last_modified_by, created_at_src, source_updated_at, version, body_excerpt,
     summary, summary_rev, summary_model, summary_prompt, summarized_at, ${common}, tsv
   FROM src_jira.confluence_page;
 COMMENT ON VIEW src_jira.confluence_pages IS 'Confluence pages on the configured site (pages modified in the last 30 days, then every change; Confluence is not in src_docs). Metadata, the link, a search excerpt, and a short summary by a cheap model (summary_model, summary_prompt) of version summary_rev, made once the page was quiet 3 hours: a pointer for finding pages, never evidence. Read the page live (getConfluenceContent, or Glean) before quoting, claiming or acting on it. space = space key. owner_id = the page creator''s account id (join src_jira.users). baseline = from the first sync. Changes (title, version = an edit, space = moved, owner_id): src_jira.changes, entity confluence_page, scope = space.';
 COMMENT ON TABLE src_jira.users IS 'Jira people by account id: display name, email (from the issue payloads, else getJiraUser; a hidden profile is retried weekly, a stored address refreshed monthly and cleared when Jira stops exposing it).';
-GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints TO agents_open;`;
+GRANT SELECT ON src_jira.confluence_pages, src_jira.issues, src_jira.sprints, src_jira.changes, src_jira.users, src_jira.boards, src_jira.board_sprints, src_jira.issue_changelog TO agents_open;`;
 
 export const textsOf = (r: Awaited<ReturnType<CallJira>>): string[] => (Array.isArray(r.content) ? r.content : []).filter((c: any) => c?.type === "text").map((c: any) => String(c.text));
 
@@ -119,45 +141,92 @@ function plain(v: unknown): string | null {
   return out.join("").trim();
 }
 
-/** The sprint field: whichever field holds sprint objects (its custom field id differs per site). */
-function sprintsOf(fields: Record<string, any>): any[] {
-  for (const v of Object.values(fields ?? {})) if (Array.isArray(v) && v.length && v.every((s) => s && typeof s === "object" && "boardId" in s && "state" in s)) return v;
-  return [];
+/** The custom fields (view full): {label: {id, value}}, the first value present among the field ids given. */
+function customOf(f: Record<string, any>, ...ids: (string | undefined)[]): unknown {
+  for (const c of Object.values(f?.customFields ?? {}) as { id?: string; value?: unknown }[]) if (c?.id && ids.includes(c.id) && c.value != null) return c.value;
+  return undefined;
 }
 
-function issueRow(i: any, site: string): Row {
+const isPoints = (label: string) => /^story points?( estimate)?$/i.test(label.trim());
+const isSprints = (v: unknown): v is any[] => Array.isArray(v) && v.length > 0 && v.every((s) => s && typeof s === "object" && "id" in s && "boardId" in s && "state" in s);
+
+function issueRow(i: any, site: string, ids: FieldIds): Row {
   const f = i.fields ?? {};
-  const sprints = sprintsOf(f);
+  const raw = customOf(f, ids.sprint);
+  const sprints = isSprints(raw) ? raw : [];
   const current = sprints.find((s) => s.state === "active") ?? sprints.at(-1);
   const d = capText(plain(f.description));
+  const points = customOf(f, ...ids.points);
   return {
     key: i.key, project: f.project?.key ?? String(i.key).split("-")[0], issue_type: f.issuetype?.name ?? null, summary: capText(f.summary ?? null).text,
     description: d.text, description_truncated: d.truncated, status: f.status?.name ?? null, status_category: f.status?.statusCategory?.name ?? null,
     assignee_id: f.assignee?.accountId ?? null, assignee: f.assignee?.displayName ?? null, reporter_id: f.reporter?.accountId ?? null, priority: f.priority?.name ?? null,
     labels: [...(f.labels ?? [])].sort(), fix_versions: (f.fixVersions ?? []).map((v: any) => v.name).sort(), parent_key: f.parent?.key ?? null,
-    sprint: current?.name ?? null, sprint_ids: sprints.map((s) => Number(s.id)).filter(Number.isFinite), due_date: f.duedate ?? null,
+    // Field ids unknown because discovery failed: leave the stored sprint and points alone rather than clear them.
+    ...(ids.failed ? {} : { sprint: current?.name ?? null, sprint_ids: sprints.map((s) => Number(s.id)).filter(Number.isFinite), story_points: Number.isFinite(Number(points)) && points != null ? Number(points) : null }),
+    due_date: f.duedate ?? null,
     resolution: f.resolution?.name ?? null, resolved_at: f.resolutiondate ?? null, created_at_src: f.created ?? null, source_updated_at: f.updated ?? null,
     url: `${site.replace(/\/$/, "")}/browse/${i.key}`, deleted: false,
   };
 }
 
-async function* search(call: CallJira, jql: string, fields: string[]): AsyncGenerator<any> {
+/** The ids of this site's sprint and story-point custom fields (they differ per site), as found by discoverFields; absent when the site has none. */
+type FieldIds = { sprint?: string; points: string[]; failed?: boolean };
+const ISSUE_FIELDS = ["summary", "description", "status", "assignee", "reporter", "creator", "priority", "issuetype", "created", "updated", "labels", "fixVersions", "project", "duedate", "parent", "resolution", "resolutiondate"];
+const FIELD_TTL_MS = DAY;
+const discovered = new WeakMap<CallJira, { at: number; ids: FieldIds }>();
+
+/**
+ * Field ids from a sample of recent sprint issues read with every field (Jira's field list is not offered through the MCP): the sprint field is the custom field holding sprint objects, the story-point field the one labelled
+ * "Story Points" or "Story point estimate". Kept a day. A field a site lacks (no Jira Software) is kept as none. Any other failed lookup (a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
+ */
+async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logger, "warn">): Promise<FieldIds> {
+  const hit = discovered.get(call);
+  if (hit && now - hit.at < FIELD_TTL_MS) return hit.ids;
+  const ids: FieldIds = { points: [] };
+  const sample = async (jql: string) => searchPage(await call("searchJiraIssuesUsingJql", { jql, fields: ["*all"], maxResults: 25, view: "evidence" })).issues;
+  const learn = (issues: any[]) => {
+    for (const i of issues)
+      for (const [label, c] of Object.entries(i.fields?.customFields ?? {}) as [string, { id?: string; value?: unknown }][]) {
+        if (typeof c?.id !== "string") continue;
+        if (!ids.sprint && isSprints(c.value)) ids.sprint = c.id;
+        if (isPoints(label) && !ids.points.includes(c.id)) ids.points.push(c.id); // company- and team-managed projects can use different fields
+      }
+  };
+  try {
+    // The sprint field and Atlassian's two built-in story-point names (points on projects without sprints, e.g. kanban). A site without Jira Software answers that the field does not exist: an answer (none), kept; any other failure (a throttled call) is not.
+    for (const jql of ["sprint is not EMPTY", '"Story Points" is not EMPTY', '"Story point estimate" is not EMPTY'])
+      learn(await sample(`${jql} ORDER BY updated DESC`).catch((err) => (/does not exist/i.test(String(err)) ? [] : Promise.reject(err))));
+  } catch (err) {
+    log?.warn({ err: String(err).slice(0, 200) }, "src_jira: sprint and story-point fields not found, issues are read without them and the changelog waits");
+    return { points: [], failed: true };
+  }
+  discovered.set(call, { at: now, ids });
+  return ids;
+}
+
+const fieldsKey = (ids: FieldIds) => [ids.sprint ?? "", ...[...ids.points].sort()].join(",");
+const fieldsFor = (ids: FieldIds) => [...ISSUE_FIELDS, ...(ids.sprint ? [ids.sprint] : []), ...ids.points];
+
+async function* search(call: CallJira, jql: string, fields: string[], view: "compact" | "full" = "compact"): AsyncGenerator<any> {
   let next: string | undefined;
   do {
-    const p = searchPage(await call("searchJiraIssuesUsingJql", { jql, fields, maxResults: PAGE, ...(next ? { nextPageToken: next } : {}) }));
+    const p = searchPage(await call("searchJiraIssuesUsingJql", { jql, fields, maxResults: PAGE, view, ...(next ? { nextPageToken: next } : {}) }));
     for (const i of p.issues) yield i;
     next = p.next;
   } while (next);
 }
 
-async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<void>, i: any, site: string, baseline: boolean): Promise<void> {
+/** Writes the issue row and its people; the row's upsert result. */
+async function putIssue(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, i: any, site: string, ids: FieldIds, baseline: boolean): Promise<string> {
   const f = i.fields ?? {};
-  await put(ISSUE, issueRow(i, site), baseline);
-  for (const s of sprintsOf(f))
-    await put(SPRINT, { sprint_id: Number(s.id), board_id: Number(s.boardId) || null, name: s.name ?? null, state: s.state ?? null, start_date: s.startDate ?? null, end_date: s.endDate ?? null, complete_date: s.completeDate ?? null, goal: s.goal || null }, baseline);
+  const r = await put(ISSUE, issueRow(i, site, ids), baseline);
   for (const u of [f.assignee, f.reporter, f.creator].filter((u: any) => u?.accountId))
     await put(USERS, { user_id: u.accountId, display_name: u.displayName ?? null, ...(u.emailAddress ? { email: u.emailAddress } : {}), is_bot: u.accountType === "app" }, false);
+  return r;
 }
+
+const fullSearch = (call: CallJira, jql: string, ids: FieldIds) => search(call, jql, fieldsFor(ids), "full");
 
 /** When each account's email was last looked up: a stored address is refreshed monthly, a person whose profile hides theirs is retried weekly. */
 const askedAt = new Map<string, number>();
@@ -200,17 +269,22 @@ export async function syncUserEmails(store: SourceStore, call: CallJira, now = D
 
 class Refused extends Error {}
 
-export async function syncJira(store: SourceStore, call: CallJira, site: string, now = Date.now()): Promise<number> {
+export async function syncJira(store: SourceStore, call: CallJira, site: string, now = Date.now(), log?: Pick<Logger, "warn">): Promise<number> {
   await store.migrate(DDL);
+  const ids = await discoverFields(call, now, log);
   let written = 0;
-  const put = async (t: Table, row: Row, baseline: boolean) => void ((await store.upsert(t, row, { baseline })) !== "same" && written++);
+  const put = async (t: Table, row: Row, baseline: boolean) => {
+    const r = await store.upsert(t, row, { baseline });
+    if (r !== "same") written++;
+    return r;
+  };
   const st = await store.scope("issues");
   const baseline = !st.baselined;
   const since = st.cursor ? Date.parse(st.cursor) : now - BASELINE_DAYS * DAY;
   const minutes = Math.ceil((now - since + LATE_WINDOW_MS) / 60_000); // re-reads the late-item window: unchanged rows are no-ops
   let newest = st.cursor ?? new Date(since).toISOString();
-  for await (const i of search(call, `updated >= -${minutes}m ORDER BY updated ASC`, ["*navigable"])) {
-    await putIssue(put, i, site, baseline);
+  for await (const i of fullSearch(call, `updated >= -${minutes}m ORDER BY updated ASC`, ids)) {
+    await putIssue(put, i, site, ids, baseline);
     const u = i.fields?.updated;
     if (u && Date.parse(u) > Date.parse(newest)) newest = new Date(Date.parse(u)).toISOString();
   }
@@ -247,9 +321,14 @@ const HISTORY_BUDGET_MS = 5 * 60_000;
  */
 export async function syncHistory(store: SourceStore, call: CallJira, site: string, projects: string[], days: number, now = Date.now(), budgetMs = HISTORY_BUDGET_MS, log?: Pick<Logger, "warn">): Promise<number> {
   await store.migrate(DDL);
+  const ids = await discoverFields(call, now, log);
   let written = 0;
   const started = Date.now();
-  const put = async (t: Table, row: Row, baseline: boolean) => void ((await store.upsert(t, row, { baseline })) !== "same" && written++);
+  const put = async (t: Table, row: Row, baseline: boolean) => {
+    const r = await store.upsert(t, row, { baseline });
+    if (r !== "same") written++;
+    return r;
+  };
   for (const project of projects) {
     if (!/^[A-Za-z][A-Za-z0-9_]*$/.test(project)) {
       log?.warn({ project }, "src_jira history: not a project key, skipped");
@@ -264,8 +343,8 @@ export async function syncHistory(store: SourceStore, call: CallJira, site: stri
     try {
       const minutes = Math.ceil((now - Date.parse(newest)) / 60_000) + 5; // a short overlap: a resumed pass must reach its cursor inside the budget, and this is a one-time backfill of old issues
       done = true;
-      for await (const i of search(call, `project = "${project}" AND updated >= -${minutes}m ORDER BY updated ASC`, ["*navigable"])) {
-        await putIssue(put, i, site, true);
+      for await (const i of fullSearch(call, `project = "${project}" AND updated >= -${minutes}m ORDER BY updated ASC`, ids)) {
+        await putIssue(put, i, site, ids, true);
         const u = Date.parse(i.fields?.updated);
         if (u > Date.parse(newest)) newest = new Date(u).toISOString();
         if (Date.now() - started >= budgetMs) {
@@ -306,8 +385,13 @@ export async function syncBoards(store: SourceStore, call: CallJira, now = Date.
   await store.migrate(DDL);
   let written = 0;
   const failed: string[] = [];
-  const put = async (t: Table, row: Row, baseline: boolean) => void ((await store.upsert(t, row, { baseline })) !== "same" && written++);
+  const put = async (t: Table, row: Row, baseline: boolean) => {
+    const r = await store.upsert(t, row, { baseline });
+    if (r !== "same") written++;
+    return r;
+  };
   const baseline = !(await store.scope("boards")).baselined;
+  const sprintBaseline = !(await store.scope("sprints")).baselined;
   const boards = await pages(call, "listJiraBoards", {}, "boards");
   // An empty list means the tool is gated or the account sees no boards: say so rather than record an empty pass.
   if (!boards.length) throw new Error("listJiraBoards returned no boards (does the signed-in account have Jira Software access?)");
@@ -322,27 +406,125 @@ export async function syncBoards(store: SourceStore, call: CallJira, now = Date.
     }
     const f = cfg.filter ?? b.filter ?? {};
     await put(BOARD, { board_id: id, name: b.name ?? cfg.name ?? null, type: b.type ?? cfg.type ?? null, project_keys: [...keys].sort(), filter_id: f.id != null ? String(f.id) : null, filter_jql: capText(f.query ?? f.jql ?? null).text }, baseline);
-    // Only scrum boards have sprints; one board's sprint error (e.g. sprints switched off) doesn't fail the pass.
-    if (String(b.type ?? cfg.type ?? "").toLowerCase() !== "scrum") continue;
-    const sprints = await pages(call, "listJiraBoardSprints", { boardId: id }, "sprints").catch((err) => (failed.push(`${id}: ${String(err).slice(0, 120)}`), []));
-    for (const s of sprints)
-      if (Number.isFinite(Number(s.id))) await put(BOARD_SPRINT, { board_id: id, sprint_id: Number(s.id), state: s.state ?? null, start_date: s.startDate ?? null, end_date: s.endDate ?? null, complete_date: s.completeDate ?? null }, baseline);
+    // Kanban boards have no sprints; any other type may (company-managed "scrum", team-managed "simple"). A board with sprints switched off answers 400: expected, not a failure; any other board's error doesn't fail the pass.
+    if (String(b.type ?? cfg.type ?? "").toLowerCase() === "kanban") continue;
+    const sprints = await pages(call, "listJiraBoardSprints", { boardId: id }, "sprints").catch((err) => (/does not support sprints/i.test(String(err)) || failed.push(`${id}: ${String(err).slice(0, 120)}`), []));
+    for (const s of sprints) {
+      const sid = Number(s.id);
+      if (!Number.isFinite(sid)) continue;
+      await put(BOARD_SPRINT, { board_id: id, sprint_id: sid, state: s.state ?? null, start_date: s.startDate ?? null, end_date: s.endDate ?? null, complete_date: s.completeDate ?? null }, baseline);
+      await put(SPRINT, { sprint_id: sid, board_id: Number(s.originBoardId) || id, name: s.name ?? null, state: s.state ?? null, start_date: s.startDate ?? null, end_date: s.endDate ?? null, complete_date: s.completeDate ?? null, goal: s.goal || null }, sprintBaseline);
+    }
   }
   if (failed.length) log?.warn({ boards: failed }, "src_jira: some boards' sprints couldn't be read");
   await store.saveScope("boards", new Date(now).toISOString(), true);
+  await store.saveScope("sprints", null, true);
+  return written;
+}
+
+/** A changelog pass stops starting new issues after this long; the queue is the table itself, so the next pass picks up where this one stopped. */
+const CHANGELOG_BUDGET_MS = 4 * 60_000;
+const CHANGELOG_BATCH = 50;
+const CHANGELOG_PAGE = 50;
+/** A pause between issues: the backfill reads thousands of changelogs one call each, and Atlassian's per-user rate limit is not published. */
+const CHANGELOG_PACE_MS = 200;
+const SIMPLE_FIELDS = new Set(["status", "resolution", "assignee"]);
+
+/** Jira answers 404 for an issue that is gone or hidden; any other failure (authorization, the MCP session, a rate limit) may pass. */
+const permanent = (err: unknown) => /Issue does not exist or you do not have permission/i.test(String(err));
+
+/** The changelog items worth keeping: status, resolution, assignee, and the sprint and story-point fields by their ids. */
+function keptItems(it: any, ids: FieldIds): boolean {
+  return (ids.sprint != null && it?.fieldId === ids.sprint) || ids.points.includes(it?.fieldId) || SIMPLE_FIELDS.has(String(it?.field).toLowerCase());
+}
+
+/** Reads the issue's history page by page; false when the deadline came first (its pages so far are kept, the issue stays queued). */
+async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, call: CallJira, key: string, ids: FieldIds, deadline: number): Promise<boolean> {
+  const project = key.split("-")[0];
+  for (let at = 0; ; ) {
+    if (at > 0 && Date.now() >= deadline) return false;
+    const o = toolJson(await call("listJiraIssueChangelogs", { issueIdOrKey: key, startAt: at, maxResults: CHANGELOG_PAGE }), "listJiraIssueChangelogs");
+    if (!Array.isArray(o?.values)) throw new Error(`unexpected listJiraIssueChangelogs response for ${key}`);
+    const entries: any[] = o.values;
+    for (const [n, e] of entries.entries())
+      for (const [k, it] of (e.items ?? []).entries()) {
+        if (!keptItems(it, ids)) continue;
+        await put(ISSUE_CHANGE, {
+          issue_key: key, entry_no: at + n, item_no: k, project, changed_at: e.created ?? null, author_id: e.author?.accountId ?? null, author: e.author?.displayName ?? null,
+          field: it.field ?? null, field_id: it.fieldId ?? null, from_id: it.from ?? null, from_value: capText(it.fromString ?? null, 1024).text, to_id: it.to ?? null, to_value: capText(it.toString ?? null, 1024).text,
+        }, true);
+      }
+    at += entries.length;
+    if (!entries.length || o.isLast === true || (o.isLast === undefined && !(Number(o.total) > at))) return true;
+  }
+}
+
+/**
+ * The changelog queue: issues whose changelog was not read at their current updated time (never read: the backfill of rows from before this existed or from a history pass; stale: an edit since), newest first.
+ * Each batch re-reads the issues in full first (rows written by an older sync lack resolution, parent and sprint; written as baseline, so no field change is logged), then each issue's changelog, then marks the issue read.
+ * Time-bounded; a transient error skips that issue until the next pass, a permanent one (the issue is gone or hidden) marks it read. Returns rows written; throws when issues failed so the ingest run shows it.
+ */
+export async function syncChangelogs(store: SourceStore, call: CallJira, site: string, now = Date.now(), budgetMs = CHANGELOG_BUDGET_MS, log?: Pick<Logger, "warn">, paceMs = CHANGELOG_PACE_MS): Promise<number> {
+  await store.migrate(DDL);
+  const ids = await discoverFields(call, now, log);
+  if (ids.failed) throw new Error("sprint and story-point fields not discovered; the changelog queue waits");
+  let written = 0;
+  const put = async (t: Table, row: Row, baseline: boolean) => {
+    const r = await store.upsert(t, row, { baseline });
+    if (r !== "same") written++;
+    return r;
+  };
+  const started = Date.now();
+  const deadline = started + budgetMs;
+  const skipped: string[] = [];
+  let failures = 0;
+  while (Date.now() - started < budgetMs) {
+    const { rows } = await store.pool.query(
+      `SELECT i.key, i.source_updated_at FROM src_jira.issue i LEFT JOIN src_jira.issue_changelog_sync s ON s.issue_key = i.key
+       WHERE NOT i.deleted AND (s.issue_key IS NULL OR s.synced_for IS DISTINCT FROM i.source_updated_at OR s.fields_key IS DISTINCT FROM $2) AND i.key <> ALL($1::text[])
+       ORDER BY i.source_updated_at DESC NULLS LAST LIMIT ${CHANGELOG_BATCH}`,
+      [skipped, fieldsKey(ids)],
+    );
+    if (!rows.length) break;
+    const batch = rows as { key: string; source_updated_at: Date | null }[];
+    // Only the revision the queue holds is written here, silently; a newer one is the live sync's to log.
+    const held = new Map(batch.map((r) => [r.key, r.source_updated_at?.getTime() ?? null]));
+    for await (const i of fullSearch(call, `key in (${batch.map((r) => `"${r.key}"`).join(",")})`, ids)) {
+      const at = held.get(i.key);
+      if (at === null || at === Date.parse(i.fields?.updated)) await putIssue(put, i, site, ids, true);
+    }
+    for (const r of batch) {
+      if (Date.now() - started >= budgetMs) break;
+      try {
+        if (!(await readChangelog(put, call, r.key, ids, deadline))) break;
+      } catch (err) {
+        if (!permanent(err)) {
+          failures++;
+          skipped.push(r.key);
+          log?.warn({ key: r.key, err: String(err).slice(0, 200) }, "src_jira changelog: issue skipped until the next pass");
+          continue;
+        }
+      }
+      await put(CHANGELOG_SYNC, { issue_key: r.key, synced_for: r.source_updated_at, fields_key: fieldsKey(ids) }, true);
+      if (paceMs) await new Promise((res) => setTimeout(res, paceMs));
+    }
+  }
+  if (failures) throw new Error(`${failures} issues' changelogs could not be read (will retry)`);
   return written;
 }
 
 export function startSync(store: SourceStore, call: CallJira, site: string, log: Logger, history: { projects: string[]; days: number } = { projects: [], days: 365 }, everyMs = 15 * 60_000, boardsEveryMs = 60 * 60_000): void {
   SourceStore.schedule("src_jira sync", async () => {
     try {
-      const rows = await store.run("jira", "issues", () => syncJira(store, call, site));
+      const rows = await store.run("jira", "issues", () => syncJira(store, call, site, Date.now(), log));
       log.info({ rows }, "src_jira sync done");
     } catch (err) {
       log.warn({ err: String(err).slice(0, 300) }, "src_jira sync failed");
     }
     // Email enrichment runs whether or not the issue search did (Confluence page owners land in src_jira.users too); its own ingest_run, never fails the pass.
     await store.run("jira", "user_emails", () => syncUserEmails(store, call)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira user emails failed"));
+    // The changelog queue (the backfill and the follow-up of every edit): its own ingest_run, never fails the live pass.
+    await store.run("jira", "changelog", () => syncChangelogs(store, call, site, Date.now(), CHANGELOG_BUDGET_MS, log)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira changelog failed"));
     // The listed projects' history, once each (resumes across passes); its own ingest_run, and never fails the live pass.
     if (history.projects.length)
       await store.run("jira", "history", () => syncHistory(store, call, site, history.projects, history.days, Date.now(), HISTORY_BUDGET_MS, log)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira history failed"));

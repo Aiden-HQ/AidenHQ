@@ -11,7 +11,7 @@ contributes:
   warehouse.sources:
     - schema: src_jira
       writer: jira-mcp
-      about: "src_jira.issues / sprints / confluence_pages (Confluence page metadata + a cheap summary: a pointer, never evidence; read the page live) / changes / users"
+      about: "src_jira.issues (resolution, parent, sprint, story points) / sprints / boards / issue_changelog (status and sprint history) / confluence_pages (Confluence page metadata + a cheap summary: a pointer, never evidence; read the page live) / changes / users"
       identity: users
       views:
         - { name: issues, time: ingested_at, project: project, tsv: true }
