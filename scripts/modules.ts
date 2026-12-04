@@ -939,6 +939,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   ].filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => [r.toLowerCase(), r])).values()];
   settings.listed_repos = listedRepos.join(",");
   // Derived, for the kernel: each Maintainer repo and whether security work may push and open PRs there (security_prs; kernel/src/security-prs.ts).
+  // The Maintainer service and github-mcp read maintainer_repos with an SDK whose parser refuses the key, which would stop every
+  // Maintainer tool: an entry carrying it is refused here until their pins move to SDK 0.5.35 (the follow-up deletes this line).
+  if ([settings.maintainer_repos ?? []].flat().some((e: unknown) => typeof e === "object" && e !== null && "triage_cap_per_author_day" in e)) fail("settings.maintainer_repos: triage_cap_per_author_day can't be set yet: the Maintainer and github-mcp read it from SDK 0.5.35, which their pins don't take yet (every repo uses 5 until they do)");
   const securityPrs = enabled.includes("maintainer") ? Object.fromEntries(parseRepos(JSON.stringify([settings.maintainer_repos ?? []].flat())).map((r) => [r.repo, r.security_prs])) : {};
   // An old per-repo shape fails compile before anything is written (docs/design/code-review.md, Risk tiers); a Ship value its own editor would refuse fails here too (entries grant listed-repo authority).
   if (enabled.includes("ship") && !oldShape(settings.ship).length && validateShip(settings.ship).length) fail(`settings.ship: ${validateShip(settings.ship).join("; ")}`);
