@@ -16,7 +16,7 @@ An app is part of a module: its `apps:` entry in that module's `module.yaml` (of
 `modules/agent-builder/templates/app`), with the owner's settings for it (`share`, `panel`) in `instance.yaml` `apps.<name>`.
 Compile merges both into the one registry apps-mcp reads (`config/apps.modules.yaml`; fields: `apps-mcp/src/registry.ts`;
 details: [docs/configuration.md](../../docs/configuration.md#apps)). Besides how it runs, an app declares what it reaches,
-each an authority line on its module's apply card:
+each an authority line on its module's apply card (declarations only: the platform doesn't grant them to the app yet):
 
 - `sources: [<source>]`: warehouse sources it reads, by their `warehouse.sources` name (e.g. `github`), read-only.
 - `calls: { <connection>: [<tool>] }`: connection tools its own code calls as the app.

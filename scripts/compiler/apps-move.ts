@@ -9,10 +9,12 @@ type Obj = Record<string, any>;
 export const OWNER_FIELDS = ["share", "panel"] as const;
 export const APPS_FILE = "apps.yaml";
 
-/** An apps.yaml entry as a module's app and the owner's settings for it (undefined when it has none). */
+/** An apps.yaml entry as a module's app (its code in its own repository: `own_repo`) and the owner's settings for it (undefined when it has none). */
 export function splitApp(entry: Obj): { app: Obj; settings?: Obj } {
-  const app = Object.fromEntries(Object.entries(entry).filter(([k]) => !(OWNER_FIELDS as readonly string[]).includes(k)));
-  const settings = Object.fromEntries(OWNER_FIELDS.filter((k) => entry[k] != null).map((k) => [k, entry[k]]));
+  const app = Object.fromEntries(Object.entries(entry).flatMap(([k, v]): [string, unknown][] => ((OWNER_FIELDS as readonly string[]).includes(k) ? [] : [[k === "repo" ? "own_repo" : k, v]])));
+  // An empty share.groups was the old schema's default: dropped, so only the settings the owner can still set move.
+  const share = entry.share && Array.isArray(entry.share.groups) && !entry.share.groups.length ? Object.fromEntries(Object.entries(entry.share).filter(([k]) => k !== "groups")) : entry.share;
+  const settings = Object.fromEntries(OWNER_FIELDS.map((k): [string, unknown] => [k, k === "share" ? share : entry[k]]).filter(([, v]) => v != null));
   return { app, ...(Object.keys(settings).length ? { settings } : {}) };
 }
 

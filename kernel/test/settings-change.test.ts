@@ -268,7 +268,8 @@ test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel'
   git(w, "add", "-A"), git(w, "commit", "-qm", "an app"), git(w, "push", "-q", "origin", "HEAD:main");
   const tasks = [];
   const task = async (t) => (tasks.push(t), { id: "task-apps-move" });
-  const r = await apply.moveApps({ task, filed: () => filed.length > 0 });
+  const prior = () => filed.map((f) => ({ state: "review", branch: f.args.branch }));
+  const r = await apply.moveApps({ task, filed: prior });
   assert.equal(tasks[0].source.startsWith("apps-move:"), true);
   assert.equal(filed.length, 1);
   assert.equal(filed[0].task, "task-apps-move");
@@ -277,6 +278,12 @@ test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel'
   assert.equal(YAML.parse(git(bare, "show", `${sha}:modules/notes/module.yaml`)).apps[0].port, 8081);
   assert.deepEqual(YAML.parse(git(bare, "show", `${sha}:instance.yaml`)).apps, { notes: { panel: "Notes" } });
   assert.ok(r);
-  assert.equal(await apply.moveApps({ task, filed: () => filed.length > 0 }), undefined);
+  assert.equal(await apply.moveApps({ task, filed: prior }), undefined);
   assert.equal(filed.length, 1);
+  // Failed on this same main: not again. Failed because main moved on: filed again on the new main.
+  assert.equal(await apply.moveApps({ task, filed: () => [{ state: "failed", branch: filed[0].args.branch }] }), undefined);
+  git(w, "commit", "-q", "--allow-empty", "-m", "an owner's push"), git(w, "push", "-q", "origin", "HEAD:main");
+  assert.ok(await apply.moveApps({ task, filed: () => [{ state: "failed", branch: filed[0].args.branch }] }));
+  assert.equal(filed.length, 2);
+  assert.notEqual(filed[1].args.branch, filed[0].args.branch);
 });

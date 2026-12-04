@@ -733,10 +733,11 @@ export function createSettingsChanges(d: SettingsDeps) {
   }
   /**
    * A leftover apps.yaml moved into modules (scripts/compiler/apps-move.ts): written by the code host on a branch named for that
-   * apps.yaml's text and filed as a kernel.apply on the kernel task `task` gives it (one per text), tiered like any instance change.
-   * Nothing while the instance has no apps.yaml, or once that task holds an apply.
+   * apps.yaml's text and main's head, filed as a kernel.apply on the kernel task `task` gives it (one per text), tiered like any
+   * instance change. Nothing while the instance has no apps.yaml, while an apply on that task is open, landed or rejected, or
+   * when one already failed on this same main (an apply that failed because main moved is filed again on the new main).
    */
-  async function moveApps({ task, filed }: { task: (t: { title: string; description: string; source: string; role: string; quiet: true }) => Promise<{ id: string }>; filed: (task: string) => boolean }) {
+  async function moveApps({ task, filed }: { task: (t: { title: string; description: string; source: string; role: string; quiet: true }) => Promise<{ id: string }>; filed: (task: string) => { state: string; branch: string }[] }) {
     const repo = d.instanceRepo();
     if (!repo) return undefined;
     const names = appsOf((await d.main([APPS_FILE])).texts.get(APPS_FILE)).map((e) => String(e.name));
@@ -745,10 +746,10 @@ export function createSettingsChanges(d: SettingsDeps) {
     if (apps === undefined) return undefined;
     const key = blobSha(apps).slice(0, 12);
     const t = await task({ title: "Move apps.yaml into modules", source: `apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in the instance's apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and removes apps.yaml: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes when the apply ends." });
-    if (filed(t.id)) return undefined;
+    const branch = `settings/apps-move-${key}-${base.slice(0, 12)}`;
+    if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
     const taken = new Set(sources().catalog.filter((m) => m.tier !== "local").map((m) => String(m.name)));
     const files = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), taken });
-    const branch = `settings/apps-move-${key}`;
     const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
     const r = await d.file({ repo, branch, sha }, t.id, APPS_MOVE);
     d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });

@@ -524,7 +524,7 @@ const settingsChange = createSettingsChanges({
 });// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous kernel has exited.
 const moveApps = () => void settingsChange.moveApps({
   task: (t) => moduleTasks.file("kernel", t),
-  filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 1, { task, kinds: ["kernel.apply"] }).length > 0,
+  filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).map((r) => ({ state: r.state, branch: String((r.args as { branch?: unknown } | null)?.branch ?? "") })),
 }).catch((e) => log("apps.yaml move failed", { err: errText(e) }));
 afterPrevious(() => { once(moveApps, 90_000); every(moveApps, 60 * 60_000); });
 

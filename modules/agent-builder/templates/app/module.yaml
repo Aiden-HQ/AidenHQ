@@ -1,8 +1,7 @@
 # Role template: a local module (modules/<name>/ in the instance repo) holding one app and the agent that owns it. The
-# Engineer copies it, renames it (module, app, agent and routine), copies the app starter
-# (modules/apps-platform/starter) into app/ and fills in the app. Declare only what the app's plan names: the warehouse
-# sources it reads, the connection tools its code calls as the app, the actions people send its agent, the paths agents
-# read. An app with no Ask, actions or routines needs no agent of its own: drop `agents:`, `routines:` and the `actions:`,
+# Engineer copies it, renames it (module, app, agent and routine), copies the app starter into app/ (app/README.md) and
+# fills in the app. `sources`, `calls` and `actions` declare what the app's plan names (each a line on the apply card); the
+# platform doesn't grant them to the app yet, so the app reads and writes through its own database and its agent. An app with no Ask, actions or routines needs no agent of its own: drop `agents:`, `routines:` and the `actions:`,
 # and set `owner: app-maintainer`. Sharing it with people and pinning it in the nav are the owner's settings, in
 # instance.yaml `apps.<name>` (share, panel), never here.
 name: app-template

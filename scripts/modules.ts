@@ -957,20 +957,22 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // instance.yaml `projects:` (name → repos): the kernel puts each listed repo's tasks in that project (kernel/src/projects.ts); an unlisted repo gets its own.
   if (instance.projects != null) paperclip.projects = productsOf(instance.projects);
   const apps: Obj[] = [];
-  /** One module app into the registry: its code in its own repo (`repo:`, deployed from its branch like any repo app), else in its module's folder at the applied commit. */
+  /** One module app into the registry: its code in its own repository (`own_repo:`, deployed from its `branch` like any repo app), else in its module's folder at the applied commit. */
   const addApp = (app: Obj, mod: string, { root, local, isolation }: { root?: string; local: boolean; isolation?: unknown }) => {
-    const { isolation: iso, ...rest } = app;
+    const { isolation: iso, own_repo: ownRepo, ...rest } = app;
     const untrusted = isolationOf(iso ?? isolation, `app ${app.name}`, ["trusted", "untrusted"]) === "untrusted";
     for (const f of OWNER_FIELDS) if (app[f] != null) fail(`app ${app.name}: ${f} is the owner's setting: set it in instance.yaml apps.${app.name}.${f}, never in module ${mod}`);
+    for (const f of ["module", "pin", "source"]) if (app[f] != null) fail(`app ${app.name}: ${f} is set by the compiler, never in module ${mod}`);
+    checkDeclared(app, mod);
     if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
-    if (rest.repo != null) return void apps.push({ ...rest, ...(untrusted ? { untrusted: true } : {}) });
+    if (ownRepo != null) return void apps.push({ ...rest, repo: ownRepo, ...(untrusted ? { untrusted: true } : {}) });
     // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
     const pin = local ? instanceRevision : revision;
     // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
     const modRoot = resolve(root!), appDir = resolve(modRoot, String(app.path ?? "."));
     if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${mod}'s folder`);
     // `repo` names where the source is published, for people; the deploy reads the checkout (source, pin).
-    apps.push({ ...rest, repo: String(settings.product_repo || "local/instance"), path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: mod, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
+    apps.push({ repo: String(settings.product_repo || "local/instance"), ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: mod, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
   };
   const compose: Obj = { services: {}, secrets: {}, volumes: {}, networks: {} };
   // instance_name is optional and modules take it as text: unset it is "" so Slack's setup still renders. Set after the board's settings snapshot, which shows only values the instance has.
@@ -2236,6 +2238,17 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
       schedules: [{ schedule: `${heartbeatMinute(key)} */${hours} * * *`, timezone: settings.timezone, label: "heartbeat" }],
     }, "routine");
   }
+}
+
+/** An app's declared reach (sources, calls, actions, api.reads), checked here as apps-mcp's registry schema reads it (apps-mcp/src/registry.ts): one bad entry there would stop every app. */
+function checkDeclared(app: Obj, mod: string) {
+  const at = `module ${mod}: app ${app.name}`;
+  const strings = (v: unknown, re = /./) => Array.isArray(v) && v.every((x) => typeof x === "string" && re.test(x));
+  if (app.sources != null && !strings(app.sources)) fail(`${at}: sources is a list of warehouse source names`);
+  if (app.calls != null && (typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
+  const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs == null || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
+  if (app.actions != null && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
+  if (app.api?.reads != null && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
 }
 
 /** The owner's settings for apps (instance.yaml `apps.<name>`: share, panel), checked and merged into the compiled apps. An entry for an app of a module that is off is kept for when it is on. */
