@@ -21,7 +21,7 @@ import { liveActivity, type SessionSources } from "./live-activity.js";
 import { JOB_AFTER_TRIGGER_MS, lastOf, suggest, type LibraryNeed, type LibraryRow, type ScheduledRow } from "./library.js";
 import { ownerAlert } from "./notify.js";
 import { cachedActivity, lastRunsOf, liveRunsOf, makeRuns, pastRunsOf, type LiveRun, type Work } from "./runs.js";
-import { agentsView, roster, runTasks, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
+import { agentsView, roster, runTasks, teammateOf, workingOn, type RunContext, type TaskRef, type Working } from "./activity.js";
 import { type TimeFormat, timeFormatOf } from "./clock.js";
 import { OwnerWordsSchema, ROUTINE_PREFIX, RecurringSchema, change as recurringChange_, changeRecurring, exclusive, readyKey, recurringView, withLabel } from "./recurring.js";
 import { isRefusal, refusalText, scheduleSpec } from "@aidenhq/sdk/schedule";
@@ -2924,7 +2924,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       method: "GET",
       path: /^\/api\/connections$/,
       handle: async () => {
-        const data = await viaKernel(() => listed.list());
+        const [data, fleet] = await Promise.all([viaKernel(() => listed.list()), pc.agents().catch(() => [])]);
+        // Each agent's role (its teammate job) rides along so a picker reads "Rhea (Researcher)", not a bare persona name.
+        const jobs = new Map(fleet.flatMap((a) => { const job = teammateOf(a)?.job; return job ? [[a.id, job] as const] : []; }));
+        data.agents = data.agents.map((a) => (jobs.has(a.id) ? { ...a, job: jobs.get(a.id) } : a));
         await liveSignIns(true);
         const signIns = Object.fromEntries(await Promise.all(data.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth").map(async (c) => {
           const auth = allSignIns().find((x) => x.id === c.name)?.auth;

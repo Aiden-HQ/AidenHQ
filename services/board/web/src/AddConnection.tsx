@@ -28,12 +28,16 @@ export function authOf(mode: Mode, f: { header: string; value: string; clientId:
   return { mode };
 }
 
+export const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
+
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
 export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[]): Grants {
   const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
+  // With no write tool on there is nothing to review: a "reads and reviewed writes" grant saves as plain reads.
+  const writes = hasWrites(tools);
   return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
     const d = (g.destructive ?? []).filter((n) => live.has(n));
-    return [id, { access: g.access, ...(d.length ? { destructive: d } : {}) }] as const;
+    return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
   }));
 }
 
@@ -213,7 +217,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
 
         <section className="lc-step">
           <h2>Who uses it</h2>
-          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} />}
+          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={kind === "http" || tools === null || hasWrites(tools)} />}
         </section>
 
         <div className="lc-actions">
