@@ -49,6 +49,17 @@ describe("Home", () => {
     expect(row.textContent).not.toContain("Undo");
   });
 
+  it("slides a handled row away after its receipt has shown, and a refetch does not bring it back", async () => {
+    const { el } = await mountApp("#/");
+    await key("j");
+    await key("j");
+    await key("e");
+    await settle();
+    expect(el.querySelector(`#need-${card.id}`)?.textContent).toContain("Approved");
+    await act(async () => void (await new Promise((r) => setTimeout(r, 2000))));
+    expect(el.querySelector(`#need-${card.id}`)).toBeNull();
+  });
+
   it("snoozes an answer row on S: it leaves the list at once, and Undo in the page toast brings it back", async () => {
     const s = snoozeRoutes();
     const { el, sent } = await mountApp("#/", s.route);

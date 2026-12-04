@@ -23,6 +23,9 @@ const HomeLater = (p: Omit<ComponentProps<typeof SnoozeMenu>, "label" | "head" |
 import { addDays, ago, clockOpts, sourceDate, todayIn, untilLabel, when } from "./util";
 import "./home.css";
 
+/** How long a handled row shows its receipt, and the last stretch of it spent sliding away (home.css `need-out`). */
+const RECEIPT_MS = 1800;
+const SLIDE_MS = 250;
 type Toast = (text: string, action?: { label: string; run: () => void }) => void;
 /** A row answered or decided on this visit: its receipt, and the row itself (kept on screen after a refetch drops it). */
 type Receipt = { text: string; onUndo?: () => void; row: NeedRow };
@@ -86,17 +89,32 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   // a read of this visit is pinned or marked seen.
   const fresh = !!data && !q.stale;
   useEffect(() => void (fresh && !homeFrom.value && (homeFrom.value = data.since_from)), [data, fresh]);
-  // Answered and decided rows keep their receipt for this visit, even when a refetch still lists them.
+  // Answered and decided rows keep their receipt for this visit, even when a refetch still lists them: it is what marks the row
+  // handled. The row itself shows the receipt briefly, then slides away (`leaving`, then `gone`).
   const [receipts, setReceipts] = useState<Map<string, Receipt>>(() => new Map());
   // A row's first outcome stands for the visit: Later (its own request in flight) can't replace a decision that just landed,
   // and its Undo can't claim to reverse one. Clearing a receipt (Undo) is still allowed.
   const receipt = useCallback((row: NeedRow, r: Omit<Receipt, "row"> | null) => setReceipts((m) => { const k = rkey(row); if (r && m.has(k)) return m; const n = new Map(m); if (r) n.set(k, { ...r, row }); else n.delete(k); return n; }), []);
+  const [leaving, setLeaving] = useState<ReadonlySet<string>>(() => new Set());
+  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
+  const timers = useRef(new Map<string, number[]>());
+  useEffect(() => {
+    const t = timers.current;
+    const add = (k: string) => (s: ReadonlySet<string>) => new Set(s).add(k);
+    for (const k of receipts.keys()) {
+      if (t.has(k)) continue;
+      t.set(k, [window.setTimeout(() => setLeaving(add(k)), RECEIPT_MS - SLIDE_MS), window.setTimeout(() => setGone(add(k)), RECEIPT_MS)]);
+    }
+    // An undone receipt (cleared) never slides away.
+    for (const [k, ids] of t) if (!receipts.has(k)) (ids.forEach(clearTimeout), t.delete(k), setLeaving((s) => new Set([...s].filter((x) => x !== k))), setGone((s) => new Set([...s].filter((x) => x !== k))));
+  }, [receipts]);
+  useEffect(() => () => timers.current.forEach((ids) => ids.forEach(clearTimeout)), []);
   const [selecting, setSelecting] = useState(false);
   const [picked, setPicked] = useState<string[]>([]);
   const [batching, setBatching] = useState<"approve" | "reject" | null>(null);
   const [unbatched, setUnbatched] = useState<string[]>([]);
-  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt; one row per
-  // task (its newest receipt), as rows are picked and opened by id.
+  // A row with a receipt stays for the visit after a refetch leaves it out (answered, decided), with its receipt (so its open
+  // drawer keeps it); one row per task (its newest receipt), as rows are picked and opened by id.
   const rows = useMemo(() => {
     const needs = data?.needs ?? [];
     const kept = new Map<string, NeedRow>();
@@ -107,13 +125,13 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   // "View all N" expands the card in place (as Since's "All N" does), so every row the count includes is on this page: the
   // Tasks page filters tasks by lane or label, and an approval card has no task to filter to.
   const [all, setAll] = useState(false);
-  // The card lists the newest SHOWN of them; a row with a receipt stays for the visit. Expanded, it lists every open row.
+  // The card lists the newest SHOWN of them, plus a handled row until its receipt has slid away. Expanded, it lists every open row.
   const shown = useMemo(() => {
     const newest = [...rows].sort((a, b) => b.since.localeCompare(a.since));
-    // The newest ten still open, plus the rows answered this visit (their receipts), so acting on a row brings the next up.
+    // The newest ten still open, so acting on a row brings the next up.
     const top = new Set(newest.filter((r) => !receipts.has(rkey(r))).slice(0, HOME_ROWS).map((r) => r.id));
-    return newest.filter((r) => (all && !receipts.has(rkey(r))) || top.has(r.id) || receipts.has(rkey(r)));
-  }, [rows, receipts, all]);
+    return newest.filter((r) => (all && !receipts.has(rkey(r))) || top.has(r.id) || (receipts.has(rkey(r)) && !gone.has(rkey(r))));
+  }, [rows, receipts, gone, all]);
   const live = shown.filter((r) => !receipts.has(rkey(r)));
 
   // The cursor moves to a snapshot's as_of once it has been on screen (never on leaving): the visit's first snapshot, then
@@ -259,7 +277,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
   const sideShown = !!since;
   const waitingCard = waitingOn.card;
   const todayCard = data.world.today && data.world.today.events.length > 0 ? <TodayCard today={data.world.today} /> : null;
-  // Needs you shows only while something is in it (or a receipt from this visit); empty, the box is left out.
+  // Needs you shows only while something is in it (or a receipt still showing); empty, the box is left out.
   const needsShown = shown.length > 0;
   // The rows still open here: an answered row leaves the count at once, before the kernel catches up.
   const n = everyLive.length;
@@ -332,7 +350,7 @@ export function HomeView({ card, session, onSignIn, toast, mobile, timezone, fro
                   const pick = selecting && r.kind === "approval" && !receipts.has(rkey(r));
                   const mark = person ? <Monogram name={person} size={24} /> : face(r.teammate, 24, "needs");
                   return (
-                    <div key={rkey(r)} id={`need-${r.id}`} role="option" aria-selected={keys.at === r.id} onClick={() => keys.setAt(r.id)}>
+                    <div key={rkey(r)} id={`need-${r.id}`} className={leaving.has(rkey(r)) ? "need-out" : undefined} role="option" aria-selected={keys.at === r.id} onClick={() => keys.setAt(r.id)}>
                       <DigestRow
                         d={{
                           id: r.id,
