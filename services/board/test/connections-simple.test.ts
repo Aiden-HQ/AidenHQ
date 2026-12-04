@@ -23,6 +23,7 @@ const chat = {
   deviceStart: async () => (deviceCalls.push("start"), { user_code: "ABCD-1234", verification_uri: "https://vendor.example.com/device", expires_in: 900, interval: 5 }),
   deviceState: async () => device,
   deviceCancel: async () => void deviceCalls.push("cancel"),
+  forget: () => {},
 };
 
 const logged: string[] = [];
@@ -43,6 +44,7 @@ const tg = {
     qrStates = [{ state: "ok" }];
   },
   devicePhone: async (n: string) => (phones.push(n), { code: "ABCD-EFGH", expires_in: 60 }),
+  forget: () => {},
   disconnect: async () => void disconnects++,
 };
 

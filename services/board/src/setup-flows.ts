@@ -125,14 +125,15 @@ interface SetupFlowDeps {
   flows: (SetupFlowPoint & { token?: string })[];
   accounts: KernelAuth;
   store: Store;
-  /** The sign-in state of a flow's `signin` id: true when connected. */
-  signedIn: (id: string) => Promise<boolean>;
+  /** The sign-in state of a flow's `signin` id: true when connected. `fresh` asks the proxy instead of the minute's cache. */
+  signedIn: (id: string, fresh?: boolean) => Promise<boolean>;
   /** Whether the sign-in `id` offers a choice of scopes: its Connect opens the picker, and its Reconnect reads "Change access". */
   scopeChoice: (id: string) => Promise<boolean>;
   /** How the sign-in `id` signs in: its Connect opens a device code dialog rather than the vendor's page. */
   signInMode?: (id: string) => "redirect" | "device" | "qr";
-  /** A connect path's connection: true when signed in, undefined when the board serves no such path. */
-  connected: (path: string) => Promise<boolean | undefined>;
+  /** A connect path's connection: true when signed in, "unknown" when it is served but its state couldn't be read, undefined when
+   * the board serves no such path. `fresh` asks the proxy. */
+  connected: (path: string, fresh?: boolean) => Promise<boolean | "unknown" | undefined>;
   /** The board's own address, where its sign-ins return (the flows' {board_url}). */
   boardUrl: (host: string) => string;
   /** The exact redirect the sign-in `signin` sends for a request to `host` (the flows' {redirect_url}). */
@@ -148,7 +149,7 @@ interface SetupFlowDeps {
   fetchImpl?: typeof fetch;
 }
 
-export type SetupRoute = { method: string; path: RegExp; /** The request body's cap (readJson's), for a route that takes a larger one than the default. */ maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string) => Promise<unknown> };
+export type SetupRoute = { method: string; path: RegExp; /** The request body's cap (readJson's), for a route that takes a larger one than the default. */ maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string, url?: URL) => Promise<unknown> };
 
 const DISMISSED = "setup_dismissed";
 
@@ -160,7 +161,7 @@ const stalledOf = (v: unknown): Stalled | undefined => {
   return s && typeof s === "object" ? { observed: lines(s.observed), check: lines(s.check) } : undefined;
 };
 
-export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
+export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string, fresh?: boolean) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
   const doFetch = d.fetchImpl ?? fetch;
   const changed = () => d.onSetupChange?.();
   /** A pairing read's answer: the module's `paired` and the time it reports, both from that one answer. */
@@ -335,9 +336,13 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       return false;
     }
   };
-  const signedInOf = async (f: SetupFlowPoint, connected?: boolean) => (f.signin ? await d.signedIn(f.signin) : f.connect_url ? connected === true : true);
-  /** Each flow's done and dismissed state as the setup page counts it: the owner MCP's `status` lists the open ones, `connect` marks the done ones. */
-  const states = async (module?: string) => {
+  const signedInOf = async (f: SetupFlowPoint, fresh?: boolean, connected?: boolean | "unknown") => (f.signin ? await d.signedIn(f.signin, fresh) : f.connect_url ? connected === true : true);
+  /**
+   * Each flow's done and dismissed state as the setup page counts it: the owner MCP's `status` lists the open ones, `connect`
+   * marks the done ones. `fresh` asks each sign-in's proxy (the page's own read after a connection); the Library and readiness
+   * reads keep the cache, which the connection itself cleared.
+   */
+  const states = async (module?: string, fresh = false) => {
     const gone = new Set(dismissed());
     return Promise.all(
       d.flows
@@ -348,7 +353,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
           const pairing = await pairedOf(f);
           const shown = pairing ?? confirmedPairing(f.module);
           const stored = storedDone(f.module, f.secrets ?? []);
-          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, f.connect_url ? await d.connected(f.connect_url) : undefined), shown?.paired, Object.fromEntries((f.secrets ?? []).map((x) => [x, stored]))), dismissed: gone.has(f.module) };
+          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, fresh, f.connect_url ? await d.connected(f.connect_url, fresh) : undefined), shown?.paired, Object.fromEntries((f.secrets ?? []).map((x) => [x, stored]))), dismissed: gone.has(f.module) };
         }),
     );
   };
@@ -357,15 +362,21 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
     {
       method: "GET",
       path: /^\/api\/setup-flows$/,
-      handle: async (_m, _b, who, host) => {
+      // `?fresh=<module>`: the flow whose sign-in just landed is read live, so the setup page's reload is authoritative; every other
+      // flow keeps the cache, so a slow unrelated sign-in (Google's sidecar can take 20 s) can't hold this flow's answer back.
+      handle: async (_m, _b, who, host, url) => {
+        const live = url?.searchParams.get("fresh") ?? undefined;
         const gone = new Set(dismissed());
         const flows = await Promise.all(
           d.flows.map(async ({ token: _t, via: _v, connect_url, advanced, app: appSpec, ...f }) => {
             const full = d.flows.find((x) => x.module === f.module)!;
             const present = f.secrets?.length || advanced?.secrets?.length ? (await d.accounts.call<{ secrets: Record<string, boolean> }>("setup_status", who, { module: f.module })).secrets : {};
-            // A connect path counts only if the board serves it; then its connection's state is the sign-in's.
-            const connected = connect_url ? await d.connected(connect_url) : undefined;
-            const signedIn = await signedInOf(full, connected);
+            // A connect path counts only if the board serves it; then its connection's state is the sign-in's. Read once, live only
+            // for the flow a `connections` event named: that read must not answer from a cache a read started before the sign-in
+            // landed wrote back, and "unknown" (it is served, the read failed) keeps the Connect step up rather than dropping it.
+            const fresh = live === f.module || live === "all";
+            const connected = connect_url ? await d.connected(connect_url, fresh) : undefined;
+            const signedIn = await signedInOf(full, fresh, connected);
             // A pairing completed while no setup page was open is seen here, by whichever board reads the flows next; a read
             // that failed is no answer, so the last confirmed state stands rather than the flow reading as unpaired.
             const pairing = (await pairedOf(full)) ?? confirmedPairing(f.module);
@@ -532,5 +543,5 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       },
     },
   ];
-  return { routes: routes.map((r) => ({ ...r, handle: async (m, b, who, host) => (ready(who), r.handle(m, b, who, host)) })), states };
+  return { routes: routes.map((r) => ({ ...r, handle: async (m, b, who, host, url) => (ready(who), r.handle(m, b, who, host, url)) })), states };
 }

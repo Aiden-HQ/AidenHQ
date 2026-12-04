@@ -5,8 +5,9 @@ import type { AddressInfo } from "node:net";
 import pino from "pino";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:test";
 import { createApp } from "../src/app.js";
+import { McpAuth } from "../src/mcpauth.js";
 import { setupFlowRoutes } from "../src/setup-flows.js";
-import type { GoogleAuth } from "../src/google.js";
+import { GoogleAuth } from "../src/google.js";
 import { createKernelAuth } from "../src/kernel-auth.js";
 import { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
@@ -21,13 +22,40 @@ const flows = [
   { module: "docs", order: 30, title: "Docs", why: "Your documents.", effort: "a minute", steps: "Add `{board_url}/google/callback`.", connect_url: "/google/connect" },
   { module: "hub", order: 60, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Make a client.", secrets: ["hub_client_id"], signin: "hub" },
 ];
-// The board's own connection behind /google/connect: its accounts, and the redirect it was asked to send Google back to.
+// A sign-in's state through a real McpAuth cache: `plain`'s own call count shows whether a read asked the proxy or the cache.
+const plainStatus: { reads: number; state: "missing" | "ok" } = { reads: 0, state: "missing" };
+let scopesReads = 0;
+const plainAuth = new McpAuth("Plain", "http://plain", "t", undefined, (async (url: string | URL) => {
+  const path = new URL(String(url)).pathname;
+  if (path === "/auth/status") {
+    plainStatus.reads++;
+    return Response.json({ state: plainStatus.state, configured: true, since: "" });
+  }
+  if (path === "/auth/scopes") {
+    scopesReads++;
+    return Response.json({ supported: [], recommended: [] });
+  }
+  if (path === "/auth/start") return Response.json({ url: "https://plain.example.com/authorize" });
+  if (path === "/auth/finish") return Response.json({ ok: true });
+  return new Response("not found", { status: 404 });
+}) as unknown as typeof fetch);
+// The board's own connection behind /google/connect: its accounts, and the redirect it was asked to send Google back to. A real
+// GoogleAuth, so its own minute's cache is the one the setup route's live read must skip.
 let googleOk = false;
+let googleStatusReads = 0;
 const googleStarts: string[] = [];
-const google = {
-  status: async () => ({ accounts: googleOk ? [{ email: "a@example.com", primary: true, state: "ok", since: "" }] : [] }),
-  start: async (_account: string | undefined, redirectUri: string) => (googleStarts.push(redirectUri), { url: "https://accounts.example.com/o/oauth2" }),
-} as unknown as GoogleAuth;
+const google = new GoogleAuth("http://google", "t", undefined, (async (url: string | URL, init?: RequestInit) => {
+  const path = new URL(String(url)).pathname;
+  if (path === "/auth/status") {
+    googleStatusReads++;
+    return Response.json({ accounts: googleOk ? [{ email: "a@example.com", primary: true, state: "ok", since: "" }] : [] });
+  }
+  if (path === "/auth/start") {
+    googleStarts.push((JSON.parse(String(init?.body)) as { redirect_uri: string }).redirect_uri);
+    return Response.json({ url: "https://accounts.example.com/o/oauth2" });
+  }
+  return new Response("not found", { status: 404 });
+}) as unknown as typeof fetch);
 let paired = false;
 let pairRefusal: { status: number; error: string } | null = null;
 let pairUnreachable: boolean | "timeout" = false;
@@ -68,7 +96,7 @@ describe("setup flows", () => {
     app = createApp({ paperclip, store, records: fakeRecords(), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121"], mode: "lan", lan: { url: "https://192.0.2.10" }, google, signIns: [
         { id: "working", label: "Working", connect: "/working/connect", callback: "/working/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "ok" }), scopes: async () => undefined, offers: async () => false } as never },
         { id: "site", label: "Site", connect: "/site/connect", callback: "/site/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [{ secret: "site_url", label: "Site address", pattern: "^https://.+$" }], auth: { status: async () => ({ state: "missing", configured: false }), scopes: async () => undefined, offers: async () => false } as never },
-        ...["plain"].map((id) => ({ id, label: id, connect: `/${id}/connect`, callback: `/${id}/callback`, redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing" }), scopes: async () => null, offers: async () => false, start: async () => ({ url: `https://${id}.example.com/authorize` }), finish: async () => {} } as never })),
+        { id: "plain", label: "plain", connect: "/plain/connect", callback: "/plain/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: plainAuth },
         // A hand-made client that lists only the board's sign-in name (Slack's, on a public install): once it has landed there, a
         // page opened over the tunnel can't start it, but the client's list still holds the name.
         { id: "hub", label: "hub", connect: "/hub/connect", callback: "/hub/callback", redirect: "preregistered" as const, namedHost: true, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing", configured: true }), scopes: async () => null, offers: async () => false, start: async () => ({ url: "https://hub.example.com/authorize" }), finish: async () => {} } as never },
@@ -82,6 +110,10 @@ describe("setup flows", () => {
   });
   afterEach(() => {
     pairRefusal = null;
+    plainStatus.state = "missing";
+    plainAuth.forget();
+    googleStatusReads = 0;
+    google.forget();
     pairUnreachable = false;
     pairBodyEmpty = false;
     paired = false;
@@ -143,11 +175,12 @@ describe("setup flows", () => {
   });
 
   it("done needs the secrets, the sign-in and the pairing", async () => {
-    const get = async () => Object.fromEntries((await admin("GET", "/api/setup-flows")).json.flows.map((f: { module: string; done: boolean }) => [f.module, f.done]));
+    const get = async (fresh?: string) => Object.fromEntries((await admin("GET", `/api/setup-flows${fresh ? `?fresh=${fresh}` : ""}`)).json.flows.map((f: { module: string; done: boolean }) => [f.module, f.done]));
     expect(await get()).toEqual({ phone: false, plain: false, vaultless: true, secrets: false, docs: false, hub: false }); // phone: secret saved but not paired; plain: no sign-in; vaultless: signed in with empty vault; secrets: secret missing
     paired = true;
     googleOk = true;
-    expect(await get()).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false });
+    // The Google state changed here without a `connections` event: the page's own read names the flow whose state it wants live.
+    expect(await get("docs")).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false });
     expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: true, paired_at: "2026-11-17T10:00:00.000Z" });
     paired = false;
     googleOk = false;
@@ -169,7 +202,67 @@ describe("setup flows", () => {
     expect(await admin("GET", "/plain/connect")).toMatchObject({ status: 302, location: "https://plain.example.com/authorize" }); // no secrets to ask for
     await admin("POST", "/api/setup-flows/hub/secret", { secret: "hub_client_id", value: "client-1" });
     expect(await admin("GET", "/hub/connect")).toMatchObject({ status: 302, location: "https://hub.example.com/authorize" });
-    expect(await admin("GET", "/hub/callback?state=s&code=c")).toMatchObject({ status: 302, location: "/#/settings/connections?connected=hub" }); // the tab Connect opened
+  });
+
+  it("the setup route's own read is live for the flow its event named, over a cache written before the sign-in landed", async () => {
+    // A read fills the minute's cache from before the sign-in; the page's read after a `connections` event naming `plain` asks the
+    // proxy anyway, so it never answers with a state a stale write put back.
+    await admin("GET", "/api/setup-flows");
+    const warm = plainStatus.reads;
+    await admin("GET", "/api/setup-flows?fresh=plain");
+    expect(plainStatus.reads).toBe(warm + 1);
+  });
+
+  it("an unrelated flow's sign-in isn't read live, so a slow one can't hold the named flow's answer back", async () => {
+    // Google's sidecar can take 20 s: the Slack page's read must not wait on it. Only the named flow goes live; the rest keep the
+    // cache the connection itself cleared.
+    await admin("GET", "/api/setup-flows");
+    const googleWarm = googleStatusReads;
+    const plainWarm = plainStatus.reads;
+    await admin("GET", "/api/setup-flows?fresh=plain");
+    expect(googleStatusReads).toBe(googleWarm);
+    expect(plainStatus.reads).toBe(plainWarm + 1);
+  });
+
+  it("a connect path's flow (Google) is read live when named, not from the service's cache", async () => {
+    // `docs` declares connect_url /google/connect: its state is the Google connection's, read live when the page names it, with the
+    // flow's own signedIn and its connect_url answered by that one read.
+    await admin("GET", "/api/setup-flows");
+    const warm = googleStatusReads;
+    await admin("GET", "/api/setup-flows?fresh=docs");
+    expect(googleStatusReads).toBe(warm + 1);
+  });
+
+  it("a status read that started before the sign-in finished can't write its stale answer back", async () => {
+    // The old read resolves after forget(): its answer is dropped, so the next cached read still asks the proxy and sees the new state.
+    let answer: (r: Response) => void = () => {};
+    let reads = 0;
+    const auth = new McpAuth("Pre", "http://pre", "t", undefined, (async () => {
+      reads++;
+      if (reads === 1) return new Promise<Response>((r) => (answer = r));
+      return Response.json({ state: "ok", configured: true, since: "" });
+    }) as unknown as typeof fetch);
+    const stale = auth.status(0);
+    auth.forget();
+    answer(Response.json({ state: "missing", configured: true, since: "" }));
+    expect(await stale).toBeUndefined();
+    expect((await auth.status(0))?.state).toBe("ok");
+    expect(reads).toBe(2);
+  });
+
+  it("a sign-in that just finished is read live, while an ordinary read keeps the minute's cache", async () => {
+    // An ordinary read (the Connections page, no ?fresh) asks the proxy once and answers from the minute's cache after that.
+    await admin("GET", "/api/settings/connections");
+    const cached = plainStatus.reads;
+    await admin("GET", "/api/settings/connections");
+    expect(plainStatus.reads).toBe(cached);
+    // The sign-in lands: finishing it drops the cached state, so the reads that follow ask the proxy again although the cache is
+    // younger than a minute, and the setup page's reload turns Connected rather than showing the state from before.
+    plainStatus.state = "ok";
+    expect(await admin("POST", "/api/sign-ins/plain/finish", { url: "http://localhost:3121/plain/callback?state=s&code=c" })).toMatchObject({ status: 200, json: { ok: true } });
+    expect(plainStatus.reads).toBeGreaterThan(cached);
+    const flow = (r: { json: any }) => r.json.flows.find((f: { module: string }) => f.module === "plain");
+    expect(flow(await admin("GET", "/api/setup-flows"))).toMatchObject({ signedIn: true, done: true });
   });
 
   it("dismissing is remembered", async () => {

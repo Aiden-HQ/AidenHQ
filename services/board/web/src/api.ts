@@ -188,6 +188,8 @@ export interface SetupFlowView {
   redirect_url?: string;
   present: Record<string, boolean>;
   signedIn: boolean;
+  /** A sign-in just landed here and the page is waiting for its next read to say so: a pending step, never the Connect prompt. */
+  pending?: boolean;
   /** Signed in, and its Reconnect may pick what to grant. */
   scopes?: boolean;
   paired: boolean;
@@ -372,7 +374,8 @@ export const api = {
   organisations: () => call<Organisations>("GET", "/api/organisations"),
   organisationApply: (id: string, module?: string) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, module ? { module } : {}),
   signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean; saved: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),
-  setupFlows: () => call<{ flows: SetupFlowView[]; board_url: string }>("GET", "/api/setup-flows"),
+  /** `fresh`: the flow whose sign-in just landed is read live; the other flows keep the board's minute's cache. */
+  setupFlows: (fresh?: string) => call<{ flows: SetupFlowView[]; board_url: string }>("GET", `/api/setup-flows${fresh ? `?fresh=${encodeURIComponent(fresh)}` : ""}`),
   setupSecret: (module: string, secret: string, value: string) => call<{ ok: boolean; restarted?: string[]; restarting_for?: number }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/secret`, { secret, value }),
   setupChoose: (module: string, value: string, inputs: Record<string, string>) => call<{ ok: boolean; identifier?: string }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/choose`, { value, inputs }),
   setupDismiss: (module: string) => call<{ ok: boolean }>("POST", `/api/setup-flows/${encodeURIComponent(module)}/dismiss`, {}),

@@ -45,6 +45,8 @@ export const asksValues = (s: McpAuthStatus | undefined) => !s?.configured || Bo
 export class McpAuth {
   private cached: { at: number; status: McpAuthStatus } | undefined;
   private offered: { at: number; scopes: { supported: string[]; recommended: string[] } | undefined } | undefined;
+  /** Bumped by forget(): a status read that started before it must not write its answer back after it. */
+  private generation = 0;
 
   constructor(
     /** The service's name in logs and messages ("Glean"); its proxy is `<name>-mcp` in lower case. */
@@ -68,13 +70,23 @@ export class McpAuth {
    */
   async status(maxAgeMs = 60_000): Promise<McpAuthStatus | undefined> {
     if (!this.cached || Date.now() - this.cached.at >= maxAgeMs) {
+      const gen = this.generation;
       try {
-        this.cached = { at: Date.now(), status: await this.call<McpAuthStatus>("GET", "/auth/status") };
+        const status = await this.call<McpAuthStatus>("GET", "/auth/status");
+        // A read that started before a sign-in finished holds the state from before it: forget() bumped the generation, so this
+        // answer is dropped rather than written back over the cache the sign-in cleared.
+        if (gen === this.generation) this.cached = { at: Date.now(), status };
       } catch (err) {
         this.log?.warn({ err: String((err as Error).message).slice(0, 300) }, `${this.name} sign-in state unavailable`);
       }
     }
     return this.cached?.status;
+  }
+
+  /** Drop the cached state: the next read asks the proxy. A sign-in that just finished calls it, so the reload it fires sees the new state. */
+  forget(): void {
+    this.generation++;
+    this.cached = undefined;
   }
 
   /**
@@ -107,7 +119,7 @@ export class McpAuth {
 
   async finish(state: string, code: string): Promise<void> {
     await this.call<{ ok: true }>("POST", "/auth/finish", { state, code });
-    this.cached = undefined;
+    this.forget();
   }
 
   /** The sign-in tried live (the proxy's /auth/check: one read upstream): works, or what is wrong and the one thing to do. */
@@ -117,7 +129,7 @@ export class McpAuth {
     } catch (err) {
       return { ok: false, message: `${this.name.toLowerCase()}-mcp couldn't be asked: ${String((err as Error).message).slice(0, 150)}` };
     } finally {
-      this.cached = undefined;
+      this.forget();
     }
   }
 
@@ -128,7 +140,7 @@ export class McpAuth {
 
   async deviceState(): Promise<DeviceState> {
     const s = await this.call<DeviceState>("GET", "/auth/device");
-    if (s.state === "ok") this.cached = undefined;
+    if (s.state === "ok") this.forget();
     return s;
   }
 
@@ -149,7 +161,7 @@ export class McpAuth {
   /** Revokes the sign-in at the vendor (signins `disconnect`), or one of its accounts. */
   async disconnect(account?: string): Promise<void> {
     await this.call<{ ok: true }>("POST", "/auth/disconnect", account ? { account } : {});
-    this.cached = undefined;
+    this.forget();
   }
 }
 

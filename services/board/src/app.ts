@@ -390,7 +390,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * the tasks waiting on it. A kernel that doesn't answer is logged, not fatal: the next successful tool call clears the state too.
    */
   function connected(module: string) {
-    store.events.emit("connections");
+    // The state read below the sign-in's card and the setup flow is cached for a minute: drop it first, so the reload the event
+    // fires asks the proxy instead of answering with the state from before the sign-in landed.
+    for (const s of allSignIns()) if (s.id === module) s.auth.forget();
+    if (module === "google") opts.google?.forget();
+    // Name the setup pages this connection finishes, one event each: a page waits on `connections` only when it names its flow,
+    // so another tab's test or another connection's save never puts this page's open Connect dialog away.
+    const finished = (opts.setupFlows?.flows ?? []).filter((f) => f.signin === module || f.connect_url === (module === "google" ? "/google/connect" : allSignIns().find((s) => s.id === module)?.connect));
+    if (finished.length) for (const f of finished) store.events.emit("connections", f.module);
+    else store.events.emit("connections", module);
     void suggestRecipes(module);
     void records.connectionOk(module).catch((err) => log.warn({ err: String((err as Error).message ?? err).slice(0, 300), module }, "couldn't tell the kernel a connection is up"));
   }
@@ -3503,7 +3511,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     orgSecrets: (module) => appliedOrganisation(module)?.clients.filter((c) => c.module === module).map((c) => c.secret) ?? [],
     // "none": the connection needs no sign-in (Grafana with grafana_source: local), so its flow is done.
     onSetupChange: () => store.events.emit("setup"),
-    signedIn: async (id) => ["ok", "none"].includes((await signInStates()).find((x) => x.id === id)?.status?.state ?? ""),
+    // `fresh`, as the setup page's own read asks: not a cache that an earlier read may have written back after the sign-in landed.
+    signedIn: async (id, fresh) => ["ok", "none"].includes((await allSignIns().find((x) => x.id === id)?.auth.status(fresh ? 0 : undefined))?.state ?? ""),
     scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
     signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
@@ -3544,7 +3553,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return out;
   }
 
-  const accountRoutes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string) => Promise<unknown> }[] = [
+  const accountRoutes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string, url?: URL) => Promise<unknown> }[] = [
     { method: "GET", path: /^\/api\/accounts$/, handle: async (_m, _b, who) => opts.accounts!.call("list", who) },
     // Your own signed-in browsers.
     { method: "GET", path: /^\/api\/accounts\/sessions$/, handle: async (_m, _b, who) => opts.accounts!.call("sessions", who) },
@@ -3694,7 +3703,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (a) {
       const body = req.method === "GET" ? undefined : await readJson(req, a.maxBody);
       // Under the request's context, as routeApi's routes run: a setup flow's settings change carries this board session.
-      const out = await perRequest.run({ session: accountSession(who), req }, () => a.handle(path.match(a.path)!, body, who, String(req.headers.host ?? "").toLowerCase()));
+      const out = await perRequest.run({ session: accountSession(who), req }, () => a.handle(path.match(a.path)!, body, who, String(req.headers.host ?? "").toLowerCase(), url));
       send(res, 200, JSON.stringify(out), "application/json");
       return true;
     }
@@ -3776,11 +3785,29 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ?? `/#/setup/${module}`;
     res.writeHead(302, { ...SECURITY_HEADERS, location: to, "cache-control": "no-store" }).end();
   }
-  /** A connect path's connection (a setup flow's connect_url): signed in, or undefined when the board serves no such path. */
-  async function connectionSignedIn(path: string): Promise<boolean | undefined> {
-    if (path === "/google/connect") return opts.google ? !!(await opts.google.status())?.accounts.some((a) => a.state === "ok") : undefined;
+  /**
+   * A connect path's connection (a setup flow's connect_url): signed in, "unknown" when the board serves the path but its state
+   * couldn't be read (a sidecar restarting), undefined when the board serves no such path. The setup route keeps the flow's
+   * Connect step (and its pending state) for "unknown", rather than dropping it as if there were no Connect at all.
+   */
+  async function connectionSignedIn(path: string, fresh = false): Promise<boolean | "unknown" | undefined> {
+    const seen = async (read: () => Promise<{ ok: boolean } | undefined>) => {
+      const s = await read();
+      return s ? s.ok : "unknown";
+    };
+    if (path === "/google/connect") {
+      if (!opts.google) return undefined;
+      return seen(async () => {
+        const st = await opts.google!.status(fresh ? 0 : undefined);
+        return st ? { ok: st.accounts.some((a) => a.state === "ok") } : undefined;
+      });
+    }
     const s = allSignIns().find((x) => x.connect === path);
-    return s ? (await s.auth.status())?.state === "ok" : undefined;
+    if (!s) return undefined;
+    return seen(async () => {
+      const st = await s.auth.status(fresh ? 0 : undefined);
+      return st ? { ok: st.state === "ok" } : undefined;
+    });
   }
 
   /**
