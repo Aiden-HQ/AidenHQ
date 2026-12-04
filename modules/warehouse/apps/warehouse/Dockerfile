@@ -1,7 +1,7 @@
 # Upstream postgres 17.12 on a trixie base that predates fixes for zlib1g, libc and krb5 (CVE-2026-85091, CVE-2026-19499 and others, DSA-6650-1): the installs below pull the trixie-security versions over it.
 # Installs stay unpinned (an apt pin without a release arm is dated against noble, which lists no Debian revision); the krb5 install asserts its version floor so a stale mirror fails the build. CVE-2026-107778 is wont-fix upstream.
 # PostgreSQL stays 17.12 with the upstream entrypoint, locale and uid, so the existing app-warehouse_pgdata volume needs no upgrade.
-FROM postgres:17.12@sha256:b60e90042aa6b8dbecd58e224b3e36114dbf8ad754465264c2476ad58a86e45c
+FROM postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g
 RUN apt-get update && apt-get install -y --no-install-recommends libc6 libc-bin libc-l10n locales
 # krb5 must reach trixie-security's +deb13u2: the installed version is asserted so a stale mirror fails the build.
