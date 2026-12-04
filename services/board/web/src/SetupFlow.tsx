@@ -4,7 +4,7 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { HttpStatusError, SignInRequired, api, type SetupChoice, type SetupFlowView, type SetupWay } from "./api";
 import { OrganisationPicker } from "./Organisation";
-import { ConnectButton, GoogleButton, QrCode } from "./Connect";
+import { ConnectButton, GoogleButton, QrCode, loopbackBrowser } from "./Connect";
 import { forgetFlows } from "./SetupButton";
 import { SetupPaths } from "./SetupPaths";
 import { useEvents } from "./events";
@@ -151,7 +151,10 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
     text
       .split("{board_url}").join(board.url)
       .split("{redirect_url}").join(flow.redirect_url ?? "")
+      .split("{callback_note}").join(loopbackBrowser() ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE)
       .split("{scopes}").join((flow.console_scopes ?? []).map((s) => `\`${s}\``).join("\n   "));
+  // What happens after Allow, in the open before Connect: its first paragraph; error repairs stay under "Having trouble?".
+  const before = flow.before_connect ? beforeConnect(flow.before_connect) : null;
   const later = (
     <button className="btn" onClick={() => api.setupDismiss(flow.module).then(onDone, fail)}>
       Skip this step
@@ -182,7 +185,8 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
       ) : quick ? (
         <div className="setup-grid">
           <Step n={1} title={`Connect ${flow.title}`} state="open">
-            <p className="setup-hint">Uses {orgMatch!.name}'s app (it matches your email). Google opens in a new tab; allow access there.</p>
+            <p className="setup-hint">Uses {orgMatch!.name}'s app (it matches your email).</p>
+            {before?.next && <Steps text={fill(before.next)} />}
             <div className="setup-actions">
               <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => {
                 setError("");
@@ -196,10 +200,10 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
                 await reload();
               }} />
             </div>
-            {flow.before_connect && (
+            {before?.trouble && (
               <details className="paths-more">
                 <summary>Having trouble?</summary>
-                <Steps text={fill(flow.before_connect)} />
+                <Steps text={fill(before.trouble)} />
               </details>
             )}
             <button className="link-btn setup-own-app" onClick={() => setMore(true)}>Other ways to connect</button>
@@ -267,12 +271,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
           )}
           {connect && (
             <Step n={n++} title="Connect" state={flow.signedIn ? "done" : secretsDone ? "open" : "wait"}>
-              {flow.before_connect && !flow.signedIn && (
-                <details className="paths-more">
-                  <summary>Having trouble?</summary>
-                  <Steps text={fill(flow.before_connect)} />
-                </details>
-              )}
+              {before?.next && !flow.signedIn && <Steps text={fill(before.next)} />}
               {flow.signedIn ? (
                 <div className="setup-actions setup-paired">
                   <p className="setup-ok-line">Connected.</p>
@@ -288,6 +287,12 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
                 )
               ) : (
                 <p className="setup-hint">{!picked ? "Choose above first; then connect here and allow access." : ways && !way?.paste ? (way ? "Finish the step on the left first; then connect here and allow access." : "Choose one of the options first; then connect here and allow access.") : "Save the details above first; then connect here and allow access."}</p>
+              )}
+              {before?.trouble && !flow.signedIn && (
+                <details className="paths-more">
+                  <summary>Having trouble?</summary>
+                  <Steps text={fill(before.trouble)} />
+                </details>
               )}
             </Step>
           )}
@@ -441,6 +446,16 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
 }
 
 const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
+
+/** A sign-in's loopback tab, after Allow: what the person sees and does next, on this board. */
+const SIGNIN_LOOPBACK_PAGE = "the tab ends on a page that can't load (`127.0.0.1` or `localhost` refused to connect). That is expected: copy that page's full address, come back here and paste it into the box that opens.";
+const SIGNIN_RETURNS_TO_BOARD = "the tab comes back to this board and connects by itself: there is nothing to copy or paste.";
+
+/** A flow's `before_connect` split into its "what happens next" paragraph (shown open) and the rest (error repairs, collapsed). */
+function beforeConnect(text: string): { next: string; trouble: string } {
+  const at = text.search(/\n\s*\n/);
+  return at < 0 ? { next: text.trim(), trouble: "" } : { next: text.slice(0, at).trim(), trouble: text.slice(at).trim() };
+}
 
 /** Scrolls to the step a link or an error named (`#/setup/<module>?step=<id>`) and marks it until the next one. */
 function focusStep() {
