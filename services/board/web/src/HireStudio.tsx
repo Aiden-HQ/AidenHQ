@@ -7,7 +7,7 @@ import type { BuildRow } from "./types";
 import { EmptyState, LinkButton } from "./ui";
 
 // A teammate being hired (#/team/hire/<name>): the apps Studio over the Agent Architect's build record (GET /api/teammate-builds).
-// Right after Team files the request, the address is the request's identifier (#/team/hire/wor-880): a stand-in at Plan holds the
+// Right after Team files the request, the address is the request's identifier in lower case (#/team/hire/<identifier>): a stand-in at Plan holds the
 // thread open until the Architect's record exists, then the address moves to the hire's own name. A request that ends without a
 // record (it found an existing teammate, or was cancelled) says so, with the request one tap away.
 
