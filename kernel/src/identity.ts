@@ -9,7 +9,8 @@ import { verifyToken } from "./gateway/token.ts";
 
 /** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
 export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
-export type Grant = { key?: string; roles?: string[]; tools?: Record<string, string[]>; jobcaps?: string[]; [k: string]: unknown };
+/** `listed`: the agent's module grants on connections the owner added on the board (listed-connections.ts), by name. */
+export type Grant = { key?: string; roles?: string[]; tools?: Record<string, string[]>; jobcaps?: string[]; listed?: Record<string, "read" | "write" | string[]>; [k: string]: unknown };
 export type Connection = { url: string; auth_secret: string; module: string; returns: "trusted" | "untrusted"; tools: { read: string[]; write: string[]; destructive: string[]; named?: string[]; unreviewed?: string[]; owner?: string[];
     /** The tools an app may call (module.yaml `tools.app`); absent, its read tools (appTools). */
     app?: string[];

@@ -39,6 +39,11 @@ test("a saved connection reaches the next job's frozen tools and routes, by the 
   assert.deepEqual(grants["ag-aiden"].tools, { acme: ["search"] });
   assert.deepEqual(grants["ag-res"].tools, { acme: ["search", "create"] });
   assert.equal(grants["ag-other"].tools?.acme, undefined);
+  // A module's grant (`acme?: …` in module.yaml, compiled into `listed`) joins the owner's by the same classes, live too.
+  const modules = { ...AGENTS, "ag-other": { key: "other", roles: [], listed: { acme: ["wipe"] } }, "ag-aiden": { ...AGENTS["ag-aiden"], listed: { acme: "write" } } } as never;
+  const both = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => modules, stage: async () => {}, call: async () => ({ status: 500, body: "{}" }) });
+  assert.deepEqual([both.withGrants(modules)["ag-aiden"].tools?.acme, both.withGrants(modules)["ag-other"].tools?.acme], [["search", "create"], ["wipe"]]);
+  assert.deepEqual([...both.live("ag-other", "acme")!], ["wipe"]);
   const conns = listed.asConnections();
   assert.deepEqual(conns.acme, { url: "http://connector:8080/c/acme/mcp", auth_secret: "connections_service_key", module: "connections", returns: "untrusted", tools: { read: ["search"], write: ["create"], destructive: ["wipe"] }, revision: 1 });
   assert.deepEqual(jobServers(grants["ag-res"].tools, { acme: {} }, "http://gw").map((s) => [s.name, s.url, s.tools]), [["acme", "http://gw/c/acme/mcp", ["search", "create"]]]);

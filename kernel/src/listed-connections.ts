@@ -23,7 +23,8 @@ export const RESEARCHER = "kernel.researcher";
 const CHIEF = "kernel.fleet-admin";
 const CLASSES = ["read", "write", "destructive"] as const;
 type Klass = (typeof CLASSES)[number];
-export type Access = { access: "read" | "write"; destructive?: string[] };
+/** `only`: a module's grant that names its tools reaches no other. */
+export type Access = { access: "read" | "write"; destructive?: string[]; only?: string[] };
 export type Def = {
   kind: "mcp" | "http"; label: string; url: string;
   auth: { mode: "oauth" | "header" | "none"; header?: string; client_id?: string };
@@ -96,7 +97,15 @@ const classOf = (d: Def, t: { name: string; class: Klass }): Klass => (d.kind ==
 /** The tools an access reaches: reads, the writes with `write`, a destructive tool only by name. */
 export function reach(d: Def, g: Access | undefined): string[] {
   if (!g) return [];
-  return d.tools.filter((t) => t.on).filter((t) => { const c = classOf(d, t); return c === "read" || (c === "write" && g.access === "write") || (c === "destructive" && (g.destructive ?? []).includes(t.name)); }).map((t) => t.name);
+  return d.tools.filter((t) => t.on && (!g.only || g.only.includes(t.name))).filter((t) => { const c = classOf(d, t); return c === "read" || (c === "write" && g.access === "write") || (c === "destructive" && (g.destructive ?? []).includes(t.name)); }).map((t) => t.name);
+}
+
+/** A module's grant (module.yaml `connections: { name?: read | write | [tools] }`) as an access: a list names writes and destructive tools by name. */
+export function moduleAccess(d: Def, g: "read" | "write" | string[] | undefined): Access | undefined {
+  if (g === undefined) return undefined;
+  if (g === "read" || g === "write") return { access: g };
+  const named = d.tools.filter((t) => g.includes(t.name));
+  return { access: named.some((t) => classOf(d, t) === "write") ? "write" : "read", destructive: named.filter((t) => classOf(d, t) === "destructive").map((t) => t.name), only: g };
 }
 
 /** A proposed class from a vendor's hints and name (a suggestion only: the owner confirms). No hint is a write. */
@@ -157,11 +166,14 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     return out;
   }
 
+  /** An agent's tools on a listed connection: the owner's grant on its form and the agent's module grant, together. */
+  const granted = (d: Def, agent: string, name: string) => [...new Set([...reach(d, d.grants[agent]), ...reach(d, moduleAccess(d, agents()[agent]?.listed?.[name]))])];
+
   /** What a listed connection lets this agent use now (live: a grant taken away holds at once), or undefined if it isn't listed. */
   const live = (agent: string, connection: string): Set<string> | undefined => {
     const x = rows().get(connection);
     // A name a compiled definition now holds is that connection: a listed row under it grants nothing.
-    return x && !Object.hasOwn(compiled(), connection) ? new Set(reach(x.def, x.def.grants[agent])) : undefined;
+    return x && !Object.hasOwn(compiled(), connection) ? new Set(granted(x.def, agent, connection)) : undefined;
   };
 
   /** Every agent's grants on listed connections, merged into its own before admission freezes them. */
@@ -173,7 +185,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const out: Record<string, Grant> = {};
     for (const [id, a] of Object.entries(g)) {
       const tools = { ...(a.tools ?? {}) };
-      for (const [name, { def }] of live) { const t = reach(def, def.grants[id]); if (t.length) tools[name] = t; }
+      for (const [name, { def }] of live) { const t = granted(def, id, name); if (t.length) tools[name] = t; }
       out[id] = { ...a, tools };
     }
     return out;

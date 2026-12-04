@@ -14,8 +14,8 @@ apps:
     own_repo: acme-agents/app-template # <agents org>/<app repo>
     branch: main
     owner: app-agent
-    port: 8080 # a free host port (no other app's)
-    health: { url: http://app:8080/api/health }
+    port: 8080 # a free host port (no other app's): the host side only
+    health: { url: http://app:8080/api/health } # the container side: the starter listens on 8080 whatever `port:` is
     database: warehouse # its own schema app_<name>; drop it for an app with no data of its own
     sources: [] # warehouse sources it reads, e.g. [ github ]
     calls: {} # connection tools its code calls as the app, e.g. { github_official: [ pull_request_read ] }

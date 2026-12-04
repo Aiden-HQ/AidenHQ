@@ -16,7 +16,7 @@ import type { SetupFlowPoint } from "./setup-flows.js";
 import { BUCKETS } from "./store.js";
 import { VIEW_MIME, type PagePoint } from "./module-views.js";
 import { OWNER_TOOLS } from "./mcp-tools.js";
-import { guidePages, kitPages, moduleAppRepo, paged, SKIP, PAGE, type Kind } from "./build-guide.js";
+import { guidePages, type Kind } from "./build-guide.js";
 
 type CallRoute = (method: string, path: string, body?: unknown) => Promise<any>;
 
@@ -116,13 +116,11 @@ const VALID = new Map<string, Valid>(Object.entries({
   action: oneOf("push", "pr", "merge", "apply", "create_repo", "deploy_app", "app_run", ...UPDATES),
   holder: agentish, agent: agentish, assignee: agentish, by: agentish, requestedBy: agentish, decidedBy: agentish, owner: agentish, key: agentish, waits_on: agentish,
   module: (s, c) => Boolean(c.known?.has(s)), signin: (s, c) => Boolean(c.known?.has(s)), connection: (s, c) => Boolean(c.known?.has(s)),
-  link, connect_link: link, add_connection: link,
+  link, connect_link: link, add_connection: link, download: link, upload: link,
   ...Object.fromEntries(["wait_since", "scheduled_for", "lastChangeAt", "createdAt", "updatedAt", "activityAt", "decidedAt", "at", "since", "lastUsed", "expires", "nextRunAt", "nextRun", "deployed_at", "deployedAt", "lastRunAt", "checkedAt", "lastOkAt", "startedAt", "finishedAt", "opened_at"].map((k) => [k, time])),
 }));
 /** One line of data: the server instructions say once what the marker means; the closing marker inside the text is neutralised. */
 const fence = (text: string, source: string) => `${FENCE_OPEN} source="${String(source).replace(/[^\w.:/-]/g, "_").slice(0, 60)}">${text.replace(/<\/?untrusted-data/gi, (m) => m.replace("<", "&lt;"))}${FENCE_CLOSE}`;
-/** A file's exact text, fenced reversibly: the one ambiguous case (`&` before `lt;`/`amp;`, which reads back as entity) is escaped too, so an HTML-entity decode returns the file byte for byte. */
-const fenceFile = (text: string, source: string) => fence(text.replace(/&(?=(?:lt|amp);)/gi, "&amp;"), source);
 /** The whole result, with every string wrapped as data unless its key's validator proves it the board's own (so a new field is fenced until it is proven). */
 export const fenceAll = (v: unknown, c: FenceCtx = {}, key = ""): unknown =>
   typeof v === "string" ? (!v || VALID.get(key)?.(v, c) ? v : fence(v, key || "text")) : Array.isArray(v) ? v.map((x) => fenceAll(x, c, key)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fenceAll(x, c, k)])) : v;
@@ -635,31 +633,22 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "build_kit",
-      "The starting files for a build, at this instance's product version: with no path, the index (each file with its size); with a path, that file's text, in pages. An app gets the app template (the module's shape) and the starter's code; a teammate gets the agent templates. With `module`, the files of that existing local module as they are now, to improve it. Fetch only what you use.",
-      { kind: z.enum(["app", "teammate"]), path: z.string().max(300).optional().describe("A path from the index"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files instead"), cursor: z.string().max(20).optional() },
-      { build: z.string(), path: z.string().nullable(), app_base: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable() },
+      "The build's starting files and where to send the built folder, at this instance's version: `download`, a one-time address of a .tar.gz (an app: `module/` from the app template and `app/`, the app starter; a teammate: `templates/<name>/` to start `module/` from; with `module`, that local module's current files and its app's repository at `app_base`), and `upload`, a one-time address for the folder you propose. Fetch and send them with curl; call again for fresh addresses.",
+      { kind: z.enum(["app", "teammate"]), module: z.string().max(63).optional().describe("To improve an existing local module: its current files") },
+      { download: z.string(), upload: z.string(), files: z.number(), app_base: z.string().nullable() },
       "read",
       async (a) => {
-        // An existing module's app code lives in its own repository (own_repo): served beside the module's files as app/…, at its head.
-        const repo = a.module ? moduleAppRepo(a.module) : undefined;
-        let appBase: string | null = null;
-        let pages: string[];
-        if (repo && a.path?.startsWith("app/")) {
-          const f = (await call("POST", "/api/build/app-files", { repo, path: a.path.slice(4) })) as { head: string; text: string };
-          appBase = f.head;
-          pages = paged(f.text);
-        } else {
-          pages = kitPages(a.kind as Kind, a.path, a.module);
-          if (repo && !a.path) {
-            const f = (await call("POST", "/api/build/app-files", { repo })) as { head: string; files: { path: string; bytes: number }[] };
-            appBase = f.head;
-            pages = paged(`${pages.join("")}\nThe app's repository ${repo} at ${f.head}: send app_base ${f.head} with app_files (added or changed) and app_delete (removed) paths.\n${f.files.filter((x) => !SKIP.test(x.path)).map((x) => `app/${x.path}  ${x.bytes}`).join("\n")}\n`);
-          }
-        }
-        const i = at(a.cursor, pages.length);
-        // A local module's files are the instance's data, not the product's: fenced for reading, reversibly (fenceFile).
-        const body = a.module ? fenceFile(pages[i]!, `module:${a.module}`) : pages[i]!;
-        return out(body, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
+        const r = (await call("POST", "/api/build/kit", { kind: a.kind, ...(a.module ? { module: a.module } : {}) })) as { download: string; upload: string; files: number; app_base: string | null };
+        const at = (t: string) => `${ctx.origin}/mcp/files/${t}`;
+        const roots = a.kind === "app" ? "module app" : "module";
+        const text = [
+          `${r.files} files. Download them once, within 15 minutes: mkdir -p <folder> && curl -fsS ${at(r.download)} | tar -xzf - -C <folder>`,
+          a.kind === "teammate" && !a.module ? "Start module/ from one of templates/." : "",
+          `Send the built folder once, within 2 hours: COPYFILE_DISABLE=1 tar -czf - -C <folder> --exclude node_modules --exclude dist --exclude .git ${roots} | curl -fsS -T - ${at(r.upload)}`,
+          "It answers the `upload` id propose_module takes.",
+          r.app_base ? `The app's repository is at ${r.app_base}: send it as app_base.` : "",
+        ].filter(Boolean).join(" ");
+        return out(text, { download: at(r.download), upload: at(r.upload), files: r.files, app_base: r.app_base });
       },
     );
 
@@ -677,12 +666,12 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "propose_module",
-      "Propose the module you built as a local module of this instance: `files` are every file of the module (paths relative to modules/<name>/; a file left out is removed; text only, no secrets), `base` the commit build_guide returned, `plan` the one-page plan. It compiles, files one card the AI reviewer decides, and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
-      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), app_files: z.record(z.string().max(300), z.string().max(400_000)).optional().describe("An app's code, by path in its own repository (the module's apps entry names it as own_repo): added or changed files; opens a pull request there"), app_delete: z.array(z.string().max(300)).max(200).optional().describe("Paths to delete in that repository"), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("For an existing repository: its head (from build_kit with module)"), plan: z.string().min(1).max(8000) },
+      "Propose the module you built as a local module of this instance: `upload` is the id the folder's upload answered (its `module/` is every file of the module: a file left out is removed; an app's `app/` is its repository's whole tree), `base` the commit build_guide returned, `app_base` the head build_kit named for an existing app, `plan` the one-page plan. It compiles, files one card the AI reviewer decides (and the app's pull request), and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
+      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), upload: z.string().min(1).max(100), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("An existing app: its repository's head, from build_kit with module"), plan: z.string().min(1).max(8000) },
       { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional(), app_record: z.string().optional(), app_state: z.string().optional() },
       "write",
       async (a) => {
-        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan, ...(a.app_files ? { app_files: a.app_files } : {}), ...(a.app_delete ? { app_delete: a.app_delete } : {}), ...(a.app_base ? { app_base: a.app_base } : {}) });
+        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, plan: a.plan, upload: a.upload, ...(a.app_base ? { app_base: a.app_base } : {}) });
         return out(`${r.existing ? "Already filed" : "Filed"} ${r.record} for ${a.name}: ${r.state}. The AI reviewer decides it; read the outcome with approvals or status.`, { record: r.record, state: r.state, tier: r.tier, task: r.identifier, link: `${ctx.origin}/#/approvals/${r.record}`, ...(r.existing ? { existing: true } : {}), ...(r.app ? { app_record: r.app.record, app_state: r.app.state } : {}) });
       },
     );

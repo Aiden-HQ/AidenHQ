@@ -41,7 +41,8 @@ function instanceRepo() {
 }
 
 /** The kernel, the instance repo and the agent-side tool helpers every self-change test starts from. */
-export async function rig(t) {
+/** `listed`: the owner's board connections and their tools, as the apply planner reads them. */
+export async function rig(t, listed: () => Record<string, string[]> = () => ({})) {
   const { dir, bare, checkout } = instanceRepo();
   const host = localApply({ bare, instanceRepo: REPO });
   // A main that moves between the kernel's fetch and its write: `moveNext` lands one commit on main right after the fetch.
@@ -60,7 +61,7 @@ export async function rig(t) {
     }
     return r;
   };
-  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({ modules: {}, marketplaces: [] }), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare) }), ownerSettings: () => ["autonomy", "spend_day_usd"] });
+  const planner = createApplyPlanner({ instanceRepo: () => REPO, read: (s) => host.read(s), product: { onMain: async () => true, isAncestor: async () => true, log: async () => "" }, modules: () => ({ modules: {}, marketplaces: [] }), verifyRelease: async () => null, sides: applySides({ product, fetch: async () => {}, tree: checkoutTree(bare), listed }), ownerSettings: () => ["autonomy", "spend_day_usd"] });
   let k: any;
   // The live compiled config, which only the setting path reads (a self change reads the tree at its base).
   mkdirSync(join(dir, "config"));

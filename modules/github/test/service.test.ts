@@ -25,7 +25,7 @@ const boxBundle = (ws, branch) => {
 };
 const listen = (handler) => new Promise((ok) => { const s = createServer(handler); s.listen(0, "127.0.0.1", () => ok({ s, url: `http://127.0.0.1:${s.address().port}` })); });
 
-async function setup(t, { routes = () => undefined, listed, connected = () => true, scopes = () => ["repo"], remoteHooks = "", refuse, signed, taskStatus, instanceRepo = "acme-agents/aidenhq-instance" } = {}) {
+async function setup(t, { routes = () => undefined, listed, connected = () => true, scopes = () => ["repo"], remoteHooks = "", refuse, signed, taskStatus, instanceRepo = "acme-agents/aidenhq-instance", ci = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), "codehost-svc-"));
   const marker = join(root, "RAN");
   // "GitHub": a bare repo with main.
@@ -114,7 +114,7 @@ async function setup(t, { routes = () => undefined, listed, connected = () => tr
     key: "ch-key", kernelUrl: kernel.url, cacheDir: join(root, "cache"), tasksDir: join(root, "tasks"), access: withActors(access),
     reportNeed,
     remoteUrl: (slug) => join(root, "github", `${slug}.git`), fleetOrg: "acme-agents", instanceRepo,
-    ops: serveOps, productRepo: "acme/aidenhq", allowedOrgs: ["acme-agents", "partner"], listed, reviewGate: async () => undefined,
+    ops: serveOps, productRepo: "acme/aidenhq", allowedOrgs: ["acme-agents", "partner"], listed, ci, reviewGate: async () => undefined,
   });
   const svc = await listen((req, res) => void handle(req, res));
   t.after(() => { kernel.s.close(); svc.s.close(); });
@@ -151,8 +151,8 @@ test("create_repo is Tier 0 in an allowed org besides the agents org; a core rep
 
 // Once GitHub is connected, the fleet org is where new repositories go (scripts/test/codehost-switch.test.ts): created as the
 // owner, and the Engineer's first branch of the new app lands there.
-test("connected: a new app's repository is created in the fleet org with the app starter on main as the owner, and its first branch lands there", async (t) => {
-  const { root, outcomes, created, call } = await setup(t, { routes: (m, p) => (m === "GET" && ["/repos/acme-agents/new-app", "/repos/acme/aidenhq"].includes(p) ? { status: 200, body: { default_branch: "main" } } : undefined) });
+test("connected: a new app's repository is created in the fleet org with the app starter and CI at the instance's pin, and its first branch lands there", async (t) => {
+  const { root, outcomes, created, call } = await setup(t, { ci: true, routes: (m, p) => (m === "GET" && ["/repos/acme-agents/new-app", "/repos/acme-agents/new-app2", "/repos/acme/aidenhq", "/repos/acme-agents/aidenhq-instance"].includes(p) ? { status: 200, body: { default_branch: "main" } } : m === "POST" && /^\/repos\/acme-agents\/new-app2\/(pulls|issues)/.test(p) ? { status: 201, body: { number: 1, html_url: "https://github.com/acme-agents/new-app2/pull/1" } } : undefined) });
   // "GitHub": the product, whose modules/apps-platform/starter is the app starter, and the new repo as the code host creates it (a README).
   const bare = (slug, files) => {
     const origin = join(root, "github", `${slug}.git`);
@@ -166,7 +166,13 @@ test("connected: a new app's repository is created in the fleet org with the app
     sh(seed, "push", "--quiet", origin, "main");
     return origin;
   };
-  bare("acme/aidenhq", { "modules/apps-platform/starter/README.md": "the starter\n", "modules/apps-platform/starter/server.mjs": "// serve\n", "kernel/x.ts": "//\n" });
+  const product = bare("acme/aidenhq", {
+    "modules/apps-platform/starter/README.md": "the starter\n", "modules/apps-platform/starter/server.mjs": "// serve\n", "modules/apps-platform/starter/catalog.html": "dev\n",
+    "modules/apps-platform/starter/.gitattributes": "catalog.html export-ignore\n.gitattributes export-ignore\n",
+    "modules/ci/template/.github/workflows/ci.yml": "on: pull_request\n", "modules/ci/template/README.md": "the template\n", "modules/ci/template/.gitattributes": "README.md export-ignore\n.gitattributes export-ignore\n", "kernel/x.ts": "//\n",
+  });
+  const pin = sh(product, "rev-parse", "main");
+  bare("acme-agents/aidenhq-instance", { "instance.yaml": `product: ${pin}\n` });
   const origin = bare("acme-agents/new-app", { "README.md": "new-app\n" });
   const readme = sh(origin, "rev-parse", "main");
   const create = { kind: "github.create_repo", args: { repo: "acme-agents/new-app" } };
@@ -177,12 +183,21 @@ test("connected: a new app's repository is created in the fleet org with the app
   assert.deepEqual(created, ["acme-agents/new-app"]);
   assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
   assert.match(outcomes[0].text, /with the app starter on main/);
-  // main is GitHub's README commit plus one: the starter's files exactly, nothing else of the product.
+  // main is GitHub's README commit plus one: the starter's and the CI template's files, less what their .gitattributes leave out.
   assert.equal(sh(origin, "rev-parse", "main^"), readme);
-  assert.deepEqual(sh(origin, "ls-tree", "-r", "--name-only", "main").split("\n"), ["README.md", "server.mjs"]);
+  assert.deepEqual(sh(origin, "ls-tree", "-r", "--name-only", "main").split("\n"), [".github/workflows/ci.yml", "README.md", "server.mjs"]);
   assert.equal(sh(origin, "show", "main:README.md"), "the starter");
   assert.equal(sh(origin, "log", "-1", "--format=%an <%ae>", "main"), "Owner One <1+owner1@users.noreply.github.com>");
   assert.match(sh(origin, "log", "-1", "--format=%B", "main"), /^Co-authored-by: AidenHQ code host <noreply@aidenhq\.ai>$/m);
+  // A proposal's new app (publish_app with `seed`): the same seed, then its change set on a build/ branch.
+  const origin2 = bare("acme-agents/new-app2", { "README.md": "new-app2\n" });
+  const pub = { kind: "github.publish_app", args: { repo: "acme-agents/new-app2", branch: "build/0123456789ab", title: "feat: app", body: "b", seed: pin, files: [{ path: "src/main.ts", text: "x\n" }], delete: ["server.mjs"] } };
+  assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000c3", ...pub, digest: "d", idempotency_key: "s" })).json.accepted, true);
+  for (let i = 0; i < 300 && outcomes.length < 2; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.equal(outcomes[1]?.ok, true, JSON.stringify(outcomes));
+  assert.deepEqual(sh(origin2, "ls-tree", "-r", "--name-only", "main").split("\n"), [".github/workflows/ci.yml", "README.md", "server.mjs"]);
+  assert.deepEqual(sh(origin2, "ls-tree", "-r", "--name-only", "refs/heads/build/0123456789ab").split("\n"), [".github/workflows/ci.yml", "README.md", "src/main.ts"]);
+  outcomes.splice(1);
   // The Engineer's branch of it lands.
   const ws = join(root, "tasks", "TASK-2", "new-app");
   sh(root, "clone", "--quiet", origin, ws);
@@ -1024,16 +1039,18 @@ test("publish_app: the app's code is one commit on a new branch of its repo and 
     if (m === "POST" && p === "/repos/acme-agents/widget/pulls" ) return { status: 201, body: { number: 8, html_url: "https://github.com/acme-agents/widget/pull/8" } };
     return undefined;
   } });
-  const args = { repo: "acme-agents/widget", branch: "build/0123456789ab", title: "feat: the widget app", body: "Plan.", files: [{ path: "server.mjs", text: "// serve\n" }, { path: "src/App.tsx", text: "export const App = 1;\n" }] };
+  const origin = join(root, "github", "acme-agents", "widget.git");
+  const args = { repo: "acme-agents/widget", branch: "build/0123456789ab", title: "feat: the widget app", body: "Plan.", base: sh(origin, "rev-parse", "refs/heads/main"), files: [{ path: "server.mjs", text: "// serve\n" }, { path: "src/App.tsx", text: "export const App = 1;\n" }] };
   const plan = await call("/aidenhq/v1/executor/plan", { kind: "github.publish_app", args, requester: { kind: "kernel", roles: [] }, task: "t1" });
   assert.equal(plan.status, 200, JSON.stringify(plan.json));
   assert.equal(plan.json.raise, undefined, "it only opens a PR: CI, code review and ship gate it (Tier 0)");
+  const workflow = await call("/aidenhq/v1/executor/plan", { kind: "github.publish_app", args: { ...args, files: [{ path: ".github/workflows/x.yml", text: "on: pull_request\n" }] }, requester: { kind: "kernel", roles: [] }, task: "t1" });
+  assert.equal(workflow.json.raise?.tier, 1, "a workflow change runs on the PR itself: the AI reviewer decides it");
   assert.match((await call("/aidenhq/v1/executor/plan", { kind: "github.publish_app", args: { ...args, repo: "stranger/widget" }, requester: { kind: "kernel", roles: [] }, task: "t1" })).json.error, /outside the agents org/);
   assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000d1", kind: "github.publish_app", args, digest: "d", idempotency_key: "a" })).json.accepted, true);
   for (let i = 0; i < 300 && !outcomes.length; i++) await new Promise((r) => setTimeout(r, 10));
   assert.equal(outcomes[0]?.ok, true, JSON.stringify(outcomes));
   assert.match(outcomes[0].text, /pull\/7/);
-  const origin = join(root, "github", "acme-agents", "widget.git");
   assert.deepEqual(sh(origin, "ls-tree", "-r", "--name-only", "refs/heads/build/0123456789ab").split("\n"), ["README.md", "server.mjs", "src/App.tsx"]);
   assert.equal(ghCalls.find((c) => c.method === "POST" && c.path === "/repos/acme-agents/widget/pulls").body.head, "build/0123456789ab");
   assert.ok(ghCalls.some((c) => c.method === "POST" && c.path === "/repos/acme-agents/widget/issues/7/labels" && c.body.labels[0] === "ship"));

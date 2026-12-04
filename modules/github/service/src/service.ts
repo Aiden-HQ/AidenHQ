@@ -57,6 +57,8 @@ export type Options = {
   ops?: (req: IncomingMessage, res: ServerResponse, ctx: OpsContext) => Promise<void>;
   app?: OpsContext["app"];
   fleetOrg: string; allowedOrgs?: string[]; instanceRepo?: string; productRepo?: string;
+  /** The ci module is on: a new app repo's seed carries the CI template. */
+  ci?: boolean;
   listed?: string[];
   log?: (msg: string, f?: Record<string, unknown>) => void;
   now?: () => Date; mergeEveryMs?: number;
@@ -407,7 +409,8 @@ export function createService(o: Options) {
       const s = slugOf(a.repo);
       const files: { path: string; text: string }[] = Array.isArray(a.files) ? a.files : [];
       const shown = [...files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`), ...(Array.isArray(a.delete) ? a.delete.map((p: string) => `--- ${p} (deleted)`) : [])].join("\n");
-      return { state: { ...base, repo: s.slug, ref: String(a.branch) }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
+      const paths = [...files.map((f) => f.path), ...(Array.isArray(a.delete) ? a.delete.map(String) : [])];
+      return { state: { ...base, repo: s.slug, ref: String(a.branch), paths }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
     }
     if (kind.endsWith(".create_repo")) {
       const repo = slugOf(a.repo).slug;
@@ -822,7 +825,7 @@ export function createService(o: Options) {
         if ((await createRepo(s)) !== "created") return { ok: true, text: `${s.slug}: exists (nothing was created).` };
         // A new app repository in the fleet org starts with the app starter on main; a failed seed is said, never hidden.
         if (!inOrg(o.fleetOrg, s.slug)) return { ok: true, text: `${s.slug}: created (private, with a README).` };
-        const failed = await seedStarter(s).then(() => "", (e: Error) => String(e.message ?? e).slice(0, 300));
+        const failed = await instancePin().then((pin) => seedApp(s, pin)).then(() => "", (e: Error) => String(e.message ?? e).slice(0, 300));
         if (failed) log("app starter not seeded", { repo: s.slug, err: failed });
         return { ok: true, text: failed
           ? `${s.slug}: created (private, with a README only: adding the app starter failed: ${failed}). Copy the app starter in (\`cp -r /opt/aidenhq/app-starter/. <repo>/\`) as its own first commit, before the app's own work.`
@@ -2017,23 +2020,38 @@ export function createService(o: Options) {
       rmSync(join(index, ".."), { recursive: true, force: true });
     }
   }
-  /** A new app repository's first commit after GitHub's README: the app starter's tracked files (the product repo's modules/apps-platform/starter at its default branch via `git archive`) as the owner with the AidenHQ trailer, fast-forwarded onto the new default branch, so an app's first PR holds only the app's own work and the reviewer never reads the starter as the agent's additions. */
-  async function seedStarter(s: ReturnType<typeof slugOf>) {
+  /** The product commit the instance pins (its instance.yaml `product:` on the instance repo's default branch). */
+  async function instancePin() {
+    if (!o.instanceRepo) throw new Error("no instance repo is set, so there is no product pin to read");
+    const inst = slugOf(o.instanceRepo);
+    const at = await fetchRemote(inst, await defaultBranch(inst.slug));
+    const pin = /^product:\s*["']?([0-9a-f]{40})/m.exec((await fileAt(at.dir, at.sha, "instance.yaml")) ?? "")?.[1];
+    if (!pin) throw new Error(`${inst.slug}'s instance.yaml names no product commit`);
+    return pin;
+  }
+  /**
+   * A new app repository's first commit after GitHub's README: the app starter and, while the ci module is on, the CI template
+   * (its self-hosted runners exist only then), each `git archive`d from the product at `pin`, so each folder's `.gitattributes`
+   * leaves out what an app never carries. The owner's, with the AidenHQ trailer: an app's first PR then holds only the app's own
+   * work, and the reviewer never reads the starter as the agent's additions.
+   */
+  async function seedApp(s: ReturnType<typeof slugOf>, pin: string) {
     if (!o.productRepo) throw new Error("no product repo is set, so there is no app starter to copy");
-    const p = slugOf(o.productRepo);
-    const source = await fetchRemote(p, await defaultBranch(p.slug));
+    const source = await fetchRemote(slugOf(o.productRepo), pin);
     const def = await defaultBranch(s.slug);
     const { dir, sha: parent } = await fetchRemote(s, def, "ws");
     const tmp = mkdtempSync(join(o.cacheDir, "scratch-"));
     try {
       const files = join(tmp, "files");
       mkdirSync(files);
-      await git(source.dir, ["archive", "--format=tar", "-o", join(tmp, "starter.tar"), `${source.sha}:modules/apps-platform/starter`]);
-      await run("tar", ["-xf", join(tmp, "starter.tar"), "-C", files], { env: ENV });
+      for (const folder of ["modules/apps-platform/starter", ...(o.ci ? ["modules/ci/template"] : [])]) {
+        await git(source.dir, ["archive", "--format=tar", "-o", join(tmp, "seed.tar"), `${source.sha}:${folder}`]);
+        await run("tar", ["-xf", join(tmp, "seed.tar"), "-C", files], { env: ENV });
+      }
       const env = { ...ENV, ...identityEnv(await access.identity()), GIT_INDEX_FILE: join(tmp, "index") };
       const g = async (args: string[]) => (await run("git", [...SAFE_GIT_ARGS, "--git-dir", dir, "--work-tree", files, ...args], { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
       await g(["add", "--all", "--force", "."]);
-      const sha = await g(["commit-tree", await g(["write-tree"]), "-p", parent, "-m", withTrailer("chore: start from the app starter\n\nWritten by the code host when it created this repository; no agent wrote it.", "code host")]);
+      const sha = await g(["commit-tree", await g(["write-tree"]), "-p", parent, "-m", withTrailer(`chore: start from the app starter${o.ci ? " and CI" : ""}\n\nWritten by the code host when it created this repository; no agent wrote it.`, "code host")]);
       // A default branch whose rules require signed commits takes the starter as GitHub's own commit on the README.
       const pusher = await actorOn(s.slug, "push");
       if (await signedOnly(s.slug, def)) {
@@ -2085,15 +2103,25 @@ export function createService(o: Options) {
     log("module published", { repo: s.slug, ref: a.ref, module: a.module, sha });
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
-  /**
-   * An app's code change from the owner's own Claude (publish_app): the app's repo is created when absent, the files and deletions
-   * are one commit on a new branch off its default head (only the head the proposer read: a moved one fails it), and a pull request
-   * opens with the ship label so CI, code review and ship take it. Earlier build/ pull requests of the repo are closed as superseded.
-   */
-  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }) {
-    const s = slugOf(a.repo);
+  /** A new app's repo, ready for its change set: created when absent and seeded at `pin` while it holds only GitHub's first commit; its default branch. */
+  async function newApp(s: ReturnType<typeof slugOf>, pin: string) {
     await createRepo(s);
     const def = await defaultBranch(s.slug);
+    const { dir, sha } = await fetchRemote(s, def, "ws");
+    const commits = Number(await git(dir, ["rev-list", "--count", sha]));
+    if (commits === 1) await seedApp(s, pin);
+    else if (commits > 2) throw fail(409, `${s.slug} already has work on ${def}: read it with build_kit (module) and propose against its head (app_base)`);
+    return def;
+  }
+  /**
+   * An app's code from the owner's own Claude (publish_app): a change set as one commit on a new branch and a pull request with the
+   * ship label, so CI, code review and ship take it; earlier build/ pull requests of the repo are closed as superseded. With `base`,
+   * on the head the proposer read (a moved one fails it); with `seed`, a new app's, on its repo's seed (newApp).
+   */
+  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string; seed?: string }) {
+    const s = slugOf(a.repo);
+    if (!a.base === !a.seed) throw fail(400, "publish_app names either base (an existing app) or seed (a new one)");
+    const def = a.seed ? await newApp(s, a.seed) : await defaultBranch(s.slug);
     const files = Object.fromEntries(a.files.map((f) => [f.path, f.text]));
     const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (_dir, head) => {
       if (a.base && head !== a.base) throw fail(409, `${s.slug}'s ${def} moved since the proposal read it (${head.slice(0, 12)}, not ${a.base.slice(0, 12)}): read it again and propose against the new head`);

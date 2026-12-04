@@ -1,9 +1,10 @@
 // The owner MCP's build tools (docs/design/build-in-claude.md): build_guide serves the process the owner's own Claude follows to
 // build an app or a teammate, assembled from text that already exists in the product's modules (the board mounts the pinned
 // product's `modules/` read-only), so it always matches the instance's version. No rule is copied here: the files hold them.
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import YAML from "yaml";
+import type { Entry } from "./tarball.js";
 
 export type Kind = "app" | "teammate";
 /** A reply stays under ~8k characters (conventions): pages of this many characters of text, with a little structure beside. */
@@ -81,11 +82,10 @@ export function guidePages(kind: Kind): string[] {
 // ---------------------------------------------------------------- the kit
 
 /**
- * A kit's own files: text only, never built output, version control or a file that may hold a secret (the mount is a checkout: an
- * ignored `.env` or `.npmrc` may sit there). The config dotfiles the starter builds, lints and tests with (`.oxlintrc.json`, ...)
- * and its `bun.lock` (its Dockerfile needs it) are served; a package-lock the starter doesn't use is not.
+ * What a kit never carries: built output, version control, and a file that may hold a secret (the mounts are checkouts: an ignored
+ * `.env` or `.npmrc` may sit there). Config dotfiles (`.oxlintrc.json`, ...) are carried.
  */
-export const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$|(^|\/)package-lock\.json$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
+export const SKIP = /(^|\/)(node_modules|dist|\.git|\.ssh)(\/|$)|(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$/i;
 
 function walk(root: string, rel = ""): string[] {
   return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {
@@ -93,38 +93,24 @@ function walk(root: string, rel = ""): string[] {
     return e.isSymbolicLink() || SKIP.test(at) ? [] : e.isDirectory() ? walk(root, at) : [at];
   });
 }
+const under = (as: string, root: string): Entry[] => walk(root).sort().map((f) => ({ path: `${as}/${f}`, data: readFileSync(join(root, f)) }));
 
 /**
- * The kit's files by served path. An app: the `app` template (the module's shape) and the starter's tracked files; a teammate: every
- * other template. Templates are listed from the folder, so a new one appears here without a change.
+ * The kit's own part of a download (the app's code comes from the kernel: build.ts): an app's module shape as `module/…` (the app
+ * template), a teammate's templates as `templates/<name>/…` (listed from the folder, so a new one appears with no change here), or
+ * an existing local module's files as `module/…` (the kernel writes its PLAN.md from `plan`, so that is left out).
  */
-function kitEntries(kind: Kind, module?: string): { path: string; abs: string; bytes: number }[] {
-  // Improving: the instance's own local module as it is now (the instance checkout, as the board reads handbooks from it).
+export function kitFiles(kind: Kind, module?: string): Entry[] {
   if (module) {
     if (!/^[a-z0-9][a-z0-9-]{0,62}$/.test(module)) throw new Error("module is a local module's name");
     const root = join(process.env.BOARD_INSTANCE_DIR ?? "/handbooks/instance", "modules", module);
     if (!existsSync(join(root, "module.yaml"))) throw new Error(`this instance has no local module ${module}`);
-    return walk(root).map((f) => ({ path: `module/${f}`, abs: join(root, f), bytes: statSync(join(root, f)).size })).sort((a, b) => (a.path < b.path ? -1 : 1));
+    return under("module", root).filter((e) => e.path !== "module/PLAN.md");
   }
   const templates = join(modulesDir(), "agent-builder/templates");
-  const roots: [string, string][] =
-    kind === "app"
-      ? [["template/app", "agent-builder/templates/app"], ["starter", "apps-platform/starter"]]
-      : existsSync(templates) ? readdirSync(templates, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith("app")).map((e): [string, string] => [`template/${e.name}`, `agent-builder/templates/${e.name}`]) : [];
-  const out = roots.flatMap(([as, dir]) => {
-    if (!existsSync(join(modulesDir(), dir))) return [];
-    return walk(join(modulesDir(), dir)).map((f) => ({ path: `${as}/${f}`, abs: join(modulesDir(), dir, f), bytes: statSync(join(modulesDir(), dir, f)).size }));
-  });
-  if (!out.length) throw new Error(`this product has no ${kind} kit (agent-builder/templates)`);
-  return out.sort((a, b) => (a.path < b.path ? -1 : 1));
-}
-
-/** One kit file's text, or the index (every path with its size) when no path is given: the kit's pages. */
-export function kitPages(kind: Kind, path?: string, module?: string): string[] {
-  const files = kitEntries(kind, module);
-  if (!path) return paged(`${files.length} files. Fetch one with its path (template/… is the module's shape, starter/… the app's code, module/… the existing module); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
-  const f = files.find((x) => x.path === path) ?? (() => { throw new Error(`no kit file ${path.slice(0, 120)}: read the index first (no path)`); })();
-  return paged(readFileSync(f.abs, "utf8"));
+  if (!existsSync(templates)) throw new Error("this product has no build kit (agent-builder/templates)");
+  if (kind === "app") return under("module", join(templates, "app"));
+  return readdirSync(templates, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith("app")).flatMap((e) => under(`templates/${e.name}`, join(templates, e.name)));
 }
 
 /** The repository an existing local module's app lives in (its `apps:` entry's `own_repo`), if it names one. */

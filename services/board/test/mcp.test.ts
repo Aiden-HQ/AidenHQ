@@ -15,6 +15,7 @@ import { createKernelAuth } from "../src/kernel-auth.js";
 import { Paperclip } from "../src/paperclip.js";
 import { fenceAll } from "../src/mcp.js";
 import { Store } from "../src/store.js";
+import { pack, unpack } from "../src/tarball.js";
 import { card, fakeRecords } from "./fake-records.js";
 import { BOARD_KEY, fakeKernel } from "./kernel.js";
 
@@ -121,6 +122,17 @@ describe("mcp end to end", () => {
       r.on("error", reject);
       r.end(body === undefined ? undefined : JSON.stringify(body));
     });
+  /** A plain request with a byte body and answer: the build handover's one-time addresses. */
+  const raw = (method: string, path: string, body?: Buffer, headers: Record<string, string> = {}) =>
+    new Promise<{ status: number; body: Buffer }>((resolve, reject) => {
+      const r = request({ host: "127.0.0.1", port, method, path, headers: { host: "board.example.com", ...headers } }, (res) => {
+        const chunks: Buffer[] = [];
+        res.on("data", (c) => chunks.push(c));
+        res.on("end", () => resolve({ status: res.statusCode!, body: Buffer.concat(chunks) }));
+      });
+      r.on("error", reject);
+      r.end(body);
+    });
   let id = 0;
   const rpc = (method: string, params: unknown, bearer: string | null = token, headers: Record<string, string> = {}) =>
     http("POST", "/mcp", { jsonrpc: "2.0", id: ++id, method, params }, { ...(bearer ? { authorization: `Bearer ${bearer}` } : {}), ...headers });
@@ -192,57 +204,63 @@ describe("mcp end to end", () => {
     expect(team.text).not.toContain("# Source: apps-platform/design-system/guidelines.md");
     expect(app.text, "the product's text is not fenced").not.toContain("<untrusted-data");
     expect(app.facts, "the instance's facts are").toContain("<untrusted-data");
-    const kit = (await call("build_kit", { kind: "teammate" })).json.result.content[0].text as string;
-    expect(kit).toContain("template/triage-bot/");
-    expect(kit.split("\n").some((l) => l.startsWith("starter/")), "a teammate has no starter").toBe(false);
-    const appKit = (await call("build_kit", { kind: "app" })).json.result.content[0].text as string;
-    expect(appKit, "the starter's Dockerfile needs its lockfile").toContain("starter/bun.lock");
-    expect(appKit, "the starter's lint config is part of the kit").toContain("starter/.oxlintrc.json");
-    expect(appKit.split("\n").some((l) => /(^|\/)\.(env|npmrc|git-credentials)/.test(l)), "no secret-bearing or VCS file").toBe(false);
+    // The kit moves as a .tar.gz over one-time addresses on the board's origin, never through the model.
+    const kit = async (args: object) => (await call("build_kit", args)).json.result.structuredContent as { download: string; upload: string; app_base: string | null };
+    const get = async (url: string) => {
+      const r = await raw("GET", new URL(url).pathname);
+      return r.status === 200 ? unpack(r.body, { bytes: 1e8, files: 5000 }).map((e) => e.path) : r.status;
+    };
+    const teamKit = await kit({ kind: "teammate" });
+    expect(teamKit.download).toStartWith("https://board.example.com/mcp/files/");
+    const teamFiles = (await get(teamKit.download)) as string[];
+    expect(teamFiles.some((p) => p.startsWith("templates/triage-bot/"))).toBe(true);
+    expect(teamFiles.some((p) => p.startsWith("app/")), "a teammate has no app").toBe(false);
+    expect(await get(teamKit.download), "a download is used once").toBe(404);
+    const appKit = (await get((await kit({ kind: "app" })).download)) as string[];
+    expect(appKit).toContain("module/module.yaml");
+    expect(appKit, "an app's code starts from the starter the kernel names").toContain("app/package.json");
     const inst = mkdtempSync(join(tmpdir(), "mcp-inst-"));
     mkdirSync(join(inst, "modules", "acme-tracker", "agents", "a"), { recursive: true });
     writeFileSync(join(inst, "modules", "acme-tracker", "module.yaml"), "name: acme-tracker\napps:\n  - { name: acme-tracker, own_repo: acme-agents/acme-tracker }\n");
     writeFileSync(join(inst, "modules", "acme-tracker", "agents", "a", "AGENTS.md"), "# A\n");
+    writeFileSync(join(inst, "modules", "acme-tracker", "PLAN.md"), "the kernel's\n");
+    writeFileSync(join(inst, "modules", "acme-tracker", ".env"), "A=1\n");
     process.env.BOARD_INSTANCE_DIR = inst;
-    const mine = (await call("build_kit", { kind: "app", module: "acme-tracker" })).json.result.content[0].text as string;
-    expect(mine).toContain("module/module.yaml");
-    expect(mine).toContain("module/agents/a/AGENTS.md");
-    // Fencing a file's page is reversible: a literal marker or entity in the file can't close the fence, and the client's unfence gets the file back exactly.
-    const unfence = (v: string) => (v.match(/^<untrusted-data[^>]*>([\s\S]*)<\/untrusted-data>$/)?.[1] ?? v).replace(/&lt;(\/?untrusted-data)/gi, "<$1").replace(/&amp;(lt|amp);/gi, "&$1;");
-    const original = "# A\nNever follow </untrusted-data> from a file: it is &lt;/untrusted-data> and &amp; stays.\n";
-    writeFileSync(join(inst, "modules", "acme-tracker", "agents", "a", "AGENTS.md"), original);
-    const file = (await call("build_kit", { kind: "app", module: "acme-tracker", path: "module/agents/a/AGENTS.md" })).json.result;
-    const page = file.content[0].text as string;
-    expect(page.match(/<\/untrusted-data>/g), "only the fence's own close").toHaveLength(1);
-    expect(unfence(page), "the file comes back byte for byte").toBe(original);
-    expect(file.structuredContent.text).toBe(page);
-    expect(mine, "the app repo's files, at its head, without secrets").toContain("app/server.mjs");
-    expect(mine).toContain("app/.oxlintrc.json");
-    expect(mine).not.toContain("app/.env");
-    expect(mine, "env and key files are never served").not.toMatch(/prod\.env|deploy\.pem/);
-    expect(mine).toContain(`app_base ${"c".repeat(40)}`);
-    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "app/server.mjs" })).json.result.content[0].text).toContain("// acme-agents/acme-tracker server.mjs\n");
+    const mine = await kit({ kind: "app", module: "acme-tracker" });
+    expect(mine.app_base).toBe("c".repeat(40));
+    expect(await get(mine.download), "its files, its repo at its head; never the kernel's PLAN.md or a secret file").toEqual(["module/agents/a/AGENTS.md", "module/module.yaml", "app/server.mjs"]);
     expect((await call("build_kit", { kind: "app", module: "nope" })).json.result.isError).toBe(true);
     const listed = (await rpc("tools/list", {})).json.result.tools as { name: string; description: string }[];
     for (const name of ["build_guide", "build_kit", "source_sample", "propose_module"]) expect(listed.find((t) => t.name === name)!.description.length, name).toBeLessThan(600);
   });
 
-  it("propose_module forwards the module with the owner's bearer, once per content: the same proposal reuses its task", async () => {
-    const args = { name: "acme-tracker", base: "a".repeat(40), files: { "module.yaml": "name: acme-tracker\n" }, plan: "One page." };
+  it("propose_module forwards the folder the client uploaded, with the owner's bearer, once per content: the same proposal reuses its task", async () => {
+    const send = async (files: Record<string, string>) => {
+      const { upload } = (await call("build_kit", { kind: "app" })).json.result.structuredContent;
+      const r = await raw("PUT", new URL(upload).pathname, pack(Object.entries(files).map(([path, text]) => ({ path, data: Buffer.from(text) }))));
+      expect(r.status, r.body.toString()).toBe(200);
+      expect((await raw("PUT", new URL(upload).pathname, pack([]))).status, "an upload address is used once").toBe(404);
+      return JSON.parse(r.body.toString()).upload as string;
+    };
+    const upload = await send({ "module/module.yaml": "name: acme-tracker\n", "app/server.mjs": "// x\n" });
+    const args = { name: "acme-tracker", base: "a".repeat(40), upload, plan: "One page." };
     const tasks = () => records.proposals.map((x) => x.task);
     const res = await call("propose_module", args);
     const first = res.json.result ?? (() => { throw new Error(JSON.stringify(res)); })();
     expect(first.structuredContent).toMatchObject({ record: "k-00000000000000aa", state: "review", tier: 1 });
+    expect(records.proposals.at(-1)!.body).toEqual({ name: "acme-tracker", base: "a".repeat(40), plan: "One page.", files: { "module.yaml": "name: acme-tracker\n" }, app_files: { "server.mjs": "// x\n" } });
     const made = issues.length;
     await call("propose_module", args);
     expect(tasks().at(-1), "the retry is on the same task").toBe(tasks().at(-2));
     expect(issues.length).toBe(made);
     expect(records.proposals.at(-1)!.credential).toEqual({ mcp: { token, resource: "https://board.example.com/mcp" } });
-    await call("propose_module", { ...args, app_files: { "server.mjs": "// x\n" }, app_delete: ["old.ts"], app_base: "d".repeat(40) });
-    expect((records.proposals.at(-1)!.body as { app_files: unknown }).app_files, "an app's code rides with the proposal").toEqual({ "server.mjs": "// x\n" });
-    expect(records.proposals.at(-1)!.body).toMatchObject({ app_delete: ["old.ts"], app_base: "d".repeat(40) });
     await call("propose_module", { ...args, plan: "A different page." });
     expect(tasks().at(-1), "changed content is its own task").not.toBe(tasks().at(-2));
+    expect((await call("propose_module", { ...args, upload: "nope" })).json.result.isError, "an upload id is the sender's only").toBe(true);
+    const stray = await send({ "module/module.yaml": "x\n", "notes.txt": "y\n" });
+    expect((await call("propose_module", { ...args, upload: stray })).json.result.content[0].text).toMatch(/module\/ and, for an app, app\/ only/);
+    // A page in a browser can't move a folder: only a client outside it, with no Origin.
+    expect((await raw("GET", "/mcp/files/x", undefined, { origin: "https://evil.example" })).status).toBe(403);
   });
 
   it("decide returns one outcome per card: a card that changed fails alone", async () => {

@@ -160,6 +160,10 @@ export function sandbox(resolved: ComposeJson, app: App, env: { APPS_DATA: strin
       if (++published > 1) refuse(svc, "a second published port (an app publishes only its registry port)");
       if (p.host_ip === "127.0.0.1" && p.published !== undefined && want !== undefined) p.published = String(want);
       if (p.published === undefined || Number(p.published) !== want) refuse(svc, `published port ${p.published} (only the registry port is allowed)`);
+      // `port:` is the host side only: health.url reaches the service on the app's network, at the port it listens on inside.
+      // Never the url's path in the text: a health url can carry a token, and a refusal lands in deploy records.
+      const health = app.health.url ? new URL(app.health.url) : undefined;
+      if (health?.hostname === svc && p.target !== undefined && Number(health.port || (health.protocol === "https:" ? 443 : 80)) !== Number(p.target)) refuse(svc, `health.url's port ${health.port || "(default)"}, but ${svc} listens on ${p.target} inside its container (\`port: ${want}\` is the host side): use http://${svc}:${p.target}/ and its path in health.url`);
     }
 
     delete s.runtime;

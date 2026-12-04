@@ -147,6 +147,8 @@ const grantsTable = watched(grantsFile, (j) => j as { agents?: Record<string, Gr
 const compiledConnections = watched(path.join(configDir, "kernel", "connections.json"), (j) => j as Record<string, Connection>, {});
 // Every connection: compile's, and the owner's from the form (listed-connections.ts), one map for the proxy, identity and writes.
 let listed: ListedConnections | undefined;
+/** The owner's board connections and their on tools: what a module's `name?` may name (settings-change.ts wrongRefs). */
+const listedTools = () => Object.fromEntries((listed?.list().connections ?? []).filter((c) => c.origin === "form").map((c) => [c.name, c.tools.filter((t) => t.on).map((t) => t.name)]));
 let merged: { a: unknown; b: unknown; out: Record<string, Connection> } | undefined;
 const connections = (): Record<string, Connection> => {
   const a = compiledConnections(), b = listed?.asConnections() ?? {};
@@ -298,7 +300,7 @@ const hostedApply = hostedRuntime(env) ? kubeApply({ base: hostApplyBase, stateD
 const applyHost = hostedApply ?? hostApplyBase;
 const applies = createApply({ db: records.db, log, providerRefusal: (headText, baseText) => providerRemovalRefusal(headText, baseText, gw.provider().provider, providerModuleOf(gw.provider().provider)), ...applyHost });
 // Its planner (apply-tier.ts): the same code host read and the product checkout.
-const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir) }),
+const applyPlanner = hostPlanner({ repo, productRepo: baseRepos.product, instanceRepo: () => repos().instance, read: applyHost.codehost.read, verifyRelease: runVerify(repo), notes: (sha, requester, task) => routing.notes(sha, requester, task), sides: applySides({ product: repo, fetch: () => checkoutMain(instanceDir)([]), tree: checkoutTree(instanceDir), listed: () => listedTools() }),
   // Every product pin move compiles the instance with the target's own compiler before it is filed (compileCheck, below).
   // The instance checkout is fetched first: the commit's base is on the instance's main, which this checkout may not have yet.
   preflight: async (o) => (await checkoutMain(instanceDir)([]), compileCheck(o)),
@@ -515,7 +517,7 @@ once(() => void reviewLoop.tick(), 5_000);
 const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => modulesFile().owner?.timezone });
 // The owner's typed settings changes from the board and agents' changes to themselves (settings-change.ts): written by the
 // instance repo's code host, filed as a kernel.apply.
-const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b)));
+const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b), repo));
 let appRepo: ReturnType<typeof createAppRepo> | undefined;
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
@@ -526,7 +528,8 @@ const settingsChange = createSettingsChanges({
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
   // An app's own repo through the code host's read ops, under apps-platform's `codehost:` grant (codehost is built below).
-  appRepo: { head: (r) => appRepoOf().head(r), files: (r) => appRepoOf().files(r), file: (r, p) => appRepoOf().file(r, p) },
+  appRepo: { head: (r) => appRepoOf().head(r), start: (r) => appRepoOf().start(r), changes: (r, b, f) => appRepoOf().changes(r, b, f) },
+  listed: () => listedTools(),
   publishApp: async (args, task) => { const r = await writes.fileKernel("github.publish_app", { args, task, requester: SETTINGS }); return { id: r.id, tier: r.tier, state: r.state }; },
   // propose_module: the instance's own settings-filed applies, to find a retry's card and close a superseded one.
   proposals: {

@@ -148,7 +148,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
             // The probe's own exit 2 with `HTTP <status>`: the app answered with an error (never app text: a status code only).
             const status = e.code === 2 ? /^HTTP ([45]\d\d)$/.exec(String(e.stdout).trim())?.[1] : undefined;
             if (status) failures.set(app.name, { why: `health answered HTTP ${status}`, appSide: true });
-            else failures.set(app.name, { why: probeFailure({ stdout: e.stdout, exit: e.code, killed: e.killed }), appSide: false });
+            else {
+              // A refused connection names the port it tried: an app listening elsewhere inside its container is the usual cause.
+              const why = probeFailure({ stdout: e.stdout, exit: e.code, killed: e.killed });
+              failures.set(app.name, { why: why.endsWith("connection-refused") ? `${why} on port ${new URL(app.health.url!).port || 80}: nothing listens there inside the app's container (health.url names the container's port, not \`port:\`)` : why, appSide: false });
+            }
             return undefined;
           },
         );

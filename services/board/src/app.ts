@@ -11,7 +11,9 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { agentWithRole, designTokens, promptTemplate } from "./build-guide.js";
+import { agentWithRole, designTokens, kitFiles, moduleAppRepo, promptTemplate, type Kind } from "./build-guide.js";
+import { createTransfers, UPLOAD_LIMITS } from "./build-transfer.js";
+import { TarRefused } from "./tarball.js";
 import { handbook, history } from "./agent-handbook.js";
 import { PauseSchema, RoutinePauseSchema, setAgentPaused } from "./agent-pause.js";
 import { teammateReach, type ReachPoint } from "./reach.js";
@@ -369,6 +371,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   };
   // Every approval record lives in the kernel (records.ts). A record names its task by id (and its identifier when its filer knew it).
   const records = opts.records ?? kernelRecords(undefined);
+  const transfers = createTransfers();
   // Connections the owner added from the form (listed-connections.ts): the kernel keeps them. The listed OAuth ones are sign-ins
   // beside the compiled board.signins (allSignIns), read live from the kernel and kept five seconds, so a new one connects without a restart.
   const listed = opts.connections ?? kernelConnections(opts.kernel);
@@ -661,10 +664,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * description) and handed to the kernel, which checks and compiles it and files the card the AI reviewer decides. The same
    * proposal again reuses its task (the kernel answers with the same card).
    */
-  async function proposeModule(body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_delete?: string[]; app_base?: string }) {
+  async function proposeModule(b: { name: string; base: string; plan: string; upload: string; app_base?: string }) {
     const credential = await ownerCredential();
     if (!credential) throw new HttpError(401, "sign in");
-    const key = `module-proposal:${createHash("sha256").update(JSON.stringify([body.name, body.base, body.plan, Object.entries(body.files ?? {}).sort(), Object.entries(body.app_files ?? {}).sort(), body.app_delete ?? [], body.app_base ?? null])).digest("hex")}`;
+    const account = perRequest.getStore()?.session?.accountId;
+    const sent = (account && transfers.upload(b.upload, account)) || undefined;
+    if (!sent) throw new HttpError(422, "upload: no folder by that id from you (it lasts 24 hours, and a board restart drops it): send the folder again to a fresh build_kit upload address");
+    const body = { name: b.name, base: b.base, plan: b.plan, ...proposalFiles(sent), ...(b.app_base ? { app_base: b.app_base } : {}) };
+    const key = `module-proposal:${createHash("sha256").update(JSON.stringify([body.name, body.base, body.plan, Object.entries(body.files).sort(), Object.entries(body.app_files ?? {}).sort(), body.app_base ?? null])).digest("hex")}`;
     const ctx = await context();
     const kept = store.meta(key);
     // ignore: an unreadable task is made again
@@ -1518,6 +1525,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   const internal: typeof routes = [
     // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
     { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
+    // The owner's board connections for fleet_catalog: a module grants one as `name?` (scripts/modules.ts, kernel listed-connections.ts).
+    { method: "GET", path: /^\/internal\/board-connections$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { connections: ((await listed.list()).connections ?? []).filter((c) => c.origin === "form").map((c) => ({ name: c.name, grant_as: `${c.name}?`, label: c.label, tools: c.tools.filter((t) => t.on).map((t) => ({ name: t.name, class: t.class })) })) }) },
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
     // The status read also takes fleet-read (the Fleet Steward).
     { method: "POST", path: /^\/internal\/fleet\/status$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc) => {
@@ -3011,15 +3020,28 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           appsApi<{ name: string; owner?: string; state?: string }[]>("/internal/status").then((r) => r.map((a) => ({ name: a.name, owner: a.owner ?? null, state: a.state ?? null })), (e: Error) => (unavailable.push(`apps: ${e.message.slice(0, 120)}`), [])),
         ]);
         const connections = Object.entries((compiled?.mcp_servers ?? {}) as Record<string, { tools?: { read?: string[]; write?: string[]; destructive?: string[] } }>).map(([name, c]) => ({ name, read: c.tools?.read ?? [], write: [...(c.tools?.write ?? []), ...(c.tools?.destructive ?? [])] }));
+        // The owner's board connections: a module names one as `name?` (docs/configuration.md "Connections added on the board").
+        const board = await listed.list().then((d) => d.connections.filter((c) => c.origin === "form"), (e: Error) => (unavailable.push(`board connections: ${e.message.slice(0, 120)}`), []));
+        for (const c of board) connections.push({ name: `${c.name}?`, read: c.tools.filter((t) => t.on && t.class === "read").map((t) => t.name), write: c.tools.filter((t) => t.on && t.class !== "read").map((t) => t.name) });
         return { base, sources, connections, apps, tokens: designTokens(), unavailable };
       },
     },
     {
+      // The owner's Claude's starting files and the address to send its folder back to (MCP build_kit, build-transfer.ts): an app's
+      // code is its repository at its head when it exists (`app_base`), else the app starter its new repository is seeded with.
       method: "POST",
-      path: /^\/api\/build\/app-files$/,
+      path: /^\/api\/build\/kit$/,
       handle: async (_m, body) => {
-        const b = parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), path: z.string().max(300).optional() }).strict(), body);
-        return records.appFiles(b.repo, b.path).catch((e: Error) => { throw new HttpError(422, e.message); });
+        const b = parse(z.object({ kind: z.enum(["app", "teammate"]), module: z.string().max(63).optional() }).strict(), body);
+        const account = perRequest.getStore()?.session?.accountId ?? (() => { throw new HttpError(401, "sign in"); })();
+        const files = (() => { try { return kitFiles(b.kind as Kind, b.module); } catch (e) { throw new HttpError(422, (e as Error).message); } })();
+        let appBase: string | null = null;
+        if (b.kind === "app") {
+          const start = await records.appStart(b.module ? moduleAppRepo(b.module) : undefined).catch((e: Error) => { throw new HttpError(422, e.message); });
+          appBase = start.head ?? null;
+          files.push(...start.files.map((f) => ({ path: `app/${f.path}`, data: Buffer.from(f.text) })));
+        }
+        return { ...transfers.mint(account, files), files: files.length, app_base: appBase };
       },
     },
     {
@@ -4011,6 +4033,32 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     await mcp!(req, res, body, { token, resource: auth.resource(), origin: auth.board });
   }
 
+  /** The build handover's one-time addresses (build-transfer.ts): the token is the credential, so no cookie and no bearer; the host as /mcp's. */
+  async function handleFiles(req: IncomingMessage, res: ServerResponse, url: URL) {
+    if (!opts.allowedHosts.includes(String(req.headers.host ?? "").toLowerCase())) throw new HttpError(403, "unknown host");
+    // A page in a browser carries an Origin; curl carries none. Only a client outside the browser moves a folder here.
+    if (req.headers.origin) throw new HttpError(403, "cross-origin");
+    const t = url.pathname.slice("/mcp/files/".length);
+    const gone = () => new HttpError(404, "this address was used, has expired or never existed: call build_kit for a new one");
+    if (req.method === "GET") {
+      const archive = transfers.take(t) ?? (() => { throw gone(); })();
+      res.writeHead(200, { ...SECURITY_HEADERS, "content-type": "application/gzip", "content-length": archive.length, "cache-control": "no-store" }).end(archive);
+      return;
+    }
+    if (req.method !== "PUT") throw new HttpError(405, "GET or PUT");
+    const chunks: Buffer[] = [];
+    let size = 0;
+    for await (const c of req) {
+      size += (c as Buffer).length;
+      if (size > UPLOAD_LIMITS.gz) throw new HttpError(413, `over ${UPLOAD_LIMITS.gz >> 20} MB: leave out node_modules, dist and .git`);
+      chunks.push(c as Buffer);
+    }
+    let r;
+    try { r = transfers.put(t, Buffer.concat(chunks)); } catch (e) { throw e instanceof TarRefused ? new HttpError(422, e.message) : e; }
+    if (!r) throw gone();
+    send(res, 200, JSON.stringify(r), "application/json");
+  }
+
   const server = createServer(async (req, res) => {
     let url: URL;
     try {
@@ -4041,10 +4089,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       }
       return;
     }
-    // The owner's MCP: its own checks (host, origin, bearer), before the board's cookie-based ones.
-    if (mcp && (url.pathname === "/mcp" || url.pathname === "/.well-known/oauth-protected-resource")) {
+    // The owner's MCP: its own checks (host, origin, bearer), before the board's cookie-based ones; its folders' addresses too.
+    if (mcp && (url.pathname === "/mcp" || url.pathname === "/.well-known/oauth-protected-resource" || url.pathname.startsWith("/mcp/files/"))) {
       try {
-        await handleMcp(req, res, url);
+        await (url.pathname.startsWith("/mcp/files/") ? handleFiles(req, res, url) : handleMcp(req, res, url));
       } catch (err) {
         const status = statusOf(err);
         if (status >= 500) log.error({ err: String((err as Error).message ?? err).slice(0, 500), path: loggedPath(url.pathname) }, "request failed");
@@ -4158,7 +4206,20 @@ const SaveSchema = z.object({
 }).strict();
 
 /** propose_module's body: the kernel checks every field again (kernel/src/module-proposal.ts); this only keeps the shape. */
-const ProposeSchema = z.object({ name: z.string().max(60), base: z.string().max(64), files: z.record(z.string().max(300), z.string().max(450_000)), app_files: z.record(z.string().max(300), z.string().max(450_000)).optional(), app_delete: z.array(z.string().max(300)).max(200).optional(), app_base: z.string().max(64).optional(), plan: z.string().max(20_000) }).strict();
+const ProposeSchema = z.object({ name: z.string().max(60), base: z.string().max(64), upload: z.string().max(100), app_base: z.string().max(64).optional(), plan: z.string().max(20_000) }).strict();
+
+/** A sent folder as propose_module's files: `module/…` the module's, `app/…` its app's repository; text only. */
+function proposalFiles(sent: { path: string; data: Buffer }[]): { files: Record<string, string>; app_files?: Record<string, string> } {
+  const text = new TextDecoder("utf-8", { fatal: true });
+  const files: Record<string, string> = {}, app: Record<string, string> = {};
+  for (const f of sent) {
+    const [top, ...rest] = f.path.split("/");
+    const into = top === "module" ? files : top === "app" ? app : undefined;
+    if (!into || !rest.length) throw new HttpError(422, `${f.path.slice(0, 120)}: the folder holds module/ and, for an app, app/ only`);
+    try { into[rest.join("/")] = text.decode(f.data); } catch { throw new HttpError(422, `${f.path.slice(0, 120)}: text only (a binary file can't be proposed)`); }
+  }
+  return { files, ...(Object.keys(app).length ? { app_files: app } : {}) };
+}
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
   if (!r.success) throw new BadRequest(r.error.issues.map((i) => (i.path.join(".") === "guide" && i.code === "too_big" ? `guide: the pasted docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters; shorten them` : `${i.path.join(".") || "body"}: ${i.message}`)).join("; "));

@@ -26,6 +26,8 @@ export interface Ship {
   noApp?: string;
 }
 interface State {
+  /** publish_app: the paths it writes or deletes. */
+  paths?: string[];
   agentsOrgs?: string | string[];
   agentsOrg?: string;
   instanceRepo?: string;
@@ -64,7 +66,11 @@ export function planParts(action: string, s: State) {
   if (action === "close") return (s.prs ?? []).map((p) => [closePart(p, s)]);
   if (action === "create_repo") return [[createRepoPart(s)]];
   if (action === "publish_module") return [[publishModulePart(s)]];
-  if (action === "publish_app") return [[publishAppPart(s)]];
+  if (action === "publish_app") {
+    const part = publishAppPart(s);
+    const workflows = part.reject ? 0 : (s.paths ?? []).filter((f) => GITHUB.test(f)).length;
+    return [workflows ? [part, T(1, "github-dir", `it changes ${workflows} file(s) under .github/`)] : [part]];
+  }
   if (action === "retitle") return (s.prs ?? []).map((p) => [retitlePart(p, s)]);
   if (action === "approve" || action === "enqueue" || action === "repair" || action === "retarget") return (s.prs ?? []).map((p) => shipEffectParts(action, p, s));
   return [];

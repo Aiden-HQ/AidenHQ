@@ -149,9 +149,10 @@ export type Records = {
   /** The owner's install of a plan on his settings task, filed and decided as his account. Throws as settingsChange does; `status` 409 when the plan moved. */
   install(task: string, change: Record<string, unknown>, credential?: SettingsCredential): Promise<{ record: string; tier: number; state: string }>;
   /** The owner's Claude's module proposal on a settings task (kernel/src/settings-change.ts proposeModule): its card, or the kernel's reason thrown (`refused` on a 4xx). `existing`: the same content was proposed before. */
-  proposeModule(task: string, body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_delete?: string[]; app_base?: string }, credential: SettingsCredential): Promise<{ record: string; tier: number; state: string; existing?: boolean; app?: { record: string; tier: number; state: string } }>;
+  proposeModule(task: string, body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_base?: string }, credential: SettingsCredential): Promise<{ record: string; tier: number; state: string; existing?: boolean; app?: { record: string; tier: number; state: string } }>;
   /** An app's own repository at its default branch through the kernel (code host read ops): its head and file index, or one file's text. */
-  appFiles(repo: string, path?: string): Promise<{ head: string; files?: { path: string; bytes: number }[]; path?: string; text?: string }>;
+  /** The app/ folder a build starts from: the repository at its head (`head`) when it exists, else the app starter (`seed`). */
+  appStart(repo?: string): Promise<{ head?: string; seed?: string; files: { path: string; text: string }[] }>;
   /** The instance repo's main commit now: the `base` a proposed module is written on. */
   moduleBase(): Promise<string>;
   /** A module's own check of settings about to be filed (module.yaml `validate:`, kernel/src/module-validate.ts). Throws the kernel's reason. */
@@ -278,7 +279,7 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     const j = await post("/v1/modules/propose", { task, ...body, credential }, 240_000);
     return { record: String(j.record), tier: Number(j.tier), state: String(j.state), ...(j.existing ? { existing: true } : {}), ...(j.app ? { app: j.app as { record: string; tier: number; state: string } } : {}) };
   };
-  const appFiles: Records["appFiles"] = async (repo, path) => (await post("/v1/modules/app-files", { repo, ...(path ? { path } : {}) }, 120_000)) as never;
+  const appStart: Records["appStart"] = async (repo) => (await post("/v1/modules/app-start", repo ? { repo } : {}, 120_000)) as never;
   const moduleBase: Records["moduleBase"] = async () => {
     if (!k) throw new Error("the board has no kernel to ask");
     const res = await kernelCall(k, "/v1/modules/base", { ms: 60_000 });
@@ -317,5 +318,5 @@ export function kernelRecords(k: { url: string; token: string } | undefined, log
     const [r] = ((await res.json()) as { records: KernelRecord[] }).records;
     return r ? recordApproval(r) : undefined;
   };
-  return { list, live, allOf, one, connectionHealth, connectionOk, explain: explainOf, advisories, settingsChange, proposeModule, appFiles, moduleBase, sharePreview, share, libraryPlan, install, validate };
+  return { list, live, allOf, one, connectionHealth, connectionOk, explain: explainOf, advisories, settingsChange, proposeModule, appStart, moduleBase, sharePreview, share, libraryPlan, install, validate };
 }
