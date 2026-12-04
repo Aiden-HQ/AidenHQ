@@ -705,6 +705,15 @@ async function openSiblings(parent: Json, target: Json) {
   return (await childrenOf(parent, OPEN_STATUSES, [...ids])).filter((k) => ids.has(k.assigneeAgentId));
 }
 const keyOf = (a: Json) => (a.metadata?.setupKey ?? "").replace(/^aidenhq:/, "") || a.name;
+// One agent by key or name; a miss lists every key, so the caller picks right on its next call instead of guessing.
+const pickAgent = (all: Json[], wanted: unknown, skip?: string) => {
+  const want = String(wanted ?? "").trim().toLowerCase();
+  const live = all.filter((a: Json) => a.status !== "terminated" && a.id !== skip);
+  const hits = live.filter((a: Json) => [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
+  if (hits.length === 1) return hits[0];
+  const keys = live.map((a: Json) => (keyOf(a) === a.name ? keyOf(a) : `${keyOf(a)} (${a.name})`)).join(", ");
+  throw new Error(`"${wanted}" ${hits.length ? "is ambiguous" : "is not an agent here"}: use one of these keys: ${keys}`);
+};
 const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
 
 /** The structured schedule both recurring tools take: a shape the board validates, never the owner's prose. */
@@ -1278,11 +1287,7 @@ const TOOLS: Record<string, Tool> = {
       let assigneeAgent, target, origin = "", warning;
       const g = grant();
       if (assignee) {
-        const want = String(assignee).trim().toLowerCase();
-        const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
-        const hits = all.filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-        if (hits.length !== 1) throw new Error(hits.length ? `"${assignee}" is ambiguous: use the key from fleet_catalog` : `"${assignee}" is not an agent here (see fleet_catalog)`);
-        [target] = hits;
+        target = pickAgent(await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`), assignee);
         assigneeAgent = target.id;
         const me = await api("GET", "/api/agents/me");
         origin = `Filed by ${me.name} (agent). This is an agent request, not the owner's words.\n\n`;
@@ -1366,10 +1371,7 @@ const TOOLS: Record<string, Tool> = {
       // Whom this agent may delegate to is the kernel's rule (outcomes.ts delegateIds); its refusal comes back as the error.
       const me = await api("GET", "/api/agents/me");
       const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
-      const want = String(agent ?? "").trim().toLowerCase();
-      const hits = all.filter((a: Json) => a.status !== "terminated" && a.id !== me.id && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-      if (hits.length !== 1) throw new Error(hits.length ? `"${agent}" is ambiguous: use the key from task_team` : `"${agent}" is not an agent here (see task_team, fleet_catalog)`);
-      const out = await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
+      const out = await assignTask(me, pickAgent(all, agent, me.id), { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
       if (!wait) return out;
       // The current task waits on the new one: the kernel's unblock poll resumes it when the new one closes.
       const child = await api("GET", `/api/issues/${issueRef(out.identifier)}`);
@@ -1738,10 +1740,7 @@ const TOOLS: Record<string, Tool> = {
       if (["done", "cancelled"].includes(t.status)) throw new Error(`Refused: ${t.identifier ?? issue} is ${t.status}: task_route moves open work only. New work is a new task.`);
       let agent = t.assigneeAgentId;
       if (to) {
-        const want = String(to).trim().toLowerCase();
-        const hits = (await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`)).filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-        if (hits.length !== 1) throw new Error(hits.length ? `"${to}" is ambiguous: use the key from task_team` : `"${to}" is not an agent here (see task_team, fleet_catalog)`);
-        agent = hits[0].id;
+        agent = pickAgent(await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`), to).id;
       }
       if (!agent) throw new Error("this task is with the owner: name the agent it goes to (`to`)");
       // The move goes first with the comment's first part: a refused move wakes nobody.
