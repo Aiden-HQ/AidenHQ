@@ -6,7 +6,10 @@ routine or memory.
 - **Parts.** `module.yaml` declares the agents, routines, connections and grants. `agents/<key>/AGENTS.md` is the mission
   only; `skills/<name>/SKILL.md` is the how-to. An agent grants a connection as `connection: read|write|[tools]`.
 - **Skills.** Each agent lists every skill it uses in `skills:`; the effective list is
-  `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
+  `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`.
+  `overrides.all.skills.add` is the owner's every-agent list (Settings → Skills): a kit every agent gets, its own
+  description saying when it applies; a per-agent `remove` wins. One that calls connection tools fails compile naming it
+  unless every agent holds them.
   A skill that calls connection tools declares them in its SKILL.md frontmatter (`tools: [ <connection>.<tool> ]`); compile
   fails for an agent that lists the skill without a grant reaching each.
 - **Teammates.** See "Teammates" below.

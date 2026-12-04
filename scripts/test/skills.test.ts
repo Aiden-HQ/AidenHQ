@@ -41,6 +41,21 @@ test("an agent gets exactly its effective list", () => {
   assert.throws(() => compile(product, instance({ overrides: { agents: { "chief-of-staff": { skills: ["tasks.delegate-work"] } } } })), /overrides\.agents\.chief-of-staff\.skills: \{ add\?: \[ids\], remove\?: \[ids\] \}/);
 });
 
+test("overrides.all.skills.add gives a skill to every agent, and a per-agent remove still wins", () => {
+  const all = (extra: object = {}) => instance({ overrides: { all: { skills: { add: ["acme.nudge"] } }, ...extra } });
+  const agents = compile(product, all()).paperclip.agents;
+  const keys = Object.keys(agents);
+  assert.ok(keys.length > 5);
+  for (const k of keys) assert.ok(agents[k].skills.includes("acme.nudge"), `${k} gets acme.nudge`);
+  const removed = compile(product, all({ agents: { "chief-of-staff": { skills: { remove: ["acme.nudge"] } } } })).paperclip;
+  assert.ok(!removed.agents["chief-of-staff"].skills.includes("acme.nudge"));
+  assert.ok(removed.agents["review-chaser"].skills.includes("acme.nudge"));
+  assert.deepEqual(removed.all_skills, ["acme.nudge"]);
+  // A skill calling connection tools fails compile naming it, unless every agent holds them.
+  assert.throws(() => compile(product, instance({ skillMeta: "tools: [ primer.primer_add_collaborator ]\n", overrides: { all: { skills: { add: ["acme.nudge"] } } } })), /skill acme\.nudge calls primer\.primer_add_collaborator.*every-agent list/);
+  assert.throws(() => compile(product, instance({ overrides: { all: { skills: { add: ["nowhere.x"] } } } })), /overrides\.all\.skills\.add: unknown skill nowhere\.x/);
+});
+
 test("a retired skill in a saved override is dropped with a warning, not an upgrade failure", () => {
   // A release removed chief-of-staff.ideas: an owner who opted out of it (or added it) keeps compiling.
   const removed = instance({ overrides: { agents: { "chief-of-staff": { skills: { remove: ["chief-of-staff.ideas"] } } } } });

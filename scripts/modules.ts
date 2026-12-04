@@ -38,7 +38,8 @@ import { gatesAny, readConfig as readCodeReview } from "../modules/code-review/s
 export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
 // handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
-const OVERRIDABLE = { agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
+// `all`: one install-wide list beside the per-agent ones (overrides.all.skills.add: skills every agent gets).
+const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
@@ -1333,6 +1334,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const scheduleOverrides = new Set<string>(); // routines whose schedules an override set: those may still say `cron:` (once, with a warning)
   for (const [kind, entries] of Object.entries<Obj>(instance.overrides ?? {})) {
     if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE]) fail(`override not allowed: ${kind}`);
+    if (kind === "all") {
+      for (const f of Object.keys(entries ?? {})) if (!OVERRIDABLE.all.includes(f)) fail(`override not allowed: all.${f}`);
+      continue; // skills: effectiveSkills, below
+    }
     for (const [key, fields] of Object.entries(entries ?? {})) {
       const target = paperclip[kind][key] ?? fail(`unknown ${kind.slice(0, -1)}: ${key}`);
       for (const [f, v] of Object.entries<any>(fields ?? {})) {
@@ -1475,8 +1480,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
+  const everyone = new Set<string>(Array.isArray(instance.overrides?.all?.skills?.add) ? instance.overrides.all.skills.add : []);
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
-    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m));
+    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m), instance.overrides?.all?.skills);
     const from: Obj = {};
     for (const id of ids) {
       const [module, name] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
@@ -1485,11 +1491,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     for (const id of ids) {
       const missing = (skillTools[id] ?? []).filter((t) => !a.enabled_tools?.[t.split(".")[0]!]?.includes(t.split(".")[1]));
-      if (missing.length) fail(`agent ${key}: skill ${id} calls ${missing.join(", ")}, which the agent is not granted (grant them in its connections)`);
+      if (missing.length) fail(`agent ${key}: skill ${id} calls ${missing.join(", ")}, which the agent is not granted (grant them in its connections${everyone.has(id) ? `; ${id} is on the every-agent list (overrides.all.skills.add): every agent needs those grants, so remove it from the list, or from ${key} with overrides.agents.${key}.skills.remove` : ""})`);
     }
     if (ids.length) a.skills = ids;
     else delete a.skills;
   }
+  if (everyone.size) paperclip.all_skills = [...everyone].sort(); // for the board's Skills page
   paperclip.outcomes = outcomesOf(instance.outcomes, paperclip.agents);
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
@@ -2305,22 +2312,24 @@ export function skillEntries(name: string, root: string, check = true): { id: st
 /** Skills an earlier release dropped with no successor: a saved override naming one is dropped, never failing an upgrade. */
 const RETIRED_SKILLS = new Set(["chief-of-staff.ideas", "agent-builder.hiring"]);
 
-/** An agent's skills: (its `skills:` ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
-export function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
+/** An agent's skills: (its `skills:` ∪ overrides.all.skills.add ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
+export function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}, everyone?: Obj): string[] {
   /** `saved`: an override the owner wrote earlier, where a skill this release retired is dropped rather than failing the upgrade. */
   const list = (v: unknown, where: string, saved = false): string[] => {
+    const at = where.startsWith("all.") ? `overrides.${where}` : `agents.${key}.${where}`;
     if (v == null) return [];
-    if (!Array.isArray(v) || v.some((id) => typeof id !== "string")) fail(`agents.${key}.${where}: a list of skill ids (<module>.<name>)`);
-    for (const id of v as string[]) if (!Object.hasOwn(catalog, id) && !(saved && RETIRED_SKILLS.has(id))) fail(`agents.${key}.skills: unknown skill ${id}`);
+    if (!Array.isArray(v) || v.some((id) => typeof id !== "string")) fail(`${at}: a list of skill ids (<module>.<name>)`);
+    for (const id of v as string[]) if (!Object.hasOwn(catalog, id) && !(saved && RETIRED_SKILLS.has(id))) fail(`${where.startsWith("all.") ? at : `agents.${key}.skills`}: unknown skill ${id}`);
     return (v as string[]).filter((id) => {
       if (!saved || !RETIRED_SKILLS.has(id)) return true;
-      warn(`overrides.agents.${key}.${where}: ${id} was retired in this release: dropped; remove it from instance.yaml`);
+      warn(`overrides.${where.startsWith("all.") ? where : `agents.${key}.${where}`}: ${id} was retired in this release: dropped; remove it from instance.yaml`);
       return false;
     });
   };
   if (override != null && (typeof override !== "object" || Array.isArray(override) || Object.keys(override).some((k) => k !== "add" && k !== "remove"))) fail(`overrides.agents.${key}.skills: { add?: [ids], remove?: [ids] }`);
+  if (everyone != null && (typeof everyone !== "object" || Array.isArray(everyone) || Object.keys(everyone).some((k) => k !== "add"))) fail("overrides.all.skills: { add?: [ids] }");
   const remove = new Set(list(override?.remove, "skills.remove", true));
-  return [...new Set([...list(def.skills, "skills"), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
+  return [...new Set([...list(def.skills, "skills"), ...list(everyone?.add, "all.skills.add", true), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
 }
 export const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
 const granted = (a: Obj, x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false;
