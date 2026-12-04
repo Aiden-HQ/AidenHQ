@@ -153,12 +153,14 @@ export function kernelEvents(url: string, token: string, connection: string, fet
     post: (async (body) => {
       const r = await call("POST", "/v1/events", body);
       const wait = r.headers.get("retry-after");
+      // ignore: a response with no JSON body reads as no body
       return { status: r.status, json: await r.json().catch(() => undefined), ...(wait !== null && Number.isFinite(Number(wait)) ? { retryAfterS: Number(wait) } : {}) };
     }) as EventPost,
     /** Whether the kernel holds this scope now: a caller sends nothing a new scope covers until it is true. */
     async scope(resources: string[] | "*"): Promise<boolean> {
       const key = JSON.stringify(resources === "*" ? resources : [...resources].sort());
       if (key === stated) return true;
+      // ignore: a failed call reads as the scope not stated; the caller asks again
       const r = await call("PUT", "/v1/events/scope", { connection, resources }).catch(() => undefined);
       if (r?.status === 200) stated = key;
       return r?.status === 200;

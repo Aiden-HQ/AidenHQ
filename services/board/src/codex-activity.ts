@@ -39,6 +39,7 @@ function toolStep(namespace: string, name: string, rawArgs: string): string {
   try {
     const p = JSON.parse(rawArgs);
     if (p && typeof p === "object") args = p;
+  // ignore: arguments that aren't JSON show no argument
   } catch {}
   const arg = firstArg(args);
   if (name === "update_plan") return "Updating plan";
@@ -70,6 +71,7 @@ export function activityFromSession(lines: string[]): SessionActivity {
         try {
           const items = JSON.parse(p.arguments).plan;
           if (Array.isArray(items)) plan = items.filter((i) => typeof i?.step === "string").slice(0, 20).map((i) => ({ text: clip(i.step, 200), state: planState(i.status) }));
+        // ignore: a plan that isn't JSON shows no steps
         } catch {}
       }
       steps.push({ at, kind: "tool", text: toolStep(p.namespace ?? "", p.name, p.arguments ?? "") });

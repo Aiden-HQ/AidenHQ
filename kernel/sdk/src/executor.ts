@@ -55,6 +55,7 @@ export function serveExecutor(ex: Executor, { key, kernelUrl = process.env.AIDEN
   /** The outcome until the kernel takes it (409: it has one). Kernel restarts and outages are waited out with backoff to once a minute; only a permanent 4xx (bad request, no such record) ends it. */
   async function report(id: string, ok: boolean, text: string, objects?: string[]) {
     for (let i = 0; ; i++) {
+      // ignore: a failed post is retried by the loop
       const r = await fetch(`${kernelUrl}/v1/writes/${id}/outcome`, { method: "POST", headers: { authorization: `Bearer ${key}`, "content-type": "application/json" }, body: JSON.stringify({ ok, text, ...(objects?.length ? { objects } : {}) }), signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
       if (r && (r.ok || r.status === 409)) return;
       if (r && r.status >= 400 && r.status < 500 && ![401, 408, 429].includes(r.status)) return log("executor outcome refused", { id, status: r.status });

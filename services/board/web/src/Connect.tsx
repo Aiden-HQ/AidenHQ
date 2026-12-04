@@ -459,6 +459,7 @@ export function DeviceSignIn({ c, label, phone, onClose }: { c: Connectable; lab
     return () => clearInterval(t);
   }, [code, c.id]);
   const close = () => {
+    // ignore: cancelling the device code is best effort; it expires
     if (code) void api.deviceCancel(c.id).catch(() => {});
     onClose();
   };

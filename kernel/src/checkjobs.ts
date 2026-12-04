@@ -437,6 +437,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       const ls = (d: string) => readdir(d).catch(() => [] as string[]);
       for (const dir of [join(workDir, "check-kept"), ...(await ls(join(workDir, "check-inputs"))).map((m) => join(workDir, "check-inputs", m))])
         // The age check and the unlink in one synchronous step, so an upload replacing the file in between is never removed.
+        // ignore: a file replaced or removed meanwhile is skipped
         for (const f of await ls(dir)) { await new Promise((ok) => setImmediate(ok)); try { if (statSync(join(dir, f)).mtimeMs < old) rmSync(join(dir, f), { force: true }); } catch {} }
     })().finally(() => { sweeping = undefined; });
   };
@@ -455,7 +456,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
       for (let r; n < st.size && (r = readSync(fd, buf, n, st.size - n, n)); n += r);
       mkdirSync(join(workDir, "check-kept"), { recursive: true, mode: 0o700 });
       writeFileSync(keptPath(id), buf.subarray(0, n), { mode: 0o600 });
-    } catch { /* none */ } finally { if (fd !== undefined) closeSync(fd); }
+    } catch { /* ignore: none */ } finally { if (fd !== undefined) closeSync(fd); }
   };
   /** The checks this process is running (a drain waits for them). */
   const mine = new Set<string>();
@@ -549,6 +550,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
     if (!r.result) return { verdict: ok ? ("pass" as const) : ("fail" as const), ran: true, summary: ok ? `${r.title} passed` : `${r.title} failed: ${tail(o)}`, cost };
     // A result recipe passes when its result came out: one JSON object, small, read never through a link.
     let result: Record<string, unknown> | undefined;
+    // ignore: no readable result file means no result
     try { const j = JSON.parse(smallFile(join(dir, "out", "result.json"), RESULT_MAX) ?? ""); if (j && typeof j === "object" && !Array.isArray(j)) result = j; } catch {}
     // Worth one retry only when it didn't run out of time: a provider error, a crash.
     if (!ok || !result) return { verdict: "fail" as const, ran: true, summary: `${r.title} produced no result: ${tail(o)}`, cost, retry: !o.timedOut };

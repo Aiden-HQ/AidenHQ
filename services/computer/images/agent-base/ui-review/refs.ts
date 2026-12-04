@@ -59,6 +59,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
     const at = Math.max(Date.now(), next);
     next = at + SPACING_MS;
     await sleep(at - Date.now());
+    // ignore: the route's page is already closed
     return route.continue().catch(() => {});
   });
   await ctx.routeWebSocket(/.*/, (ws) => void ws.close());
@@ -78,7 +79,9 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       await page.setViewportSize({ width: 1512, height: 900 });
       const resp = await page.goto(url, { waitUntil: "domcontentloaded", timeout: 60000 });
       if (resp && resp.status() >= 400) return `HTTP ${resp.status()}`;
+      // ignore: a page that never fires load is read as it is
       await page.waitForLoadState("load", { timeout: 30000 }).catch(() => {});
+      // ignore: fonts that don't settle are read as they are
       await Promise.race([page.evaluate(() => document.fonts.ready), sleep(5000)]).catch(() => {});
       await page.waitForTimeout(800);
       const title = await page.title().catch(() => "");
@@ -96,6 +99,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       return { kind: e.kind, url, product: e.product, shots, tokens, source };
     } catch (err) {
       return String((err as Error).message ?? err).split("\n")[0].slice(0, 160);
+    // ignore: closing what is already closed
     } finally { await page.close().catch(() => {}); }
   };
   try {
@@ -116,6 +120,7 @@ export async function refs(list: RefEntry[], opts: RefsOptions = {}): Promise<{ 
       if (typeof r === "string") notes.push(`${kind}: fallback failed: ${r}`);
       else { results.push({ ...r, product: "app starter" }); notes.push(`${kind}: every reference failed; the app starter's page stands in`); }
     }
+  // ignore: closing what is already closed
   } finally { await ctx.close().catch(() => {}); await browser.close().catch(() => {}); }
   return { refs: results, notes };
 }

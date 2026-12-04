@@ -346,7 +346,7 @@ export function HomeAsk({ secondary, onSignIn }: { secondary: boolean; onSignIn:
       if (t && t !== STARTER) localStorage.setItem(ASK_DRAFT, t);
       else localStorage.removeItem(ASK_DRAFT);
     } catch {
-      /* a draft kept in memory only */
+      /* ignore: a draft kept in memory only */
     }
   };
   const [busy, setBusy] = useState(false);

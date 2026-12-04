@@ -130,6 +130,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
   const sessions: Session[] = [];
   // A session's page in its own context; `renew` replaces it (a timed-out check may still click the old one).
   const renew = async (s: Session) => {
+    // ignore: closing what is already closed
     await s.page?.context().close().catch(() => {});
     const page = await (await workerContext(b.browser, frozenAt)).newPage();
     await page.setViewportSize({ width: WIDTH, height: HEIGHT });
@@ -242,6 +243,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
             const r = await confirmed(async () => {
               await openAt(s, base, path);
               await prep(s);
+              // ignore: a control that can't take focus is still clicked
               const ok = await s.page.evaluate(([i, kind, label]) => { const all = (window as unknown as { __uiRoutes: R }).__uiRoutes.controls(); const e = all.find((x) => (window as unknown as { __uiRoutes: R }).__uiRoutes.kindOf(x) === kind && (window as unknown as { __uiRoutes: R }).__uiRoutes.label(x) === label) ?? all[i]; if (e) { e.scrollIntoView({ block: "center" }); try { (e as HTMLElement).focus({ preventScroll: true }); } catch {} } return (window as unknown as { __uiRoutes: R }).__uiRoutes.mark("data-ui-review-click", e); }, [k.i, k.kind, k.label] as [number, string, string]);
               if (!ok) return null;
               const { start, polling } = await readState(s);
@@ -269,12 +271,14 @@ export async function routesCommand(argv: string[]): Promise<number> {
       const stays = clicked.route !== start.route && clicked.all === start.all;
       const bad = await brokenView(s);
       if (bad) c.problems.push(`clicking it: ${bad}`);
+      // ignore: no history to move through
       await s.page.goBack({ timeout: 10_000 }).catch(() => {});
       await settle(s);
       const back = await look(s);
       if (clicked.route === start.route) { /* a dead link went nowhere: Back and Forward say nothing about it */ }
       else if (back.route !== start.route) c.problems.push(`Back goes to ${back.route}, not ${start.route}`);
       else if (alike(back.all, start.all) < 0.8) c.problems.push(alike(back.all, clicked.all) >= 0.8 ? `Back to ${start.route} changes the address, but the page it left stays on screen` : `Back to ${start.route} doesn't show that page again`);
+      // ignore: no history to move through
       await s.page.goForward({ timeout: 10_000 }).catch(() => {});
       await settle(s);
       const fwd = await look(s);

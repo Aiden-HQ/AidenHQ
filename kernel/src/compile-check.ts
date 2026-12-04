@@ -124,7 +124,7 @@ function snapshotInputs(i: Inputs, to: string, host: NodeJS.ProcessEnv = process
       mkdirSync(join(dataDir, "modules", m), { recursive: true });
       copyFileSync(marker, join(dataDir, "modules", m, ".data_version"));
     }
-  } catch { /* no data modules on this host: nothing to reproduce */ }
+  } catch { /* ignore: no data modules on this host: nothing to reproduce */ }
   if (existsSync(join(i.dataDir, "bundle-state.json"))) copyFileSync(join(i.dataDir, "bundle-state.json"), join(dataDir, "bundle-state.json"));
   // The product the data was last applied with: the compile's checkpoint guard, so a pin past it is refused before it lands.
   if (existsSync(join(i.dataDir, "applied-product"))) copyFileSync(join(i.dataDir, "applied-product"), join(dataDir, "applied-product"));
@@ -151,7 +151,7 @@ function snapshotInputs(i: Inputs, to: string, host: NodeJS.ProcessEnv = process
  */
 async function oldBundleOf(repo: string, until: number): Promise<string | undefined> {
   let before = "";
-  try { before = readFileSync(join(repo, "data", "applied-product"), "utf8").trim(); } catch { /* no marker yet: the checkout's HEAD */ }
+  try { before = readFileSync(join(repo, "data", "applied-product"), "utf8").trim(); } catch { /* ignore: no marker yet: the checkout's HEAD */ }
   try {
     const sha = (await git(repo, ["rev-parse", "--verify", "--quiet", before || "HEAD"], until)).toString().trim();
     const b = (JSON.parse((await git(repo, ["show", `${sha}:modules/marketplace.json`], until)).toString()) as { bundle?: unknown }).bundle;
@@ -230,6 +230,7 @@ async function stageProduct(repo: string, sha: string, to: string, until: number
   // there is one, else the local main the checkout has.
   let mainRef: string | undefined;
   for (const r of ["refs/remotes/origin/main", "refs/heads/main"]) {
+    // ignore: a ref that doesn't exist is skipped for the next
     try { await git(repo, ["rev-parse", "--verify", "--quiet", `${r}^{commit}`], until); mainRef = r; break; } catch {}
   }
   if (mainRef) {

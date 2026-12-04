@@ -46,11 +46,13 @@ export function setAccount(id: string | null) {
   let before: string | null = null;
   try {
     before = s?.getItem(ACCOUNT_KEY) ?? null;
+  // ignore: no storage: no stored account
   } catch {}
   if (id === null || (before && before !== id)) clearCache();
   account = id;
   try {
     if (id) s?.setItem(ACCOUNT_KEY, id);
+  // ignore: no storage: the account isn't remembered
   } catch {}
 }
 
@@ -61,6 +63,7 @@ export function setAccount(id: string | null) {
 export function adoptStoredAccount() {
   try {
     account = storage()?.getItem(ACCOUNT_KEY) ?? null;
+  // ignore: no storage: no stored account
   } catch {}
 }
 
@@ -77,6 +80,7 @@ export function clearCache() {
   const s = storage();
   try {
     if (s) for (let i = s.length - 1; i >= 0; i--) if (s.key(i)?.startsWith(PREFIX)) s.removeItem(s.key(i)!);
+  // ignore: no storage: nothing to clear
   } catch {}
   keys.forEach(notify);
 }
@@ -136,7 +140,7 @@ export function put(key: string, data: unknown, persist: Persist = true) {
     if (raw.length > MAX_BYTES) return s?.removeItem(PREFIX + key);
     s?.setItem(PREFIX + key, raw);
   } catch {
-    // Full (quota) or blocked: this entry just isn't kept.
+    // ignore: Full (quota) or blocked: this entry just isn't kept.
   }
 }
 
@@ -196,6 +200,7 @@ function retryStale(key: string, fetcher: () => Promise<unknown>, persist: Persi
 export function prefetch(key: string, fetcher: () => Promise<unknown>, persist: Persist = true) {
   const e = mem.get(key);
   if (e && Date.now() - e.at < 15_000) return;
+  // ignore: a failed prefetch loads when the view opens
   load(key, fetcher, persist).catch(() => {});
 }
 

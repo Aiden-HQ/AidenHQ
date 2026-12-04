@@ -37,6 +37,7 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
   for (let i = 0; i < 50 && !cdp; i++) {
     try { cdp = ((await (await fetch(`http://127.0.0.1:${port}/json/version`)).json()) as { webSocketDebuggerUrl: string }).webSocketDebuggerUrl; } catch { await sleep(100); }
   }
+  // ignore: the browser is already lost
   const guard = await installGuard(cdp, o.mode, { log: o.out ? join(o.out, "blocked.jsonl") : undefined, state: o.session, lost: () => { if (stopping) return; console.error("ui-review: the live-app guard lost Chrome; stopping it"); void browser.close().catch(() => {}); } });
   if (o.out) writeFileSync(join(o.out, "browser.json"), JSON.stringify({ cdp, port, mode: o.mode }, null, 2));
   if (o.politeness) {
@@ -46,10 +47,12 @@ export async function launch(o: { mode: Mode; port?: number; out?: string; polit
     const newContext = browser.newContext.bind(browser);
     browser.newContext = async (opts) => {
       const ctx = await newContext(opts);
+      // ignore: the route's page is already closed
       await ctx.route((u) => u.origin !== origin && /^https?:$/.test(u.protocol), async (route) => { await turn(); await route.continue().catch(() => {}); });
       return ctx;
     };
   }
+  // ignore: closing what is already closed
   return { cdp, port, browser, guard, blocked: guard.blocked, close: async () => { guard.close(); await browser.close().catch(() => {}); } };
 }
 
@@ -89,6 +92,7 @@ export async function ready(page: PwPage, cap = 4000, quiet = 200): Promise<{ se
   });
   try { return await page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]); } catch {
     // The document was replaced under the wait (redirect, navigating click): wait for the new one, then once more.
+    // ignore: a page with no load event yet is read as it is
     await page.waitForLoadState("domcontentloaded", { timeout: cap }).catch(() => {});
     return page.evaluate(fn, [cap, quiet, LOADING] as [number, number, string]).catch(() => ({ settled: false, loading: 0 }));
   }
@@ -130,6 +134,7 @@ export async function browserCommand(argv: string[]): Promise<number> {
   mkdirSync(v.out!, { recursive: true });
   const b = await launch({ mode, out: v.out, session, port: v.port ? Number(v.port) : undefined });
   const rec = v.record ? await (await import("./record.ts")).recordPages(b.cdp, v.record, { marks: join(v.out!, "flow.txt") }) : undefined;
+  // ignore: a page that doesn't load is shown as it is
   if (v.url) { const ctx = await b.browser.newContext({ viewport: { width: 1512, height: 900 } }); await (await ctx.newPage()).goto(v.url, { waitUntil: "domcontentloaded" }).catch(() => {}); }
   console.log(`cdp port ${b.port}`);
   await new Promise<void>((ok) => { process.once("SIGTERM", ok); process.once("SIGINT", ok); });

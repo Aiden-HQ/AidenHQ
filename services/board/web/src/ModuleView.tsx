@@ -180,7 +180,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         if (typeof text !== "string" || !text.trim()) return answer(m, { error: { code: -32602, message: "a message has text" } });
         // An unsent message already in Ask Aiden stays: the view's text goes after it.
         let prior = "";
-        try { prior = localStorage.getItem("draft:ask") ?? ""; } catch { /* no storage: nothing to keep */ }
+        try { prior = localStorage.getItem("draft:ask") ?? ""; } catch { /* ignore: no storage: nothing to keep */ }
         openAsk({ text: (prior.trim() ? `${prior.trimEnd()}\n\n${text}` : text).slice(0, 4000) });
         return answer(m, { result: {} });
       }

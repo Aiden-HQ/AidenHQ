@@ -173,6 +173,7 @@ function emptyOut(outDir: string) {
   for (const n of readdirSync(outDir)) {
     const to = path.join(outTrash, `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`);
     renameSync(path.join(outDir, n), to);
+    // ignore: a leftover trash folder is removed at the next start
     void rm(to, { recursive: true, force: true }).catch(() => {});
   }
   if (readdirSync(outDir).length) throw new Error("its out folder isn't empty");
@@ -449,6 +450,7 @@ async function checkout(who: { container: string }, token: string, raw: string) 
   const sha = r.headers.get("x-aidenhq-commit") ?? "";
   if (p.sha && sha !== String(p.sha).toLowerCase()) throw fail(502, `the snapshot is of ${sha.slice(0, 12)}, not ${String(p.sha).slice(0, 12)}`);
   // The box must still be this job's (a parked and re-leased box is the next job's).
+  // ignore: the body is only being freed; the refusal is thrown next
   if (liveBox(token)?.container !== who.container) { await r.body?.cancel().catch(() => {}); throw fail(409, "the job's lease on its box has ended"); }
   const b = boxes.get(who.container);
   if (b) { b.busy++; b.lastUsed = Date.now(); }
@@ -597,6 +599,7 @@ for (const name of jobs.containers()) {
 saveJobs();
 for (const name of orphans) await destroy(name, "a box without its job record");
 for (const name of retiring) await destroy(name, "retired before the restart");
+// ignore: a trash entry that can't be removed is retried at the next start
 for (const n of (() => { try { return readdirSync(outTrash); } catch { return []; } })()) void rm(path.join(outTrash, n), { recursive: true, force: true }).catch(() => {});
 if (boxes.size) log(`found ${boxes.size} job box(es) from before`);
 // Listen only after the earlier boxes are known (a call answered earlier would miss them); the bridge address may come up late on a fresh install: wait quietly.

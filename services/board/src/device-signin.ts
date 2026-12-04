@@ -36,6 +36,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
         // The same admin again (another browser, or after signing in afresh): its old code is cancelled and replaced.
         if (p) {
           pending.delete(s.id);
+          // ignore: cancelling the abandoned sign-in is best effort
           await s.auth.deviceCancel().catch(() => {});
         }
         let code;
@@ -49,6 +50,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
           // Shown only as a QR, never as a link: no https check applies, only the size.
           if (!("qr" in code) || typeof code.qr !== "string" || code.qr.length > 1024) {
             pending.delete(s.id);
+            // ignore: cancelling the abandoned sign-in is best effort
             await s.auth.deviceCancel().catch(() => {});
             throw new AccountError(502, `${s.label} answered with a sign-in code that isn't a QR link`);
           }
@@ -57,6 +59,7 @@ export function deviceRoutes(d: { signIns: DeviceSignIn[]; onSignedIn: (id: stri
         // The page the person types the code on is the vendor's: an https link, nothing else.
         if (!("verification_uri" in code) || !/^https:\/\/[^\s]+$/.test(code.verification_uri)) {
           pending.delete(s.id);
+          // ignore: cancelling the abandoned sign-in is best effort
           await s.auth.deviceCancel().catch(() => {});
           throw new AccountError(502, `${s.label} answered with a sign-in page that isn't https`);
         }

@@ -351,6 +351,7 @@ export function authCore(o: AuthCoreOptions) {
     const name = ctx.context.createAuthCookie("two_factor").name;
     const challenge = await ctx.getSignedCookie(name, ctx.context.secret);
     if (challenge) return (await ctx.context.internalAdapter.findVerificationValue(challenge))?.value;
+    // ignore: a failed session read is no session
     return (await getSessionFromCtx(ctx).catch(() => null))?.user.id;
   }
 

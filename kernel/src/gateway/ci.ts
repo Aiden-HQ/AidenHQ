@@ -37,6 +37,7 @@ export function githubKeys(url = `${GITHUB_ISSUER}/.well-known/jwks`, now: () =>
     const next = new Map();
     for (const k of ((await res.json()) as { keys?: (JsonWebKey | null)[] } | null)?.keys ?? []) {
       if (k?.kty !== "RSA" || typeof k.kid !== "string") continue;
+      // ignore: a key that doesn't import is left out
       try { next.set(k.kid, createPublicKey({ key: k, format: "jwk" })); } catch {}
     }
     keys = next;
@@ -45,6 +46,7 @@ export function githubKeys(url = `${GITHUB_ISSUER}/.well-known/jwks`, now: () =>
   return async (kid: string) => {
     const stale = now() - fetchedAt > 3600_000 || !keys.has(kid);
     if (stale && now() - triedAt > 60_000) {
+      // ignore: a failed key refresh keeps the cached keys; a later verify asks again after a minute
       pending ??= refresh().catch(() => {}).finally(() => { pending = undefined; });
       await pending;
     }

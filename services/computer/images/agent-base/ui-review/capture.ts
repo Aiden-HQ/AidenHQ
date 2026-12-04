@@ -59,13 +59,17 @@ function stateRoute(item: QueueItem, origin: string) {
   const empty = (v: unknown): unknown => Array.isArray(v) ? [] : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, empty(x)])) : v;
   return async (route: Route) => {
     const req = route.request();
+    // ignore: the route's page is already closed
     if (req.method() !== "GET" || !["fetch", "xhr"].includes(req.resourceType()) || new URL(req.url()).origin !== origin) return route.fallback().catch(() => {});
+    // ignore: the route's page is already closed
     if (item.state === "error") return route.fulfill({ status: 500, contentType: "application/json", body: '{"error":"ui-review: the error state"}' }).catch(() => {});
+    // ignore: the route's page is already closed
     if (item.state === "loading") { await new Promise((ok) => setTimeout(ok, 10_000)); return route.continue().catch(() => {}); }
     try {
       const resp = await route.fetch();
       if (!/json/.test(resp.headers()["content-type"] ?? "")) return route.fulfill({ response: resp });
       return route.fulfill({ response: resp, json: empty(await resp.json()) });
+    // ignore: the route's page is already closed
     } catch { return route.fallback().catch(() => {}); }
   };
 }
@@ -134,6 +138,7 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   const refusedHere = (o.blocked?.() ?? []).slice(blocked0).some((b) => b.page === pageLabel(page.url()));
   const errors = refusedHere ? errs.filter((e) => !/Failed to fetch/.test(e)) : errs;
   const hits = await rules(page, { where, width, theme: item.theme, widest: !!o.widest && item.state === "default", first: !!o.first, phone: !!o.phone, errors });
+  // ignore: motion is optional: no measures
   const motion = o.motion && item.state === "default" ? await measureMotion(page, { click: new URL(base).origin }).catch(() => undefined) : undefined;
   const c: Capture = { page: item.page, width, theme: item.theme, state: item.state, url, shots, settled, measures, ...(motion ? { motion } : {}), rules: [...notes, ...hits] };
   if (o.baseline && o.diffPage) c.diffs = await diffShots(await o.diffPage(), o.baseline, o.out, shots);
@@ -276,6 +281,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
       let ctx = await workerContext(b.browser, frozenAt), gen = generation;
       let dp: PwPage | undefined;
       const diffPage = async () => (dp ??= await ctx.newPage());
+      // ignore: closing what is already closed
       const fresh = async () => { await ctx.close().catch(() => {}); ctx = await workerContext(b.browser, frozenAt); gen = generation; dp = undefined; };
       for (let item = q.next(); item; item = q.next()) {
         const it = item;
@@ -300,6 +306,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
           await fresh();
         } finally { clearTimeout(timer); }
       }
+      // ignore: closing what is already closed
       await ctx.close().catch(() => {});
     }));
   } finally { await b.close(); }

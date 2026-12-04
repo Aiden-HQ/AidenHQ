@@ -204,6 +204,7 @@ function revAt(revsJsonl: string, agentId: string, at: string | null): RevLine |
     try {
       const r = JSON.parse(l) as RevLine;
       if (r.agentId === agentId && (!at || r.at <= at)) hit = r;
+    // ignore: a line that isn't JSON is skipped
     } catch {}
   }
   return hit;
@@ -216,6 +217,7 @@ function findSha(revsJsonl: string, agentId: string, rev: string, field: "produc
     try {
       const r = JSON.parse(l) as RevLine;
       if (r.agentId === agentId && r.rev === rev) sha = r[field];
+    // ignore: a line that isn't JSON is skipped
     } catch {}
   }
   return sha;

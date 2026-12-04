@@ -57,6 +57,7 @@ export function lines(buf: Buffer): { values: unknown[]; used: number } {
     if (text.length > LINE_MAX) continue;
     try {
       values.push(JSON.parse(text));
+    // ignore: a chunk that isn't JSON carries no value
     } catch {}
   }
   return { values, used: start };
@@ -108,6 +109,7 @@ export function runProgram(argv: string[], { env, input, onJson }: { env: NodeJS
         if (!line.startsWith("{")) continue;
         try {
           onJson(JSON.parse(line));
+        // ignore: a line that isn't JSON is not an event
         } catch {}
       }
     });

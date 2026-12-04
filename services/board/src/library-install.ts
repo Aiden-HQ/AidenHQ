@@ -48,6 +48,7 @@ export function createLibrary(d: {
     const task = k.change?.task ?? k.task;
     if (!task) return { state: now() - k.at > UNFILED_MS ? "failed" : "review", ...(now() - k.at > UNFILED_MS ? { error: "The install's filing never answered. Install again." } : {}) };
     // stageOf reads a task with no apply record after its grace period as failed (a lost filing), so a retry can file again.
+    // ignore: an unreadable record list reads as no record
     const s = stageOf("todo", await d.records.list("recent", { task, limit: 50, strict: true }).catch(() => undefined), new Date(k.at).toISOString());
     if (s.stage === "applied") return { state: "applying", stage: "applied" };
     if (s.stage === "applying") return { state: "applying" };
@@ -128,9 +129,11 @@ export function createLibrary(d: {
       if (ids.some((id) => !id)) continue;
       let all = true;
       for (const id of ids as string[]) {
+        // ignore: an unreadable routine counts as not active
         const r = await d.pc.routine(id).catch(() => undefined);
         if (!r) { all = false; continue; }
         if (r.status === "paused") await setRoutinePaused(d.pc, r as never, false);
+        // ignore: an unreadable routine counts as not active
         if ((await d.pc.routine(id).catch(() => undefined))?.status !== "active") all = false;
       }
       if (!all) continue;

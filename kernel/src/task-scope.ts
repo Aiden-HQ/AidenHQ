@@ -24,6 +24,7 @@ export async function scopeOf(t: TaskIssue, agent: string, issue: (ref: string) 
   if (t.assigneeAgentId === agent) return "own";
   if (t.createdByAgentId === agent) return "created";
   if (t.parentId) {
+    // ignore: an unreadable parent is not the agent's task
     const parent = await issue(t.parentId).catch(() => undefined);
     if (parent && !isLogTask(parent, logs) && parent.assigneeAgentId === agent) return "child";
   }
