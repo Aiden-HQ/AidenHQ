@@ -36,7 +36,7 @@ contributes:
   warehouse.sources:
     - schema: src_github
       writer: github
-      about: "src_github.issues / projects / project_items / changes / users; velocity: pr_stats / pr_reviews / pr_timeline / checks / releases / deployments / commits / velocity_coverage"
+      about: "src_github.issues / projects / project_items / changes / users; velocity: pr_stats / pr_reviews / pr_timeline / pr_comments / pr_threads / pr_files / checks / workflow_runs / workflow_jobs / releases / deployments / commits / velocity_coverage"
       identity: users
       views:
         - { name: issues, time: ingested_at, repo: repo, tsv: true }
@@ -49,6 +49,11 @@ contributes:
         - { name: releases, time: ingested_at, repo: repo }
         - { name: deployments, time: ingested_at, repo: repo }
         - { name: commits, time: ingested_at, repo: repo }
+        - { name: pr_comments, time: ingested_at, repo: repo }
+        - { name: pr_threads, time: ingested_at, repo: repo }
+        - { name: pr_files, time: ingested_at, repo: repo }
+        - { name: workflow_runs, time: ingested_at, repo: repo }
+        - { name: workflow_jobs, time: ingested_at, repo: repo }
         - { name: velocity_coverage, time: ingested_at, repo: repo }
 settings:
   # The AidenHQ OAuth App's client ID (public device-flow client, no secret, like `gh`'s). Set it only to sign in through your own OAuth App (device flow enabled); empty: the sign-in says it isn't configured.
