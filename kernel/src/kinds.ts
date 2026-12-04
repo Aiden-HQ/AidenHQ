@@ -5,6 +5,7 @@ import type { Card } from "./records.ts";
 import { FLEET_OP, FLEET_OP_KIND } from "./fleet-ops.ts";
 import { LISTED_KIND, LISTED_KIND_DECL } from "./listed-connections.ts";
 import type { Kind, Schema } from "./writes.ts";
+import { NAME as RELEASE_NAME } from "../../scripts/compiler/release.ts";
 
 /** The kind of a summoned teammate's reply in the conversation it was summoned into (summon.ts). */
 export const SUMMON_REPLY = "conversation.reply";
@@ -21,7 +22,7 @@ const obj = (properties: Record<string, Schema>, required: string[]): Schema => 
 const APPLY_ARGS = obj({
   repo: REPO, branch: REF, sha: SHA, files: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", maxLength: 300 } },
   authority: { type: "array", minItems: 1, maxItems: 1000, items: { type: "string", maxLength: 4000, pattern: "^[^\\p{Cc}\\p{Cf}]+$" } },
-  release: { type: "string", pattern: "^[0-9]{4}\\.[0-9]{1,2}(\\.[0-9]+){0,2}$" },
+  release: { type: "string", pattern: RELEASE_NAME.source },
   reapply: { type: "boolean" },
 }, ["repo", "branch", "sha", "files"]);
 

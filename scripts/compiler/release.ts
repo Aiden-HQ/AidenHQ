@@ -28,7 +28,18 @@ function checkRuns(sha: string): unknown {
   const js = "const r = await fetch(process.argv[1], { headers: { accept: 'application/vnd.github+json', 'user-agent': 'aidenhq-apply' }, signal: AbortSignal.timeout(30000) }); if (!r.ok) { console.error(`${process.argv[1]} answered ${r.status}`); process.exit(1); } process.stdout.write(await r.text());";
   return JSON.parse(execFileSync(process.execPath, ["--input-type=module", "-e", js, ciRunsUrl(sha)], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 45_000 }));
 }
-const NAME = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/;
+/** A release name, which is also its tag: `2026.11.18`, a day's second cut `2026.11.18.1`, and from the bridge release on the same
+ * with a `v` (`v2026.12.20`), a tag no updater from before it lists. The distro's nightly reads this line to choose the format. */
+export const NAME = /^v?\d{4}\.\d{1,2}(\.\d+){0,2}$/;
+/** Release names in order: every `v` name after every plain one, then part by part as numbers:
+ * 2026.11.18 < 2026.11.18.1 (its day's second cut) < 2026.11.19 < v2026.11.19 < v2026.12.20. */
+export function compareRelease(a: string, b: string): number {
+  const v = Number(a.startsWith("v")) - Number(b.startsWith("v"));
+  if (v) return v;
+  const [x, y] = [a, b].map((s) => s.replace(/^v/, "").split(".").map(Number));
+  for (let i = 0; i < 4; i++) { const d = (x![i] ?? 0) - (y![i] ?? 0); if (d) return Math.sign(d); }
+  return 0;
+}
 const IMAGE = /^[a-z0-9][a-z0-9.-]*(:[0-9]+)?(\/[a-z0-9][a-z0-9._-]*)+@sha256:[0-9a-f]{64}$/;
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 const sha = (v: unknown, what: string) => {
@@ -39,7 +50,7 @@ const sha = (v: unknown, what: string) => {
 export function releaseOf(instance: Dict): { name: string; at: Where } | null {
   const r = instance.release;
   if (r == null) return null;
-  if (!isMap(r) || typeof r.name !== "string" || !NAME.test(r.name)) throw new Error("instance.yaml release: needs { name: <YYYY.M[.D[.N]]>, source, sha }");
+  if (!isMap(r) || typeof r.name !== "string" || !NAME.test(r.name)) throw new Error("instance.yaml release: needs { name: <[v]YYYY.M[.D[.N]]>, source, sha }");
   const at = sourceOf(r.source, "instance.yaml release", undefined, r.sha, true);
   return { name: r.name, at: { ...at, path: "" } };
 }

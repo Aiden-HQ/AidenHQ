@@ -4,10 +4,11 @@ import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { NAME } from "./release.ts";
 
 export type Floor = { release: string; kernel: string };
 export const FLOOR_FILE = "kernel/checkpoint.json";
-const NAME = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/, SHA = /^[0-9a-f]{40}$/;
+const SHA = /^[0-9a-f]{40}$/;
 
 /** The floor in a checkpoint file's text; null for `{}` (or a product from before the file: no text). Throws on anything else. */
 export function parseFloor(text: string | null): Floor | null {

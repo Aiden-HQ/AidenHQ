@@ -11,6 +11,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
 import { floorRefusal, goodProduct, parseFloor } from "../../scripts/compiler/checkpoint.ts";
+import { NAME, compareRelease } from "../../scripts/compiler/release.ts";
 import { Refused, candidateMarked, check, createUpdates, gitOwn, ownCredentials, readState, runCheck, verify, verifyMain } from "../src/updates.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { testGit as git } from "./git.ts";
@@ -120,6 +121,14 @@ function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) 
   });
   return Object.assign(u, { checkNow: () => { due = true; } });
 }
+
+test("release names: a v name follows every plain one, and every updater before the bridge drops it", () => {
+  const order = ["2026.11.18", "2026.11.18.1", "2026.11.19", "2026.12.20", "v2026.12.20", "v2026.12.20.1", "v2027.1.2"];
+  assert.deepEqual([...order].reverse().sort(compareRelease), order);
+  assert.ok(order.every((n) => NAME.test(n)));
+  const before = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/; // the name rule of every updater shipped before the bridge
+  assert.deepEqual(order.filter((n) => before.test(n)), order.slice(0, 4));
+});
 
 test("a newer release is found and verified; by day nothing installs, and the owner is told once", async () => {
   const w = world();
