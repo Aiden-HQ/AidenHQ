@@ -791,27 +791,6 @@ describe("Docs, Sheets and Slides writes", () => {
     });
   });
 
-  it("with several accounts a write that names none is refused before it reaches the workspace", async () => {
-    const server = new McpServer({ name: "t", version: "0" });
-    let reached = false;
-    const ws = { accounts: () => ["me@work.com", "me@side.io"], docsWrite: async () => ((reached = true), {}) } as unknown as MultiWorkspace;
-    registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => {
-      try {
-        return { content: [{ type: "text" as const, text: JSON.stringify(await fn(ws, a)) }] };
-      } catch (e) {
-        return { isError: true, content: [{ type: "text" as const, text: (e as Error).message }] };
-      }
-    });
-    const [ct, st] = InMemoryTransport.createLinkedPair();
-    await server.connect(st);
-    const client = new Client({ name: "agent", version: "0" });
-    await client.connect(ct);
-    const res = await client.callTool({ name: "docs_write", arguments: { change: { op: "create", title: "x", markdown: "x" } } });
-    expect(res.isError).toBe(true);
-    expect(JSON.stringify(res.content)).toContain("name the account");
-    expect(reached).toBe(false);
-  });
-
   it("fixture mode (a workspace without the writers) refuses them", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn({} as MultiWorkspace, a)) }] }));
@@ -845,7 +824,7 @@ describe("sheets_share and tabs over MCP", () => {
     const names = (await client.listTools()).tools.map((t) => t.name);
     expect(names).toContain("sheets_share");
 
-    const ok = JSON.parse(((await client.callTool({ name: "sheets_share", arguments: { account: "me@work.com", file: "S1", role: "reader", type: "user", emails: ["dana@example.com"] } })).content as { text: string }[])[0]!.text);
+    const ok = JSON.parse(((await client.callTool({ name: "sheets_share", arguments: { file: "S1", role: "reader", type: "user", emails: ["dana@example.com"] } })).content as { text: string }[])[0]!.text);
     expect(ok).toMatchObject({ id: "S1", permissions: [{ email: "dana@example.com", role: "reader" }] });
     expect(g.calls.at(-1)!.body).toEqual({ role: "reader", type: "user", emailAddress: "dana@example.com" });
 
@@ -857,13 +836,13 @@ describe("sheets_share and tabs over MCP", () => {
       { file: "S1", role: "reader", type: "anyone", domain: "example.com" },
       { file: "S1", role: "reader" },
     ]) {
-      const bad = await client.callTool({ name: "sheets_share", arguments: { account: "me@work.com", ...args } });
+      const bad = await client.callTool({ name: "sheets_share", arguments: args });
       expect(bad.isError).toBe(true);
     }
-    expect(JSON.stringify((await client.callTool({ name: "sheets_share", arguments: { account: "me@work.com", file: "S1", role: "reader", type: "user" } })).content)).toMatch(/emails/);
+    expect(JSON.stringify((await client.callTool({ name: "sheets_share", arguments: { file: "S1", role: "reader", type: "user" } })).content)).toMatch(/emails/);
     expect(g.calls).toHaveLength(before);
 
-    const sheet = await client.callTool({ name: "sheets_write", arguments: { account: "me@work.com", change: { op: "create", title: "x", tabs: ["a", "A"] } } });
+    const sheet = await client.callTool({ name: "sheets_write", arguments: { change: { op: "create", title: "x", tabs: ["a", "A"] } } });
     expect(sheet.isError).toBe(true);
     expect(JSON.stringify(sheet.content)).toMatch(/distinct/);
   });
@@ -880,10 +859,10 @@ describe("the write tools over MCP", () => {
     await server.connect(st);
     const client = new Client({ name: "agent", version: "0" });
     await client.connect(ct);
-    const call = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: { account: "me@work.com", ...args } })).content as { text: string }[])[0]!.text);
-    expect(await call("calendar_create_event", { account: "me@work.com", title: "Plan", start: "2026-11-25", end: "2026-11-26", request_key: "k", send_updates: "all" })).toMatchObject({ id: "new", account: "me@work.com" });
+    const call = async (name: string, args: Record<string, unknown>) => JSON.parse(((await client.callTool({ name, arguments: args })).content as { text: string }[])[0]!.text);
+    expect(await call("calendar_create_event", { title: "Plan", start: "2026-11-25", end: "2026-11-26", request_key: "k", send_updates: "all" })).toMatchObject({ id: "new", account: "me@work.com" });
     expect(g.calls.at(-1)!.url.searchParams.get("sendUpdates")).toBe("all");
-    expect(await call("gmail_send", { account: "me@work.com", to: ["dana@example.com"], subject: "Hi", body: "Hello" })).toMatchObject({ message_id: "s1", account: "me@work.com" });
+    expect(await call("gmail_send", { to: ["dana@example.com"], subject: "Hi", body: "Hello" })).toMatchObject({ message_id: "s1", account: "me@work.com" });
     expect(mime(String(g.calls.at(-1)!.body!.raw))).toContain("Subject: Hi\r\n");
   });
 
@@ -898,12 +877,12 @@ describe("the write tools over MCP", () => {
     await server.connect(st);
     const client = new Client({ name: "agent", version: "0" });
     await client.connect(ct);
-    const call = async (name: string, args: Record<string, unknown>) => ((await client.callTool({ name, arguments: { account: "me@work.com", ...args } })).content as { text: string }[])[0]!.text;
+    const call = async (name: string, args: Record<string, unknown>) => ((await client.callTool({ name, arguments: args })).content as { text: string }[])[0]!.text;
 
-    expect(JSON.parse(await call("calendar_create_event", { account: "me@work.com", title: "Sync", start: "2026-11-30T14:00:00+04:00", end: "2026-11-30T14:30:00+04:00", timezone: "Asia/Dubai", recurrence: rule, request_key: "sync", send_updates: "all" }))).toMatchObject({ id: "series1", recurrence: rule });
+    expect(JSON.parse(await call("calendar_create_event", { title: "Sync", start: "2026-11-30T14:00:00+04:00", end: "2026-11-30T14:30:00+04:00", timezone: "Asia/Dubai", recurrence: rule, request_key: "sync", send_updates: "all" }))).toMatchObject({ id: "series1", recurrence: rule });
     expect(g.calls.find((c) => c.method === "POST")!.body).toMatchObject({ recurrence: rule });
 
-    expect(JSON.parse(await call("calendar_update_event", { account: "me@work.com", id: "series1", recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"], send_updates: "all" }))).toMatchObject({ recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"] });
+    expect(JSON.parse(await call("calendar_update_event", { id: "series1", recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"], send_updates: "all" }))).toMatchObject({ recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"] });
     expect(g.calls.find((c) => c.method === "PATCH")!.body).toEqual({ recurrence: ["RRULE:FREQ=WEEKLY;BYDAY=WE"] });
 
     const tools = (await client.listTools()).tools.filter((t) => t.name === "calendar_create_event" || t.name === "calendar_update_event");
@@ -911,7 +890,7 @@ describe("the write tools over MCP", () => {
     for (const t of tools) expect((t.inputSchema.properties as Record<string, unknown>).recurrence).toBeDefined();
     // A line that is not an RFC 5545 kind is refused at the schema, before Google is called.
     const before = g.calls.length;
-    expect((await client.callTool({ name: "calendar_update_event", arguments: { account: "me@work.com", id: "series1", recurrence: ["FREQ=MONTHLY"], send_updates: "all" } })).isError).toBe(true);
+    expect((await client.callTool({ name: "calendar_update_event", arguments: { id: "series1", recurrence: ["FREQ=MONTHLY"], send_updates: "all" } })).isError).toBe(true);
     expect(g.calls).toHaveLength(before);
   });
 
@@ -962,7 +941,7 @@ describe("the write tools over MCP", () => {
     await client.connect(ct);
 
     const requests = [{ insertText: { text: "x", location: { index: 1 } } }];
-    const res = JSON.parse(((await client.callTool({ name: "docs_write", arguments: { account: "me@work.com", change: { op: "batch_update", document: "https://docs.google.com/document/d/D1/edit", requests, write_mode: "SUGGEST" } } })).content as { text: string }[])[0]!.text);
+    const res = JSON.parse(((await client.callTool({ name: "docs_write", arguments: { change: { op: "batch_update", document: "https://docs.google.com/document/d/D1/edit", requests, write_mode: "SUGGEST" } } })).content as { text: string }[])[0]!.text);
     expect(res).toMatchObject({ id: "D1", suggestion_responses: { createdSuggestionIds: { s1: true } }, comment_update_state: "x" });
     expect(g.calls.at(-1)!.body).toEqual({ requests, writeControl: { writeMode: "SUGGEST" } });
   });
@@ -985,7 +964,7 @@ describe("the write tools over MCP", () => {
     expect(Object.keys(tool.inputSchema.properties as Record<string, unknown>).sort()).toEqual(["account", "content", "convert", "mime_type", "name", "parent_id"]);
 
     const bytes = Buffer.from([0x00, 0x0d, 0x0a, 0xff]);
-    const out = JSON.parse(((await client.callTool({ name: "drive_create_file", arguments: { account: "me@work.com", name: "Brief.docx", content: bytes.toString("base64"), mime_type: DOCX } })).content as { text: string }[])[0]!.text);
+    const out = JSON.parse(((await client.callTool({ name: "drive_create_file", arguments: { name: "Brief.docx", content: bytes.toString("base64"), mime_type: DOCX } })).content as { text: string }[])[0]!.text);
     // convert defaults true, so the Doc link is answered even when Google sends no webViewLink.
     expect(out).toMatchObject({ id: "N9", url: "https://docs.google.com/document/d/N9/edit" });
     expect(g.calls.at(-1)!.bytes!.includes(bytes)).toBe(true);
@@ -993,7 +972,7 @@ describe("the write tools over MCP", () => {
     // Canonical base64 only: the schema refuses an unpadded or foreign-alphabet value before Google is called.
     const before = g.calls.length;
     for (const args of [{ content: "QQ" }, { content: "QQ==".replace("Q", "-") }, { content: "" }, { content: "QQ==", mime_type: "text/plain\r\nX-Evil: 1" }]) {
-      const bad = await client.callTool({ name: "drive_create_file", arguments: { account: "me@work.com", name: "x", mime_type: DOCX, ...args } });
+      const bad = await client.callTool({ name: "drive_create_file", arguments: { name: "x", mime_type: DOCX, ...args } });
       expect(bad.isError).toBe(true);
     }
     expect(g.calls).toHaveLength(before);

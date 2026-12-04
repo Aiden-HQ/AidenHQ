@@ -21,7 +21,7 @@ The `google_workspace` connection. Read: `calendar_list_events`, `calendar_searc
 `uid` and `recurrence_id`) and answers its `id` and `etag` (what `calendar_update_event` takes), whether you organize it, its attendees' answers, start and end
 (UTC), or `{ none: true }`. `calendar_list_events`, `calendar_search_events` and `calendar_get_event` each carry the event's `description` (the agenda or notes; `""` when Google holds none), and `calendar_update_event` replaces it whole. Glean finds Drive documents faster; read them here for the exact current text.
 
-Write, as you on one account (`account`: required once several are connected), granted only by name: `calendar_create_event`,
+Write, as you on one account (`account`, default the primary), granted only by name: `calendar_create_event`,
 `calendar_update_event`, `calendar_delete_event`, `calendar_respond`, `gmail_draft`, `gmail_send`, `gmail_mark_read`,
 `gmail_archive`, `gmail_trash` and `gmail_untrash`, each a record the AI reviewer decides first except the one named below (an agent's
 `gmail_send` body ends with its signature, setting `agent_signature`, appended by the kernel before review; a draft is

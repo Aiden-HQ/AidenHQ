@@ -22,8 +22,8 @@ meeting: skill `scheduling`'s `references/email-thread.md` has you send the conf
 - **Replies.** Read the thread with `gmail_read_thread` first, then pass its `thread_id` and the same `account`, and no
   `subject`: the reply takes the thread's, so Gmail keeps it in the conversation. Put the recipients in `to` and `cc` yourself: usually the
   sender of the message he is answering, plus whoever he names.
-- **A new message** needs `to`, a `subject` and the `body`; pass `account` (required when he has more than one:
-  the one he means, else his primary).
+- **A new message** needs `to`, a `subject` and the `body`; pass `account` when he has more than one and means a
+  particular one (the default is his primary).
 - **The text.** Plain text, ready to send, ending with your last line of content: code adds the signature. A draft is in
   his voice, for him to send. No sources list, notes to him, or content from other conversations, documents or people's
   private details unless he asked for exactly that.

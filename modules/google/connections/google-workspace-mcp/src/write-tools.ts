@@ -6,7 +6,7 @@ import { CANONICAL_BASE64, type DocsOp, DRIVE_CREATE_MAX_BYTES, MIME_TYPE, type 
 import type { ShareInput } from "./share-writes.js";
 import { RECURRENCE_LINE, RECURRENCE_LINE_CHARS, RECURRENCE_LINES, type Attendee } from "./workspace.js";
 
-export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailMarkRead" | "gmailArchive" | "gmailTrash" | "gmailUntrash" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare" | "accounts">>;
+export type Writer = Partial<Pick<MultiWorkspace, "createEvent" | "updateEvent" | "deleteEvent" | "respondToEvent" | "gmailDraft" | "gmailSend" | "gmailLabel" | "gmailMarkRead" | "gmailArchive" | "gmailTrash" | "gmailUntrash" | "docsWrite" | "driveCreateFile" | "sheetsWrite" | "slidesWrite" | "sheetsShare">>;
 type Run<W> = <A extends { account?: string }>(name: string, fn: (ws: W, a: A) => Promise<unknown>) => (a: A) => Promise<CallToolResult>;
 
 function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: string): NonNullable<Writer[K]> {
@@ -15,16 +15,10 @@ function method<W extends Writer, K extends keyof Writer>(ws: W, k: K, tool: str
   return (f as (...a: unknown[]) => unknown).bind(ws) as NonNullable<Writer[K]>;
 }
 
-/** With several accounts a write names its own: a reviewed write that waits for approval must not move to a primary the owner changes meanwhile. */
-export function accountNamed(known: string[] | undefined, account: string | undefined): void {
-  if (!account && known && known.length > 1) throw new Error(`name the account to write as: pass \`account\` (one of ${known.join(", ")})`);
-}
-
-export function registerWrites<W extends Writer>(server: McpServer, plainRun: Run<W>): void {
-  const run: Run<W> = (name, fn) => plainRun(name, (ws, a) => (accountNamed(ws.accounts?.(), a.account), fn(ws, a)));
-  // Writes act as the owner on one account (`account`: required once several are connected): kernel write records (module.yaml tags them destructive: the AI reviewer decides first, gmail_label excepted) needing the account's write scope.
+export function registerWrites<W extends Writer>(server: McpServer, run: Run<W>): void {
+  // Writes act as the owner on one account (`account`, default the primary): kernel write records (module.yaml tags them destructive: the AI reviewer decides first, gmail_label excepted) needing the account's write scope.
   const rw = { readOnlyHint: false, destructiveHint: true, openWorldHint: true } as const;
-  const writeAccount = z.string().max(320).optional().describe("Google account (email) to act as; required when several are connected (the one the thread, event or file came from), else the only one");
+  const writeAccount = z.string().max(320).optional().describe("Google account (email) to act as; default: primary");
   // The ids gmail_read_thread answered: the write re-reads the thread and refuses if it gained or lost a message, so a reply that arrived while the call waited for review is not archived or trashed unseen.
   const messageIds = z.array(z.string().min(1).max(200)).min(1).max(200).describe("The message ids gmail_read_thread returned for this thread, all of them; the call refuses if the thread gained or lost a message since, so re-read it and ask the owner again");
   // A retry after a confirmed failure (a Gmail error, never a changed thread): the kernel answers an identical call within ten

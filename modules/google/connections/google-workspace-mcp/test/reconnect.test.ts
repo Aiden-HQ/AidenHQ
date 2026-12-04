@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { loadAccounts } from "../src/accounts.js";
 import { SCOPES } from "../src/google.js";
-import { accountNamed } from "../src/write-tools.js";
 import { Reconnect } from "../src/reconnect.js";
 
 const credsFile = () => {
@@ -52,12 +51,6 @@ describe("reconnect from the board", () => {
     expect(JSON.parse(readFileSync(path, "utf8")).primary).toBe("me@side.io");
     expect(loadAccounts(path).primary).toBe("me@side.io");
     await expect(r.setPrimary("stranger@x.io")).rejects.toThrow(/isn't a connected account/);
-  });
-
-  it("a write names its account once several are connected, so a primary change can't redirect a waiting one", () => {
-    expect(() => accountNamed(["a@x.io", "b@x.io"], undefined)).toThrow(/name the account/);
-    expect(() => accountNamed(["a@x.io", "b@x.io"], "b@x.io")).not.toThrow();
-    expect(() => accountNamed(["a@x.io"], undefined)).not.toThrow();
   });
 
   it("refuses unknown accounts and non-loopback redirects", () => {
