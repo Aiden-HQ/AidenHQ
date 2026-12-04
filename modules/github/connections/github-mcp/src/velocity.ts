@@ -541,13 +541,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (failed && tries < UNREAD_TRIES) { cut = true; pending.delete(r.full); await save(r); continue; }
             if (reachedOld || !conn.pageInfo?.hasNextPage) {
               pending.delete(r.full);
-              // This page was read to its end (or its retries ran out): its records are done, and so is any earlier connection refusal.
-              for (const x of Object.keys(unread)) if (!x.startsWith("page:") || x.startsWith(`${key}#`)) delete unread[x];
+              // A page read to its end is done, and so is any earlier connection refusal. One walked past after its tries keeps its
+              // records, so what was skipped stays visible in the repo's place.
+              for (const x of Object.keys(unread)) if (failed ? !x.startsWith("page:") : (!x.startsWith("page:") || x.startsWith(`${key}#`))) delete unread[x];
               const seen = newest.get(r.full);
               s[kind] = { through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)), ...(Object.keys(unread).length ? { unread } : {}) };
             } else {
               afters.set(r.full, conn.pageInfo.endCursor ?? null);
-              s[kind] = { ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full) };
+              s[kind] = { ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full), ...(Object.keys(unread).length ? { unread } : {}) };
               await save(r);
             }
           }
@@ -606,9 +607,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const conn = res.data?.repository?.pullRequests;
         const bad = pageErrors(res.errors).items;
         let old = !conn;
+        let replay = false;
         for (const [i, n] of (conn?.nodes ?? []).entries()) {
           const unread = bad.get(i);
-          if (!n) { cut = true; break; } // a null node hides which PR it was: the page is read again next pass
+          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
+          if (!n) {
+            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+            continue;
+          }
           // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
           if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
           if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
@@ -617,6 +623,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
           if (unread && outcome === "ok") record(String(n.number), unread.text);
         }
+        if (replay) { await save(r); break; } // the same page is read again next pass
         if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did
         else walk.after = conn.pageInfo.endCursor;
         await save(r);

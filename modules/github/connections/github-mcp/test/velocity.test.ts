@@ -364,6 +364,43 @@ it("velocity: a repo whose releases and deployments connections are empty or nul
   expect(pass).toMatchObject({ total: 1, fetched: 1, finished: true });
 });
 
+it("velocity: a null PR node is replayed, and after its tries recorded and walked past", async () => {
+  const { store, tables, scopes } = fake();
+  // The page's first node is null with an error naming it: which PR it was is unknown, so the page is read again rather than skipped.
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [null, pr(2, "2026-11-21T00:00:00Z")] }),
+    walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0, "hc"], message: "Resource not accessible by integration" }],
+  });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { now: NOW, pass });
+  expect(pass).toMatchObject({ finished: false }); // the page replays next pass, so this one isn't done
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
+  await syncVelocity(store, gh, "o", { now: NOW + 900_000, pass });
+  expect(pass).toMatchObject({ finished: false });
+  await syncVelocity(store, gh, "o", { now: NOW + 1_800_000, pass });
+  // Its tries ran out: the walk goes past it, finishes the repo, and the record stays so the gap is visible.
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.prs.done).toBe(true);
+  expect(state.prs.unread["page:start#0"]).toMatchObject({ tries: 3, error: expect.stringContaining("Resource not accessible") });
+  expect(tables.get("pr_stat")!.get("o/a/2")).toMatchObject({ state: "merged" });
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a release/deployment item that stays unread is recorded when the walk goes past it", async () => {
+  const { store, scopes } = fake();
+  const dep = (id: string) => ({ id, environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: null });
+  const { gh } = github({
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("D1"), dep("D2")] }),
+    deployErrors: () => [{ type: "FORBIDDEN", path: ["r0", "deployments", "nodes", 0, "commit"], message: "Resource not accessible by integration" }],
+  });
+  const pass: any = {};
+  for (const [n, at] of [0, 900_000, 1_800_000].entries()) await syncVelocity(store, gh, "o", { now: NOW + at, pass });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.deployments.through).toBeDefined(); // past its tries: the repo can baseline
+  expect(state.deployments.unread["page:start#0"]).toMatchObject({ tries: 3 }); // and the skipped item stays visible
+  expect(pass).toMatchObject({ finished: true });
+});
+
 it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {
   const { store, scopes } = fake();
   let broken = true;
