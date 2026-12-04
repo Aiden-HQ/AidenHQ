@@ -715,7 +715,14 @@ export class MeetingService {
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
     // even when that is none of the offered ones (a window centred on the stale title offers only last
     // week). Otherwise last week's event would auto-match and its note be overwritten.
-    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter((c) => edited.has(c.event_id));
+    if (titleDate !== undefined && titleDate !== editDate) {
+      const byEdit = candidates.filter((c) => edited.has(c.event_id));
+      if (byEdit.length > 0) return byEdit;
+      // A first revision: nothing was ever published for this file, so a later re-save cannot overwrite
+      // another occurrence. Let the source's own start hint stand when the edit time fits no occurrence.
+      if (!s.previous_source_id) return candidates.filter((c) => titled.has(c.event_id));
+      return [];
+    }
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
     if (!contradicts) return candidates;
     return candidates.filter((c) => edited.has(c.event_id));
