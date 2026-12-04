@@ -136,6 +136,83 @@ test("a stop deletes only its own attempt's Job, by its UID", async () => {
   assert.deepEqual(removed, [{ path: "/apis/batch/v1/namespaces/jobs/jobs/aj-job-1-1", uid: "mine" }]);
 });
 
+test("a stop whose Job deletion stalls says so before the follower exits", async () => {
+  // A Job whose pod never starts: the follower polls, and the stop lands in that poll. Its delete stalls, so the budget times out.
+  const kube = {
+    async request(method: string, path: string) {
+      if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } };
+      if (method === "GET" && path.includes("/pods?")) return { status: 200, json: { items: [{ metadata: { name: "pod-1" }, status: { phase: "Pending" } }] } };
+      return { status: 200, json: {} };
+    },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stop = new AbortController();
+  const sleeps: number[] = [];
+  const sleep = async (ms: number) => { sleeps.push(ms); if (ms === 2000) stop.abort(); };
+  const said: string[] = [];
+  const code = await runFollow(spec(tmp(), { uid: "mine" }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal });
+  assert.equal(code, 143);
+  assert.deepEqual(sleeps, [2000, 5_000], "the budget starts at the stop and times out once");
+  assert.match(said.join(""), /aborted Job aj-job-1-1 not confirmed removed: it may still be running/);
+
+  // A read that never ends at the stop still leaves at the budget: the loop never reaches its own abort check.
+  const stalledKube = {
+    async request(method: string, path: string) { if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } }; if (method === "GET" && path.includes("/pods?")) return new Promise(() => {}); return { status: 200, json: {} }; },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stalled = new AbortController();
+  const said2: string[] = [];
+  globalThis.setTimeout(() => stalled.abort(), 5);
+  assert.equal(await runFollow(spec(tmp(), { uid: "mine" }), stalledKube, { out: (s: string) => void said2.push(s), sleep: async () => {}, signal: stalled.signal }), 143);
+  assert.match(said2.join(""), /not confirmed removed/);
+});
+
+test("a stop during a reattach retry still deletes its Job and leaves as a stop", async () => {
+  // A kernel restart reattaches with a UID; the API answers 503 to the Job GET, so `ask` retries. SIGTERM lands in that retry:
+  // the follower leaves as 143 only after the Job's deletion, never as a rejection cut off before the DELETE was made.
+  const dir = tmp();
+  const removed: { path: string; uid?: string }[] = [];
+  const kube = {
+    async request(method: string) {
+      if (method === "GET") return { status: 503, json: {} };
+      return { status: 200, json: {} };
+    },
+    async remove(path: string, o: { uid?: string } = {}) { removed.push({ path, ...(o.uid ? { uid: o.uid } : {}) }); },
+  } as never;
+  const stop = new AbortController();
+  const said: string[] = [];
+  const sleep = async (ms: number) => { if (ms === 5_000) return new Promise<void>((r) => setTimeout(r, 5)); if (!stop.signal.aborted) stop.abort(); };
+  assert.equal(await runFollow(spec(dir, { uid: "mine" }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal }), 143);
+  assert.deepEqual(removed, [{ path: "/apis/batch/v1/namespaces/jobs/jobs/aj-job-1-1", uid: "mine" }]);
+  assert.doesNotMatch(said.join(""), /not confirmed removed/);
+});
+
+test("a stop while waiting for the files marker leaves as a stop (143), not the run's code", async () => {
+  // The container ended, its commit marker never appears, and SIGTERM lands during the wait: the follower must stop, not report
+  // the run's own exit (or "files were not returned") while its Job deletion is cut off.
+  const dir = tmp();
+  const kube = {
+    async request(method: string, path: string) {
+      if (method === "GET" && path.endsWith("/jobs/aj-job-1-1")) return { status: 200, json: { metadata: { name: "aj-job-1-1", uid: "mine" } } };
+      if (method === "GET" && path.includes("/pods?")) return { status: 200, json: { items: [{ metadata: { name: "pod-1" }, status: { phase: "Running", containerStatuses: [{ name: "main", state: { terminated: { exitCode: 0 } } }] } }] } };
+      if (method === "GET" && path.endsWith("/pods/pod-1")) return { status: 200, json: { status: { containerStatuses: [{ name: "main", state: { terminated: { exitCode: 0 } } }] } } };
+      return { status: 200, json: {} };
+    },
+    async stream() { return Readable.from(["2026-12-01T00:00:00.000000000Z done\n"]); },
+    async remove() { return new Promise<void>(() => {}); },
+  } as never;
+  const stop = new AbortController();
+  let markerWaits = 0;
+  // The stop lands in the marker wait; its 5 s budget then times out at once.
+  const sleep = async (ms: number) => { if (ms === 500 && ++markerWaits === 1) stop.abort(); };
+  const said: string[] = [];
+  const code = await runFollow(spec(dir, { uid: "mine", committed: join(dir, "never.committed") }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal, commitWaitMs: 60_000 });
+  assert.equal(code, 143);
+  assert.equal(markerWaits, 1, "the wait loop stopped at once, not spun through its deadline");
+  assert.match(said.join(""), /aborted Job aj-job-1-1 not confirmed removed/);
+  assert.doesNotMatch(said.join(""), /files were not returned/);
+});
+
 test("files-out refuses a link escape and an over-cap archive", async () => {
   const f = await filesApi(16384);
   try {

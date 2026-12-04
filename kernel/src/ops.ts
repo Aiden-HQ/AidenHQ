@@ -144,9 +144,18 @@ export function createOps(d: {
     }
     // Workloads stay up while an offboarding's disconnects are pending: a stopped connection service cannot revoke its vendor sign-in.
     if (!workloads) return { paused: true, jobs_stopped: jobs.length, workloads_stopped: rec.workloads.length };
-    for (const w of await d.runtime.stopWorkloads()) {
-      if (!rec.workloads.some((x) => x.kind === w.kind && x.name === w.name)) rec.workloads.push(w);
-      set("pause", JSON.stringify(rec));
+    // A failed stop may leave some workloads down for good if its own put-back also failed: it carries them so resume restores them.
+    try {
+      for (const w of await d.runtime.stopWorkloads()) {
+        if (!rec.workloads.some((x) => x.kind === w.kind && x.name === w.name)) rec.workloads.push(w);
+        set("pause", JSON.stringify(rec));
+      }
+    } catch (e) {
+      for (const w of ((e as { stopped?: Workload[] }).stopped ?? [])) {
+        if (!rec.workloads.some((x) => x.kind === w.kind && x.name === w.name)) rec.workloads.push(w);
+        set("pause", JSON.stringify(rec));
+      }
+      throw e;
     }
     // What the runtime stopped is told, so a runtime with no workloads to scale (compose) never reads as one that stopped them.
     return { paused: true, jobs_stopped: jobs.length, workloads_stopped: rec.workloads.length };
