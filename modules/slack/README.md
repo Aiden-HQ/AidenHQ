@@ -40,7 +40,9 @@ another workspace's or the bot's), with `data.team` and `data.workspace`; its li
 bot, and never carries the summon path's `from_owner` (summoning is the bot workspace's). The owner's own message there does carry
 `data.from_owner: true`, so triage can see that it answers an open task. The bot workspace's own DMs and mentions carry `data.catch_up` too, so one
 selector (`connection: slack`, `data: { catch_up: true }`) reads them across all workspaces. Slack states no event scope (it reads
-as `*`), so there is none to extend.
+as `*`), so there is none to extend. A person's channel message that @mentions another bot of the workspace (or an agent's app)
+and not the owner carries `data.other_bot: true`: it is that bot's ask, and Intake leaves it (a mention of one of this instance's
+bots is `to_agent` instead, the owner naming themself keeps it theirs, and a reply in a thread the owner started stays theirs).
 
 An app made before this page lacks the 📌 reaction events: the page offers "Update your bot app" (`apps.manifest.update`),
 then a reinstall in Slack. The bot is never installed by an OAuth redirect: Slack refuses bot scopes on a PKCE app's

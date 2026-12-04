@@ -74,6 +74,23 @@ describe("classification", () => {
     const e = toSourceEvent({ event: { type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "9.5", text: `<@${BOT}> hi` }, authorizations: [{ is_bot: true, user_id: BOT }] }, OWNER, { receiver: route.receiver });
     expect(e).toMatchObject({ to_agent: "*", entry: "slack:bot" });
   });
+  it("a person's channel message naming a workspace bot that isn't ours carries data.other_bot; the owner, our bots and a DM do not", () => {
+    const OTHER = "U0OTHERBT";
+    const r: Route = { ...route, isBot: (u) => (u === OTHER ? true : u === GUEST ? false : undefined) };
+    const msg = (over: Record<string, unknown>) => toSourceEvent({ event: { type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "9.6", ...over }, authorizations: [{ is_bot: false }] }, OWNER, r);
+    expect(msg({ text: `<@${OTHER}> when is the release?` })).toMatchObject({ kind: "message", data: { other_bot: true } });
+    expect(msg({ text: `<@${OTHER}> when is the release?` })?.to_agent).toBeUndefined();
+    // The owner named too, or one of ours named, is not another bot's ask; a DM is the bot's conversation.
+    expect(msg({ text: `<@${OTHER}> and <@${OWNER}> when is the release?` })?.data?.other_bot).toBeUndefined();
+    expect(msg({ text: `<@${BOT}> status?` })?.data?.other_bot).toBeUndefined();
+    expect(msg({ channel_type: "im", channel: "D0OTHERDM", text: `<@${OTHER}> hello` })?.data?.other_bot).toBeUndefined();
+    // A user the workspace doesn't call a bot (or doesn't know) never sets it.
+    expect(msg({ text: `<@U0HUMANX> hello` })?.data?.other_bot).toBeUndefined();
+    // A reply in the owner's own thread stays the owner's conversation, even naming a bot as its subject.
+    expect(msg({ thread_ts: "9.0", parent_user_id: OWNER, text: `<@${OTHER}> please approve deploying it` })?.data?.other_bot).toBeUndefined();
+    // A reply in someone else's thread that names another bot is still that bot's ask.
+    expect(msg({ thread_ts: "9.1", parent_user_id: "U0DANA00", text: `<@${OTHER}> when is the release?` })?.data?.other_bot).toBe(true);
+  });
   it("a mention of an agent's own app goes to that agent's entry from either socket; bots and edits never address a bot", () => {
     const e = toSourceEvent(env({ type: "message", channel_type: "channel", user: OWNER, channel: "C0OTHER01", ts: "8.1", text: `<@${ARIA_BOT}> book it` }), OWNER, route);
     expect(e).toMatchObject({ to_agent: "aria", entry: "slack:app:A0ARIA00", from_owner: true });
