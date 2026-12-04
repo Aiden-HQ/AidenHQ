@@ -31,17 +31,20 @@ export function appLogins(apps: App[], previews: { app: string; pr: number }[]):
  * checked to a closed alphabet, so the JSON literal holds no quote.
  */
 function appSourcesScript(points: string, sql: string, logins: Login[]): { script: string; unknown: { role: string; source: string }[] } {
-  const readable = new Set<string>();
-  for (const s of (JSON.parse(points) as { sources?: { schema: string; views?: unknown[] }[] }).sources ?? []) {
+  const list = (JSON.parse(points) as { sources?: { schema: string; views?: { name: string }[] }[] }).sources ?? [];
+  const schemas = new Set(list.map((s) => s.schema));
+  const readable = new Map<string, string[]>(); // schema -> its catalogued view names
+  for (const s of list) {
     if (!SCHEMA.test(s.schema)) throw new Error(`warehouse.sources: ${String(s.schema)} is not a source schema`);
-    if (s.views?.length) readable.add(s.schema);
+    // <schema>_read must not be another source's writer login (a source named src_x_read beside src_x).
+    if (s.views?.length && !schemas.has(`${s.schema}_read`)) readable.set(s.schema, s.views.map((v) => v.name));
   }
   const unknown: { role: string; source: string }[] = [];
   const apps = logins.map((l) => ({
     role: l.role,
     sources: l.sources.filter((s) => (readable.has(s) ? true : (unknown.push({ role: l.role, source: s }), false))),
   }));
-  return { script: `SELECT set_config('aidenhq.app_sources', '${JSON.stringify({ sources: [...readable], apps })}', false);\n${sql}`, unknown };
+  return { script: `SELECT set_config('aidenhq.app_sources', '${JSON.stringify({ sources: [...readable].map(([schema, views]) => ({ schema, views })), apps })}', false);\n${sql}`, unknown };
 }
 
 interface AppSourcesDeps {

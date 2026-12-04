@@ -33,3 +33,15 @@ test("a failed load says so and Try again loads it", async () => {
   expect(await screen.findByText("1 team")).toBeTruthy()
   expect(screen.getByText("Data")).toBeTruthy()
 })
+
+test("an answer for an earlier path never replaces the current one", async () => {
+  const waiting: Record<string, (r: Response) => void> = {}
+  globalThis.fetch = ((url: string) => new Promise<Response>((ok) => (waiting[url] = ok))) as typeof fetch
+  const { rerender } = render(<KpiFromRows<{ n: number }> path="/api/a" label="Count" value={(rows) => rows.length} />)
+  rerender(<KpiFromRows<{ n: number }> path="/api/b" label="Count" value={(rows) => `b:${rows.length}`} />)
+  waiting["/api/b"]!(Response.json({ items: [{ n: 1 }] }))
+  expect(await screen.findByText("b:1")).toBeTruthy()
+  waiting["/api/a"]!(Response.json({ items: [{ n: 1 }, { n: 2 }, { n: 3 }] })) // arrives last, for the old path
+  await new Promise((r) => setTimeout(r, 20))
+  expect(screen.getByText("b:1")).toBeTruthy()
+})

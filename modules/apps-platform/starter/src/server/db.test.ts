@@ -59,3 +59,12 @@ test("a source view is a quoted, qualified name that only plain names make", asy
   expect((await pg.query(q.text, q.values)).rows).toEqual([{ id: 1 }])
   expect(typeof readView).toBe("function")
 })
+
+test("a literal $1 inside a nested fragment stays literal; a migration that controls transactions is refused", async () => {
+  const q = sql`SELECT ${sql`'$1' AS lit, ${"x"} AS v`}, ${2} AS w`
+  expect(q.text).toBe("SELECT '$1' AS lit, $1 AS v, $2 AS w")
+  expect(q.values).toEqual(["x", 2])
+  const dir = folder({ "001_tx.sql": "BEGIN; CREATE TABLE t (id int); COMMIT;" })
+  await expect(migrate(on(new PGlite()), dir)).rejects.toThrow(/controls transactions itself/)
+  expect(view("github", "a_view_name_longer_than_thirty_one_characters").text).toContain("a_view_name_longer_than_thirty_one_characters")
+})

@@ -26,6 +26,8 @@ async function setup() {
     await pg.exec(`SET ROLE ${s}; CREATE TABLE IF NOT EXISTS ${s}.raw (id int, secret text); CREATE OR REPLACE VIEW ${s}.items AS SELECT id FROM ${s}.raw; GRANT SELECT ON ${s}.items TO agents_open; RESET ROLE;`);
   };
   for (const s of ["src_alpha", "src_beta"]) await writer(s);
+  // A table the catalogue doesn't list that agents can nonetheless read (e.g. users with emails): apps never get it.
+  await pg.exec(`SET ROLE src_alpha; CREATE TABLE src_alpha.users (email text); GRANT SELECT ON src_alpha.users TO agents_open; RESET ROLE;`);
   await pg.exec(`INSERT INTO src_alpha.raw VALUES (1, 'x'); INSERT INTO src_beta.raw VALUES (2, 'y');`);
   await pg.exec(`CREATE SCHEMA src_meta; CREATE TABLE src_meta.person (id int); GRANT USAGE ON SCHEMA src_meta TO agents_open; GRANT SELECT ON src_meta.person TO agents_open;`); // agents' own
   for (const r of ["app_tracker", "app_other", "app_tracker_pr_7"]) await pg.exec(`CREATE ROLE ${r} LOGIN; CREATE SCHEMA ${r} AUTHORIZATION ${r}; ALTER ROLE ${r} SET search_path = ${r};`);
@@ -50,6 +52,9 @@ describe("apps read the sources they declare", () => {
     await t.tick();
     expect(await t.as("app_tracker", "SELECT id FROM src_alpha.items")).toEqual([{ id: 1 }]);
     await expect(t.as("app_tracker", "SELECT * FROM src_alpha.raw")).rejects.toThrow(/permission denied/); // a table agents can't read
+    await expect(t.as("app_tracker", "SELECT * FROM src_alpha.users")).rejects.toThrow(/permission denied/); // agents can, but it isn't catalogued
+    // Inherit only, never SET: revoking also ends an open session's access (it can't have switched into the read role).
+    expect((await t.pg.query(`SELECT m.inherit_option, m.set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member JOIN pg_roles g ON g.oid = m.roleid WHERE u.rolname = 'app_tracker' AND g.rolname = 'src_alpha_read'`)).rows).toEqual([{ inherit_option: true, set_option: false }]);
     await expect(t.as("app_tracker", "SELECT id FROM src_beta.items")).rejects.toThrow(/permission denied/); // another source
     await expect(t.as("app_other", "SELECT id FROM src_alpha.items")).rejects.toThrow(/permission denied/); // no declaration
     await expect(t.as("app_tracker", "INSERT INTO src_alpha.raw VALUES (3, 'z')")).rejects.toThrow(/permission denied/);

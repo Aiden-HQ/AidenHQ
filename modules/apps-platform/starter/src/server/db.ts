@@ -7,13 +7,16 @@ import { readdir, readFile } from "node:fs/promises"
 import { join } from "node:path"
 import pg from "pg"
 
-/** A query and its values: build it with the `sql` tag, never by joining strings. */
+/** A query and its values: build it with the `sql` tag, never by joining strings. `parts` is the text between the placeholders. */
 export class Sql {
-  text: string
+  parts: string[]
   values: unknown[]
-  constructor(text: string, values: unknown[]) {
-    this.text = text
+  constructor(parts: string[], values: unknown[] = []) {
+    this.parts = parts
     this.values = values
+  }
+  get text(): string {
+    return this.parts.reduce((t, p, i) => t + (i ? `$${i}` : "") + p, "")
   }
 }
 
@@ -22,20 +25,20 @@ export class Sql {
  * one is spliced in with its own values (a fragment, or `view()` from sources.ts).
  */
 export function sql(strings: TemplateStringsArray, ...values: unknown[]): Sql {
-  let text = strings[0]!
+  const parts = [strings[0]!]
   const out: unknown[] = []
   values.forEach((v, i) => {
     if (v instanceof Sql) {
-      const base = out.length
-      text += v.text.replace(/\$(\d+)/g, (_, n) => `$${Number(n) + base}`)
+      parts[parts.length - 1] += v.parts[0]!
+      parts.push(...v.parts.slice(1))
       out.push(...v.values)
+      parts[parts.length - 1] += strings[i + 1]!
     } else {
       out.push(v)
-      text += `$${out.length}`
+      parts.push(strings[i + 1]!)
     }
-    text += strings[i + 1]!
   })
-  return new Sql(text, out)
+  return new Sql(parts, out)
 }
 
 let pool: pg.Pool | undefined
@@ -58,7 +61,8 @@ export interface Queryable {
   query(text: string, values?: unknown[]): Promise<{ rows: unknown[] }>
 }
 
-const LOCK = 7_242_001 // one migrator at a time per database, however many replicas start together
+const LOCK = "pg_advisory_lock(hashtext(current_schema()))" // one migrator per app schema: its replicas wait, other apps never do
+const UNLOCK = "pg_advisory_unlock(hashtext(current_schema()))"
 
 /**
  * Applies each `*.sql` file in `dir` that hasn't run yet, in file-name order (`001_create_items.sql`, `002_...`), each in its own
@@ -68,13 +72,14 @@ const LOCK = 7_242_001 // one migrator at a time per database, however many repl
 export async function migrate(c: Queryable, dir = "migrations"): Promise<string[]> {
   const files = (await readdir(dir).catch((e: NodeJS.ErrnoException) => (e.code === "ENOENT" ? [] : Promise.reject(e)))).filter((f) => f.endsWith(".sql")).sort()
   const applied: string[] = []
-  await c.query("SELECT pg_advisory_lock($1)", [LOCK])
+  await c.query(`SELECT ${LOCK}`)
   try {
     await c.query("CREATE TABLE IF NOT EXISTS schema_migrations (name text PRIMARY KEY, applied_at timestamptz NOT NULL DEFAULT now())")
     const done = new Set(((await c.query("SELECT name FROM schema_migrations")).rows as { name: string }[]).map((r) => r.name))
     for (const f of files) {
       if (done.has(f)) continue
       const body = await readFile(join(dir, f), "utf8")
+      if (/^\s*(begin|commit|rollback|start\s+transaction)\b/im.test(body)) throw new Error(`migration ${f} controls transactions itself: the runner wraps each file in one`)
       await c.query("BEGIN")
       try {
         await c.query(body)
@@ -87,7 +92,7 @@ export async function migrate(c: Queryable, dir = "migrations"): Promise<string[
       applied.push(f)
     }
   } finally {
-    await c.query("SELECT pg_advisory_unlock($1)", [LOCK])
+    await c.query(`SELECT ${UNLOCK}`)
   }
   return applied
 }

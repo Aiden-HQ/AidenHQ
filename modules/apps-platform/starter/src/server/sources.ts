@@ -4,12 +4,13 @@
 // always qualified, so an app table with the same name as a view never shadows it, whatever search_path says.
 import { query, Sql, sql } from "./db.ts"
 
-const NAME = /^[a-z][a-z0-9_]{0,30}$/
+const SOURCE = /^[a-z][a-z0-9_]{0,30}$/
+const VIEW = /^[a-z][a-z0-9_]{0,62}$/
 
 /** `"src_github"."issues"` for `view("github", "issues")`: use it inside a `sql` template. */
 export function view(source: string, name: string): Sql {
-  if (!NAME.test(source) || !NAME.test(name)) throw new Error(`not a source or view name: ${source}.${name}`)
-  return new Sql(`"src_${source}"."${name}"`, [])
+  if (!SOURCE.test(source) || !VIEW.test(name)) throw new Error(`not a source or view name: ${source}.${name}`)
+  return new Sql([`"src_${source}"."${name}"`])
 }
 
 /** Up to `limit` rows of a view; for an order or a filter write the query with `sql` and `view`. */
