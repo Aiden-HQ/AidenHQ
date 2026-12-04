@@ -126,8 +126,6 @@ export function openRecords(file: string, now = () => new Date()) {
   // Columns added since 2d, each additive (older code ignores them, so a rollback keeps working).
   ensureColumns(db, "records", { merit: "INTEGER", review_first: "TEXT", rule: "TEXT", review_code: "TEXT", decided_at: "TEXT", owner_reason: "TEXT", identifier: "TEXT", replaced: "INTEGER NOT NULL DEFAULT 0", chain: "TEXT", target: "TEXT", content: "TEXT", cap: "TEXT", context: "TEXT", wait: "TEXT", waits: "INTEGER", paths: "TEXT", expired: "INTEGER", identifier_checked: "INTEGER", next: "TEXT", idem: "TEXT", asked: "TEXT" });
   db.exec("CREATE UNIQUE INDEX IF NOT EXISTS records_idem ON records (task, idem) WHERE idem IS NOT NULL");
-  // An app's keyed writes before `asked` existed were conn.tool records only, whose digest is the call as asked.
-  db.exec("UPDATE records SET asked = digest WHERE idem IS NOT NULL AND asked IS NULL");
   // The lists read one state newest first, `since` and `stats` read by filing and decision time (stats' counts are answered from these two indexes alone). A state alone is the prefix of the first.
   db.exec(`DROP INDEX IF EXISTS records_state;
     CREATE INDEX IF NOT EXISTS records_state_created ON records (state, created_at DESC);

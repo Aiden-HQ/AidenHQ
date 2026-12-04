@@ -1,0 +1,69 @@
+{
+  "title": "github.publish_app: an app's code change from the owner's own Claude (propose_module), as one commit on a new build/ branch of the app's own repository in the fleet org (created when absent) against the head the proposer read, and a pull request carrying the ship label; earlier build/ pull requests there are closed.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "repo",
+    "branch",
+    "title",
+    "body",
+    "files"
+  ],
+  "properties": {
+    "repo": {
+      "type": "string",
+      "pattern": "^[\\w.-]+/[\\w.-]+$"
+    },
+    "branch": {
+      "type": "string",
+      "pattern": "^build/[0-9a-f]{12}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "body": {
+      "type": "string",
+      "maxLength": 8000
+    },
+    "files": {
+      "type": "array",
+      "minItems": 0,
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "text"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))(?!\\.git(/|$))[\\w.-]+(/[\\w.-]+)*$",
+            "maxLength": 300
+          },
+          "text": {
+            "type": "string",
+            "maxLength": 400000
+          }
+        }
+      }
+    },
+    "base": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "The repository's head the proposer read: the commit lands only on it. Absent for a new repository."
+    },
+    "delete": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "string",
+        "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))(?!\\.git(/|$))[\\w.-]+(/[\\w.-]+)*$",
+        "maxLength": 300
+      }
+    }
+  }
+}

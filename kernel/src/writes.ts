@@ -490,6 +490,9 @@ export function createWrites({ records, registry, connections, secret, resolver,
       try { r = await identified(r); } catch (e) {
         if (!r.identifier && !r.identifier_checked) return void outcomeOf(r.id, false, `not executed: its task's identifier could not be read (${String((e as Error).message ?? e).slice(0, 300)})`);
       }
+      // An app's grant, read last before its executor is called (a Tier 0 write, an approved one or its re-filing alike).
+      const revoked = appRevoked(r);
+      if (revoked) return void outcomeOf(r.id, false, revoked);
       await executeOnce(r, k);
     } finally {
       executing.delete(r.id);
@@ -669,8 +672,6 @@ export function createWrites({ records, registry, connections, secret, resolver,
     const r = records.get(id)!;
     try {
       if (!open) return void records.finish(id, false, "Not run: the task is closed, so a leftover request runs nothing.");
-      const revoked = appRevoked(r);
-      if (revoked) return void records.finish(id, false, revoked);
       // Queued before the agent-signing upgrade: its stored text carries no signature (the approval decided on exactly that text,
       // so it is never rewritten under it, nor sent unsigned). It gets its own fresh review, signed, and this record stops here.
       const unsigned = unsignedText(r, k);
@@ -895,7 +896,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c, secret) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
-      const key = idem ? { idem, asked: digestOf(call) } : undefined;
+      // The call as the app made it (before its signature): a retry asks the same whatever the settings say now.
+      const key = idem ? { idem, asked: sha256(canonical({ connection, tool, args: given ?? {} })) } : undefined;
       if (t.tier > 0 && !key) {
         const digest = digestOf(call);
         const by = (q: Requester) => `${q.kind}|${q.agent}|${q.key}|${q.module ?? ""}`;

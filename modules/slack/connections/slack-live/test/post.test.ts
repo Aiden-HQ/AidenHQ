@@ -35,6 +35,19 @@ describe("slack_post", () => {
     expect(await ex.execute({ id: "k-0000000000000001", kind: "slack.post", args: ok.args, digest: "d", idempotency_key: "k" })).toMatchObject({ ok: true });
     expect(sent[0]!.body.text).toBe("*Roadmap Keeper* (AI agent)\nhi");
   });
+  it("an app's posts are one per record: the same text under two records is two posts, a record run again posts nothing", async () => {
+    fakeSlack();
+    const ex = poster(kv(openDb(":memory:")), cfg);
+    const plan = await ex.plan({ kind: "slack.post", args: { channel: "C0123ABC", text: "hi", by_record: true }, requester: { agent: "", key: "", name: "acme", roles: [], kind: "app" }, task: "t" });
+    expect(plan.args).toMatchObject({ by_record: true, agent: "acme" });
+    const run = (id: string) => ex.execute({ id, kind: "slack.post", args: plan.args, digest: "d", idempotency_key: id });
+    await run("k-0000000000000001");
+    await run("k-0000000000000002");
+    await run("k-0000000000000001");
+    expect(sent.length).toBe(2);
+    // An agent's plan never asks for it, whatever its args say.
+    expect((await ex.plan({ kind: "slack.post", args: { channel: "C0123ABC", text: "hi", by_record: true }, requester: { agent: "a1", key: "rk", name: "RK", roles: [], kind: "run" }, task: "t" })).args).not.toHaveProperty("by_record");
+  });
   it("refuses a caller it can't name", async () => {
     fakeSlack();
     await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, undefined)).rejects.toThrow(/agent/);

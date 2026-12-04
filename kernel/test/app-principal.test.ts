@@ -3,6 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { verifyCaller } from "../sdk/src/caller.ts";
 import { serveExecutor } from "../sdk/src/executor.ts";
 import { kernel, moduleServer, serve } from "./helpers.ts";
@@ -100,17 +101,19 @@ test("an app's write of a kind files that kind's record on its app task, signed 
   let handler: (req: unknown, res: unknown) => Promise<boolean> | boolean = () => false;
   const ex = await serve(async (req, res) => { if (!(await handler(req, res))) res.writeHead(404).end(); });
   t.after(() => { ex.s.closeAllConnections?.(); ex.s.close(); });
-  const mod = await moduleServer(t, { key: "gh-key", tools: ["post", "ping"] });
+  const mod = await moduleServer(t, { key: "gh-key", tools: ["post", "ping", "note"] });
   const executor = { url: `${ex.url}/aidenhq/v1/executor`, auth_secret: "gh_key" };
   const verdicts: unknown[] = [];
   const k = await kernel(t, {
     secrets: { gh_key: "gh-key" }, reviewer: () => verdicts.shift(),
-    connections: { gh: { url: `${mod.url}/mcp`, auth_secret: "gh_key", module: "github", returns: "untrusted", tools: { read: [], write: ["post", "ping"], destructive: [] } } },
+    connections: { gh: { url: `${mod.url}/mcp`, auth_secret: "gh_key", module: "github", returns: "untrusted", tools: { read: [], write: ["post", "ping", "note"], destructive: [], signed: { note: "text" } } } },
     writes: { "github.post": { module: "github", floor: 1, tools: ["gh.post"], signs: "text", executor }, "github.ping": { module: "github", floor: 0, tools: ["gh.ping"], executor } },
-    apps: { acme: { ...APP, calls: { gh: ["post", "ping"] } } },
+    apps: { acme: { ...APP, calls: { gh: ["post", "ping", "note"] } } },
   });
+  const grant = (tools: string[]) => writeFileSync(k.grantsFile, JSON.stringify({ agents: {}, apps: { acme: { ...APP, calls: { gh: tools } } } }));
   // The plan rewrites what it was asked (as executors do): a retry is still the same call.
-  handler = serveExecutor({ plan: async (req) => ({ args: { ...(req.args as object), planned: true } }), execute: async (rec) => (executes.push(rec as never), { ok: true, text: `${rec.kind} ran` }) }, { key: "gh-key", kernelUrl: k.url });
+  // A plan asked to (`revoke`) takes the app's ping away while it plans.
+  handler = serveExecutor({ plan: async (req) => { if ((req.args as { revoke?: boolean }).revoke) grant(["post", "note"]); return { args: { ...(req.args as object), planned: true } }; }, execute: async (rec) => (executes.push(rec as never), { ok: true, text: `${rec.kind} ran` }) }, { key: "gh-key", kernelUrl: k.url });
   const token = k.appPrincipal.issue("acme").token;
   const tool = (name: string, args: unknown, key: string) => fetch(`${k.appsUrl}/c/gh/mcp`, { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args, _meta: { idempotency_key: key } } }) });
   // Tier 0 runs at once; its retry is that record.
@@ -122,12 +125,23 @@ test("an app's write of a kind files that kind's record on its app task, signed 
   assert.deepEqual([again.headers.get("x-aidenhq-record"), again.headers.get("x-aidenhq-repeat"), JSON.parse((await again.json()).result.content[0].text).state], [rec.id, "1", "done"]);
   assert.match((await (await tool("ping", { n: 2 }, "ping-0001")).json()).result.content[0].text, /names another call/);
   assert.equal(executes.length, 1);
+  // A signed tool's retry is the same call after the owner changes the signature: keyed on what the app sent.
+  const note = await tool("note", { text: "hi" }, "note-0001");
+  assert.equal(note.headers.get("x-aidenhq-repeat"), null);
+  writeFileSync(join(dirname(k.grantsFile), "modules.json"), JSON.stringify({ signature: "Posted by {agent}" }));
+  const noteAgain = await tool("note", { text: "hi" }, "note-0001");
+  assert.deepEqual([noteAgain.headers.get("x-aidenhq-record"), noteAgain.headers.get("x-aidenhq-repeat")], [note.headers.get("x-aidenhq-record"), "1"]);
+  // The grant taken away while a Tier 0 write plans: it never runs.
+  const gone = await tool("ping", { revoke: true }, "ping-0002");
+  assert.match((await gone.json()).result.content[0].text, /no longer granted to the app acme/);
+  assert.equal(executes.length, 1);
+  grant(["post", "ping", "note"]);
   // A connected system's write goes to the AI reviewer, its text signed in the app's name.
   const post = await tool("post", { text: "hello" }, "post-0001");
   assert.ok(post.headers.get("x-aidenhq-pending"));
   const filed = k.records.get(post.headers.get("x-aidenhq-record")!)!;
   assert.deepEqual([filed.tier, filed.state, filed.requester.via], [1, "review", "gh.post"]);
-  assert.match(String((filed.args as { text: string }).text), /^hello\n\nSent by acme from/);
+  assert.match(String((filed.args as { text: string }).text), /^hello\n\nPosted by acme$/);
   // The app loses the tool that filed it before the reviewer approves: it never runs.
   writeFileSync(k.grantsFile, JSON.stringify({ agents: {}, apps: { acme: { ...APP, calls: { gh: ["ping"] } } } }));
   verdicts.push({ decision: "approve", reason: "ok", model: "~acme/model-a" });
