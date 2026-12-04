@@ -406,7 +406,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
   try {
     if (path === "/auth/start") {
       const a = StartSchema.parse(await readJson(req));
-      return [200, reconnect.start(a.account === "default" ? undefined : a.account, a.redirect_uri) /* a pre-multi-account file's lone sign-in: a fresh grant adds it under its email */];
+      return [200, reconnect.start(a.account, a.redirect_uri)];
     }
     if (path === "/auth/primary") {
       const a = PrimarySchema.parse(await readJson(req));
@@ -418,7 +418,8 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (path === "/auth/finish") {
       const a = FinishSchema.parse(await readJson(req));
       if (!a.code && !a.error) throw new ReconnectError("Google sent no code");
-      const { email } = await reconnect.finish(a.state, a.code ?? "", a.error);
+      const { email, renamedFrom } = await reconnect.finish(a.state, a.code ?? "", a.error);
+      if (renamedFrom) reachState.rename(renamedFrom, email); // the mailbox keeps its Gmail History id, Drive page token and start
       await loadWorkspace();
       log.info({ account: email }, "Google account connected from the board");
       return [200, { email }];
