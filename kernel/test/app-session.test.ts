@@ -103,3 +103,16 @@ test("an MCP bearer's app session drives the app as the owner, and ends with the
   accounts.db.prepare("UPDATE oauthAccessToken SET revoked = ? WHERE token = ?").run(new Date().toISOString(), createHash("sha256").update(mcp).digest("base64url"));
   assert.equal((await through(later.token, "GET", "/api/me")).status, 401);
 });
+
+test("hosted: the gate in front of the instance passes the session header to the board's relay, and nothing else AidenHQ-named", async () => {
+  const got: Record<string, unknown>[] = [];
+  const board = await serve((req: any, res: any) => (got.push({ path: req.url, ...req.headers }), res.end("ok")));
+  const front = createGate({ config: () => ({ port: 0, login: "password", auth_url: signin.url, identity_key_file: join(dir, "identity", "gate.pem"), hosts: {}, instance: { host: "board.example.com", kernel: board.url, board: board.url, kernel_paths: ["/oauth2"] } }), log: () => {} });
+  await new Promise<void>((r) => front.listen(0, "127.0.0.1", r));
+  const via = (path: string) => new Promise<void>((ok) => request({ host: "127.0.0.1", port: (front.address() as import("node:net").AddressInfo).port, path, headers: { host: "board.example.com", "x-aidenhq-app-session": "ahqs_x", "x-aidenhq-identity": "forged" } }, (res) => (res.resume(), res.on("end", ok))).end());
+  await via("/mcp/apps/crm/api/me");
+  await via("/api/board");
+  front.close();
+  board.s.close();
+  assert.deepEqual(got.map((h) => [h.path, h["x-aidenhq-app-session"] ?? null, h["x-aidenhq-identity"] ?? null]), [["/mcp/apps/crm/api/me", "ahqs_x", null], ["/api/board", null, null]]);
+});
