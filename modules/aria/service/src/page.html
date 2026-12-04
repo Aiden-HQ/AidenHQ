@@ -59,6 +59,8 @@
   const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
   let cfg = null, draft = null, sentRev = 0, offered = [], boardOrigin = "";
+  // How many times a failed proposal is retried on its own before the page shows why (2 s apart).
+  const RETRIES = 4;
   // A board route as a link (plain text until the host has told us its address).
   const boardLink = (route, text) => (boardOrigin ? link(`${boardOrigin}/#/${route}`, text) : h("span", { textContent: text }));
   const srow = (title, desc, ctl) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, ...desc.map((d) => (typeof d === "string" ? h("span", { textContent: d }) : d))), h("div", { className: "ctl" }, ctl));
@@ -68,7 +70,10 @@
   // Every edit is sent at once (the board numbers them and keeps the newest, and its Save waits for them all), never queued behind an answer.
   function propose() {
     const sent = structuredClone(draft), rev = ++sentRev;
-    tool("aria_configure", { changes: sent }).then(
+    // A failed call (the service restarting, a lost request) is retried a few times on its own before its reason is shown: the
+    // owner's edit stays on screen and still gets proposed once the service is back, so a momentary failure is not left unsaved
+    // with no bar. A draft the owner has moved past is not retried: a newer edit's answer is what counts.
+    const ask = (left) => tool("aria_configure", { changes: sent }).then(
       (out) => {
         if (rev !== sentRev) return;
         // A field the tool leaves out is named, never silently dropped: the rest of the draft is still proposed, so the fix is the
@@ -78,9 +83,13 @@
         const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0;
         say(proposed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
       },
-      // A draft the tool refuses is not proposed; the page keeps what the owner typed so the field to fix stays visible (it says why).
       // A superseded draft's refusal no longer counts: a correction answered first must not be reported as refused.
-      (e) => { if (rev === sentRev) say(e.message, true); });
+      (e) => {
+        if (rev !== sentRev) return;
+        if (left > 0) { say(`${e.message} Retrying…`, true); return setTimeout(() => { if (rev === sentRev) ask(left - 1); }, 2000); }
+        say(e.message, true);
+      });
+    return ask(RETRIES);
   }
   const set = (key, value, live) => { draft[key] = value; if (!live) soon(redraw); propose(); };
   const patch = (key, p, live) => set(key, { ...draft[key], ...p }, live);
