@@ -738,9 +738,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
     if (box.kube && !kube) throw new JobError(500, "no-hosted-runtime", `job ${id}'s box is a hosted one, and this kernel isn't hosted`);
     appendFileSync(logPath, `# ${new Date(at).toISOString()} ${engine.kind}${engine.model ? ` (${engine.model})` : ""} in box ${box.container} (${worktree})\n`);
     // The per-run sampler writes the box's top processes by RSS to the out folder every ~5 s, so a process that OOM-kills itself still left a record. No shell: skipped.
-    // ignore: the sampler is a diagnostic; the run goes on without it
     startSampler(box, `${box.boxOut ?? "/aidenhq-out"}/${basename(jobDir)}`, boxExec).then((started) => {
       if (!started) appendFileSync(logPath, `# the memory sampler could not start (the box has no shell); a memory kill will name no process from it\n`);
+    // ignore: the sampler is a diagnostic; the run goes on without it
     }).catch(() => {});
     const pid = spawnDetached(box.kube ? kube!.jobArgv(box, { jobDir, log: logPath, inBox: built.inBox, workdir: built.workdir }) : built.argv, logPath);
     // Running and its fact in one transaction; if they can't be written the run is stopped and the start fails.

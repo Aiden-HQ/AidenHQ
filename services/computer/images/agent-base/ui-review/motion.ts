@@ -55,11 +55,11 @@ const RISKY = /delete|remove|destroy|pay|purchase|buy|submit|confirm|send|reset|
 
 export async function measureMotion(page: PwPage, opts: { click?: string } = {}): Promise<Motion> {
   const base = (await page.evaluate(SETTLE)) as Omit<Motion, "shifts">;
-  // ignore: a page that refuses the observer reports no shifts
   await page.evaluate(() => {
     const w = window as unknown as { __shift?: number };
     w.__shift = 0;
     new PerformanceObserver((l) => { for (const e of l.getEntries() as (PerformanceEntry & { value: number })[]) w.__shift! += e.value; }).observe({ type: "layout-shift" });
+  // ignore: a page that refuses the observer reports no shifts
   }).catch(() => {});
   const shifts: number[] = [];
   const read = () => page.evaluate(() => { const w = window as unknown as { __shift?: number }; const v = w.__shift ?? 0; w.__shift = 0; return v; });
