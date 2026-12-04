@@ -98,7 +98,7 @@ const boxes = new Map<string, Box>();
 const jobs = new Jobs();
 const jobsFile = path.join(stateDir, "jobs.json");
 // A missing file is a first start (nothing saved yet); an unreadable one refuses the start rather than passing for an empty one.
-try { loadJobs(jobs, jobsFile); } catch (e) { log((e as Error).message); throw fail(500, (e as Error).message); }
+try { loadJobs(jobs, jobsFile); } catch (e) { log((e as Error).message); throw e; }
 // A draining launcher runs beside the next one (SIGUSR2): from then on the next owns the jobs file.
 let draining = false;
 const saveJobs = () => { if (draining) return; try { writeFileSync(`${jobsFile}.tmp`, JSON.stringify(jobs.dump()), { mode: 0o600 }); renameSync(`${jobsFile}.tmp`, jobsFile); } catch (e) { log("couldn't save jobs:", (e as Error).message); } };

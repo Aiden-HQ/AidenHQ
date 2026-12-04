@@ -407,7 +407,10 @@ export function Tips({ gs, act }: { gs: GetStartedView; act: Act }) {
   const tips = tipsFor(gs).filter((t) => !gs.tips.dismissed.includes(t.id));
   const [error, setError] = useState("");
   if (gs.tips.hidden || !tips.length) return null;
-  const say = (a: Parameters<Act>[0]) => void act(a).catch((e) => setError(String((e as Error)?.message ?? e).slice(0, 300)));
+  const say = (a: Parameters<Act>[0]) => {
+    setError("");
+    void act(a).catch((e) => setError(String((e as Error)?.message ?? e).slice(0, 300)));
+  };
   return (
     <section className="gs-tips ui-card enter" aria-label="Tips" style={{ "--i": 4 } as CSSProperties}>
       <header className="gs-tips-head">
