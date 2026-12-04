@@ -289,6 +289,17 @@ function Facts({ r }: { r: ConnectionRow }) {
   );
 }
 
+function MakePrimary({ account }: { account: string }) {
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState("");
+  return (
+    <>
+      <Button size="sm" variant="quiet" disabled={busy} onClick={() => { setBusy(true); setProblem(""); api.googlePrimary(account).catch((e: Error) => setProblem(e.message)).finally(() => setBusy(false)); }}>Make primary</Button>
+      {problem && <span className="muted" role="alert">{problem}</span>}
+    </>
+  );
+}
+
 function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
   return (
     <ul className="st-accounts">
@@ -299,9 +310,8 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
             {a.email}
             {a.primary && <span className="muted"> (calendar and meeting notes)</span>}
           </span>
-          {a.state !== "ok" && (
-            <GoogleButton account={a.email} word="Reconnect" variant="quiet" size="sm" />
-          )}
+          {!a.primary && <MakePrimary account={a.email} />}
+          <GoogleButton account={a.email} word="Reconnect" variant={a.state === "expired" ? "primary" : "quiet"} size="sm" />
         </li>
       ))}
       <li>

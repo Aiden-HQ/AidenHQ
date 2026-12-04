@@ -71,6 +71,11 @@ export class GoogleAuth {
     return this.call<{ url: string }>("POST", "/auth/start", { ...(account ? { account } : {}), redirect_uri: redirectUri });
   }
 
+  async setPrimary(account: string) {
+    await this.call("POST", "/auth/primary", { account });
+    this.cached = undefined;
+  }
+
   /** Exchanges Google's code; with Google's `error` instead, the service says why in words. */
   async finish(state: string, code: string | undefined, error?: string) {
     const r = await this.call<{ email: string }>("POST", "/auth/finish", { state, ...(code ? { code } : {}), ...(error ? { error } : {}) });

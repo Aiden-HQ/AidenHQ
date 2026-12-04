@@ -389,9 +389,10 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const ReconcileSchema = z.object({ since: z.string().min(10).max(40).refine((v) => !Number.isNaN(Date.parse(v))), run: z.string().min(1).max(100) });
 const StartSchema = z.object({ account: z.string().email().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
 // `error`: Google's own error from the redirect (the person refused, the project doesn't allow them), instead of a code.
+const PrimarySchema = z.object({ account: z.string().email().max(320) }).strict();
 const FinishSchema = z.object({ state: z.string().min(16).max(100), code: z.string().min(4).max(2000).optional(), error: z.string().max(100).optional() }).strict();
 
-/** /auth/status, /auth/start and /auth/finish for the board. */
+/** /auth/status, /auth/start, /auth/finish and /auth/primary for the board. */
 async function handleAuth(req: IncomingMessage, path: string): Promise<[number, unknown]> {
   if (path === "/auth/status" && req.method === "GET") {
     if (fixturesDir) return [200, { accounts: [] }];
@@ -403,6 +404,13 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (path === "/auth/start") {
       const a = StartSchema.parse(await readJson(req));
       return [200, reconnect.start(a.account, a.redirect_uri)];
+    }
+    if (path === "/auth/primary") {
+      const a = PrimarySchema.parse(await readJson(req));
+      await reconnect.setPrimary(a.account);
+      loadWorkspace();
+      log.info({ account: a.account }, "Google primary account changed from the board");
+      return [200, { primary: a.account }];
     }
     if (path === "/auth/finish") {
       const a = FinishSchema.parse(await readJson(req));
