@@ -9,7 +9,7 @@
 # Node for the jobs sits in setup-node's tool cache (<cache>/node/<version>/x64 plus x64.complete) so `node-version: 24.x` resolves without a download
 # (setup-node took 9-16 s a job). npm 11.21.2 replaces the bundled 11.19.1 (vulnerable undici and brace-expansion); the exact `npm install -g npm@<version>`
 # form, no other flag or argument, is what its image-scan exception accepts.
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 RUN npm install -g npm@11.21.2
 
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300

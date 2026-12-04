@@ -4,7 +4,7 @@
 # repository root (scripts/release-images.ts `kernel`). config/ and data/ link into the instance's volume at /data; the tracked
 # config templates stay as config.dist (kernel/src/kube/start.ts copies them in). /app itself is the kernel's, for what an
 # apply writes beside the checkout each time (compose.modules.yaml, config.next/).
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 # The binaries the kernel spawns: git (codehost-local, the instance checkout), ps (jobs.ts runAlive), flock (the apply lock), tar.
 RUN apt-get update && apt-get install -y --no-install-recommends git procps util-linux tar ca-certificates && rm -rf /var/lib/apt/lists/*

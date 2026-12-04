@@ -1,9 +1,9 @@
 # The one browser image (agent-browser + pinned Chrome); agent-base and every computer image build FROM it.
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 # npm 11.21.2: the npm bundled with Node 24.22.3 carries undici/brace-expansion with published advisories.
 RUN npm install -g npm@11.21.2
 
-FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
+FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Image prunes skip the keep label: pruning these base images leaves every job "Queued" until an apply rebuilds them.
 # glibc >= 2.43-8 (CVE-2026-84243) is a floor, not an exact pin: if sid drops the exact version, upgrade instead; the check still fails below it.
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
