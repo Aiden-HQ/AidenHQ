@@ -13,7 +13,7 @@ import { TeammateReach } from "./TeammateReach";
 import { SkeletonLines } from "./Skeleton";
 import type { Assignee, ChatRow, RosterAgent, SettingRow } from "./types";
 import { Banner, Button, Card, Disclosure, EmptyState, Face, Facts, LinkButton, Menu, Page, SectionCard, Segmented, StatusDot, Tag, faceProps, faceStateOf, type TagTone } from "./ui";
-import { settingOmitted, settingSummary, settingTitle, yamlValue } from "./settings-format";
+import { modelShort, settingOmitted, settingSummary, settingTitle, yamlValue } from "./settings-format";
 import { ago } from "./util";
 import "./team.css";
 
@@ -91,6 +91,9 @@ function Mate({ a, roster, chat, text, crew, faces, prefix, go, onSignIn, toast,
         <aside className="mate-side" aria-label={`About ${a.name}`}>
           <SectionCard title={`What ${a.name} does`}>
             <p className="mate-p">{a.title ?? t.sample}</p>
+          </SectionCard>
+          <SectionCard title="Model" action={<a href={`#/team/agents/${key}/settings`}>Change</a>}>
+            <Facts items={[["Model", a.model ? <code title={a.model}>{modelShort(a.model)}</code> : "the runner's default"]]} />
           </SectionCard>
           <TeammateReach agentKey={key} name={a.name} onSignIn={onSignIn} />
           <RecentWork a={a} onSignIn={onSignIn} />
