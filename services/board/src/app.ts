@@ -1929,7 +1929,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
   /** The Scheduled page: each installed recipe's routine and each repeating task, with the next run and the last result. */
   async function scheduledData(): Promise<ScheduledRow[]> {
     const { compiled, catalog } = readSources(settingsFiles());
-    const [rows, live, agents] = await Promise.all([libraryRows(), pc.routines().catch(() => []), pc.agents().catch(() => [])]);
+    const [rows, live, agents] = await Promise.all([libraryRows(), pc.routines().catch(() => []), Promise.race([pc.agents().catch(() => []), new Promise<never[]>((ok) => setTimeout(() => ok([]), 1500))])]);
     const byId = new Map(live.filter((x) => x.status !== "archived").map((x) => [x.id, x]));
     const idOf = new Map(Object.entries(routineKeys()).map(([id, key]) => [key, id]));
     const routinesOf = new Map((catalog as unknown as { name: string; marketplace?: string; routines?: string[] }[]).map((m) => [moduleId(m), m.routines ?? []]));

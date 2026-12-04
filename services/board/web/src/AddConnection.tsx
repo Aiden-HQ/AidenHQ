@@ -31,10 +31,11 @@ export function authOf(mode: Mode, f: { header: string; value: string; clientId:
 export const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
 
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
-export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[]): Grants {
+export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
   const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
-  // With no write tool on there is nothing to review: a "reads and reviewed writes" grant saves as plain reads.
-  const writes = hasWrites(tools);
+  // A confirmed MCP tool list with no write tool on has nothing to review: "reads and reviewed writes" saves as plain reads.
+  // An HTTP API always has its request tool, and an unconfirmed list (an OAuth server before sign-in) keeps the choice.
+  const writes = kind === "http" || tools.length === 0 || hasWrites(tools);
   return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
     const d = (g.destructive ?? []).filter((n) => live.has(n));
     return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
@@ -126,7 +127,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
     const body: SaveBody = {
       ...draft,
       tools: list,
-      grants: cleanGrants(grants ?? {}, list),
+      grants: cleanGrants(grants ?? {}, list, kind),
       ...(kind === "http" ? { guide: guideOf(purpose, docs), review_all: reviewAll } : {}),
     };
     api.saveConnection(body).then(
