@@ -10,6 +10,8 @@
 // Non-obvious semantics:
 //   GET  /v1/agents            every agent's directory fields (DIRECTORY), its readable event connections and, for the module's
 //                              own agents, the ids they may hand a task to; never tools. `board_origin` only when not loopback.
+//   GET  /v1/delegates         the ids the calling job's agent may hand a task to, by the kernel's one delegation rule: a tool
+//                              suggests and refuses assignees with it instead of keeping a second copy.
 //   ANY  /v1/cp/agent/<path>   cp.ts; a status change to done passes the finish gate.
 //   POST /v1/builds/app        one service image of a local module's app, built from the instance at that app's pin; anything
 //                              but that app's own context is refused. PUT /v1/builds/context is hosted only (else 404): Cloud
@@ -111,6 +113,7 @@ export const ROUTES = [
   { method: "GET", path: "/v1/jwks", auth: "none" },
   { method: "GET", path: "/v1/whoami", auth: "bearer" },
   { method: "GET", path: "/v1/agents", auth: "module" },
+  { method: "GET", path: "/v1/delegates", auth: "module+assertion" },
   { method: "POST", path: "/c/:connection/mcp", auth: "bearer" },
   { method: "DELETE", path: "/c/:connection/mcp", auth: "bearer" },
   { method: "ANY", path: "/v1/cp/agent/*", auth: "module+assertion" },
@@ -568,6 +571,14 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const board = boardOrigin();
           const origin = (() => { try { const u = new URL(board); return isLoopback(u.origin) ? "" : u.origin; } catch { return ""; } })();
           return send(res, 200, { agents, repos: repos(), log_tasks: [...logTasks(t as never)], ...(origin ? { board_origin: origin } : {}) });
+        }
+        case "GET /v1/delegates": {
+          // The job's agent from its own token, never the body's: the ids it may hand a task to, by the kernel's one rule.
+          const w = await caller();
+          const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
+          if (!live || live.caller.kind !== "run" || !live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight reads its delegates");
+          if (!delegates) throw fail(503, "unavailable", "delegation is off");
+          return send(res, 200, { delegates: await delegates(live.caller.agent) });
         }
         case "POST /c/:connection/mcp": case "DELETE /c/:connection/mcp": return await proxy(req, res, m[0]!);
         case "ANY /v1/board-api/:module/*": {

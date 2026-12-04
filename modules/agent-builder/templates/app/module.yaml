@@ -26,6 +26,8 @@ agents:
     name: App Agent
     description: "Owns one app's domain: answers questions asked in the app, carries out its actions and keeps its data current with a daily routine; does not deploy or repair the app (the DevOps Engineer does)."
     reports_to: chief-of-staff
+    # An outage or a code fix leaves its own work: an incident to the app's maintainer, a code change to an Engineer.
+    delegate_to: [ app-maintainer?, engineer? ]
     teammate:
       job: Runs your app
       sample: "The app's numbers are fresh; two questions answered today."
