@@ -1,6 +1,7 @@
 # Role template: a local module (modules/<name>/ in the instance repo) holding one app and the agent that owns it. The
-# Engineer copies it, renames it (module, app, agent and routine), copies the app starter into app/ (app/README.md) and
-# fills in the app. `sources`, `calls` and `actions` declare what the app's plan names (each a line on the apply card); the
+# Engineer copies it and renames it (module, app, agent and routine); the app's code is its own repository in the agents
+# org (`aidenhq create-repo`, from the app starter, published with `aidenhq publish`), named by `own_repo`, so it keeps its
+# CI, pull request previews and deploys of each merge. `sources`, `calls` and `actions` declare what the app's plan names (each a line on the apply card); the
 # platform doesn't grant them to the app yet, so the app reads and writes through its own database and its agent. An app with no Ask, actions or routines needs no agent of its own: drop `agents:`, `routines:` and the `actions:`,
 # and set `owner: app-maintainer`. Sharing it with people and pinning it in the nav are the owner's settings, in
 # instance.yaml `apps.<name>` (share, panel), never here.
@@ -9,7 +10,8 @@ description: One app and the agent that owns it.
 apps:
   - name: app-template
     description: What the app is for, in one line.
-    path: app
+    own_repo: acme-agents/app-template # <agents org>/<app repo>
+    branch: main
     owner: app-agent
     port: 8080 # a free host port (no other app's)
     health: { url: http://app:8080/api/health }

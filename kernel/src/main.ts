@@ -521,12 +521,16 @@ const settingsChange = createSettingsChanges({
     const who = await accounts?.uiSession("board", c.board);
     return who?.ready && who.account.role === "admin" ? who.account.id : undefined;
   },
-});// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous kernel has exited.
-const moveApps = () => void settingsChange.moveApps({
+});// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous
+// kernel has exited; at start, a move whose apply landed closes its task.
+const moveApps = () => void (existsSync(path.join(instanceDir, "apps.yaml")) ? settingsChange.moveApps({
   task: (t) => moduleTasks.file("kernel", t),
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).map((r) => ({ state: r.state, branch: String((r.args as { branch?: unknown } | null)?.branch ?? "") })),
-}).catch((e) => log("apps.yaml move failed", { err: errText(e) }));
-afterPrevious(() => { once(moveApps, 90_000); every(moveApps, 60 * 60_000); });
+}) : Promise.resolve()).catch((e) => log("apps.yaml move failed", { err: errText(e) }));
+const closeMoved = () => void moduleTasks.list("kernel", "kernel:apps-move:").then(async ({ tasks }) => {
+  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "apps.yaml moved into modules." });
+}).catch((e) => log("apps.yaml move task not closed", { err: errText(e) }));
+afterPrevious(() => { once(closeMoved, 90_000); once(moveApps, 120_000); every(moveApps, 60 * 60_000); });
 
 // The routing learning loop (routing-tune.ts): the Fleet Steward's typed routing changes, written by the same code host and
 // filed as kernel.apply records with the Steward as their requester.

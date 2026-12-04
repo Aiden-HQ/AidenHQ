@@ -270,7 +270,7 @@ test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel'
   const task = async (t) => (tasks.push(t), { id: "task-apps-move" });
   const prior = () => filed.map((f) => ({ state: "review", branch: f.args.branch }));
   const r = await apply.moveApps({ task, filed: prior });
-  assert.equal(tasks[0].source.startsWith("apps-move:"), true);
+  assert.equal(tasks[0].source.startsWith("kernel:apps-move:"), true);
   assert.equal(filed.length, 1);
   assert.equal(filed[0].task, "task-apps-move");
   const sha = filed[0].args.sha;
