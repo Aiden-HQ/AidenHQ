@@ -162,7 +162,7 @@ test("a retry of an install whose config commit landed but whose module never ca
   writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, modules: [...y.modules, "b"] }));
   await assert.rejects(
     sc.libraryPlan("b"),
-    (e: any) => e.status === 422 && /b is already listed in instance\.yaml modules:/.test(e.message) && /last apply did not bring it up/.test(e.message) && !/files: instance config paths/.test(e.message),
+    (e: any) => e.status === 422 && /b is already listed in instance\.yaml modules:/.test(e.message) && /last apply did not bring it up/.test(e.message) && /--force/.test(e.message) && !/files: instance config paths/.test(e.message),
   );
   assert.equal(written.length, 0, "nothing was committed: no empty map reached the code host");
 });

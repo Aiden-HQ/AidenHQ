@@ -124,8 +124,9 @@ export function TeammateSetup({ row, name, nameStep, hold, onDone, onSignIn }: {
       (e) => {
         filedHere.delete(`${row.id}:${retry}`);
         setRefused(true);
-        // Already on (filed elsewhere meanwhile, or a dependency came on): the read shows it, and Retry files what is left.
-        if (e instanceof HttpStatusError && /already/i.test(e.message)) return void readModule();
+        // Already on (filed elsewhere meanwhile, or a dependency came on): the read shows it, and Retry files what is left. A stranded
+        // install ("already listed ... the last apply did not bring it up") is not that race: it carries the recovery, so it is shown.
+        if (e instanceof HttpStatusError && /already/i.test(e.message) && !/last apply did not bring it up/.test(e.message)) return void readModule();
         fail(e);
       },
     );

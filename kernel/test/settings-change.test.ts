@@ -360,6 +360,24 @@ test("instance.yaml's mapped module entry ({id, sha}) is matched by its bare nam
   checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed: () => true });
 });
 
+test("a third-party module is matched with its marketplace: another marketplace's listing of the same name is not this module's", () => {
+  // notes@acme is listed; notes@other is a different module, so turning its off is not an edit of this instance.yaml.
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: true }, { name: "notes", marketplace: "other", enabled: true }] };
+  const listed = (bare: string, mkt?: string) => bare === "notes" && mkt === "acme";
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@other", on: false }, { ...src, listed }), /already off/);
+  checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed });
+});
+
+test("a stranded module beside another module turned off is written too: the listing change is the real write", async () => {
+  const { apply, config, at } = setup();
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "kernel", enabled: true, chosen: false, settings: { timezone: {} } }, { name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }, { name: "glean", enabled: true, chosen: true }]));
+  // Slack stays listed (the stranded one); glean is turned off, which is a real edit to instance.yaml. Both go in one commit.
+  const r = await apply(TASK, [{ kind: "module", name: "slack", on: true }, { kind: "module", name: "glean", on: false }]);
+  const after = at(r.sha);
+  assert.deepEqual(after.modules, ["chief-of-staff", "slack"]);
+  assert.deepEqual(after.modules_removed, ["glean"]);
+});
+
 test("a stranded module in a batch with another real change is written, not refused: the batch commits and the apply starts it", async () => {
   const { apply, config, at } = setup();
   // instance.yaml lists slack; the catalog has it off (a half-landed apply). Beside it, a real setting change makes the commit.
