@@ -57,7 +57,10 @@ const AppSchema = z
     access: z.object({ roles: z.array(z.string()) }).optional(),
     auto_deploy: z.boolean().optional(),
     secrets: z.array(z.string().regex(/^[A-Z][A-Z0-9_]*$/, "secret names are env-style (A-Z, 0-9, _)").refine((k) => !k.startsWith("AIDENHQ_"), "AIDENHQ_* names are the platform's")).default([]), // files in the vault: <app>/<KEY>
-    sources: z.array(z.string()).default([]),
+    // Warehouse sources the app reads, by name as in warehouse.sources (`github` = schema src_github): its own login gets USAGE
+    // on the schema and SELECT on the views agents read, reconciled every loop tick (app-sources.ts). Needs `database: warehouse`.
+    // compile (scripts/compiler/warehouse.ts) refuses a name that isn't a readable source.
+    sources: z.array(z.string().regex(/^[a-z][a-z0-9_]{0,30}$/, "a source is named as in warehouse.sources without src_ (github, slack)")).default([]),
     // An agent's narrow write path into the app's own API (app_api, api.ts): only these agent keys, only under these path
     // prefixes; apps-mcp signs each call's X-AidenHQ-Identity (identity.ts; docs/design/app-identity.md).
     api: z.object({
@@ -92,6 +95,7 @@ const AppSchema = z
   })
   .strict()
   .refine((a) => !a.api || a.health.url, "api needs health.url (its origin is where app_api sends requests)")
+  .refine((a) => !a.sources.length || a.database, "sources are read through the app's own warehouse login: set database: warehouse")
   // aud is required by compile (scripts/edge.ts) unless settings.app_login is password, which this registry doesn't know.
   .refine((a) => !a.share?.host || a.port, "share.host needs a port (the gate proxies to 127.0.0.1:<port>)")
   .refine((a) => a.internet || !a.port, "internet: false apps can't publish a port (Docker doesn't publish from internal networks)")

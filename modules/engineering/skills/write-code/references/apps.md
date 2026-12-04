@@ -9,6 +9,11 @@ for one on its own.
   holds only its own work; another app repo copies it in. An app still on the old plain-CSS kit or server-rendered pages
   moves to the starter when its UI is next changed (the design-system README's migration guide). How to build the UI:
   skill `design-system`.
+- **Data through the starter's helpers.** An app's own tables live in `migrations/*.sql` (applied once each at start by
+  `src/server/db.ts`), queried with its `sql` tag, never with strings joined into SQL. Shared data comes only from the
+  warehouse sources the app declares (`sources:` in its module entry, which also needs `database: warehouse`), read with
+  `src/server/sources.ts`; rows reach the page through `useRows(path)` and the data-bound blocks. The starter's README,
+  "Data", has the details.
 - **An `AGENTS.md` map.** Which file owns each screen and route, and the run, test, lint and local-preview commands (the
   app starter's `AGENTS.md` is the model). A change that adds, moves or removes a screen or route updates it; a repo
   without one, or whose map no longer matches its screens, gets it written.

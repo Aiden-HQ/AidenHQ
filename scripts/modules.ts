@@ -26,7 +26,7 @@ import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
-import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
+import { checkAppSources, sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -1160,6 +1160,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (serviceShares.some((sh) => sh.name === j)) fail(`module ${v.module}: ${k} joins ${j}, whose service is shared through the gate: shared services are reached only through the gate`);
     }
   }
+  checkAppSources([...instanceAppDefs, ...apps], compiled.warehouse?.sources ?? []);
   // Networks get fixed subnets (Docker's default pools run out); a duplicate fails here, never at compose up.
   const subnets: Obj = {};
   for (const [k, n] of Object.entries<Obj>(compose.networks)) {

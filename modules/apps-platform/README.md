@@ -22,6 +22,14 @@ The `apps` connection (apps-mcp). Which agents get which tools is set on each ag
 - The `app-maintainer` agent carries a rubric on its deliverables and runs on app incidents and in-app requests (two event routines on the apps connection:
   `app.incident` from apps-mcp, `app.request` from the kernel; each wakes it live and it acks what it read).
 
+An app reads warehouse sources it declares: `sources: [github]` (a source's name without `src_`; the app also needs
+`database: warehouse`). Its own login then gets USAGE on `src_github` and SELECT on the views agents read there, and nothing
+else (its own tables stay its own; the sources' raw tables and `src_meta` stay closed). Any app may declare any readable
+source, shared or not. apps-mcp reconciles the exact grants on every loop tick (`src/app-sources.ts`, `sql/app-sources.sql`: a
+`<schema>_read` role per source), so a dropped declaration, a removed app, a recreated view and a repo app's previews all
+follow within a tick. A name that isn't a readable source (no such source, or one without views) fails the compile. The
+starter's `src/server/sources.ts` reads the views on the app's own pool.
+
 Setting `app_login`: `access` (Cloudflare Access on every gate host), `password` (the gate signs people in with their
 AidenHQ account) or `header-jwt` (a front door's signed identity header).
 

@@ -215,6 +215,8 @@ export function startLoops(p: Platform, log: Log, beforeTick: () => Promise<void
     await reconcileTick(p, log).catch((err) => log.warn({ err: String(err) }, "reconcile loop failed"));
     // After reconcile: a warehouse it just deployed (a first start) gets its sources in the same tick.
     await p.provisionSources().catch((err) => log.warn({ err: String(err) }, "warehouse sources setup failed"));
+    // Every tick: the grants follow the registry's declarations, new views and removed apps included (app-sources.ts).
+    await p.provisionAppSources().catch((err) => log.warn({ err: String(err) }, "app source grants failed"));
   };
   // Health runs on its own: a deploy waiting on a build box (a local module's app) never holds up another app's health check
   // and its rollback.

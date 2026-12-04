@@ -6,6 +6,7 @@ import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
 import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
+import { APP_SOURCES_SQL, appLogins, appSourcesProvisioner } from "./app-sources.js";
 import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from "./deploy.js";
 import { composeRuntime, type Runtime } from "./runtime.js";
 import type { kubeRuntime } from "./kube-runtime.js";
@@ -117,6 +118,15 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     run: superSql,
     log,
   });
+  // The grants for the sources apps declare (app-sources.ts): every tick, and right after a login is provisioned.
+  const provisionAppSources = appSourcesProvisioner({
+    points: process.env.WAREHOUSE_POINTS_FILE ?? "/config/points/warehouse.json",
+    sql: APP_SOURCES_SQL,
+    logins: () => appLogins(apps(), store.previews()),
+    container: () => rt.execIn(WH, ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "warehouse", "-d", WAREHOUSE.db], { timeout: 15_000 }).then(() => rt.instanceOf(WH), () => undefined),
+    run: superSql,
+    log,
+  });
 
   /**
    * One health probe: healthy or not, and how long it took. A failed probe always records why, as a class from the closed set
@@ -176,7 +186,11 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     check: (app, declared) => checkApp(app, declared),
     identity: (app) => identityCheck(app),
     expose: () => syncEdge().catch((err) => log.warn({ err: String(err) }, "apps node sync failed")),
-    provisionDb: (app) => provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql }),
+    provisionDb: async (app) => {
+      await provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql });
+      // A failure here is the next tick's to retry; it never fails the deploy.
+      if (app.sources.length) await provisionAppSources().catch((err) => log.warn({ app: app.name, err: String(err) }, "source grants failed"));
+    },
     log,
     // One event per deploy row: the kernel's log dedupes on (connection, id), so a retry is one event and a redeploy another.
     deployed: (app, e) => (cfg.event?.({ connection: "apps", kind: "app.deployed", resource: app.name, id: `deploy:${e.id}`, data: { sha: e.sha } }) ?? Promise.resolve())
@@ -627,6 +641,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, cfg, commit };
+  return { provisionSources, provisionAppSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;
