@@ -19,6 +19,19 @@ const page: PageRow = { id: "m-test", title: "Maintainer", icon: "modules", orde
 const ok = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
 const change = (value: number) => ({ structuredContent: { _aidenhq: { settings_change: [{ kind: "setting", key: `acme|no_reply_days`, value }] } } });
 
+/** Mount ModuleView with a fake frame window that the board's posts arrive at and which posts back as the frame. */
+async function mountView() {
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(ModuleView, { page, onSignIn: () => {} })));
+  const frame = el.querySelector("iframe") as HTMLIFrameElement;
+  const fake = fakeFrame();
+  Object.defineProperty(frame, "contentWindow", { configurable: true, get: () => fake.win });
+  const fromFrame = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data, source: fake.win as unknown as Window }));
+  return { el, fake, fromFrame };
+}
+
 /** Let the component's pending promises, fetch answers and (real) timers run. */
 const settle = async () => { for (let i = 0; i < 20; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 1)))); };
 
@@ -175,7 +188,8 @@ test("Save saves nothing when the page's newest proposal was refused", async () 
     if (path === "/api/pages/m-test/call") {
       const body = JSON.parse(init!.body!) as { arguments: { value: number } };
       calls.push(`call ${body.arguments.value}`);
-      return body.arguments.value === 14 ? ok({ error: { code: -32000, message: "refused" } }) : ok({ result: change(body.arguments.value) });
+      // The module's own refusal, as the kernel forwards it: a result with isError, not a JSON-RPC error (kernel/sdk/src/module-mcp.ts).
+      return body.arguments.value === 14 ? ok({ result: { isError: true, content: [{ type: "text", text: "Refused: not a fix label" }] } }) : ok({ result: change(body.arguments.value) });
     }
     if (path === "/api/pages/m-test/save") { calls.push("save"); return ok({ identifier: "chg-1" }); }
     throw new Error(`unexpected ${path}`);
@@ -194,16 +208,83 @@ test("Save saves nothing when the page's newest proposal was refused", async () 
   await settle();
   // The page posts its new draft (14) on the flush, and the board answers it refused before the flush completes.
   let flushed = false;
-  fake.on(async (m: any) => {
+  fake.on((m: any) => {
     if (m.method !== "ui/flush" || flushed) return;
     flushed = true;
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 14 } } }));
-    await settle();
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: m.id, result: {} }));
+    fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 14 } } });
+    fromFrame({ jsonrpc: "2.0", id: m.id, result: {} });
   });
   const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
   await act(async () => save.click());
   for (let i = 0; i < 40; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
   expect(calls).toEqual(["call 1", "call 14"]);
   expect(el.textContent).toContain("refused");
+});
+
+// A refusal is recorded inside the call's own promise (not the `.finally()` continuation Save can outrun): a flushed draft that
+// comes back as a JSON-RPC error must stop the Save, which otherwise sees only the earlier accepted proposal.
+test("Save saves nothing when the flushed draft's call answers with a JSON-RPC error", async () => {
+  const calls: string[] = [];
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/settings/changes") return ok({ changes: [] });
+    if (path === "/api/agents/roster") return ok({ roster: [] });
+    if (path.startsWith("/api/pages/m-test/secrets")) return ok({ maps: [] });
+    if (path === "/api/pages/m-test/call") {
+      const body = JSON.parse(init!.body!) as { arguments: { value: number } };
+      calls.push(`call ${body.arguments.value}`);
+      return body.arguments.value === 14 ? ok({ error: { code: -32000, message: "refused" } }) : ok({ result: change(body.arguments.value) });
+    }
+    if (path === "/api/pages/m-test/save") { calls.push("save"); return ok({ identifier: "chg-1" }); }
+    throw new Error(`unexpected ${path}`);
+  }));
+
+  const { el, fake, fromFrame } = await mountView();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { flush: true } } }));
+  await settle();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t0", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 1 } } }));
+  await settle();
+  // The page posts 14 on the flush and says the flush is done as soon as the board has answered the call with an error.
+  fake.on((m: any) => {
+    if (m.method !== "ui/flush") return;
+    fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 14 } } });
+    fromFrame({ jsonrpc: "2.0", id: m.id, result: {} });
+  });
+  const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+  await act(async () => save.click());
+  for (let i = 0; i < 40; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
+  expect(calls).toEqual(["call 1", "call 14"]);
+  expect(el.textContent).toContain("refused");
+});
+
+// A read that fails (a run's detail while the module restarts) is not a refused draft: Save must still carry the settings proposal
+// the page made, or one 502 on an unrelated tool would block every Save until the owner edits a setting again.
+test("a failed read does not block Save of an unrelated settings proposal", async () => {
+  const calls: string[] = [];
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/settings/changes") return ok({ changes: [] });
+    if (path === "/api/agents/roster") return ok({ roster: [] });
+    if (path.startsWith("/api/pages/m-test/secrets")) return ok({ maps: [] });
+    if (path === "/api/pages/m-test/call") {
+      const body = JSON.parse(init!.body!) as { name: string; arguments: { value?: number } };
+      calls.push(`call ${body.name}`);
+      if (body.name === "code_review_run_detail") return { ok: false, status: 502, text: async () => JSON.stringify({ error: "code-review didn't answer" }) };
+      return ok({ result: change(body.arguments.value!) });
+    }
+    if (path === "/api/pages/m-test/save") { calls.push("save"); return ok({ identifier: "chg-1" }); }
+    throw new Error(`unexpected ${path}`);
+  }));
+
+  const { el, fake, fromFrame } = await mountView();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { flush: true } } }));
+  await settle();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t0", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 1 } } }));
+  await settle();
+  // A page's detail read fails; no settings draft is refused.
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "code_review_run_detail", arguments: { id: "r1" } } }));
+  await settle();
+  fake.on((m: any) => { if (m.method === "ui/flush") fromFrame({ jsonrpc: "2.0", id: m.id, result: {} }); });
+  const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+  await act(async () => save.click());
+  await settle();
+  expect(calls).toEqual(["call maintainer_configure", "call code_review_run_detail", "save"]);
 });

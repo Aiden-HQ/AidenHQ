@@ -89,9 +89,12 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
-  // The newest call the board answered with an error: if it landed after the newest accepted proposal, Save must not file that
-  // earlier proposal (the page's latest edit was refused), so flush is no proof the draft is whole.
+  // The newest call that refused a settings draft: if it landed after the newest accepted proposal, Save must not file that
+  // earlier proposal (the page's latest edit was refused), so flush is no proof the draft is whole. Only a tool that has proposed
+  // a settings change counts: a read that fails (a run's detail while the module restarts) must not block an unrelated Save.
   const refusedSeq = useRef(0);
+  // The page's tools that have answered with a settings change: a refusal of one of them is a refused draft.
+  const proposing = useRef(new Set<string>());
   // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
   // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
   // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
@@ -201,13 +204,19 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       // The calls run side by side, each numbered as it arrives: a proposal counts only if no later call's proposal has landed, so the
       // newest edit wins however the answers are ordered, and a Save waits for every call, answer applied, before it sends.
       const seq = ++calls.current;
+      const name = String(m.params?.name ?? "");
       const work = (async () => {
-        const res = (await api.viewCall(id!, String(m.params?.name ?? ""), m.params?.arguments).catch((err: Error) => {
+        const res = (await api.viewCall(id!, name, m.params?.arguments).catch((err: Error) => {
           if (err instanceof SignInRequired) onSignIn();
           return { error: { code: -32000, message: err.message } };
         })) as { result?: unknown; error?: { code?: number; message?: string } };
         // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it).
         const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
+        if (Array.isArray(changes)) proposing.current.add(name);
+        // A refusal comes either as a JSON-RPC error or, from the module itself, as a result with isError. Record it here, inside the
+        // promise Save awaits, so Save can't check the old sequence before the refusal lands.
+        const refused = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
+        if (refused && proposing.current.has(name) && seq > refusedSeq.current) refusedSeq.current = seq;
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
           proposedSeq.current = seq;
           // An explicit empty proposal (every edit put back) clears the bar.
@@ -217,7 +226,6 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       })();
       inflight.current.add(work);
       const r = await work.finally(() => inflight.current.delete(work));
-      if (r.error) refusedSeq.current = Math.max(refusedSeq.current, seq);
       if (live && loads.current <= 1) answer(m, r.error ? { error: { code: r.error.code ?? -32000, message: String(r.error.message ?? "failed") } } : { result: r.result });
     }
     window.addEventListener("message", onMessage);
