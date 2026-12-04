@@ -1056,16 +1056,24 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           const conn = res.data?.repository?.pullRequests;
           const bad = pageErrors(res.errors).items;
           let old = !conn;
+          let exhausted = false;
           for (const [i, n] of (conn?.nodes ?? []).entries()) {
             const unread = bad.get(i);
             if (!n) { record(`page:${x.after ?? "start"}#${i}`, unread?.text ?? "no content"); continue; }
             if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
             if (n.updatedAt && n.updatedAt < x.from) { old = true; continue; }
-            await read(n, unread);
+            // The allowance ran out inside this page: the PRs not read yet go to the retry queue, so the page still counts and the walk moves on next hour.
+            if (exhausted) { record(String(n.number), "the backfill allowance was used up"); continue; }
+            try { await read(n, unread); } catch (err) {
+              if (!usedUp(err)) throw err;
+              exhausted = true;
+              record(String(n.number), "the backfill allowance was used up");
+            }
           }
           if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
           else x.after = conn.pageInfo.endCursor;
           await save(r);
+          if (exhausted) { cut = true; break details; }
         }
         const retries = again();
         if (retries.length) {
@@ -1130,18 +1138,23 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       try {
         let page = rs.page ?? 1;
         let top = rs.top ?? null;
-        for (;;) {
-          const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${page}`, undefined, { deadline });
+        const take = async (at: number) => {
+          const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
           if (walking) charge(1);
           const runs: any[] = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
-          let old = false;
+          let stale = false;
           for (const run of runs) {
             if (!run?.id || !run.created_at) continue;
-            if (run.created_at < since) { old = true; continue; }
+            if (run.created_at < since) { stale = true; continue; }
             await put(WF_RUN, runRow(r.full, run), walking);
             if (!top || run.created_at > top) top = run.created_at;
           }
-          if (old || runs.length < 100) { s.runs = { through: top && (!rs.through || top > rs.through) ? top : (rs.through ?? since), checked: iso(now) }; break; }
+          return { count: runs.length, old: stale };
+        };
+        if (page > 1) await take(1); // the newest runs moved on while a walk was paused
+        for (;;) {
+          const { count, old } = await take(page);
+          if (old || count < 100) { s.runs = { through: top && (!rs.through || top > rs.through) ? top : (rs.through ?? since), checked: iso(now) }; break; }
           // The next page is the place to resume from, saved before it is asked for: a rate limit or the deadline ends the pass here.
           page++;
           s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}) };
