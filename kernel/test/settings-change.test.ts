@@ -311,9 +311,12 @@ test("the chief of staff's change_settings asks the module's own validate hook, 
 });
 
 test("an agent's effort is one its engine takes, by the one rule the board uses", () => {
-  const src = { compiled: { agents: { lead: { engine: "codex" }, rhea: { engine: "claude" } } }, catalog: [] };
+  const src = { compiled: { agents: { lead: { engine: "codex" }, rhea: { engine: "claude" }, session: { engine: "opencode" }, plain: {} } }, catalog: [] };
   const effort = (agent, value) => ({ kind: "agent", agent, field: "reasoning_effort", value });
   checkTyped(effort("lead", "xhigh"), src);
   checkTyped(effort("rhea", "max"), src);
   assert.throws(() => checkTyped(effort("lead", "max"), src), /effort is one of low, medium, high, xhigh/);
+  assert.throws(() => checkTyped(effort("plain", "max"), src), /effort is one of low, medium, high, xhigh/);
+  // opencode's efforts are its model's variants: no fixed list to hold them to.
+  checkTyped(effort("session", "max"), src);
 });
