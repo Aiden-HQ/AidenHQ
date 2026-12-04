@@ -1,14 +1,14 @@
 // The telegram.<action> write kinds (module.yaml writes), executor side: an agent's telegram_* send/reply/react/forward/edit_own/delete_own/delete_incoming/block_user call is a kernel record; plan resolves the chat and checks ownership, the AI reviewer reads every call first (floor 1).
-// execute runs it as the owner's account with a persisted idempotency guard (writes table, keyed by record id) and a persisted rate cap (send_log). An ambiguous outcome (restart mid-send, no TDLib answer in 60 s) is never retried blind: "outcome unknown".
+// execute runs it as the owner's account behind the SDK's send guard (writes table, keyed by record id; send_log rate cap). An ambiguous outcome (restart mid-send, no TDLib answer in 60 s) is never retried blind: "outcome unknown".
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
+import { sendGuard } from "@aidenhq/sdk/send-guard";
 import { renderTelegram } from "./format.js";
 import type { Store } from "./store.js";
 import { TdError, type TdClient } from "./td.js";
 
 export const SEND_CAP_PER_HOUR = 30;
 export const CHAT_GAP_MS = 10_000;
-const HOUR_MS = 3_600_000;
 const POLL_MS = 100;
 const POLL_TIMEOUT_MS = 60_000;
 
@@ -81,7 +81,6 @@ function infer(a: any, agent: string, want: SendArgs["action"]): SendArgs {
 
 /** Runs a write record's execute; `o` is the summon path's own (the forum topic of the replied-to message), never part of a record's args. */
 export type Run = (rec: ExecuteRequest, o?: { topic?: unknown }) => Promise<{ ok: boolean; text: string }>;
-const fmt = (t: number) => new Date(t).toISOString();
 const content = (rendered: ReturnType<typeof renderTelegram>) => ({ _: "inputMessageText", text: { _: "formattedText", ...rendered } });
 
 export function sender(d: {
@@ -92,19 +91,10 @@ export function sender(d: {
   excluded?: { has(chatId: number): boolean };
   now?: () => number;
 }): Executor & { run: Run } {
-  const now = d.now ?? Date.now;
   const db = d.store.db;
-  const getWrite = db.prepare(`SELECT state, text, message_id FROM writes WHERE id = ?`);
-  const setWrite = db.prepare(`UPDATE writes SET state = ?, text = ?, message_id = ? WHERE id = ?`);
+  const guard = sendGuard(db, { chat: "chat_id", capPerHour: SEND_CAP_PER_HOUR, gapMs: CHAT_GAP_MS, unknown: UNKNOWN, ...(d.now ? { now: d.now } : {}) });
+  const finish = guard.finish;
   const pending = db.prepare(`SELECT final_message_id, error FROM agent_pending WHERE chat_id = ? AND temp_message_id = ?`);
-
-  // Writes this process is sending right now: a 'sending' row not in here was cut off by a restart.
-  const inflight = new Set<string>();
-  const finish = (id: string, state: "done" | "failed" | "unknown", text: string, messageId?: number) => {
-    inflight.delete(id);
-    setWrite.run(state, text, messageId ?? null, id);
-    return { ok: state === "done", text };
-  };
   const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
   return {
@@ -160,34 +150,17 @@ export function sender(d: {
 
   async function execute(rec: ExecuteRequest, o?: { topic?: unknown }): Promise<{ ok: boolean; text: string }> {
       // Everything up to the TDLib call is synchronous: no other execute can interleave with the guard, the cap and the row.
-      const prev = getWrite.get(rec.id) as { state: string; text: string | null } | undefined;
-      if (prev) {
-        if (prev.state === "sending" && inflight.has(rec.id)) return { ok: false, text: "Still sending: this request is in flight. Ask again in a moment for its outcome." }; // a concurrent duplicate changes nothing
-        if (prev.state === "sending" || prev.state === "unknown") {
-          if (prev.state === "sending") setWrite.run("unknown", UNKNOWN, null, rec.id);
-          return { ok: false, text: prev.state === "unknown" && prev.text ? prev.text : UNKNOWN };
-        }
-        return { ok: prev.state === "done", text: prev.text ?? "" };
-      }
+      const prev = guard.replay(rec.id);
+      if (prev) return prev;
       const td = d.td();
       if (!td) return { ok: false, text: "Telegram isn't connected: set it up on the board (#/setup/telegram)" };
       const a = normalise(rec.args, String(rec.args?.agent ?? ""), rec.kind);
       const chatId = Number(a.chat_id);
       if (d.excluded?.has(chatId) || (a.action === "forward" && d.excluded?.has(Number(a.from_chat_id)))) return { ok: false, text: "This chat is excluded (telegram_exclude_chats)." };
-      const t = now();
-
-      const recent = db.prepare(`SELECT at FROM send_log WHERE at > ? ORDER BY at`).all(t - HOUR_MS) as { at: number }[];
-      if (recent.length >= SEND_CAP_PER_HOUR) return { ok: false, text: `Send cap reached (${SEND_CAP_PER_HOUR} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };
-      const last = db.prepare(`SELECT MAX(at) AS at FROM send_log WHERE chat_id = ?`).get(chatId) as { at: number | null };
-      if (last.at !== null && t - last.at < CHAT_GAP_MS) return { ok: false, text: `Send cap reached (one action per chat every ${CHAT_GAP_MS / 1000} s): try again after ${fmt(last.at + CHAT_GAP_MS)}.` };
-
       // Rendered once: the row keeps the words as Telegram will show them (what the echo of this send is matched against).
       const rendered = a.text !== undefined ? renderTelegram(a.text) : undefined;
-      d.store.tx(() => {
-        db.prepare(`INSERT INTO writes (id, state, chat_id, at, body) VALUES (?, 'sending', ?, ?, ?)`).run(rec.id, chatId, t, rendered?.text ?? null);
-        db.prepare(`INSERT INTO send_log (at, chat_id) VALUES (?, ?)`).run(t, chatId);
-      });
-      inflight.add(rec.id);
+      const capped = guard.begin(rec.id, chatId, rendered?.text);
+      if (capped) return capped;
 
       const title = a.chat_title ?? a.chat_id;
       try {

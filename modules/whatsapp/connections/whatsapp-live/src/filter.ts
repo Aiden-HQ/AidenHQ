@@ -1,4 +1,5 @@
 // The filter runs first (Aria's rule): before any other work it decides whether a message is stored and whether it wakes triage. Pure and synchronous. JIDs are normalised first (WhatsApp addresses one person by a phone-number JID or a LID): every check compares canonical JIDs.
+import { tx } from "@aidenhq/sdk/sqlite";
 import type { Store } from "./store.js";
 
 export type ChatKind = "dm" | "group";
@@ -31,10 +32,10 @@ export function aliases(store: Pick<Store, "db">): Aliases {
   const rekey = keyed.map(([t, c]) => store.db.prepare(`UPDATE OR IGNORE ${t} SET ${c} = ? WHERE ${c} = ?`));
   const learnPair = (lid: string, phone: string) => {
     if ((get.get(lid) as { phone: string } | undefined)?.phone === phone) return;
-    store.db.transaction(() => {
+    tx(store.db, () => {
       put.run(lid, phone);
       for (const u of rekey) u.run(phone, lid);
-    })();
+    });
   };
   const canon = (jid: string): string => {
     const j = stripDevice(jid);

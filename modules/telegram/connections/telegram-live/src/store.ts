@@ -1,19 +1,9 @@
 // One SQLite file, /data/telegram-live.sqlite (WAL), separate from TDLib's folder.
-import Database from "better-sqlite3";
+import { kv, openDb, tx } from "@aidenhq/sdk/sqlite";
 
-export interface Store {
-  db: Database.Database;
-  tx<T>(fn: () => T): T;
-  getKv(k: string): string | undefined;
-  setKv(k: string, v: string): void;
-}
-
-export function openStore(path: string): Store {
-  const db = new Database(path);
-  db.pragma("journal_mode = WAL");
+export function openStore(path: string) {
+  const db = openDb(path);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
-
     -- the exactly-once guard; outgoing feeds the filter's isOwnMessage
     CREATE TABLE IF NOT EXISTS ingested (
       chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, outgoing INTEGER NOT NULL DEFAULT 0,
@@ -69,14 +59,9 @@ export function openStore(path: string): Store {
     CREATE TABLE IF NOT EXISTS send_log (at INTEGER NOT NULL, chat_id INTEGER NOT NULL);
   `);
 
-  if (!(db.pragma("table_info(outbox)") as { name: string }[]).some((c) => c.name === "dead")) db.exec(`ALTER TABLE outbox ADD COLUMN dead INTEGER NOT NULL DEFAULT 0`);
+  if (!(db.prepare("PRAGMA table_info(outbox)").all() as { name: string }[]).some((c) => c.name === "dead")) db.exec(`ALTER TABLE outbox ADD COLUMN dead INTEGER NOT NULL DEFAULT 0`);
 
-  const kvGet = db.prepare(`SELECT v FROM kv WHERE k = ?`);
-  const kvSet = db.prepare(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`);
-  return {
-    db,
-    tx: <T>(fn: () => T): T => db.transaction(fn)(),
-    getKv: (k) => (kvGet.get(k) as { v: string } | undefined)?.v,
-    setKv: (k, v) => void kvSet.run(k, v),
-  };
+  const settings = kv(db);
+  return { db, tx: <T>(fn: () => T): T => tx(db, fn), getKv: settings.get, setKv: settings.set };
 }
+export type Store = ReturnType<typeof openStore>;

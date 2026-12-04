@@ -1,8 +1,11 @@
 // A 404 or 410 from a push service means the device is gone: its subscription is deleted. No devices is `off`, so the router tries its next channel.
 import webpush from "web-push";
-import type { Kernel } from "./kernel.js";
+import type { Card } from "@aidenhq/sdk/channel-client";
 import { build, type Message } from "./payload.js";
 import type { Store, Subscription } from "./store.js";
+
+/** The kernel's card, which also carries the target and full request a generic write shows beside Approve (the SDK's Card type omits them). */
+export type CardKernel = { card: (id: string) => Promise<(Partial<Card> & { target?: string; details?: string }) | null> };
 
 export interface Vapid { publicKey: string; privateKey: string; subject: string }
 export type Push = (sub: Subscription, body: string, o: { ttl: number; urgency: "high" | "normal" }) => Promise<unknown>;
@@ -12,12 +15,12 @@ const PUSH_TIMEOUT_MS = 10_000; // each device, so one slow push service never h
 export const webPush = (v: Vapid): Push => (sub, body, o) => webpush.sendNotification(sub, body, { vapidDetails: v, TTL: o.ttl, urgency: o.urgency, timeout: PUSH_TIMEOUT_MS });
 
 /** Each read re-mints the card's tokens: the earlier pair stops working. */
-async function cardOf(kernel: Pick<Kernel, "card">, id: string) {
+async function cardOf(kernel: CardKernel, id: string) {
   const card = await kernel.card(id);
   return { tokens: card?.tokens, details: card ?? undefined };
 }
 
-export async function transportSend(store: Store, kernel: Pick<Kernel, "card">, push: Push, m: Message, log: (msg: string, f?: Record<string, unknown>) => void = () => {}): Promise<{ sent: boolean; off?: true }> {
+export async function transportSend(store: Store, kernel: CardKernel, push: Push, m: Message, log: (msg: string, f?: Record<string, unknown>) => void = () => {}): Promise<{ sent: boolean; off?: true }> {
   const subs = store.subscriptions();
   if (!subs.length) return { sent: false, off: true };
   const c = m.card ? await cardOf(kernel, m.card.id) : undefined;

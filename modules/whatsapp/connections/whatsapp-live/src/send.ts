@@ -3,6 +3,7 @@
 import { randomBytes } from "node:crypto";
 import type { ExecuteRequest, Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
+import { sendGuard } from "@aidenhq/sdk/send-guard";
 import type { Aliases, Excluded } from "./filter.js";
 import { renderWhatsapp } from "./format.js";
 import type { Store } from "./store.js";
@@ -10,7 +11,6 @@ import { WaError, type WaClient } from "./wa.js";
 
 export const SEND_CAP_PER_HOUR = 30;
 export const CHAT_GAP_MS = 10_000;
-const HOUR_MS = 3_600_000;
 
 export type SendArgs = {
   action: "send" | "reply" | "react" | "forward" | "edit" | "delete";
@@ -76,7 +76,6 @@ function infer(a: any, agent: string): SendArgs {
 }
 
 export type Run = (rec: ExecuteRequest) => Promise<{ ok: boolean; text: string }>;
-const fmt = (t: number) => new Date(t).toISOString();
 
 export function sender(d: {
   wa: () => WaClient | undefined;
@@ -85,17 +84,13 @@ export function sender(d: {
   excluded: Excluded;
   now?: () => number;
 }): Executor & { run: Run } {
-  const now = d.now ?? Date.now;
   const db = d.store.db;
   const { canon } = d.aliases;
-  const getWrite = db.prepare(`SELECT state, text, message_id FROM writes WHERE id = ?`);
-  const setWrite = db.prepare(`UPDATE writes SET state = ?, text = ?, message_id = ? WHERE id = ?`);
+  const guard = sendGuard(db, { chat: "chat", capPerHour: SEND_CAP_PER_HOUR, gapMs: CHAT_GAP_MS, unknown: UNKNOWN, ...(d.now ? { now: d.now } : {}) });
+  const agentSent = db.prepare(`INSERT OR IGNORE INTO agent_sent (chat, id) VALUES (?, ?)`);
   const msg = db.prepare(`SELECT text, from_me, sender, media_kind FROM message WHERE chat = ? AND id = ?`);
   const chatName = db.prepare(`SELECT name FROM chat WHERE jid = ?`);
-  const finish = (id: string, state: "done" | "failed" | "unknown", text: string, messageId?: string) => {
-    setWrite.run(state, text, messageId ?? null, id);
-    return { ok: state === "done", text };
-  };
+  const finish = guard.finish;
   const titleOf = (jid: string) => String((chatName.get(jid) as { name?: string } | undefined)?.name ?? jid).slice(0, 200);
   const bodyOf = (chat: string, id: string): { text: string; from_me: boolean; empty: boolean } | undefined => {
     const m = msg.get(chat, id) as { text: string | null; from_me: number; media_kind: string | null } | undefined;
@@ -150,14 +145,8 @@ export function sender(d: {
 
   async function execute(rec: ExecuteRequest): Promise<{ ok: boolean; text: string }> {
     // Everything up to the wa call is synchronous: no other execute can interleave with the guard, the cap and the row.
-    const prev = getWrite.get(rec.id) as { state: string; text: string | null } | undefined;
-    if (prev) {
-      if (prev.state === "sending" || prev.state === "unknown") {
-        if (prev.state === "sending") setWrite.run("unknown", UNKNOWN, null, rec.id);
-        return { ok: false, text: prev.state === "unknown" && prev.text ? prev.text : UNKNOWN };
-      }
-      return { ok: prev.state === "done", text: prev.text ?? "" };
-    }
+    const prev = guard.replay(rec.id);
+    if (prev) return prev;
     const wa = d.wa();
     if (!wa) return { ok: false, text: "WhatsApp isn't connected: set it up on the board (#/setup/whatsapp)" };
     const a = normalise(rec.args, String(rec.args?.agent ?? ""), rec.kind);
@@ -173,20 +162,11 @@ export function sender(d: {
       if (!src || src.empty) return { ok: false, text: "That message is gone (deleted for everyone, or media): it can't be forwarded." };
       forwardText = src.text;
     }
-    const t = now();
-    const recent = db.prepare(`SELECT at FROM send_log WHERE at > ? ORDER BY at`).all(t - HOUR_MS) as { at: number }[];
-    if (recent.length >= SEND_CAP_PER_HOUR) return { ok: false, text: `Send cap reached (${SEND_CAP_PER_HOUR} an hour): try again after ${fmt(recent[0]!.at + HOUR_MS)}.` };
-    const last = db.prepare(`SELECT MAX(at) AS at FROM send_log WHERE chat = ?`).get(chat) as { at: number | null };
-    if (last.at !== null && t - last.at < CHAT_GAP_MS) return { ok: false, text: `Send cap reached (one action per chat every ${CHAT_GAP_MS / 1000} s): try again after ${fmt(last.at + CHAT_GAP_MS)}.` };
-
     // Rendered once: the row keeps the words as WhatsApp will show them (what the echo of this send is matched against).
     const rendered = a.text !== undefined ? renderWhatsapp(a.text) : undefined;
     const id = newId();
-    d.store.tx(() => {
-      db.prepare(`INSERT INTO writes (id, state, chat, at, body) VALUES (?, 'sending', ?, ?, ?)`).run(rec.id, chat, t, rendered ?? null);
-      db.prepare(`INSERT INTO send_log (at, chat) VALUES (?, ?)`).run(t, chat);
-      db.prepare(`INSERT OR IGNORE INTO agent_sent (chat, id) VALUES (?, ?)`).run(chat, id);
-    });
+    const capped = guard.begin(rec.id, chat, rendered, () => void agentSent.run(chat, id));
+    if (capped) return capped;
     const title = a.chat_title ?? titleOf(chat);
     try {
       if (a.action === "react") {

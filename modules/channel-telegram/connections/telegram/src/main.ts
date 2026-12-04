@@ -3,10 +3,8 @@
 // owner message at a time (POST /transport/send, send.ts), an approval card among them, shown with this channel's
 // single-use decision tokens (approvals.ts). This service holds only the bot token and its own kernel token: no control-plane key,
 // no decide key.
-import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { timingSafeEqual } from "node:crypto";
-import pino from "pino";
+import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { applyButtons, forgetGone, sendOutcomes, showCard } from "./approvals.js";
 import { makeChat, startTelegramPoll } from "./chat.js";
 import { quickCommand } from "./commands.js";
@@ -17,19 +15,14 @@ import { buttonsMarkup } from "./telegram.js";
 import { editTelegram, postTelegram, transportSend, type TgConfig } from "./send.js";
 import { transcribe, voiceOn } from "./voice.js";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "channel-telegram" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
+const log = serviceLog("channel-telegram", ["token"]);
 const kernelUrl = process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130";
-// Secrets come from NAME_FILE (a compose secret) or NAME.
-const env = (name: string): string => {
-  const file = process.env[`${name}_FILE`];
-  return (file ? readFileSync(file, "utf8") : (process.env[name] ?? "")).trim();
-};
 
 const port = Number(process.env.PORT ?? 8089);
 // Its own token at the kernel, and the kernel's bearer on /transport/send.
 const inboundToken = env("CHANNEL_TOKEN");
 if (!inboundToken) throw new Error("CHANNEL_TOKEN(_FILE) is required");
-const kernel = kernelClient(kernelUrl, inboundToken);
+const kernel = kernelClient(kernelUrl, inboundToken, (msg, f) => log.warn(f ?? {}, msg));
 const store = openStore(process.env.TELEGRAM_DB ?? "/data/telegram.sqlite");
 // The owner chat is this service's own state, set by pairing (pair.ts); an id from the host's .env is taken once (upgrade).
 seedOwnerChat(store, env("TELEGRAM_OWNER_CHAT_ID"), (msg) => log.info(msg));
@@ -49,12 +42,6 @@ const withButtons = async (text: string, markup: unknown) => {
   return (await postTelegram(cfg, text, markup, undefined, undefined, undefined, out)) && (out.id ?? true);
 };
 
-function authorized(req: IncomingMessage, token = inboundToken): boolean {
-  const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const expected = Buffer.from(token);
-  return expected.length > 0 && presented.length === expected.length && timingSafeEqual(presented, expected);
-}
-
 // Whether Telegram and voice are set up (the board's Settings shows them): booleans only, never a token.
 // Voice is the optional voice module: on when its Whisper service resolves, checked once a minute.
 let voice = false;
@@ -62,14 +49,13 @@ const checkVoice = async () => { voice = await voiceOn(process.env.WHISPER_URL ?
 void checkVoice();
 setInterval(() => void checkVoice(), 60_000).unref();
 const health = () => JSON.stringify({ ok: true, channels: { telegram: Boolean(cfg.telegramToken && cfg.telegramChatId), voice } });
-const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
 
 // The board's pairing (its flow's pair_url): POST mints a code and its t.me link, with the board's pair token as bearer;
 // GET says whether a chat is paired and when it last was (no secret in it, like /healthz).
 async function pair(req: IncomingMessage, res: ServerResponse): Promise<void> {
   if (req.method === "GET") return json(res, 200, { paired: pairing.paired(), paired_at: pairing.pairedAt() });
   if (req.method !== "POST") return void res.writeHead(405).end();
-  if (!authorized(req, pairToken)) return void res.writeHead(401).end();
+  if (!bearer(req, pairToken)) return void res.writeHead(401).end();
   if (!cfg.telegramToken) return json(res, 409, { error: "Save the bot token first." });
   try {
     const username = await botUsername(cfg.telegramToken);
@@ -90,12 +76,10 @@ const http = createServer(async (req, res) => {
   // which chat an update comes from, so knowing the id lets nobody speak as the owner.
   if (url.pathname === "/owner-chat" && req.method === "GET") return json(res, 200, { chat_id: store.ownerChat() ?? null });
   if (url.pathname !== "/transport/send") return void res.writeHead(404).end();
-  if (!authorized(req)) return void res.writeHead(401).end();
+  if (!bearer(req, inboundToken)) return void res.writeHead(401).end();
   if (req.method !== "POST") return void res.writeHead(405).end();
   try {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const m = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
+    const m = (await readJson(req)) ?? {};
     if (typeof m.text !== "string" || !m.text) return json(res, 400, { error: "send {kind, text, head?, actions?, asks?, card?}" });
     // An approval card routed here: shown with this chat's own tokens (off when no bot or no paired chat, as any message).
     if (typeof m.card?.id === "string") return json(res, 200, !cfg.telegramToken || !cfg.telegramChatId ? { sent: false, off: true } : { sent: await showCard(kernel, store, m.card.id, withButtons, (id, text) => editTelegram(cfg, id, text)) });

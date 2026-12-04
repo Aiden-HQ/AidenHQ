@@ -3,14 +3,12 @@
 // wake_at, wake_list and chat_send (MCP, behind the kernel's proxy). Its chats live only in those tasks: the kernel writes
 // each turn there (POST /v1/channel/exchange, role kernel.lane), the owner's words as the owner and the replies as the agent;
 // a wake on a task goes into the kernel's wake inbox (POST /v1/wakes), and it reads tasks through the kernel.
-import { readFileSync } from "node:fs";
-import { createServer, type IncomingMessage } from "node:http";
-import { timingSafeEqual } from "node:crypto";
+import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import pino from "pino";
 import { buildServer } from "./mcp.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
+import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { laneConfig } from "./lane/config.js";
 import { makeLane } from "./lane/lane.js";
 import { kernelChat } from "./lane/chat.js";
@@ -18,13 +16,9 @@ import { followOwnerChat, startLaneTelegram, startScan, startWakes, telegramSend
 import { openLaneStore } from "./lane/store.js";
 import { makeTools } from "./lane/tools.js";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "chat-lane" }, redact: ["authorization", "*.authorization", "token", "*.token"] });
+const log = serviceLog("chat-lane", ["token"]);
 const jwks = kernelJwks();
 const kernelUrl = (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/$/, "");
-const env = (name: string): string => {
-  const file = process.env[`${name}_FILE`];
-  return (file ? readFileSync(file, "utf8") : (process.env[name] ?? "")).trim();
-};
 
 const port = Number(process.env.PORT ?? 8089);
 const inboundToken = env("MCP_BEARER_TOKEN");
@@ -82,23 +76,15 @@ const fileWake = (id: number, task: string, note: string, at: number, agent: str
   );
 const laneTools = { store, lane, agents, timezone: process.env.OWNER_TIMEZONE || "UTC", taskIsClosed, fileWake };
 
-function authorized(req: IncomingMessage): boolean {
-  const presented = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const expected = Buffer.from(inboundToken);
-  return presented.length === expected.length && timingSafeEqual(presented, expected);
-}
-
 const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
-  if (url.pathname === "/healthz") return void res.writeHead(200, { "content-type": "application/json" }).end('{"ok":true}');
+  if (url.pathname === "/healthz") return json(res, 200, { ok: true });
   if (url.pathname !== "/mcp") return void res.writeHead(404).end();
-  if (!authorized(req)) return void res.writeHead(401).end();
+  if (!bearer(req, inboundToken)) return void res.writeHead(401).end();
   if (req.method !== "POST") return void res.writeHead(405).end();
   try {
-    const chunks: Buffer[] = [];
-    for await (const c of req) chunks.push(c as Buffer);
-    const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
+    const body = await readJson(req);
     const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: unknown }[];
     let caller: Awaited<ReturnType<typeof verifyCaller>> | undefined;
     if (msgs.some((m) => m?.method === "tools/call")) {
@@ -108,7 +94,7 @@ const http = createServer(async (req, res) => {
         const reason = (err as Error).message;
         log.warn({ reason }, "tool call refused");
         const refusal = (m: { id?: unknown }) => ({ jsonrpc: "2.0", id: m?.id ?? null, result: { isError: true, content: [{ type: "text", text: `Refused: ${reason}` }] } });
-        return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!)));
+        return json(res, 200, Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!));
       }
     }
     const server = buildServer(laneTools, caller && { id: caller.agent, name: caller.name, key: caller.key, ...(caller.task ? { task: caller.task } : {}) });

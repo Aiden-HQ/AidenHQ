@@ -6,14 +6,37 @@
 import { createHash } from "node:crypto";
 import type { Logger } from "pino";
 import { chatKind, classify, formatted, isMuted, ownerAuthored, SCOPE_TD, scopeOf, storesChat, type ChatKind, type Scope, type ScopeSettings } from "./filter.js";
-import { sendEvents } from "@aidenhq/sdk/event-send";
-import type { Kernel, SourceEvent } from "./kernel.js";
+import { drainLoop, type kernelEvents } from "@aidenhq/sdk/event-send";
+import { outbox } from "@aidenhq/sdk/outbox";
 import { fullContent } from "./rich.js";
 import { contentRow, DDL, editedRow, messageRow, reactionRow, senderId, tombstone, userRow, writeRow, type WarehouseItem } from "./sources.js";
 import { SourceStore, type Row } from "@aidenhq/sdk/source-store";
 import type { Store } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
+
+/** The kernel's event log with the module's own token (telegram_token). */
+export type KernelEvents = Pick<ReturnType<typeof kernelEvents>, "post" | "scope">;
+
+export type SourceEvent = {
+  connection: "telegram_account";
+  resource: string;
+  id: string;
+  kind: "message";
+  author?: string;
+  text?: string;
+  truncated?: boolean;
+  bot?: boolean;
+  /** The message this event is about (the message itself by default); an edit or a delete is a new event about it. */
+  object?: string;
+  revision?: string;
+  deleted?: true;
+  /** The message is the owner's own (TDLib's outgoing flag, never its text). The kernel honours it only from a connector with role kernel.attest-owner. */
+  from_owner?: boolean;
+  labels?: string[];
+  /** No `thread`: a Telegram chat is one conversation for summons. A reply chain's root or forum topic is data.thread. */
+  data?: Record<string, string | number | boolean | null>;
+};
 
 export type Settings = { muted: "tagged" | "all"; exclude: Set<number>; backfillDays: number };
 
@@ -30,8 +53,8 @@ export interface Ingest {
   handle(u: TdUpdate): Promise<void>;
   reconcile(chatIds?: number[]): Promise<void>;
   markAgentSend(chatId: number, tempId: number, writeId: string): void;
-  startDrains(o: { warehouse: SourceStore | undefined; kernel: Kernel }): void;
-  drain(o: { warehouse: SourceStore | undefined; kernel: Pick<Kernel, "events"> }): Promise<void>;
+  startDrains(o: { warehouse: SourceStore | undefined; kernel: { events: KernelEvents } }): void;
+  drain(o: { warehouse: SourceStore | undefined; kernel: { events: KernelEvents } }): Promise<void>;
   liveBusy(): boolean;
   idle(): Promise<void>;
   chat(id: number): Promise<ChatState>;
@@ -61,11 +84,6 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     ingest: db.prepare(`INSERT OR IGNORE INTO ingested (chat_id, message_id, outgoing) VALUES (?, ?, ?)`),
     root: db.prepare(`SELECT root_id FROM msg_root WHERE chat_id = ? AND message_id = ?`),
     setRoot: db.prepare(`INSERT OR IGNORE INTO msg_root (chat_id, message_id, root_id) VALUES (?, ?, ?)`),
-    outbox: db.prepare(`INSERT INTO outbox (target, payload, created_at) VALUES (?, ?, ?)`),
-    next: db.prepare(`SELECT seq, payload FROM outbox WHERE target = ? AND dead = 0 ORDER BY seq LIMIT 100`),
-    nextEvents: db.prepare(`SELECT seq, payload FROM outbox WHERE target = 'kernel' AND dead = 0 ORDER BY seq LIMIT 500`),
-    done: db.prepare(`DELETE FROM outbox WHERE seq = ?`),
-    dead: db.prepare(`UPDATE outbox SET dead = 1 WHERE seq = ?`),
     cp: db.prepare(`SELECT last_message_id AS id FROM checkpoint WHERE chat_id = ?`),
     cps: db.prepare(`SELECT chat_id AS id FROM checkpoint`),
     seedCp: db.prepare(`INSERT OR IGNORE INTO checkpoint (chat_id, last_message_id) VALUES (?, ?)`),
@@ -96,7 +114,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   const strikes = new Map<number, number>();
   const running = new Map<number, Promise<void>>();
   const timers = new Set<NodeJS.Timeout>();
-  const wakers = new Set<() => void>();
+  const box = { warehouse: outbox(db, "warehouse", now), kernel: outbox(db, "kernel", now) };
+  const drains: ReturnType<typeof drainLoop>[] = [];
   let chain = Promise.resolve();
   let busy = 0;
   let stopped = false;
@@ -106,9 +125,8 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
   const isIngested = (c: number, m: number) => q.ingested.get(c, m) as { outgoing: number } | undefined;
   const checkpoint = (c: number) => (q.cp.get(c) as { id: number } | undefined)?.id;
   const push = (target: "warehouse" | "kernel", payload: unknown) => {
-    q.outbox.run(target, JSON.stringify(payload), now());
-    for (const w of wakers) w();
-    wakers.clear();
+    box[target].push(payload);
+    for (const d of drains) d.kick();
   };
   const pushRow = (item: WarehouseItem, dedupe?: string) => {
     if (dedupe) {
@@ -475,85 +493,41 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     }
   }
 
-  async function drainTarget(target: "warehouse" | "kernel", deliver: (p: any) => Promise<void>): Promise<number> {
-    let n = 0;
-    for (;;) {
-      const rows = q.next.all(target) as { seq: number; payload: string }[];
-      if (!rows.length || stopped) return n;
-      for (const r of rows) {
-        try {
-          await deliver(JSON.parse(r.payload));
-        } catch (err) {
-          // A row Postgres rejects for good (data or constraint error) is set aside so the rows behind it still land; anything else retries.
-          if (!permanent(err)) throw err;
-          log.error({ target, seq: r.seq, err: String((err as Error).message ?? err).slice(0, 300) }, "outbox row rejected for good; set aside");
-          q.dead.run(r.seq);
-          continue;
-        }
-        q.done.run(r.seq);
-        n++;
+  /** A warehouse pass: a row Postgres rejects for good (data or constraint error) is set aside so the rows behind it still land; anything else retries. */
+  const warehousePass = (wh: SourceStore) =>
+    box.warehouse.each(
+      async (item: WarehouseItem) => {
+        await wh.migrate(DDL);
+        await writeRow(wh, item);
+      },
+      permanent,
+      (seq, err) => log.error({ target: "warehouse", seq, err: String((err as Error).message ?? err).slice(0, 300) }, "outbox row rejected for good; set aside"),
+    );
+  /** A kernel pass, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
+  const kernelPass = (events: KernelEvents) => {
+    const scopeNow = () => (q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id));
+    // The batch is read inside `send`, after the scope was stated: a post whose scope has moved on since is not sent (it waits for the next pass).
+    let stated = "";
+    const send = box.kernel.events((body) => (scopeNow().sort().join("\n") === stated ? events.post(body) : Promise.reject(new Error("the chat scope changed"))), (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
+    // The chats stored and not excluded now are the scope the owner approved: each pass goes only under a scope the kernel
+    // holds, stated afresh first (a chat that arrived meanwhile is in it); when it isn't held nothing is sent and the pass backs off.
+    return async () => {
+      const scope = scopeNow();
+      stated = [...scope].sort().join("\n");
+      const held = await events.scope(scope);
+      if (stopped) return { sent: 0, left: box.kernel.left() };
+      if (!held) {
+        const left = box.kernel.left();
+        if (left) log.warn({ target: "kernel", left }, "the kernel did not take the chat scope yet; events wait");
+        return { sent: 0, left };
       }
-    }
-  }
-  /** The kernel target, in batches: a row leaves only when the kernel answered for its event (a refusal sets it aside, reported). */
-  async function drainKernel(kernel: Pick<Kernel, "events">): Promise<number> {
-    // The chats stored and not excluded now are the scope the owner approved; stated when it changes, tried again on the next pass when it failed.
-    let n = 0;
-    for (;;) {
-      // Each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
-      if (!(await kernel.events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id))))) return n;
-      const rows = q.nextEvents.all() as { seq: number; payload: string }[];
-      if (!rows.length || stopped) return n;
-      const events = rows.map((r) => JSON.parse(r.payload) as SourceEvent);
-      const seqs = new Map<string, number[]>();
-      rows.forEach((r, i) => seqs.set(events[i]!.id, [...(seqs.get(events[i]!.id) ?? []), r.seq]));
-      const r = await sendEvents(kernel.events.post, events);
-      for (const id of r.sent) for (const seq of seqs.get(id) ?? []) { q.done.run(seq); n++; }
-      for (const x of r.refused) {
-        log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside");
-        for (const seq of seqs.get(x.id) ?? []) { q.dead.run(seq); n++; }
-      }
-      if (r.sent.length + r.refused.length < events.length) throw Object.assign(new Error("the kernel did not take the events yet"), { retryAfterMs: r.retryAfterMs });
-    }
-  }
-  const toWarehouse = (wh: SourceStore) => async (item: WarehouseItem) => {
-    await wh.migrate(DDL);
-    await writeRow(wh, item);
+      const r = await send();
+      // drainLoop backs off quietly on a pass that moved nothing: say why events are waiting.
+      if (!r.sent && r.left) log.warn({ target: "kernel", left: r.left }, "the kernel did not take the events yet; retrying");
+      return r;
+    };
   };
-
-  function loop(target: "warehouse" | "kernel", drain: () => (() => Promise<number>) | undefined) {
-    let backoff = 1000;
-    const sleep = (ms: number, wakeable = false) =>
-      new Promise<void>((resolve) => {
-        const t = setTimeout(done, ms);
-        function done() {
-          clearTimeout(t);
-          timers.delete(t);
-          wakers.delete(done);
-          resolve();
-        }
-        timers.add(t);
-        if (wakeable) wakers.add(done);
-      });
-    void (async () => {
-      while (!stopped) {
-        const d = drain();
-        if (!d) {
-          await sleep(60_000);
-          continue;
-        }
-        try {
-          const n = await d();
-          backoff = 1000;
-          if (!n) await sleep(1000, true);
-        } catch (err) {
-          log.warn({ target, err: String((err as Error).message ?? err).slice(0, 300) }, "outbox delivery failed; retrying");
-          await sleep(Math.max(backoff, (err as { retryAfterMs?: number }).retryAfterMs ?? 0));
-          backoff = Math.min(backoff * 2, 60_000);
-        }
-      }
-    })();
-  }
+  const loopLog = (target: string) => (msg: string, f?: Record<string, unknown>) => log.warn({ target, ...f }, msg);
 
   return {
     handle(u) {
@@ -573,16 +547,29 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     markAgentSend: (c, t, w) => markAgentSend(store, c, t, w),
     startDrains({ warehouse, kernel }) {
       let wh = warehouse;
-      loop("warehouse", () => {
-        wh ??= SourceStore.fromEnv("telegram");
-        const sink = wh;
-        return sink ? () => drainTarget("warehouse", toWarehouse(sink)) : undefined;
-      });
-      loop("kernel", () => () => drainKernel(kernel));
+      let toWarehouse: ReturnType<typeof warehousePass> | undefined;
+      drains.push(
+        drainLoop(async () => {
+          // No warehouse configured yet: look again in a minute.
+          wh ??= SourceStore.fromEnv("telegram");
+          if (!wh) return { sent: 0, left: box.warehouse.left(), retryAfterMs: 60_000 };
+          return (toWarehouse ??= warehousePass(wh))();
+        }, { idleMs: 1000, log: loopLog("warehouse") }),
+        drainLoop(kernelPass(kernel.events), { idleMs: 1000, log: loopLog("kernel") }),
+      );
     },
+    /** One drain of both targets until empty; throws when the kernel took nothing from what is queued (the row stays). */
     async drain({ warehouse, kernel }) {
-      if (warehouse) await drainTarget("warehouse", toWarehouse(warehouse));
-      await drainKernel(kernel);
+      if (warehouse) {
+        const pass = warehousePass(warehouse);
+        while ((await pass()).left > 0 && !stopped);
+      }
+      const pass = kernelPass(kernel.events);
+      for (;;) {
+        const r = await pass();
+        if (!r.left || stopped) return;
+        if (!r.sent) throw new Error("the kernel did not take the events yet");
+      }
     },
     liveBusy: () => busy > 0,
     idle: () => chain,
@@ -598,7 +585,7 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
       stopped = true;
       for (const t of timers) clearTimeout(t);
       timers.clear();
-      for (const w of wakers) w();
+      for (const d of drains) d.stop();
     },
   };
 }
