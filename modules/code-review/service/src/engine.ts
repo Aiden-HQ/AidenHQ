@@ -2391,7 +2391,7 @@ function view(r: RunRow & { title?: string | null; pr_open?: number | null; pr_m
   return { id: r.id, repo: r.repo, number: r.number, head: r.head, engine: r.engine, model: r.model, effort: r.effort, kind: r.kind, status: waiting ? "waiting" : r.status, why: r.why, cost_usd: round(r.cost_usd),
     tokens_in: r.tokens_in, tokens_cached: r.tokens_cached, tokens_out: r.tokens_out, duration_ms: r.duration_ms,
     important: r.important, nit: r.nit, pre_existing: r.pre_existing, started: r.started, ended: r.ended, box_at: r.box_at, check_job: r.check_job,
-    full: !!r.full, incremental_from: r.incremental_from, posted: r.posted, target: r.target, batch: r.batch, ...(r.option ? { option: r.option } : {}), ...(r.area ? { area: r.area } : {}),
+    full: !!r.full, incremental_from: r.incremental_from, posted: r.posted, ...(r.complete === 0 ? { partial: true } : {}), target: r.target, batch: r.batch, ...(r.option ? { option: r.option } : {}), ...(r.area ? { area: r.area } : {}),
     url: r.target === "tree" ? `https://github.com/${r.repo}/tree/${r.head}` : `https://github.com/${r.repo}/pull/${r.number}`,
     ...(r.title ? { title: r.title } : {}), ...(r.pr_open != null ? { pr_state: r.pr_merged ? "merged" : r.pr_open ? "open" : "closed" } : {}), ...(r.pr_author ? { pr_author: r.pr_author } : {}), ...(r.review_url ? { review_url: r.review_url } : {}), ...(r.resolved != null ? { resolved: r.resolved } : {}) };
 }

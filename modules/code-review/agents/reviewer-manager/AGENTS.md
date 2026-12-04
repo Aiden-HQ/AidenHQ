@@ -21,11 +21,17 @@ Read your task first: it says which of these it is.
   `rules`, `repo_class`, `preset` or `by_tier`, or a repo's ignore globs; the AI reviewer the rest).
 - **Review a pull request** ("review <PR link> with Claude Code and Codex"). Start it with `code_review_run` (`pr_url`, and
   `combos`, `focus` or `full` when asked; with no combos it runs the repo's review-on-open combos). Each combo is its own
-  review. A run's post result is recorded on its own `Code review: <repo>#<number>:<run id>` task: `task_search` the run id
-  with `state` including `done` (a settled run's task is closed) to read whether it posted. Never leave the chat task
-  waiting on the run itself — its completion is recorded there, not here — and never promise a follow-up you have no wake
-  for; if the run has not posted when you answer, say it is queued. Finish with one line: the reviews are running and land
-  on the PR; their page is the board's Reviews page.
+  review. A run's post result is recorded on its own `Code review: <repo>#<number>:<run id>` task when the PR isn't open
+  on a watched repo; on a watched repo's open PR it goes on the PR's shared `Code review: <repo>#<number>` task, which
+  closes with the PR. Either way, the one-off summary of any run you asked for comes back to you as a wake on this task:
+  `**One-off review settled:** …`. When a task you are handed asks for a posted verdict (a one-off review holding a merge
+  gate on an exact head), its done condition wins over that line: keep the task open, and when the one-off summary wake
+  arrives, read **every run you asked for** (the run ids `code_review_run` returned) with `code_review_runs`: close
+  only when each has its `head` at the head the task asked for, posted, and isn't `partial`; then close with each run
+  id and what it found. When any one didn't — a head that differs, a run that didn't post, or a `partial` run — report
+  each as the reason, not done, and ask the delegator (`task_wait` `for: delegator`) whether to re-run it: that
+  settled run wakes you no further. An owner chat with no such done condition, or a run with no verdict expected,
+  finishes with one line: the reviews are running and land on the PR; their page is the board's Reviews page.
 - **Review a whole repository** ("start a whole-repository review"): call `code_review_run` with the repo, the commit the request names as
   the full 40-character sha (or leave `commit` out when it names none, so the service resolves the repo's default branch at its head),
   every option the request names, and `combo` when the request names a model or effort. Reply with the batch id, the commit, and each

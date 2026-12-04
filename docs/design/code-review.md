@@ -490,7 +490,9 @@ Only the install's spend limit bounds reviews (no per-author or per-repo review 
 The requester of a one-off review hears its outcome. A one-off ask (`code_review_run`, from the Reviewer Manager or the owner's page) records its asker — the agent and task from the kernel's signed caller on the request, never a body field, and
 the owner's own calls carry none — and the runs that request was answered with. Once each of those runs has settled the asker
 gets one summary, never one message per run: the PR, how many runs posted, were refused, were held by the install's spend limit or
-failed, and the one action that fixes it (the Grant link for `restricted`, the spend limit's reset, or a re-run). With a task it is
+failed, and the one action that fixes it (the Grant link for `restricted`, the spend limit's reset, or a re-run). A settled run it
+names reads `partial: true` in `code_review_runs` when its review was not whole (an important finding withheld, or a coverage gap), so an
+asker whose done condition is a complete verdict can tell it from a clean one. With a task it is
 a wake notice on that task (its agent hears it and can act); an ask with no task (the board's) goes to the owner as one alert, and so
 does an asker whose task has closed since (one alert naming every such asker). Two askers of the same ask share one run set — the
 second ask is the run already waiting or running — and each hears the summary of only the runs its own request queued (a later ask,
