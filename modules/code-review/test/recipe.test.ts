@@ -334,8 +334,8 @@ test("files the repo's .gitattributes marks linguist-generated are left out (no 
 });
 
 test("the checklist diff is skipped with no applicable item and batched under the argv limit for a whole-repo file list", async () => {
-  // 25,000 files whose paths are ~110 bytes: one `git diff` naming them all is past Linux's 2 MB argv and throws E2BIG.
-  const paths = Array.from({ length: 25_000 }, (_, i) => `packages/feature-${i % 90}/src/components/widgets/deeply-nested/some-reasonably-long-module-name-${i}.ts`).concat("apps/web/src/auth/session.ts");
+  // 20,000 files whose paths are ~110 bytes: one `git diff` naming them all is past Linux's 2 MB argv and throws E2BIG.
+  const paths = Array.from({ length: 20_000 }, (_, i) => `packages/feature-${i % 90}/src/components/widgets/deeply-nested/some-reasonably-long-module-name-${i}.ts`).concat("apps/web/src/auth/session.ts");
   const bytes = paths.reduce((n, p) => n + Buffer.byteLength(`:(literal)${p}`) + 1, 0);
   assert.ok(bytes > 2 * 1024 * 1024, `${bytes} bytes of paths`);
   const calls: string[][] = [];
@@ -361,7 +361,7 @@ test("the checklist diff is skipped with no applicable item and batched under th
   // A whole-repo review with no checklist runs over a file list past the argv limit without building that diff at all (it
   // threw E2BIG before a finder started); with a checklist it is read in batches instead.
   const root = Array.from({ length: 40 }, (_, i) => `p${String(i).padStart(2, "0")}${"x".repeat(47)}`).join("/");
-  const many = Array.from({ length: 1500 }, (_, i) => `${root}/f${i}${"y".repeat(40)}.ts`);
+  const many = Array.from({ length: 1050 }, (_, i) => `${root}/f${i}${"y".repeat(40)}.ts`);
   assert.ok(many.reduce((n, p) => n + Buffer.byteLength(`:(literal)${p}`) + 1, 0) > 2 * 1024 * 1024);
   const head: Record<string, string> = {};
   for (const p of many) head[p] = "export {};\n";

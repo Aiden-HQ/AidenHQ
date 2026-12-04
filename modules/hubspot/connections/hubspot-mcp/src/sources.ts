@@ -4,7 +4,7 @@
 // as resumable baseline rows. One failing type or record never fails the others. HubSpot sends no delete signal. No LLM.
 import type { Logger } from "pino";
 import { ACTIVITY_TYPES, dealPipelines, isoOf, ownerEmails, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
-import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "@aidenhq/sdk/source-store";
+import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const CONTACT: Table = {
   name: "contact",
@@ -200,7 +200,7 @@ export function selected(setting: string[]): string[] {
  * `state.tieGap`, the pass does not mark the time done even if it later pages to the tie's end, and the cursor stays there,
  * so the next pass re-reads from the tie's first id instead of skipping the rows the index hid.
  */
-async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number }, deadline: number): AsyncGenerator<CrmRecord> {
+async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number }, deadline: number): AsyncGenerator<CrmRecord> {
   let since = Date.parse(from.sinceIso);
   let afterId = from.afterId;
   const shortOf = (returned: number, total: number | null) => returned < SEARCH_LIMIT && typeof total === "number" && total > returned;
@@ -224,7 +224,8 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         answered = false,
         spent = false,
         gap = false, // the last accepted page was short of its own total
-        gapTotal: number | null = null; // the last total that page reported (a retry may omit it)
+        gapTotal: number | null = null, // the last total that page reported (a retry may omit it)
+        cutByBudget = false; // the budget refused a short page's retry: the pass stopped early, not at the search's end
       for (let attempt = 0; ; attempt++) {
         const answer = await bounded(searchPage(call, def, since), deadline);
         // No answer and nothing read: a failed pass, not a quiet empty one.
@@ -253,8 +254,11 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
             : { total: gapTotal, fetched: new Set(page.map((r) => r.id)).size };
         if (!gap) break;
         if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) break;
-        // No budget for another retry delay: write the page in hand (the shortfall keeps the cursor). Past the deadline nothing new starts.
-        if (!(await wait())) break;
+        // No budget for another retry delay: write the page in hand (the shortfall keeps the cursor), but the pass stopped early, not at the search's end.
+        if (!(await wait())) {
+          cutByBudget = true;
+          break;
+        }
         if (Date.now() >= deadline) {
           spent = true;
           break;
@@ -277,7 +281,7 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       if (!gap) state.partial = partialBefore;
       firstWindow = false;
       newerWindowFirst = false;
-      if (returned < SEARCH_LIMIT) return void (state.ended = true);
+      if (returned < SEARCH_LIMIT) return void (state.ended = !cutByBudget);
       if (last > since) {
         since = last;
         if (Date.now() >= deadline) return void (state.ended = false);
@@ -306,6 +310,11 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       const answer = await bounded(searchTie(call, def, since, id), deadline);
       if (answer === "budget") {
         if (!last && state.seen.size === 0) throw new Error(`search_crm_objects (${def.objectType}) did not answer within the pass budget`);
+        // The ids this pass read against the range's total, even if it never reached the newer window: it measured them.
+        if (tieBase !== null) {
+          state.tieTotal = tieBase;
+          state.tieFetched = tieRead.size + tieDropped;
+        }
         if (short) {
           state.shortfall = true;
           state.partialOnly = true;
@@ -357,6 +366,12 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         // Giving up on this boundary: the gap is real and the time keeps its saved position; rows land only while budget remains.
         state.shortfall = true;
         if (idTotal !== null) state.partial = { total: idTotal, fetched: new Set(page.map((r) => r.id)).size };
+        // A resumed pass reports the range it read, not just the page that ended it: the first id query's total is that range's
+        // total, and every distinct id this pass served counts toward it (the short page's own ids are written too).
+        if (tieBase !== null) {
+          state.tieTotal = tieBase;
+          state.tieFetched = new Set([...tieRead, ...page.map((r) => r.id)]).size + tieDropped;
+        }
         if (Date.now() >= deadline) return void (state.ended = false);
         // A short page's own ids are written but are not a safe boundary: its total counted rows it did not serve. The last complete page's id (state.tieId) is kept as the checkpoint, so no id below it is skipped and later passes resume there rather than at the pass start.
         for (const r of page) {
@@ -389,7 +404,15 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         state.windowDropped = state.windowUnusable.size;
       }
       if (returned < SEARCH_LIMIT) break; // the tie time is read whole
-      if (Date.now() >= deadline) return void (state.ended = false);
+      // The budget ran out while this page was being written: no next query is made, so record the range this pass measured
+      // before stopping. The page's ids are real; the range's total is the one this pass's first id query reported.
+      if (Date.now() >= deadline) {
+        if (tieTotal !== null) {
+          state.tieTotal = tieTotal;
+          state.tieFetched = tieRead.size + tieDropped;
+        }
+        return void (state.ended = false);
+      }
     }
     // Fewer returned than the range's total means a row is still unindexed: the time is not read whole and the cursor stays. No narrower second search explains the total away (a lower count doesn't prove the rows were read, and the request could throw after rows were written).
     if (tieTotal !== null && tieRead.size + tieDropped < tieTotal) {
@@ -397,6 +420,10 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       state.partialOnly = true;
       state.partial = { total: tieTotal, fetched: tieRead.size + tieDropped };
       return void (state.ended = Date.now() < deadline);
+    }
+    if (tieTotal !== null) {
+      state.tieTotal = tieTotal;
+      state.tieFetched = tieRead.size + tieDropped;
     }
     state.tieId = undefined;
     // A tie read whole advances past it, unless the counts above disproved a boundary: then rows at its time were counted but
@@ -409,8 +436,12 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
   }
 }
 
-/** One object type's pass. Returns rows written with a difference; `o.pass` receives the completeness (HubSpot's total against the records read) of a search that ran from its start to its end. */
-export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: Pass }): Promise<number> {
+/** The counters and completion flag a pass reports: the SDK's `Pass` shape, kept structural so the module typechecks at a pin older than the SDK that added the fields. */
+export type PassCounters = { total?: number; fetched?: number; finished?: boolean };
+
+/** One object type's pass. Returns rows written with a difference; `o.pass` receives the counters the pass measured (HubSpot's total against the records read) and whether the search reached its end. */
+
+export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: PassCounters }): Promise<number> {
   const def = OBJECTS[kind]!;
   const isActivity = (ACTIVITY_TYPES as readonly string[]).includes(kind);
   const scope = isActivity ? `activity:${kind}` : kind;
@@ -422,13 +453,15 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   const st = await store.scope(scope);
   const baseline = !st.baselined;
   const [cursorTime, cursorId] = (st.cursor ?? "").split("#");
+  // A pass that resumes inside a bulk-edit tie never read the scope from its start, so it is never a comparable (finished) pass.
+  const resumedPass = Boolean(cursorId);
   let newest = cursorTime || new Date((o.now ?? Date.now()) - o.days * DAY).toISOString();
   const from = newest;
   // A saved in-tie id resumes a little behind it (the overlap behind a position, id dedupe by upsert): an id the index
   // published late below the checkpoint is read, not skipped. A saved id that is not a number resumes as it always did.
   const resume = cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(0, Number(cursorId) - OVERLAP_IDS)) : cursorId;
   let tieId = resume || undefined;
-  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
+  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
   try {
     for await (const r of records(call, def, { sinceIso: newest, afterId: tieId }, state, o.deadline)) {
       let row: Row;
@@ -446,8 +479,12 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     }
     // The checkpoint never moves back below the one this pass started from: a resumed pass that read only part of the overlap
     // (budget out) keeps the saved id, so the ids it re-read stay behind the cursor, not in front of it. An id belongs to its own
-    // timestamp: once the pass reached a newer time, its ids start over.
-    tieId = state.tieId && cursorId && newest === from && Number.isFinite(Number(cursorId)) ? String(Math.max(Number(state.tieId), Number(cursorId))) : state.tieId;
+    // timestamp: once the pass reached a newer time, its ids start over. A resumed pass that stops before any id page is
+    // confirmed (the budget went on writes) keeps the id it started from, or it would save the bare time and re-read the tie.
+    const resumedAt = cursorId && newest === from && Number.isFinite(Number(cursorId)) ? cursorId : undefined;
+    // Only a tie that was not read whole keeps the starting id: once `state.doneMs` advances past it, the tie is behind the pass.
+    const keepFrom = state.doneMs === undefined ? resumedAt : undefined;
+    tieId = state.tieId && resumedAt ? String(Math.max(Number(state.tieId), Number(resumedAt))) : (state.tieId ?? keepFrom);
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
     // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before now, for late-indexed records.
@@ -473,14 +510,28 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     await store.saveScope(scope, held, state.ended && !short && state.tieGap === undefined);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
-  // Only a search that began at its start and ran to its end is comparable with HubSpot's whole-pass total. A gap a query measured is always reported so the alert doesn't go quiet; a pass that stopped early without measuring one reports nothing.
+  // The numbers are what the pass measured, whether or not it finished: a gap a query measured is always reported so the alert doesn't go quiet, and an early stop reports what it read against the total it saw. `finished` is the search reaching its end, so only those passes are comparable with each other.
   const whole = typeof state.total === "number" ? { total: state.total, fetched: (state.windowRead?.size ?? state.seen.size) + state.dropped } : undefined;
   const wholeShort = whole !== undefined && whole.fetched < whole.total;
+  const window = state.windowTotal !== undefined ? { total: state.windowTotal, fetched: (state.windowRead?.size ?? 0) + (state.windowDropped ?? 0) } : undefined;
+  // What the pass measured, widest range first: a finished pass reports the whole scope (or the short page that ended it); an
+  // unfinished one reports the whole scope it read, then the newer window a resumed pass reached, then the tie range it read
+  // before the budget ran out. A later window's smaller pair never replaces the wider range a pass already measured.
+  let measured: { total: number; fetched: number } | undefined;
+  const finishedPass = state.ended && !resumedPass;
+  if (finishedPass) {
+    if (whole && (!state.shortfall || wholeShort)) measured = whole;
+    else if (state.partial) measured = state.partial;
+    else if (whole) measured = whole;
+  } else {
+    measured = whole ?? window ?? (state.tieTotal !== undefined ? { total: state.tieTotal, fetched: state.tieFetched ?? 0 } : state.partial);
+  }
   if (o.pass) {
-    if (state.shortfall) {
-      if (state.partial && (state.partialOnly || !state.ended || !wholeShort)) o.pass.complete = state.partial;
-      else if (state.ended && whole) o.pass.complete = whole;
-    } else if (state.ended && whole) o.pass.complete = whole;
+    if (measured) {
+      o.pass.total = measured.total;
+      o.pass.fetched = measured.fetched;
+    }
+    o.pass.finished = state.ended && !resumedPass;
   }
   return written;
 }
@@ -524,7 +575,8 @@ export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[]
     for (const kind of kinds) {
       if (Date.now() >= passEnd) break;
       try {
-        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass }));
+        // The module's SDK pin predates `Pass`'s counters: the pass object is the SDK's, read structurally until the pin moves.
+        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass: pass as unknown as PassCounters }));
         log.info({ kind, rows }, "src_hubspot sync done");
       } catch (err) {
         log.warn({ kind, err: String(err).slice(0, 300) }, "src_hubspot sync failed");
