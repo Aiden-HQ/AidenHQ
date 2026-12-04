@@ -70,7 +70,7 @@ export function take(store: Store, ctx: Ctx, connection: string, items: Day0Item
       if (out.action === "judge" || out.action === "route") queued++;
     }
     const more = Math.max(0, found - newest.length);
-    if (more) store.enqueue("notify", `notify:day0:${connection}`, { kind: "digest", text: `Intake's first look at ${connection} found ${found} open conversations from the last 7 days and queued the newest ${newest.length}; the other ${more} stay in the source.`, dedupe_key: `intake:day0:${connection}` }, now);
+    if (more) store.enqueue("notify", `notify:day0:${connection}`, { kind: "digest", text: `Intake's first look at ${connection} found ${found} open conversations from the last 7 days; it took the newest ${newest.length} (${queued} to judge) and left the other ${more} in the source.`, dedupe_key: `intake:day0:${connection}` }, now);
     write(store, connection, { ...s, done: now });
     return { queued, set_aside: newest.length - queued, more };
   });

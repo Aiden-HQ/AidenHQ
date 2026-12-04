@@ -214,7 +214,8 @@ export class MailFeed {
     }
     const inbox = this.o.legacyInbox?.(account);
     if (inbox !== undefined) {
-      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, `${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
+      // Only what the retired feed read (inbox mail from others) has a saved position; the rest starts at the History id.
+      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, ` in:inbox -from:me${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
       events.push(...r.events);
       if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
     }

@@ -70,7 +70,7 @@ describe("gap sync", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, { team: "T1", domain: "acme" }, 200_000, undefined, undefined, forward, OWNER); // the baseline
+    await gapSync(store, api, { team: "T1", domain: "acme" }, 110_000, undefined, undefined, forward, OWNER); // the baseline
     history.push({ ts: "150.0", text: "ok, cc Aria", user: OWNER });
     await gapSync(store, api, { team: "T1", domain: "acme" }, 260_000, undefined, undefined, forward, OWNER);
     expect(sent).toEqual([expect.objectContaining({ id: "C1:150.0", from_owner: true, thread: "150.0", text: "ok, cc Aria" })]);

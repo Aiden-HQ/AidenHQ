@@ -66,7 +66,7 @@ describe("src_slack", () => {
       if (method === "conversations.history") return { ok: true, messages: history[p.channel!]!.filter((m) => Number(m.ts) > Number(p.oldest)) };
       return { ok: true, messages: [] };
     };
-    const now = 200_000;
+    const now = 110_000;
     await gapSync(store, api, A, now);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "100.0", channel_type: "public" }), baseline: true }]);
     expect(scopes.get("T1:channel:C1")).toMatchObject({ baselined: true, cursor: "100.0" });
@@ -126,7 +126,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
     // After the baseline: a plain DM, a code DM, then ordinary text.
     history.push({ ts: "150.0", text: "hello there", user: "U1" });
     history.push({ ts: "151.0", text: "C".repeat(22), user: "U1" });
@@ -146,7 +146,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
     const before = sent.length;
     history.push({ ts: "150.0", text: "D".repeat(22), user: "U1" });
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
@@ -163,9 +163,10 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward);
     expect(sent).toEqual([]);
     history.push({ ts: "150.0", text: "missed while down", user: "U2" });
+    history.push({ ts: "105.0", text: "from before the baseline, listed late", user: "U3" }); // history: stored, never posted
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     expect(sent).toEqual([expect.objectContaining({ connection: "slack", resource: "C1", id: "C1:150.0", kind: "message", author: "U2", text: "missed while down", bot: false })]);
   });
@@ -180,7 +181,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward);
     history.push({ ts: "150.0", text: "newest", user: "U1" });
     await gapSync(store, api, A, 260_000, undefined, undefined, forward);
     history.push({ ts: "120.0", text: "late", user: "U2" }); // indexed after 150.0 was read
@@ -204,7 +205,7 @@ describe("src_slack", () => {
     };
     const sent: any[] = [];
     const forward = async (e: unknown) => void sent.push(e);
-    await gapSync(store, api, A, 200_000, undefined, undefined, forward); // the baseline
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward); // the baseline
     // Read 27 h later: a message 8 h after the cursor is still news.
     history.push({ ts: "30000.0", text: "while away", user: "U2" });
     await gapSync(store, api, A, 100_000_000, undefined, undefined, forward);

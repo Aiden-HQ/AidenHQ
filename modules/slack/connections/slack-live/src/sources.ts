@@ -387,8 +387,6 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   if (unnamed.length) log?.warn({ unnamed: unnamed.slice(0, 20), count: unnamed.length }, "src_slack couldn't name some channels");
   const chan = `${T}:channel:`;
   const synced = await store.scopesByPrefix(chan);
-  // When each channel's baseline was recorded: a message dated before it is history even when Slack lists it late, inside the overlap.
-  const baselinedAt = new Map(((await store.pool.query(`SELECT scope, extract(epoch FROM baselined_at) AS at FROM src_slack.scope WHERE starts_with(scope, $1) AND baselined_at IS NOT NULL`, [chan])).rows as { scope: string; at: string }[]).map((r) => [r.scope, Number(r.at)]));
   const at = (id: string) => synced.get(`${chan}${id}`)?.syncedAt ?? -1; // never synced sorts first
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
@@ -418,7 +416,9 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   };
 
   // Threads an earlier pass couldn't read are retried every pass, whether or not their channel is due; a thread that still fails stays listed.
-  const cursorFloor = (scope: string, cursor: string | null | undefined) => cursor ? Math.max(Number(cursor) - LATE_WINDOW_MS / 1000, baselinedAt.get(scope) ?? 0) : Infinity; // a channel never synced has no position: nothing of it is news yet
+  // A channel never synced has no position: nothing of it is news yet. `<scope>:from` is where its first pass began: a message
+  // dated before it is history even when Slack lists it late, inside the overlap.
+  const cursorFloor = (scope: string, cursor: string | null | undefined) => cursor ? Math.max(Number(cursor) - LATE_WINDOW_MS / 1000, Number(synced.get(`${scope}:from`)?.cursor ?? 0)) : Infinity;
   const due = new Set(todo.map((c) => c.id));
   const typeById = new Map(convs.map((c) => [c.id, c.type]));
   let retriedChannels = 0;
@@ -506,6 +506,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       const ours = await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $5 AND channel_id = $1 AND NOT deleted AND ts > $2 AND ts < $4 AND (thread_ts IS NULL OR thread_ts = ts OR thread_ts = ANY($3))`, [id, weekAgo, [...threads].filter((t) => !gone.has(t)), readFrom, T]);
       for (const r of ours.rows) if (!seen.has(r.ts) && (await writeMessage(store, TOMBSTONE, tombstone(team, id, r.ts, type), false)) !== "same") written++;
     }
+    if (baseline) await store.saveScope(`${scope}:from`, tsAt(now));
     await store.saveScope(scope, newest, true);
     } catch (err) {
       // Only errors that won't go away are skipped; anything else (rate limits, network, the database) fails the pass,
