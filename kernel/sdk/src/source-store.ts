@@ -226,7 +226,23 @@ export class SourceStore {
       throw err;
     } finally {
       try {
-        await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null), pass.finished === true]);
+        const core = [source, scope, started, rows, error, meta.commit || null];
+        const counters = [...core, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null)];
+        const statements: [string, unknown[]][] = [
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [...counters, pass.finished === true]],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, counters],
+          [`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit) VALUES ($1, $2, $3, $4, $5, $6)`, core],
+        ];
+        // A warehouse the provisioner has not migrated yet rejects the newer columns (42703): keep the row on the widest
+        // statement it accepts. Any other insert error is not the column order's to fix.
+        for (const [i, [q, v]] of statements.entries()) {
+          try {
+            await this.pool.query(q, v);
+            break;
+          } catch (err) {
+            if ((err as { code?: string }).code !== "42703" || i === statements.length - 1) throw err;
+          }
+        }
       } catch (insert) {
         const why = String((insert as Error)?.message ?? insert).slice(0, 300);
         // A failed insert never masks the pass's own error; a pass that succeeded reports it instead of its history being lost.
