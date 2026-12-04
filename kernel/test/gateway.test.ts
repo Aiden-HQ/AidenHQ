@@ -999,29 +999,39 @@ test("gateway: interactive slot: with one agent call in flight on {max: 2, inter
 
 test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
   const held = [];
-  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
-  // Pricing is async and slow, so the caller is hung up during it: before the slot's close listener exists (the gate's case).
-  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { await new Promise((ok) => setTimeout(ok, 150)); return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
-  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
-  // One agent call in flight fills the only slot; a second waits, then hangs up before the slot frees.
+  const upstream = await serve(async (req, res) => { const body = await read(req); held.push({ body, send: () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); } }); });
+  // The second call's price lookup is held open until the test releases it: its caller hangs up during it, before the slot's
+  // close listener exists (the gate's case).
+  let priced = 0, pricing2, releasePrice2;
+  const price2Started = new Promise((ok) => (pricing2 = ok));
+  const price2Gate = new Promise((ok) => (releasePrice2 = ok));
+  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { if (++priced === 2) { pricing2(); await price2Gate; } return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
+  const wait = async (n) => { for (let i = 0; i < 500 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  const serverSocketClosed = new Promise((ok) => rig.front.s.on("connection", (sock) => sock.on("close", ok)));
+  // One agent call in flight fills the only slot.
   const first = rig.post(rig.job(1));
   await wait(1);
-  // A raw request whose socket is destroyed during the gateway's price lookup: the response's `close` fires before `slot()`
-  // registers its listener, so nothing would ever abort the wait.
-  const token = rig.job(2);
+  // A raw request (its own connection) whose socket is destroyed during the gateway's price lookup.
   const u = new URL(`${rig.front.url}/api/v1/responses`);
-  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", agent: false, headers: { authorization: `Bearer ${rig.job(2)}`, "content-type": "application/json" } });
   raw.on("error", () => {});
   raw.end(JSON.stringify({ model: "role:default", stream: true, input: [] }));
-  await new Promise((ok) => setTimeout(ok, 60));
+  await price2Started;
   raw.destroy();
-  await new Promise((ok) => setTimeout(ok, 120));
-  held[0]();
+  await serverSocketClosed;
+  await new Promise((ok) => setImmediate(ok));
+  releasePrice2();
+  await new Promise((ok) => setImmediate(ok));
+  held[0].send();
   assert.equal((await first).status, 200);
-  await new Promise((ok) => setTimeout(ok, 150));
-  // The slot freed but the caller was gone: nothing was sent to the vendor for it (one call, not two).
-  assert.equal(held.length, 1);
-  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
+  // A third call queues behind where the hung-up one would have been: if that one had been sent up, it would reach the vendor first.
+  const third = rig.post(rig.job(3), "/api/v1/responses", { model: "role:default", stream: true, input: "third" });
+  await wait(2);
+  assert.equal(held.length, 2);
+  assert.equal(held[1].body.input, "third", "the hung-up caller was skipped");
+  held[1].send();
+  assert.equal((await third).status, 200);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 2);
 });
 
 test("gateway: a check's stopped call is cut off upstream and settles now, not read to its end and billed in full", async (t) => {
