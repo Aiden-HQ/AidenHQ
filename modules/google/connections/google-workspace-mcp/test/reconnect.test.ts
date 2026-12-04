@@ -71,10 +71,27 @@ describe("reconnect from the board", () => {
     await expect(wrong.finish(stateOf(wrong.start("default", redirect).url), "c")).rejects.toThrow(/nothing changed/);
     expect(JSON.parse(readFileSync(path, "utf8")).accounts).toBeUndefined();
     const g = new Reconnect(path, google("me@work.com").impl); // its saved token answers as the same mailbox
-    expect(await g.finish(stateOf(g.start("default", redirect).url), "c")).toEqual({ email: "me@work.com", renamedFrom: "default" });
+    expect(await g.finish(stateOf(g.start("default", redirect).url), "c")).toEqual({ email: "me@work.com", migrated: "me@work.com" });
     const saved = JSON.parse(readFileSync(path, "utf8"));
     expect(Object.keys(saved.accounts)).toEqual(["me@work.com"]);
     expect(saved.refresh_token).toBeUndefined();
+  });
+
+  it("adding a second account to a legacy file keeps the first mailbox's token under its own email", async () => {
+    const path = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+    writeFileSync(path, JSON.stringify({ client_id: "cid", client_secret: "sec", refresh_token: "old" }));
+    // The saved token answers as me@work.com; the new sign-in is other@x.com.
+    const impl = (async (url: string | URL, init?: RequestInit) => {
+      if (String(url).startsWith("https://oauth2.googleapis.com/token")) return json(String(init?.body).includes("grant_type=refresh_token") ? { access_token: "legacy-at" } : { refresh_token: "new", access_token: "at", scope: SCOPES.join(" ") });
+      return json({ emailAddress: (init?.headers as Record<string, string>).authorization === "Bearer legacy-at" ? "me@work.com" : "other@x.com" });
+    }) as typeof fetch;
+    const r = new Reconnect(path, impl);
+    expect(await r.finish(stateOf(r.start(undefined, redirect).url), "c")).toEqual({ email: "other@x.com", migrated: "me@work.com" });
+    const saved = JSON.parse(readFileSync(path, "utf8"));
+    expect(saved.accounts["me@work.com"].refresh_token).toBe("old");
+    expect(saved.accounts["other@x.com"].refresh_token).toBe("new");
+    expect(saved.primary).toBe("me@work.com");
+    expect(loadAccounts(path).accounts.size).toBe(2);
   });
 
   it("makes any connected account the primary, and refuses one that isn't connected", async () => {

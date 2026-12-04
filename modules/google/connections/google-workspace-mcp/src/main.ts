@@ -418,8 +418,8 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (path === "/auth/finish") {
       const a = FinishSchema.parse(await readJson(req));
       if (!a.code && !a.error) throw new ReconnectError("Google sent no code");
-      const { email, renamedFrom } = await reconnect.finish(a.state, a.code ?? "", a.error);
-      if (renamedFrom) reachState.rename(renamedFrom, email); // the mailbox keeps its Gmail History id, Drive page token and start
+      const { email, migrated } = await reconnect.finish(a.state, a.code ?? "", a.error);
+      if (migrated) reachState.rename("default", migrated); // the mailbox keeps its Gmail History id, Drive page token and start
       await loadWorkspace();
       log.info({ account: email }, "Google account connected from the board");
       return [200, { email }];

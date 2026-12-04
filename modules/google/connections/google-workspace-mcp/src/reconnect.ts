@@ -70,13 +70,15 @@ export class Reconnect {
   }
 
   /** Stores the new refresh token for the account the flow started for, or a new one (the first connected becomes the primary). */
-  async finish(state: string, code: string, error?: string): Promise<{ email: string; renamedFrom?: string }> {
+  async finish(state: string, code: string, error?: string): Promise<{ email: string; migrated?: string }> {
     const p = this.pending.get(state);
     this.pending.delete(state);
     // Google sent the browser back with an error (the person refused, or the project doesn't allow them): say why in words.
     if (error) throw new ReconnectError(explainGoogle(error), redoFor(error, p?.clientId ?? this.clientId()));
     if (!p || p.expires < Date.now()) throw new ReconnectError("this sign-in link expired or was already used; start again from the board");
     const creds = this.creds();
+    const wasLookup = this.legacy(creds) ? this.legacyEmail(creds) : undefined; // alongside the exchange below, inside the board's deadline
+    wasLookup?.catch(() => undefined);
     const body = new URLSearchParams({ code, client_id: p.clientId, code_verifier: p.verifier, grant_type: "authorization_code", redirect_uri: p.redirectUri });
     if (p.clientSecret) body.set("client_secret", p.clientSecret);
     const res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
@@ -89,29 +91,33 @@ export class Reconnect {
     const granted = (tokens.scope ?? "").split(" ").filter(Boolean);
     const email = await this.emailFor(tokens.access_token, p.clientId);
     // The chooser can sign in as someone else; that must not replace (or add) a different account.
-    const legacy = p.account === DEFAULT && this.legacy(creds);
-    const was = legacy ? await this.legacyEmail(creds) : undefined; // undefined when its token no longer works: nothing left to compare
-    if (legacy && was && email.toLowerCase() !== was.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, but the saved sign-in is ${was}; nothing changed`);
-    if (p.account && !legacy && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
-    const name = p.account && !legacy ? p.account : email;
-    await this.merge(name, p.clientId, p.clientSecret, tokens.refresh_token!, granted);
-    return { email: name, ...(legacy && was ? { renamedFrom: DEFAULT } : {}) };
+    // A legacy single sign-in is migrated under its own email by any account change, so adding another account never drops it.
+    const was = (await wasLookup) ?? undefined; // undefined when its token no longer works
+    if (p.account === DEFAULT) {
+      if (!was) throw new ReconnectError("the saved sign-in no longer works, so its mailbox can't be confirmed; use Add a Google account to sign in again; nothing changed");
+      if (email.toLowerCase() !== was.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, but the saved sign-in is ${was}; nothing changed`);
+    } else if (p.account && email.toLowerCase() !== p.account.toLowerCase()) throw new ReconnectError(`you signed in as ${email}, not ${p.account}; nothing changed`);
+    const name = p.account && p.account !== DEFAULT ? p.account : email;
+    await this.merge(name, p.clientId, p.clientSecret, tokens.refresh_token!, granted, was);
+    return { email: name, ...(was ? { migrated: was } : {}) };
   }
 
   private legacy(creds: CredentialsFile): boolean {
     return !Object.keys(creds.accounts ?? {}).length && Boolean(creds.refresh_token);
   }
 
-  /** The mailbox the legacy token belongs to, or undefined if it no longer works. */
-  private async legacyEmail(creds: CredentialsFile): Promise<string | undefined> {
+  /** The mailbox the legacy token belongs to, or null once Google says it is revoked; a failure that may pass fails the sign-in, so the token is never dropped on a hiccup. */
+  private async legacyEmail(creds: CredentialsFile): Promise<string | null> {
     const raw = readCredentials(this.credsPath, true);
     try {
       const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: creds.refresh_token!, client_id: raw.client_id!, ...(raw.client_secret ? { client_secret: raw.client_secret } : {}) });
       const res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
-      const t = (await res.json()) as { access_token?: string };
-      return t.access_token ? await this.emailFor(t.access_token) : undefined;
+      const t = (await res.json()) as { access_token?: string; error?: string };
+      if (t.error === "invalid_grant") return null;
+      if (!t.access_token) throw new Error(t.error ?? String(res.status));
+      return await this.emailFor(t.access_token);
     } catch {
-      return undefined;
+      throw new ReconnectError("couldn't check the saved Google sign-in just now; try again; nothing changed");
     }
   }
 
@@ -131,8 +137,12 @@ export class Reconnect {
     return run;
   }
 
-  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[]): Promise<void> {
+  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[], legacyEmail?: string): Promise<void> {
     return this.edit((latest) => {
+      if (latest.refresh_token && !Object.keys(latest.accounts ?? {}).length && legacyEmail) {
+        latest.accounts = { [legacyEmail]: { client_id: latest.client_id, client_secret: latest.client_secret, refresh_token: latest.refresh_token } };
+        latest.primary = legacyEmail;
+      }
       latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, scopes } };
       if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
       delete latest.refresh_token; // the legacy single sign-in is now an account
