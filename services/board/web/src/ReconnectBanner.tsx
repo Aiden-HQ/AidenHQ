@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { api } from "./api";
 import { ConnectButton, GoogleButton, connectWord, type Can } from "./Connect";
-import { connectRows, displayName, type ConnectionsData } from "./connections";
+import { bannerName, connectRows, dedupeNames, type ConnectionsData } from "./connections";
 import { useEvents } from "./events";
 import { connectable, unconnectedListed, useListed } from "./ListedConnections";
 import { Banner } from "./ui";
@@ -23,7 +23,7 @@ export function ReconnectBanner({ can }: { can: Can }) {
   }, []);
   const rows = conns ? connectRows(conns, can) : [];
   const forms = listed ? unconnectedListed(listed) : [];
-  const names = [...rows.map((x) => displayName(x.row.name)), ...forms.map((c) => c.label || displayName(c.name))];
+  const names = dedupeNames([...rows.map((x) => bannerName(x.row.name)), ...forms.map((c) => c.label || bannerName(c.name))]);
   if (!names.length) return null;
   const one = names.length === 1;
   const owed = [...rows.map((x) => x.verdict.connect!), ...forms.map((c) => connectWord(connectable(c, listed!.signIns[c.name]).signIn) as "Connect" | "Reconnect")];
@@ -33,7 +33,7 @@ export function ReconnectBanner({ can }: { can: Can }) {
   const only = rows[0];
   const action =
     one && only?.row.signIn && can.signIn ? (
-      <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: displayName(only.row.name), signIn: only.row.signIn }} variant="primary" word={word} />
+      <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: bannerName(only.row.name), signIn: only.row.signIn }} variant="primary" word={word} />
     ) : one && only?.row.google ? (
       <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word={word} variant="primary" />
     ) : one && forms[0] && can.signIn ? (
