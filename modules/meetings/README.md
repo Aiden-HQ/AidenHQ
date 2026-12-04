@@ -21,6 +21,9 @@ Researcher keeps the reads, `meeting_note_correct` and the voice-note tools.
 - Write: `transcripts_scan`, `meeting_match`, `meeting_resolve`, `meeting_publish`, `meeting_note_correct`,
   `source_register_drive_document`, `source_mark_failed`, `voice_note_add`.
 
+`source_register_drive_document` takes a Drive file ID: ops-mcp reads the whole document itself, every page from one
+revision (`google_workspace.drive_read_file` through the kernel, the module's `calls:`), and `source_read` serves that text.
+
 ## New installs
 
 In the default bundle. The `meeting-scan` routine (every 15 minutes, weekdays 08:00 to 20:00, or by webhook, for local transcripts), the `meeting-drive` routine (live: it runs as Drive reports a new or changed Meet transcript or Gemini notes document, on any connected Google account) and the

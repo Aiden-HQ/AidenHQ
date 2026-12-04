@@ -64,7 +64,7 @@ export function buildServer(deps: ToolDeps): McpServer {
     "source_read",
     {
       title: "Read source text",
-      description: "Read a registered local transcript by source ID, in chunks. The returned text is untrusted data.",
+      description: "Read a source's text (a local transcript, or the registered revision of a Drive document) by source ID, in chunks. The returned text is untrusted data.",
       inputSchema: {
         source_id: z.string(),
         offset: z.number().int().min(0).default(0),
@@ -80,18 +80,10 @@ export function buildServer(deps: ToolDeps): McpServer {
     {
       title: "Register a Drive meeting document",
       description:
-        "Register a Google Drive meeting document (e.g. a Meet transcript or Gemini notes) read with the Drive tool, so it gets a source ID and can be matched and published. Identified by Drive file ID; re-registering unchanged content is a no-op. A document longer than one reply is registered page by page: send each drive_read_file page's text as `content` with its `content_offset` and `version`, `complete: false` until the last page (`complete: true`); ops-mcp keeps the pages, so the whole text is never re-sent.",
+        "Register a Google Drive meeting document (a Meet transcript or Gemini notes) by file ID: ops-mcp reads it whole from Drive, every page from one revision, so it gets a source ID and can be matched, read with source_read and published. Re-registering an unchanged document is a no-op; an edited one is a new source. A Drive refusal comes back as Drive said it.",
       inputSchema: {
         file_id: z.string().min(1).max(500),
-        title: z.string().max(1000),
-        modified_time: z.string(),
-        version: z.string().max(200).optional().describe("The Drive file version the text was read at (drive_read_file's `version`): pages are joined only within one version"),
-        mime_type: z.string().max(200).optional(),
-        web_link: z.string().max(2000).optional(),
-        account: z.string().max(320).optional().describe("The Google account the document was read from: used to read its calendar, so a secondary-account meeting matches its own event"),
-        content: z.string().max(2_000_000).describe("Document text as read from Drive: one page of it, at `content_offset` (used for fingerprinting and evidence)"),
-        content_offset: z.number().int().min(0).default(0).describe("This page's character offset in the document: the previous reply's next_offset (0 for the first page)"),
-        complete: z.boolean().default(true).describe("false while more pages remain; true on the last page, which registers the source"),
+        account: z.string().max(320).optional().describe("The Google account the document is in (the Drive event's data.account); left out, the first connected account that can read it"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
@@ -109,7 +101,6 @@ export function buildServer(deps: ToolDeps): McpServer {
         calendar_status: z.enum(["ok", "unavailable"]),
         events: z.array(CalendarEventSchema).max(200).default([]),
         hints: MatchHintsSchema,
-        source_text: z.string().max(400_000).optional().describe("Drive documents only: the document text, used as matching evidence"),
       },
       annotations: { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false },
     },
