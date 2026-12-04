@@ -120,6 +120,25 @@ describe("a document first written the day after its meeting", () => {
     expect(["needs_review", "unmatched"]).toContain(m2.status);
   });
 
+  it("does not trust a first-seen reused document whose title is a week stale", async () => {
+    const e = env();
+    const week1 = makeEvent("Product Weekly", "2025-10-16T14:00:00-07:00", "2025-10-16T15:00:00-07:00", "evt_week1");
+    const week2 = makeEvent("Product Weekly", "2025-10-23T14:00:00-07:00", "2025-10-23T15:00:00-07:00", "evt_week2");
+    // A running notes document never read before: its title still names the October 16 occurrence
+    // while the October 24 edit carries the October 23 notes (the reported doc is ~20h late, not a week).
+    const doc = e.app.meetings.storeDriveDocument({
+      file_id: "drive_weekly",
+      title: "Product Weekly - 2025/10/16 14:00 MST - Notes by Gemini",
+      modified_time: "2025-10-24T09:00:00-07:00",
+      version: "V7",
+      content: `${CONTENT}\nOctober 23 notes.`,
+    }) as { source_id: string };
+    const m = (await e.app.meetings.match({ source_id: doc.source_id, calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_week1");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
   it("matches a document whose earlier revision was superseded before it was ever matched", async () => {
     const e = env();
     const first = e.app.meetings.storeDriveDocument({ file_id: "drive_oct23", title: TITLE, modified_time: "2025-10-24T11:00:00-07:00", version: "V1", content: CONTENT }) as { source_id: string };

@@ -101,6 +101,8 @@ const RETIRED_NOTE_MARKER = "no longer reflects a published meeting";
 
 /** `meeting_resolve`'s explicit choice for a meeting the user says was not on the calendar. */
 const OFF_CALENDAR_CHOICE = /^(unscheduled|off[-_ ]?calendar|not[-_ ]on[-_ ](?:the[-_ ])?calendar)$/i;
+/** How far after an occurrence a Drive document may be first written and still be its own notes. */
+const FIRST_WRITE_MAX_LAG_MS = 48 * 60 * MINUTE;
 
 const UNREAD_REPLY =
   "I couldn't tell which event this transcript belongs to from that reply. Reply `pick 1` (or another number), `ignore`, or say it wasn't on the calendar (for example \"impromptu call with …\") to publish it without an event.";
@@ -720,15 +722,31 @@ export class MeetingService {
     if (titleDate !== undefined && titleDate !== editDate) {
       const byEdit = candidates.filter((c) => edited.has(c.event_id));
       if (byEdit.length > 0) return byEdit;
-      // Nothing was ever published for this file yet, so a later re-save cannot overwrite another
-      // occurrence. Let the source's own start hint stand when the edit time fits no occurrence —
-      // unless that occurrence already carries another file, which this title alone must not displace.
-      if (!this.fileWasEverMatched(s)) return candidates.filter((c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id));
+      // A first write exported just after its meeting (a "Notes by Gemini" doc saved the next day)
+      // lets the source's own start hint stand when the edit time fits no occurrence: nothing was
+      // ever published for this file, so a later re-save cannot overwrite another occurrence. The
+      // lag bound keeps a reused document that was never read before — title still naming last week,
+      // this week's edit — from claiming last week's occurrence.
+      if (!this.fileWasEverMatched(s))
+        return candidates.filter(
+          (c) => titled.has(c.event_id) && !this.occurrenceHasAnotherSource(s, c.event_id) && this.firstWriteLagFits(eventsById.get(c.event_id)!, ev.endMs!),
+        );
       return [];
     }
     const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
     if (!contradicts) return candidates;
     return candidates.filter((c) => edited.has(c.event_id));
+  }
+
+  /**
+   * Whether a Drive edit is near enough to an occurrence to be its own first write saved late. A
+   * Gemini export lands within a day or so of its meeting; a reused document's edit a week after a
+   * stale title names is this week's notes, not last week's document being saved.
+   */
+  private firstWriteLagFits(e: CalendarEvent, editMs: number): boolean {
+    const endMs = Date.parse(e.end);
+    if (Number.isNaN(endMs)) return false;
+    return editMs - endMs <= FIRST_WRITE_MAX_LAG_MS;
   }
 
   /**
