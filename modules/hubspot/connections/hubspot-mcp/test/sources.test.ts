@@ -149,10 +149,10 @@ it("a resumed tie's id checkpoint does not carry into a newer bulk edit with low
   scopes.set("contacts", { baselined: true, cursor: `${T1}#1000` });
   let ties = 0;
   const slow = async (tool: string, args: Record<string, any>) => {
-    if (args.filterGroups[0].filters[0].operator === "EQ" && Number(args.filterGroups[0].filters[0].value) === Date.parse(T2) && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
+    if (args.filterGroups[0].filters[0].operator === "EQ" && Number(args.filterGroups[0].filters[0].value) === Date.parse(T2) && ties++ > 1) await new Promise((r) => setTimeout(r, 400));
     return call(tool, args);
   };
-  await syncObject(store, slow, "contacts", opts({ deadline: Date.now() + 20 }));
+  await syncObject(store, slow, "contacts", opts({ deadline: Date.now() + 200 }));
   const [time, id] = scopes.get("contacts")!.cursor!.split("#");
   expect(time).toBe(T2);
   expect(Number(id)).toBeLessThan(1000); // T1's id 1000 would make the next pass skip T2's ids above it
