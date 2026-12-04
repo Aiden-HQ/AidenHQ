@@ -33,7 +33,7 @@ interface MemberAccount {
 type RequestStatus = "open" | "done" | "declined" | "answered";
 /** ask: free text and action: a declared action, both for the app's owning agent's fast lane; access: a role request (the App
  * builder); feedback: the app's own intake got something (its owning agent's routine, through the `app.feedback` event). */
-export type RequestKind = "ask" | "action" | "access" | "feedback";
+type RequestKind = "ask" | "action" | "access" | "feedback";
 /** An ask or action as the kernel hands it to the app's owning agent (posted on the app task as that viewer's line). */
 export interface Asked {
   app: string;
@@ -47,7 +47,7 @@ export interface Asked {
   action?: { name: string; does: string; inputs: Record<string, string> };
 }
 /** One viewer's thread id on one app: a short hash, so a tag can carry it. */
-export const viewerOf = (app: string, email: string) => createHash("sha256").update(`${app}\n${email}`).digest("hex").slice(0, 10);
+const viewerOf = (app: string, email: string) => createHash("sha256").update(`${app}\n${email}`).digest("hex").slice(0, 10);
 const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
 
 export interface AppAccessDeps {
@@ -92,6 +92,8 @@ export class AccessError extends Error {
 
 const RATE = { perHour: 20, openCap: 50 };
 const INPUT_MAX = 500;
+/** An ask's thread history reaches a day back (chat-lane's lane): older unanswered asks are closed. */
+const ASK_TTL_MS = 24 * 3600_000;
 
 export function createAppAccess(d: AppAccessDeps) {
   const { db, log } = d;
@@ -318,8 +320,8 @@ export function createAppAccess(d: AppAccessDeps) {
       // Checked inside the change's transaction: the request is this app's, still open (a reply ends it, so a handled
       // request can't be reused), and its gate-verified requester is an admin of the app now.
       const check = () => {
-        const req = REQUEST_ID.test(requestId) ? (db.prepare("SELECT app, email, status FROM app_requests WHERE id = ?").get(requestId) as { app: string; email: string; status: string } | undefined) : undefined;
-        if (!req || req.app !== app) throw new AccessError(403, `refused: ${requestId} is not a request on ${app}`);
+        const req = REQUEST_ID.test(requestId) ? (db.prepare("SELECT app, email, status FROM app_requests WHERE id = ? AND kind = 'access'").get(requestId) as { app: string; email: string; status: string } | undefined) : undefined;
+        if (!req || req.app !== app) throw new AccessError(403, `refused: ${requestId} is not an access request on ${app}`);
         if (req.status !== "open") throw new AccessError(403, `refused: ${requestId} is already ${req.status}; a new request is needed`);
         if (effectiveRole(app, req.email) !== "admin") throw new AccessError(403, `refused: ${req.email} is not an admin of ${app}; only an app admin's request changes roles`);
         requester = req.email;
@@ -417,10 +419,19 @@ export function createAppAccess(d: AppAccessDeps) {
       return { ok: true };
     },
 
-    /** Every viewer thread with an open ask or action: what the owning agents' fast lanes answer. */
-    threads(): { app: string; viewer: string }[] {
-      const rows = db.prepare("SELECT DISTINCT app, email FROM app_requests WHERE status = 'open' AND kind IN ('ask', 'action')").all() as { app: string; email: string }[];
-      return rows.map((r) => ({ app: r.app, viewer: viewerOf(r.app, r.email) }));
+    /**
+     * Every viewer thread with an open ask or action, with those asks' ids: what the owning agents' fast lanes answer. An ask a
+     * day old with no answer is closed as unanswered (its thread's history no longer reaches it), so the viewer knows to ask again.
+     */
+    threads(): { app: string; viewer: string; open: string[] }[] {
+      db.prepare("UPDATE app_requests SET status = 'declined', reply = 'No answer came in time: ask again.' WHERE status = 'open' AND kind IN ('ask', 'action') AND at < ?").run(new Date(Date.now() - ASK_TTL_MS).toISOString());
+      const out = new Map<string, { app: string; viewer: string; open: string[] }>();
+      for (const r of db.prepare("SELECT id, app, email FROM app_requests WHERE status = 'open' AND kind IN ('ask', 'action') ORDER BY rowid").all() as { id: string; app: string; email: string }[]) {
+        const viewer = viewerOf(r.app, r.email);
+        const t = out.get(`${r.app}|${viewer}`) ?? out.set(`${r.app}|${viewer}`, { app: r.app, viewer, open: [] }).get(`${r.app}|${viewer}`)!;
+        t.open.push(r.id);
+      }
+      return [...out.values()];
     },
 
     /**

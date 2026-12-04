@@ -11,11 +11,12 @@ it screenshots from this table.
 
 | Route or piece | Owned by |
 |---|---|
-| `/` (Projects: list, filters, detail sheet at `?item=`) | `src/pages/projects.tsx`, data in `src/hooks/use-projects.ts` and `src/lib/projects.ts` |
+| `/` (Projects: list, filters, detail sheet at `?item=`) | `src/pages/projects.tsx`, data in `src/hooks/use-projects.ts` (on `useRows`) and `src/lib/projects.ts` |
 | `/teams` | `src/pages/teams.tsx` |
 | Unknown paths (404) | `src/pages/not-found.tsx` |
 | Routes, shell and header | `src/App.tsx` (`ROUTES`, the shell); every route is also in `server.mjs` `PAGES` |
 | API (`/api/health`, `/api/items`) and the CSP | `server.mjs` |
+| The app's database, migrations and declared warehouse sources | `src/server/db.ts`, `migrations/*.sql`, `src/server/sources.ts` (README, "Data") |
 | Pages and stateful URLs the UI review visits | `feature-map.json` |
 | Component tests and their setup | `src/**/*.test.tsx`, `src/test/setup.ts`, `bunfig.toml` |
 | Browser checks and screenshots | `e2e/`, `playwright.config.ts` |

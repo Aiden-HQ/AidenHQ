@@ -522,6 +522,21 @@ const settingsChange = createSettingsChanges({
     return who?.ready && who.account.role === "admin" ? who.account.id : undefined;
   },
 });
+// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous
+// kernel has exited.
+const moveApps = () => void settingsChange.moveApps({
+  task: (t) => moduleTasks.file("kernel", t),
+  filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).map((r) => ({ state: r.state, branch: String((r.args as { branch?: unknown } | null)?.branch ?? "") })),
+}).catch((e) => log("apps.yaml move failed", { err: errText(e) }));
+// Once apps.yaml is gone, each tick closes the move's tasks whose apply landed, until none is open.
+let moveOpen = true;
+const closeMoved = () => void moduleTasks.list("kernel", "kernel:apps-move:").then(async ({ tasks }) => {
+  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "apps.yaml moved into modules." });
+  moveOpen = tasks.length > 0;
+}).catch((e) => log("apps.yaml move task not closed", { err: errText(e) }));
+const moveTick = () => { if (existsSync(path.join(instanceDir, "apps.yaml"))) moveApps(); else if (moveOpen) closeMoved(); };
+afterPrevious(() => { once(moveTick, 90_000); every(moveTick, 60 * 60_000); });
+
 // The routing learning loop (routing-tune.ts): the Fleet Steward's typed routing changes, written by the same code host and
 // filed as kernel.apply records with the Steward as their requester.
 const routing = createRouting({

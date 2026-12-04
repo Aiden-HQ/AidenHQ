@@ -37,14 +37,16 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
   for (const f of s.files ?? []) {
     let m: any;
     if (f === "instance.yaml") for (const r of instanceRefusals(s)) refusals.push(r);
-    else if ((f === "apps.yaml" || /^modules\/[a-z0-9][a-z0-9-]*\/module\.yaml$/.test(f)) && (parse(s.base?.[f]) === null || parse(s.head?.[f]) === null)) refusals.push(`${f} doesn't parse`);
+    // apps.yaml only goes (the move into modules, compiler/apps-move.ts): an app is part of a module now.
+    else if (f === "apps.yaml" && s.head?.[f] !== undefined) refusals.push("apps.yaml is gone: an app is part of a module (modules/<name>/module.yaml `apps:`), with the owner's share and panel in instance.yaml `apps.<name>`");
+    else if (/^modules\/[a-z0-9][a-z0-9-]*\/module\.yaml$/.test(f) && (parse(s.base?.[f]) === null || parse(s.head?.[f]) === null)) refusals.push(`${f} doesn't parse`);
     // agents/<key>/AGENTS.md is a module agent's handbook fork only: a new one comes with its fork in instance.yaml.
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);
   }
   // A release move runs the release's prebuilt images, so it is official only as the updater's verified move.
   const [bi, hi] = [parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"])];
   const along = Boolean(s.pin?.forward) && hi?.product_fork == null && (eq(bi?.release, hi?.release) || s.releaseVerified === true);
-  const a = authorityArgs(s, along, s.local);
+  const a = authorityArgs(s, along, s.local ?? []);
   return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true, official: a.official === true };
 }
 
@@ -437,7 +439,7 @@ export function createApplyPlanner(h: {
     // The updater's same-pin re-apply is an empty commit on the instance's main by design; any other empty commit is refused.
     if (!c.files.length && !reapply) throw new Refused("the commit changes nothing against the instance's main");
     const stray = strayFiles(c.files);
-    if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, apps.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);
+    if (stray.length) throw new Refused(`it changes files outside the instance config and its modules (${stray.join(", ")}). Only instance.yaml, owner/profile.md, agents/<key>.md, agents/<key>/AGENTS.md (a handbook fork) and a local module's files modules/<name>/… (no hidden files but .dockerignore, no node_modules or dist) can be applied; product code and official module handbooks change only upstream, as a product issue`);
     // The owner's profile is the owner's own save or Aiden's (fleet-admin): never another agent's apply, however filed.
     if (c.files.includes("owner/profile.md") && requester && !(requester.roles ?? []).includes("kernel.fleet-admin")) throw new Refused("owner/profile.md changes only through Aiden (kernel.fleet-admin) or the owner's own save: ask Aiden");
     const shown = cardDiff(c.diff).diff;

@@ -43,7 +43,7 @@ describe("app threads", () => {
         say(res, "Nudged the reviewer on PR 7.");
       });
     });
-    const threads = appThreads({ agents: () => ({ tracker: base }), list: async () => [{ agent: AGENT, app: "tracker", task: "app-task", viewer: ANN }] });
+    const threads = appThreads({ agents: () => ({ tracker: base }), list: async () => [{ agent: AGENT, app: "tracker", task: "app-task", viewer: ANN, open: ["req_000000000003"] }] });
     const [key] = await threads.refresh();
     const telegram: string[] = [];
     const lane = makeLane({ memory: async () => "", store: openLaneStore(":memory:"), chat: kernelChat(kernel), agents: threads.all, gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: { info() {}, warn() {} },

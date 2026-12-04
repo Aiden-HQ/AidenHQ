@@ -14,8 +14,8 @@ admins  -> the exposure mode's front door -> board listener (127.0.0.1) -> Bette
 
 Sharing is optional. An instance without the `edge` setting shares nothing: on exposure `local` or `public` the gate
 still serves each exposed app to AidenHQ admins only, at `<app>.localhost:3130` or `<app>.<ip-with-dashes>.sslip.io`
-([app-doors.md](app-doors.md)). An app is shared when its entry in the instance `apps.yaml` has `share.host`; modules
-cannot declare `share`, and changing it is a Tier 2 approval.
+([app-doors.md](app-doors.md)). An app is shared when the owner's `instance.yaml` `apps.<name>.share` has a `host`; modules
+cannot declare `share`.
 
 ## Exposure modes
 
@@ -258,7 +258,7 @@ and a domain, and every feature (module door, app doors) works there as in the o
 
 ## Board panels
 
-An app can be pinned into the board's nav: its instance `apps.yaml` entry sets `panel: <label>` (1-24 characters). The
+An app can be pinned into the board's nav: `instance.yaml` `apps.<name>.panel: <label>` (1-24 characters). The
 board shows the label in the top bar (and the phone tab strip) as a link to the app's own URL, taken from apps-mcp's
 status row (`https://<share.host>` for a shared app), and opens it in a new tab.
 
@@ -267,9 +267,8 @@ status row (`https://<share.host>` for a shared app), and opens it in a new tab.
   nor finish a handoff. Opening the app's host at top level is the normal flow: the my-apps sign-in, the one-time code
   bound to that host and browser, the host-only cookie. An app without `share.host` is a link to the apps node on the
   tailnet, as on the Apps tab.
-- **Who pins.** `panel` is a sensitive field (`isSensitive`): `app_create` refuses it, so an agent proposes a pin and the
-  Platform Engineer applies it as an `apps.yaml` change through the normal card. A module app may not set it (compile
-  refuses it, as with `share`). Unpinning is deleting the line.
+- **Who pins.** `panel` is the owner's setting: an instance.yaml change through the normal card, its card line naming the
+  pin. A module may not set it (compile refuses it, as with `share`). Unpinning is deleting the line.
 
 ## Pull request previews
 

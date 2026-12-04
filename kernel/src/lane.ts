@@ -22,10 +22,10 @@ type PostAsAgent = (agent: string, task: string, job: string, body: string, kind
 /** The grants table as the lane reads it: each agent's chat task, and each app's owning agent (its Paperclip id) and app task. */
 type LaneGrants = { agents?: Record<string, Record<string, unknown>>; apps?: Record<string, { owner?: unknown; task?: unknown } | undefined> };
 /** The app intake's side the lane answers (app-access.ts): open viewer threads, and closing a thread's asks with its reply. */
-type Intake = { threads(): { app: string; viewer: string }[]; answer(app: string, viewer: string, request: string, reply: string): unknown };
+type Intake = { threads(): { app: string; viewer: string; open: string[] }[]; answer(app: string, viewer: string, request: string, reply: string): unknown };
 
 /** An app's owning agent and app task from the grants table, when that agent has a fast lane to answer in it. */
-export function appTaskOf(g: LaneGrants, app: string): { owner: string; task: string } | undefined {
+function appTaskOf(g: LaneGrants, app: string): { owner: string; task: string } | undefined {
   const a = g.apps && Object.hasOwn(g.apps, app) ? g.apps[app] : undefined;
   const owner = typeof a?.owner === "string" ? a.owner : "", task = typeof a?.task === "string" ? a.task : "";
   return owner && task && typeof g.agents?.[owner]?.chat_task === "string" ? { owner, task } : undefined;
@@ -80,11 +80,11 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
     },
 
     /** Every viewer thread with an open ask, for the lane's scan: the owning agent, the app, its app task and the viewer. */
-    threads(): { agent: string; app: string; task: string; viewer: string }[] {
+    threads(): { agent: string; app: string; task: string; viewer: string; open: string[] }[] {
       const g = grantsFile();
       return (intake()?.threads() ?? []).flatMap((t) => {
         const at = appTaskOf(g, t.app);
-        return at ? [{ agent: at.owner, app: t.app, task: at.task, viewer: t.viewer }] : [];
+        return at ? [{ agent: at.owner, app: t.app, task: at.task, viewer: t.viewer, open: t.open }] : [];
       });
     },
 

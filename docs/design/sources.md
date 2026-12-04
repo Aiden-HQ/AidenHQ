@@ -18,6 +18,11 @@ start and grants SELECT on its views to `agents_open`. apps-mcp sets up the role
 warehouse's first start, after a recreate and whenever the list changes; a source that leaves the list keeps its role and
 data. A fresh install sees an empty warehouse until each source module is connected.
 
+Apps read a source only by declaring it (registry `sources: [github]`, needs `database: warehouse`): apps-mcp keeps a NOLOGIN
+read role `read_<schema>` per readable source holding USAGE on the schema and SELECT on exactly the relations `agents_open`
+can read, and makes each declaring app's (and preview's) login a member of it, reconciled every loop tick
+(`src/app-sources.ts`, `sql/app-sources.sql`). Compile refuses a name that isn't a readable source.
+
 | Schema | Writer | Covers |
 |---|---|---|
 | `src_slack` | slack-live | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). The bot's workspace (its own `auth.test`: team and domain, so live rows need no Slack sign-in) is teed live from Socket Mode before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). A 15-minute gap sync per workspace, read with the owner's sign-in there (its own budget share and its own ingest run, `gap-sync` for the primary and `gap-sync:<team>` for another), covers disconnects and is the only feed of the other workspaces; a weekly full re-read of the last week tombstones what Slack no longer returns. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |

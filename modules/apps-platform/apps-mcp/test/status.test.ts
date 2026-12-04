@@ -8,7 +8,7 @@ import { createPlatform } from "../src/platform.js";
 import { buildServer } from "../src/mcp.js";
 import { previewApp } from "../src/previews.js";
 import type { TlsCheck } from "../src/doors.js";
-import { isSensitive, parseApp } from "../src/registry.js";
+import { parseApp } from "../src/registry.js";
 import { canaryContent, type CanaryResult } from "../src/canary.js";
 
 // The status row carries the running commit, who
@@ -16,10 +16,10 @@ import { canaryContent, type CanaryResult } from "../src/canary.js";
 describe("status row", () => {
   const setup = () => {
     const dir = mkdtempSync(join(tmpdir(), "status-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d }\n");
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
       { warn: () => {}, info: () => {} },
     );
     return p;
@@ -42,17 +42,16 @@ describe("status row", () => {
 // A panel is an app pinned into the board's nav: the status row carries its label and the app's own URL (the gate's host
 // for a shared app), which is all the board needs to link to it. Pinning is sensitive, so an agent proposes it as a card.
 describe("panel", () => {
-  it("reaches the board through the status row with the shared app's URL, and only an apply may set it", async () => {
+  it("reaches the board through the status row with the shared app's URL", async () => {
     const dir = mkdtempSync(join(tmpdir(), "panel-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: reading, repo: example-org/reading, owner: a, description: d, port: 4100, panel: Reading list, share: { host: reading.example.com, aud: aud-reading-1 } }\n");
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
       { warn: () => {}, info: () => {} },
     );
     expect(await p.status(p.find("reading"))).toMatchObject({ panel: "Reading list", url: "https://reading.example.com" });
     const plain = { name: "notes", repo: "example-org/notes", owner: "a", description: "d" };
-    expect(isSensitive(parseApp({ ...plain, panel: "Notes" }), [])).toBe(true);
     expect(() => parseApp({ ...plain, panel: "<script>" })).toThrow(/panel label/);
     expect(() => parseApp({ ...plain, panel: "approvals" })).toThrow(/board's own tabs/);
   });
@@ -61,12 +60,12 @@ describe("panel", () => {
   // loopback link would only be refused), and previews.ts makes no preview; with the node, both open on it.
   it("gives an app and its previews the apps node's URL only when the node is the instance's door", async () => {
     const dir = mkdtempSync(join(tmpdir(), "status-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: local/notes, owner: a, description: d, port: 8123 }\n");
     const make = (urlBase: string, node: string) => {
       writeFileSync(join(dir, "apps-node"), node);
       return createPlatform(
-        { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase, appsNodeFile: join(dir, "apps-node"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, nodeStatus: async () => ({ BackendState: "Running" }) },
+        { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase, appsNodeFile: join(dir, "apps-node"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, nodeStatus: async () => ({ BackendState: "Running" }) },
         { warn: () => {}, info: () => {} },
       );
     };
@@ -87,12 +86,12 @@ describe("panel", () => {
 describe("doors", () => {
   const make = (gate: object | undefined, tls: TlsCheck = async () => false) => {
     const dir = mkdtempSync(join(tmpdir(), "doors-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: local/notes, owner: a, description: d, port: 8123 }\n  - { name: quiet, repo: local/quiet, owner: a, description: d, port: 8124, expose: false }\n");
     writeFileSync(join(dir, "apps-node"), "none\n");
     if (gate) writeFileSync(join(dir, "gate.json"), JSON.stringify(gate));
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", appsNodeFile: join(dir, "apps-node"), gateFile: join(dir, "gate.json"), doorsFile: join(dir, "doors.json"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, tlsCheck: tls },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", appsNodeFile: join(dir, "apps-node"), gateFile: join(dir, "gate.json"), doorsFile: join(dir, "doors.json"), edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, tlsCheck: tls },
       { warn: () => {}, info: () => {} },
     );
     return { p, dir };
@@ -183,16 +182,16 @@ describe("doors", () => {
 describe("app_status previews", () => {
   const make = () => {
     const dir = mkdtempSync(join(tmpdir(), "previews-status-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: local/notes, owner: a, description: d, port: 8123 }\n");
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
       { warn: () => {}, info: () => {} },
     );
     return p;
   };
   const callStatus = async (p: ReturnType<typeof createPlatform>) => {
-    const server = buildServer(p, { id: "id", key: "reader", name: "reader", roles: [] }, { dir: "", pushUrl: "" }, async () => {});
+    const server = buildServer(p, { id: "id", key: "reader", name: "reader", roles: [] });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -230,13 +229,13 @@ describe("app_page_canary registration", () => {
   // lists no tool it can never run (no listener binds, no session mints).
   const tools = async (gateFile?: string) => {
     const dir = mkdtempSync(join(tmpdir(), "canary-tool-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: local/notes, owner: a, description: d }\n");
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, ...(gateFile ? { gateFile } : {}) },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, ...(gateFile ? { gateFile } : {}) },
       { warn: () => {}, info: () => {} },
     );
-    const server = buildServer(p, { id: "id", key: "reader", name: "reader", roles: [] }, { dir: "", pushUrl: "" }, async () => {});
+    const server = buildServer(p, { id: "id", key: "reader", name: "reader", roles: [] });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
@@ -262,10 +261,10 @@ describe("app_page_canary registration", () => {
 describe("app_run plan", () => {
   it("refuses the running revision a failed watch left disqualified, whatever older rows say", async () => {
     const dir = mkdtempSync(join(tmpdir(), "plan-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d }\n");
     const p = createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir } },
       { warn: () => {}, info: () => {} },
     );
     const row = (sha: string, status: string, by = "auto-deploy", detail = "") => p.store.addDeploy({ app: "notes", sha, images_json: "[]", by, at: 1, status, detail });

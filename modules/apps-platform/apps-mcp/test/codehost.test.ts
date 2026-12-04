@@ -7,7 +7,7 @@ import { describe, expect, it } from "bun:test";
 import { createServer } from "node:http";
 import { codeHostOps, localChanges, withLocal } from "../src/codehost.js";
 import { createEngine } from "../src/deploy.js";
-import { checkout, checkoutPr, commitPush, syncRegistry } from "../src/git.js";
+import { checkout, checkoutPr } from "../src/git.js";
 import { previewApp, previewTick, type PreviewDeps } from "../src/previews.js";
 import { parseApp } from "../src/registry.js";
 import { openStore } from "../src/store.js";
@@ -102,24 +102,10 @@ async function fakeKernel(answer: (op: string, body: any) => { status?: number; 
 }
 
 describe("code host ops", () => {
-  it("registry push is one commit op: on the synced head, with no git push", async () => {
-    const t = mkdtempSync(`${tmpdir()}/reg-`);
-    sh(t, "init", "-q", "-b", "main", "registry");
-    writeFileSync(`${t}/registry/apps.yaml`, "apps: []\n");
-    sh(`${t}/registry`, "add", "-A"), sh(`${t}/registry`, "commit", "-qm", "init");
-    const head = sh(`${t}/registry`, "rev-parse", "HEAD");
-    writeFileSync(`${t}/registry/apps.yaml`, "apps:\n  - name: demo\n");
-    const k = await fakeKernel(() => ({ json: { sha: "c".repeat(40) } }));
-    try {
-      await commitPush({ appsData: "/a", gitDir: "/g", ops: codeHostOps(k.url, "key") }, `${t}/registry`, "apps.yaml", "apps: add demo", "https://github.com/acme/aidenhq-instance.git");
-      expect(k.seen).toEqual([{ op: "commit", body: { repo: "acme/aidenhq-instance", branch: "main", path: "apps.yaml", content: "apps:\n  - name: demo\n", parent: head, message: "apps: add demo" } }]);
-      expect(sh(`${t}/registry`, "rev-parse", "HEAD")).toBe(head); // nothing committed locally
-    } finally { k.close(); }
-  });
-  it("fetch writes the bundle and fetches it into the app's bare repo; the registry sync resets onto it", async () => {
+  it("fetch writes the bundle and fetches it into the app's bare repo", async () => {
     const t = mkdtempSync(`${tmpdir()}/bundle-`);
     sh(t, "init", "-q", "-b", "main", "src");
-    writeFileSync(`${t}/src/apps.yaml`, "apps: []\n");
+    writeFileSync(`${t}/src/compose.yaml`, "services: {}\n");
     sh(`${t}/src`, "add", "-A"), sh(`${t}/src`, "commit", "-qm", "init");
     const head = sh(`${t}/src`, "rev-parse", "HEAD");
     sh(`${t}/src`, "bundle", "create", "-q", `${t}/main.bundle`, "main");
@@ -129,9 +115,7 @@ describe("code host ops", () => {
       sh(t, "init", "-q", "--bare", "app.git");
       await ops.fetch("acme/app", "refs/heads/*", `${t}/app.git`);
       expect(sh(t, "--git-dir", `${t}/app.git`, "rev-parse", "refs/remotes/origin/main")).toBe(head);
-      await syncRegistry({ appsData: "/a", gitDir: "/g", ops }, `${t}/registry`, "https://github.com/acme/aidenhq-instance.git");
-      expect(readFileSync(`${t}/registry/apps.yaml`, "utf8")).toBe("apps: []\n");
-      expect(k.seen.map((x) => [x.op, x.body.repo, x.body.ref])).toEqual([["fetch", "acme/app", "refs/heads/*"], ["fetch", "acme/aidenhq-instance", "refs/heads/main"]]);
+      expect(k.seen.map((x) => [x.op, x.body.repo, x.body.ref])).toEqual([["fetch", "acme/app", "refs/heads/*"]]);
     } finally { k.close(); }
   });
 });

@@ -12,7 +12,7 @@ import type { LaneAgent } from "../../modules/chat-lane/connections/lane/src/lan
 import { createLane } from "../src/lane.ts";
 import { createSignin } from "../src/signin.ts";
 import { laneCaller } from "../src/identity.ts";
-import { tag } from "../src/outcomes.ts";
+import { lanePoster, tag } from "../src/outcomes.ts";
 
 const AGENT = "00000000-0000-4000-8000-0000000000a1";
 const ANN = "ann@example.com", BOB = "bob@example.com";
@@ -20,14 +20,15 @@ const ANN = "ann@example.com", BOB = "bob@example.com";
 test("an ask reaches the owning agent's thread for that viewer and its reply only that viewer's route", async (t) => {
   // The app task, as Paperclip keeps it: each post once per job, as the agent.
   const comments: { id: string; body: string; authorAgentId: string; createdAt: string }[] = [];
-  const postAsAgent = async (agent: string, task: string, job: string, body: string, kind = "lane") => {
-    assert.equal(task, "app-task");
-    const key = tag(job, kind);
+  // The kernel's own lane poster, over an outcome post that keeps Paperclip's shape (each tag once, as the agent).
+  const postAsAgent = lanePoster({ post: async (job: { id: string; agent: string; task: string }, req: { kind: string; body: string }) => {
+    assert.equal(job.task, "app-task");
+    const key = tag(job.id, req.kind);
     const had = comments.find((c) => c.body.endsWith(key));
-    if (had) return { id: had.id };
-    comments.push({ id: `00000000-0000-4000-8000-${String(comments.length + 1).padStart(12, "0")}`, body: `${body}\n\n${key}`, authorAgentId: agent, createdAt: new Date(Date.now() + comments.length).toISOString() });
-    return { id: comments.at(-1)!.id };
-  };
+    if (had) return { comment: had.id };
+    comments.push({ id: `00000000-0000-4000-8000-${String(comments.length + 1).padStart(12, "0")}`, body: `${req.body}\n\n${key}`, authorAgentId: job.agent, createdAt: new Date(Date.now() + comments.length).toISOString() });
+    return { comment: comments.at(-1)!.id };
+  } } as never);
   const grants = { agents: { [AGENT]: { key: "tracker-agent", chat_task: "chat-task" } }, apps: { tracker: { owner: AGENT, task: "app-task" } } };
   let access: ReturnType<typeof createAppAccess>;
   const lane = createLane({ once: (async (_k: string, fn: (retry: boolean) => Promise<unknown>) => ({ value: await fn(false) })) as never, owner: (async () => ({ status: 500 })) as never, postAsAgent, grantsFile: () => grants, intake: () => access });
@@ -57,7 +58,7 @@ test("an ask reaches the owning agent's thread for that viewer and its reply onl
 
   // The lane: the threads open now, and ann's thread holds ann's line only, as the viewer.
   const threads = lane.threads();
-  assert.equal(threads.length, 2);
+  assert.deepEqual(threads.map((x) => x.open), [[ann.json.id], [bob.json.id]]);
   const annThread = threads.find((x) => comments.find((c) => c.body.startsWith(ANN))!.body.includes(`lane-v${x.viewer}-`))!;
   const thread: LaneAgent = { key: `tracker-agent~tracker~${annThread.viewer}`, id: AGENT, name: "Tracker", chatTask: annThread.task, model: "m", reasoning: "off", deadlineS: 8, prompt: "", tools: [], thread: { app: "tracker", viewer: annThread.viewer } };
   const kernel = async (method: string, path: string, body?: any) => {

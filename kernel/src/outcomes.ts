@@ -208,8 +208,8 @@ export type Outcomes = ReturnType<typeof createOutcomes>;
  * the kernel resolves both.
  */
 export function lanePoster(outcomes: Outcomes) {
-  return async (agent: string, task: string, job: string, body: string): Promise<{ id: string }> => ({
-    id: String((await outcomes.post({ id: job, agent, task }, { kind: "lane", body, scope: "listed" })).comment),
+  return async (agent: string, task: string, job: string, body: string, kind: "lane" | "viewer" = "lane"): Promise<{ id: string }> => ({
+    id: String((await outcomes.post({ id: job, agent, task }, { kind, body, scope: "listed" })).comment),
   });
 }
 

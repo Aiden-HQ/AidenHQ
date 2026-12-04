@@ -28,7 +28,7 @@ function setup() {
     auditApi: () => {},
   };
   const call = async (args: Record<string, unknown>) => {
-    const server = buildServer(p as never, { id: "id", key: "reader", name: "reader", roles: [] }, { dir: "", pushUrl: "" }, async () => {});
+    const server = buildServer(p as never, { id: "id", key: "reader", name: "reader", roles: [] });
     const [ct, st] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: "test", version: "1" });
     await Promise.all([server.connect(st), client.connect(ct)]);

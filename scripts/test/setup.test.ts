@@ -13,13 +13,13 @@ test("dry run prints the plan and no secrets", () => {
     "DRY RUN",
     "env AIDENHQ_EXPOSURE=tailscale AIDENHQ_NO_TAILSCALE=0 AIDENHQ_USER=alice AIDENHQ_CHECKOUT=", // the machine, for this user, on the tailnet
     "git init --quiet --bare -b main /home/alice/aidenhq-instance.git", // the local instance repo
-    ".env: AIDENHQ_INSTANCE_PUSH_URL=/home/alice/aidenhq-instance.git",
+    ".env: AIDENHQ_INSTANCE_REMOTE=/home/alice/aidenhq-instance.git",
     ".env: BOARD_LAN_URL=https://alice.tail1234.ts.net",
     ".env: APPS_URL_BASE=https://aidenhq-alice-apps.tail1234.ts.net", // apps on their own tailnet node, never the board's name
     "with OPENROUTER_MANAGEMENT_KEY,AIDENHQ_SECRETS_DIR) node", // the key goes in through the environment
     "openrouter-key.ts create aidenhq-alice",
     "write /home/alice/.config/aidenhq/modules/google/google_oauth.json",
-    "write /home/alice/aidenhq-instance/apps.yaml", // instance.yaml's heredoc ends where it should
+    "write /home/alice/aidenhq-instance/agents/engineer.md", // instance.yaml's heredoc ends where it should
     "ops/apply-config.sh",
     "tailscale serve --bg --https=443 http://127.0.0.1:3121",
   ]) assert.ok(out.includes(want), `missing: ${want}\n${out}`);

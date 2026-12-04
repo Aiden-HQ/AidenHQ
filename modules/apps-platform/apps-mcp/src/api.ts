@@ -121,7 +121,7 @@ export async function targetContainer(app: App, service: string, resolve: Resolv
   return c.Id;
 }
 
-export interface ApiDeps { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }
+interface ApiDeps { sign: Sign; send: Send; target: (app: App, service: string) => Promise<string>; audit?: (o: object) => void }
 type ApiResult = { status: number; headers: ResponseHeaders; body: unknown };
 
 /** `target`: where the request is sent from (platform.ts targetApi): the app's container, or hosted its pod's address. */

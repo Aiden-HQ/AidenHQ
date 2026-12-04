@@ -19,11 +19,12 @@ import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import { remoteBuild } from "../../scripts/compiler/services.ts";
-import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
+import { appSharingChanges, authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
-import type { Requester } from "./records.ts";
+import { APPS_MOVE, type Requester } from "./records.ts";
+import { APPS_FILE, appsOf, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
 
 /** What the board forwards of the owner's sign-in: his board session token, or his MCP client's bearer and the resource it was minted for. */
 export type Credential = { board: string } | { mcp: { token: string; resource: string } };
@@ -751,7 +752,35 @@ export function createSettingsChanges(d: SettingsDeps) {
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     return commit(repo, p.base, taskId as string, issue, p.typed, p.files, undefined, account ? { account, via: "save" } : undefined);
   }
-  return Object.assign(apply, { asAgent, ownerTask, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
+  /**
+   * A leftover apps.yaml moved into modules (scripts/compiler/apps-move.ts): written by the code host on a branch named for that
+   * apps.yaml's text and main's head, filed as a kernel.apply on the kernel task `task` gives it (one per text), tiered like any
+   * instance change. Nothing while the instance has no apps.yaml, while an apply on that task is open, landed or rejected, or
+   * when one already failed on this same main (an apply that failed because main moved is filed again on the new main).
+   */
+  async function moveApps({ task, filed }: { task: (t: { title: string; description: string; source: string; role: string; quiet: true }) => Promise<{ id: string }>; filed: (task: string) => { state: string; branch: string }[] }) {
+    const repo = d.instanceRepo();
+    if (!repo) return undefined;
+    const names = appsOf((await d.main([APPS_FILE])).texts.get(APPS_FILE)).map((e) => String(e.name));
+    const { base, texts } = await d.main([APPS_FILE, "instance.yaml", ...names.flatMap((n) => [`modules/${n}/module.yaml`, `modules/${n}-app/module.yaml`])]);
+    const apps = texts.get(APPS_FILE);
+    if (apps === undefined) return undefined;
+    const key = blobSha(apps).slice(0, 12);
+    const t = await task({ title: "Move apps.yaml into modules", source: `kernel:apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in the instance's apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and removes apps.yaml: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes once the apply lands." });
+    const branch = `settings/apps-move-${key}-${base.slice(0, 12)}`;
+    if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
+    // Local modules as main has them (the manifests just read), every other module from the catalog: what compile sees on that main.
+    const locals = [...texts].flatMap(([p, t]) => { const n = /^modules\/([^/]+)\/module\.yaml$/.exec(p)?.[1]; return n ? [{ name: n, tier: "local", kind: (YAML.parse(t) ?? {}).kind }] : []; });
+    const modules = [...sources().catalog.filter((m) => m.tier !== "local").map((m) => ({ name: String(m.name), tier: m.tier, kind: m.kind })), ...locals];
+    const moved = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), modules });
+    // instance.yaml's untouched lines keep their own spacing (its writer for every settings change), so the card's diff is the move.
+    const files = new Map([...moved].map(([p, t]) => [p, p === "instance.yaml" && t !== null && texts.has(p) ? yamlText(YAML.parseDocument(t), texts.get(p)!) : t]));
+    const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });
+    const r = await d.file({ repo, branch, sha }, t.id, APPS_MOVE);
+    d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });
+    return r;
+  }
+  return Object.assign(apply, { asAgent, ownerTask, moveApps, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {
@@ -773,8 +802,10 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
       // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
       const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
-      const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
-      const before = (() => { try { return lists(); } catch { return {}; } })();
+      // Each side's agents' skill lists and its registry's apps (the owner's sharing merged in).
+      const side = () => { const out = compileTree(product, dir); return { lists: Object.fromEntries(Object.entries<Dict>(out.paperclip.agents).map(([k, a]) => [k, (a.skills ?? []) as string[]])), apps: (out.apps.apps ?? []) as Dict[] }; };
+      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, apps: [] as Dict[] }; } })();
+      const before = was.lists;
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;
         if (t === undefined) rmSync(join(dir, f), { force: true });
@@ -783,7 +814,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       // The tree as this commit would leave it, by checkoutTree's own bounds: an apply that grows it past them is refused
       // here, never landed as a main the next apply couldn't load as its base.
       treeSize(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return { path: p.slice(dir.length + 1), size: statSync(p).size }; }), "would be");
-      const after = lists();
+      const now = side();
+      const after = now.lists;
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
       // Each local skill an agent starts using, with its text and references (a reference directs the agent as SKILL.md does).
@@ -798,7 +830,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
       }));
       const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
-        .filter((d) => d.changes.some((x) => x.what !== "text only"));
+        .filter((d) => d.changes.some((x) => x.what !== "text only"))
+        .concat(appSharingChanges(was.apps, now.apps));
       return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
     } finally {
       rmSync(dir, { recursive: true, force: true });

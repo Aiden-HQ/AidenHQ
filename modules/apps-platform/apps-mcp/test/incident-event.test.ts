@@ -8,10 +8,10 @@ import { createPlatform, type AppsEvent } from "../src/platform.js";
 describe("incident event", () => {
   const setup = (event: (e: AppsEvent) => Promise<void>) => {
     const dir = mkdtempSync(join(tmpdir(), "incident-"));
-    const registryPath = join(dir, "apps.yaml");
+    const registryPath = join(dir, "apps.modules.yaml");
     writeFileSync(registryPath, "apps:\n  - { name: notes, repo: example-org/notes, owner: a, description: d }\n");
     return createPlatform(
-      { registryPath, modulesRegistryPath: join(dir, "apps.modules.yaml"), appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, event },
+      { registryPath, appsData: dir, secretsDir: dir, hostSecretsDir: dir, identityKeyFile: join(dir, "missing.pem"), identityKeysHostFile: join(dir, "keys.json"), dbPath: join(dir, "state.sqlite"), urlBase: "", edgeDir: dir, healthImage: "none", git: { appsData: dir, gitDir: dir }, event },
       { warn: () => {}, info: () => {} },
     );
   };

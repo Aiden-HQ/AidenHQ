@@ -13,17 +13,17 @@ export const VERDICTS = ["duplicate", "invalid", "fixed"] as const;
 export const VERDICT_LABELS: Record<(typeof VERDICTS)[number], string> = { duplicate: "duplicate", invalid: "invalid", fixed: "fixed" };
 /** Labels every automatic close skips, unless the entry names its own list. */
 export const PROTECTED_LABELS = ["roadmap", "wip", "blocked"];
-/** Product constants: triage runs per day per outside author on rejected issues, the ceiling on all unanswered runs (pending or rejected: a stranger's spam takes no verdict and runs up the bill), closes per resolved-check run, and days between an inactive issue's notice and close. */
+/** Product constants: the default per-repo cap on triage runs a day per outside author on rejected issues (`triage_cap_per_author_day`), the ceiling on all unanswered runs (pending or rejected: a stranger's spam takes no verdict and runs up the bill), closes per resolved-check run, and days between an inactive issue's notice and close. */
 export const TRIAGE_CAP_PER_AUTHOR_DAY = 5;
 export const TRIAGE_ADMISSION_PER_AUTHOR_DAY = 20;
 export const RESOLVED_CLOSES_PER_RUN = 10;
 export const INACTIVE_GRACE_DAYS = 14;
-const KEYS = ["repo", "fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "fix_label", "trusted", "protected_labels"];
+const KEYS = ["repo", "fixes", "security_prs", "triage", "features", "actions", "no_reply_days", "inactive_issue_days", "triage_cap_per_author_day", "fix_label", "trusted", "protected_labels"];
 const SHAPE = `{ ${KEYS.join(", ")} }`;
 /** Keys an older entry may still carry, with what replaced each: named in the refusal. */
 const REMOVED: Record<string, string> = {
   label: "it is now fix_label", issues: "it is now fixes", preset: "removed: set triage and features", triage_labels: "removed",
-  close: "removed: see actions", triage_cap_per_author_day: "removed: 5 a day is fixed", resolved_check: "removed: see actions.fixed and protected_labels",
+  close: "removed: see actions", resolved_check: "removed: see actions.fixed and protected_labels",
   needs_info_close_days: "it is now no_reply_days", stale_issues: "it is now inactive_issue_days", contributor_prs: "moved to Ship: quiet_pr_days on the repo's ship.repos entry",
   stale_days: "moved to Ship: quiet_pr_days on the repo's ship.repos entry",
   // Pull-request duties are Ship's (owner, 2026-11-27): each is a field of the repo's ship entry now.
@@ -47,6 +47,8 @@ export interface MaintainedRepo {
   no_reply_days: number | null;
   /** Give an issue quiet this many days one notice, close it INACTIVE_GRACE_DAYS later; null leaves it open (default). */
   inactive_issue_days: number | null;
+  /** Triage runs a day for one outside author once this many of their issues were rejected; past it new issues are held (default TRIAGE_CAP_PER_AUTHOR_DAY). */
+  triage_cap_per_author_day: number;
   fix_label: string;
   trusted: string[];
   protected_labels: string[];
@@ -101,6 +103,8 @@ export function parseRepos(raw: string): MaintainedRepo[] {
       if (!whole(e[k], 1)) throw new Error(`${where}: ${k} must be a whole number of days, 1 or more, or null (off)`);
       return e[k] as number;
     };
+    const cap = e.triage_cap_per_author_day ?? TRIAGE_CAP_PER_AUTHOR_DAY;
+    if (!whole(cap, 1)) throw new Error(`${where}: triage_cap_per_author_day must be a whole number, 1 or more`);
     const a = e.actions ?? {};
     if (typeof a !== "object" || Array.isArray(a) || Object.keys(a).some((k) => !(VERDICTS as readonly string[]).includes(k))) throw new Error(`${where}: actions is { ${VERDICTS.join(", ")} }, each ${ACTIONS.join(" | ")}`);
     const actions = Object.fromEntries(VERDICTS.map((v) => [v, one(`actions.${v}`, a[v], ACTIONS, "label")])) as MaintainedRepo["actions"];
@@ -108,7 +112,7 @@ export function parseRepos(raw: string): MaintainedRepo[] {
       repo: `${m[1]}/${m[2]}`, owner: m[1]!, name: m[2]!,
       fixes: bool("fixes", true), security_prs: bool("security_prs", false), triage: one("triage", e.triage, TRIAGE, "new"), features: bool("features", false),
       actions,
-      no_reply_days: days("no_reply_days"), inactive_issue_days: days("inactive_issue_days"),
+      no_reply_days: days("no_reply_days"), inactive_issue_days: days("inactive_issue_days"), triage_cap_per_author_day: cap,
       fix_label, trusted: [...new Set(trusted as string[])],
       protected_labels: e.protected_labels === undefined ? PROTECTED_LABELS : labelList(where, "protected_labels", e.protected_labels),
     };

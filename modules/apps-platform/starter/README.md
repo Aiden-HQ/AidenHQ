@@ -1,7 +1,7 @@
 # App starter
 
 What every new app's repo starts from: **Vite + React + TypeScript, Tailwind CSS 4 and shadcn/ui** (Radix primitives,
-lucide icons), served by a small Node server with no runtime dependencies. It works like a modern product out of the box and
+lucide icons), served by a small Node server (one runtime dependency, `pg`, for the data helpers). It works like a modern product out of the box and
 meets the design system's floors (the product's `modules/apps-platform/design-system/`): a sample top-bar shell, a page header, a summary that counts what the filters show, filters that apply as they change
 and live in the URL, a sortable table, details in a sheet that Back closes, toasts with Undo, and loading, error, empty,
 no-match and unknown-value states, in light and dark and every palette and preset. Everything beyond that page is a
@@ -25,7 +25,7 @@ bun run catalog   # the starter's dev-only component catalog (catalog.html): eve
 
 ## Publishing the port
 
-`compose.yaml` publishes the app on the host's loopback (`127.0.0.1:8080:8080`). On deploy the platform sets that host port to the app's `port:` in `apps.yaml` (pick a free one), so leave the line as it is. That port is what makes the app reachable: the board's Open link, the tailnet node and the checks all use it.
+`compose.yaml` publishes the app on the host's loopback (`127.0.0.1:8080:8080`). On deploy the platform sets that host port to the app's `port:` in its module's `apps:` entry (pick a free one), so leave the line as it is. That port is what makes the app reachable: the board's Open link, the tailnet node and the checks all use it.
 
 ## What's where
 
@@ -43,9 +43,29 @@ bun run catalog   # the starter's dev-only component catalog (catalog.html): eve
 | `src/styles/tokens.css`, `src/styles/shadcn.css` | The design system's theme, vendored unchanged. Never edit them here. |
 | `src/styles/presets/` | Theme presets (palette light and dark, accent, radius, fonts, density), vendored unchanged: `crisp`, `polished`, `editorial`, `dense`, `ops`, `indigo`, `soft`, `slate`, `minimal`, `graphite`. Pick one by importing it after `shadcn.css` in `src/index.css` and setting `<html data-palette="<name>">` in `index.html`, or adapt it in a `theme.css`. A starting point, not a rule. |
 | `THIRD_PARTY.md` | Where vendored component code comes from, and its licence. |
+| `src/server/db.ts`, `src/server/sources.ts`, `migrations/` | The app's data layer, below ("Data"): its own database, and the warehouse sources it declares. |
+| `src/hooks/use-rows.ts` | `useRows(path)`: the rows of a list from the app's own API; the data-bound blocks and `use-projects.ts` use it. |
 | `src/lib/navigation.tsx` | The app's navigation: `useLocation()` (path and query; re-renders on every change), `Link` (an `<a href>` that moves without a page load), `navigate(href)`, and `useUrlState()` for state in the query (`set` replaces, `push` adds a history entry for details). A link click, Back/Forward and a reload all render the page the URL names. |
 | `src/lib/agent.ts` | The page's line to the app's agent through the gate: `ask(text)`, `act(name, inputs)` (an action declared in the registry's `actions`), `reply(id)` to wait for the answer, and `feedback()` after the server stored what people sent into the app's intake (the owning agent wakes and reads it through the app; no text travels). |
 | `src/lib/csp.ts`, `public/theme.js` | The CSP nonce for Radix's run-time styles, and light/dark/palette before first paint. |
+
+## Data
+
+An app with `database: warehouse` has its own login and schema on the warehouse (`/run/secrets/DATABASE_URL`, its `search_path`
+is its own schema), and may declare `sources: [github]` to read those sources' views (`modules/apps-platform/README.md`).
+
+- **`src/server/db.ts`**: `sql` (a tagged template: `${value}` is always a parameter, `${sql`...`}` splices a fragment), `query(sql`...`)`
+  (rows), `db()` (the `pg` pool) and `ready()`, which applies `migrations/*.sql` once each in file-name order (`001_create_items.sql`,
+  `002_...`), every file in its own transaction with its row in `schema_migrations`. Change the schema with a new file, never by
+  editing one that has run. Call `await ready()` before `listen()`; `DATABASE_URL_FILE` points a local run at another URL file.
+- **`src/server/sources.ts`**: `view("github", "issues")` is the qualified name of a declared source's view, for use inside `sql`;
+  `readView("github", "issues", limit)` reads rows. A source the app didn't declare answers "permission denied"; add it to the
+  app's `sources:` and the grant follows within a couple of minutes.
+- **Import with the `.ts` extension** (`./src/server/db.ts`): node runs these files as they are, so no enums or other syntax that
+  needs a compiler (`erasableSyntaxOnly` in `tsconfig.json` checks). The image copies them and the production `node_modules`.
+- **Rows to the page:** a list API answers `{ items: [...] }`; `useRows(path)` loads it (loading, error, reload) and the blocks
+  `KpiFromRows`, `BarListFromRows` and `useRowsPage` (a paged table) take their rows from it. The sample `/api/items` is in-memory; point a
+  route at `query(...)` when the app has a database.
 
 ## The feature map
 

@@ -54,8 +54,9 @@ green, mergeable PRs. Each write is an approval record tiered by code from verif
 Tier 0 runs at once, the AI reviewer decides Tier 1, the owner decides Tier 2; the tier is never taken from untrusted
 text.
 
-**Apps platform (`apps-mcp`).** Long-running services that agents deploy and maintain. The registry is the instance's
-`apps.yaml` plus module apps. Each app runs sandboxed (no host access, no extra privileges) unless its registry entry
+**Apps platform (`apps-mcp`).** Long-running services that agents deploy and maintain. The registry is compiled from the
+modules' `apps:` entries (official or local) with the owner's settings for each app (`instance.yaml` `apps.<name>`: sharing
+and a nav pin). Each app runs sandboxed (no host access, no extra privileges) unless its registry entry
 grants it; apps that keep data or declare restricted roles deploy only on the owner's approval. App secrets are files
 mounted at `/run/secrets/<KEY>`, never environment variables. The DevOps Engineer owns app health.
 

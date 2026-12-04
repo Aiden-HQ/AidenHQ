@@ -21,7 +21,7 @@ export async function telegramSend(token: string, chatId: string, text: string):
 }
 
 /** An open app thread as the kernel lists it (GET /v1/channel/threads): the owning agent's id, the app, its app task and the viewer. */
-export interface OpenThread { agent: string; app: string; task: string; viewer: string }
+export interface OpenThread { agent: string; app: string; task: string; viewer: string; open: string[] }
 
 /**
  * The app threads the lane answers: each one the kernel lists as open becomes a lane agent of its own (`<agent>~<app>~<viewer>`,
@@ -38,8 +38,9 @@ export function appThreads(o: { agents: () => Record<string, LaneAgent>; list: (
         const base = Object.values(o.agents()).find((a) => a.id === t.agent);
         if (!base) continue;
         const key = `${base.key}~${t.app}~${t.viewer}`;
-        const { telegramToken: _, ...rest } = base;
-        known.set(key, { ...rest, key, chatTask: t.task, thread: { app: t.app, viewer: t.viewer } });
+        const thread: LaneAgent = { ...base, key, chatTask: t.task, thread: { app: t.app, viewer: t.viewer, open: t.open } };
+        delete thread.telegramToken; // a viewer's answers stay in the app
+        known.set(key, thread);
         open.push(key);
       }
       return open;
