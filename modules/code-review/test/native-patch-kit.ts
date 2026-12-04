@@ -1,6 +1,6 @@
 // Shared by the native-patch tests: the pinned Codex, a recording model endpoint, and a two-commit repository.
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,18 +13,11 @@ export const PIN = "0.166.0";
 export function codexDir() {
   const ver = (bin: string) => { try { return execFileSync(bin, ["--version"], { encoding: "utf8" }).includes(PIN); } catch { return false; } };
   if (ver("codex")) return "";
-  const prefix = join(tmpdir(), `codex-${PIN}`), bin = join(prefix, "node_modules", ".bin");
+  // Test files run in parallel: each installs into a directory of its own, so none reads or removes another's half-installed one.
+  const prefix = join(tmpdir(), `codex-${PIN}-${process.pid}`), bin = join(prefix, "node_modules", ".bin");
   if (!existsSync(join(bin, "codex"))) {
-    // Test files run in parallel: each installs into its own directory and renames it into place, so none reads a half-installed one.
-    const mine = `${prefix}.${process.pid}`;
-    mkdirSync(mine, { recursive: true });
-    try { execFileSync("npm", ["i", "--silent", "--prefer-offline", "--fetch-retries=0", "--fetch-timeout=30000", "--prefix", mine, `@openai/codex@${PIN}`], { stdio: "inherit" }); } catch { rmSync(mine, { recursive: true, force: true }); return null; }
-    // Another file's rename may have won; an interrupted install's leftovers (no binary) are replaced.
-    try { renameSync(mine, prefix); } catch {
-      if (!existsSync(join(bin, "codex"))) { rmSync(prefix, { recursive: true, force: true }); try { renameSync(mine, prefix); } catch { /* lost the race again: checked below */ } }
-      rmSync(mine, { recursive: true, force: true });
-    }
-    if (!existsSync(join(bin, "codex"))) return null;
+    mkdirSync(prefix, { recursive: true });
+    try { execFileSync("npm", ["i", "--silent", "--prefer-offline", "--fetch-retries=0", "--fetch-timeout=30000", "--prefix", prefix, `@openai/codex@${PIN}`], { stdio: "inherit" }); } catch { return null; }
   }
   return bin;
 }
