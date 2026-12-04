@@ -50,8 +50,10 @@ type Deps = {
   /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: the first poll lists from there, so
    *  mail between its last read and the first History poll still reaches Intake. */
   legacyInbox?: (account: string) => number | undefined;
-  /** Records a gap: mail the feed may have missed (a failed src_meta.ingest_run named gmail_feed). */
-  gap: (account: string, why: string) => Promise<void>;
+  /** Records a gap: mail the feed may have missed (a src_meta.ingest_run `gap` row named gmail_feed). */
+  gap: (source: string, account: string, why: string) => Promise<void>;
+  /** Records a normal pass (a src_meta.ingest_run row with status null): a clean poll is gmail_feed's recovery. */
+  pass: (source: string, account: string) => Promise<void>;
   link: (thread: string, account: string) => string;
   log: Log;
   now?: () => number;
@@ -224,7 +226,7 @@ export class MailFeed {
       events.push(...r.events.map((e) => ({ ...e, replay: FIRST_POLL })));
       if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
     }
-    await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap(account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
+    await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap("gmail_feed", account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
   }
 
   /** Gmail no longer holds the saved History id: current id first, then the listing, then the gap, then the new id. */
@@ -232,10 +234,10 @@ export class MailFeed {
     const profile = await ws.gmailProfile();
     const from = (savedAt ?? now - FALLBACK_LOOKBACK_MS) - OVERLAP_MS;
     const r = await this.listed(account, ws, from, { agents: true, mine, unknown });
-    await this.commit(account, r.events, profile.historyId, now, () => this.o.gap(account, `Gmail History expired for ${account}: re-listed the mail since ${isoAt(from)} (${r.complete ? "complete" : "incomplete: older mail in that window was not read"}); label changes in the gap are lost`));
+    await this.commit(account, r.events, profile.historyId, now, () => this.o.gap("gmail_feed", account, `Gmail History expired for ${account}: re-listed the mail since ${isoAt(from)} (${r.complete ? "complete" : "incomplete: older mail in that window was not read"}); label changes in the gap are lost`));
   }
 
-  /** Posts the events not posted before, then (after `between`) marks them seen and saves the History id, in one write. */
+  /** Posts the events not posted before, then (after `between`) marks them seen and saves the History id, in one write. A pass with no `between` recorded no gap, so once the events are posted and the id saved it is gmail_feed's recovery: a normal pass row. */
   private async commit(account: string, events: FeedEvent[], historyId: string, now: number, between?: () => Promise<void>): Promise<void> {
     const fresh = this.fresh(events);
     await this.o.post(fresh);
@@ -244,6 +246,7 @@ export class MailFeed {
       for (const e of fresh) this.o.state.markSeen(e.id, now);
       this.o.state.setHistory(account, historyId, now);
     });
+    if (!between) await this.o.pass("gmail_feed", account);
   }
   private fresh(events: FeedEvent[]): FeedEvent[] {
     const ids = new Set<string>();
@@ -273,10 +276,10 @@ export class MailFeed {
         const r = await this.listed(account, ws, from, { agents: false, mine: [], unknown: new Set(), replay: run }, exclude, until);
         await this.o.post(r.events);
         posted += r.events.length;
-        if (!r.complete) { complete = false; await this.o.gap(account, `reconcile ${run} for ${account} read only part of the mail since ${isoAt(from)}`); }
+        if (!r.complete) { complete = false; await this.o.gap("gmail_feed", account, `reconcile ${run} for ${account} read only part of the mail since ${isoAt(from)}`); }
       } catch (err) {
         complete = false;
-        await this.o.gap(account, `reconcile ${run} for ${account} failed: ${String((err as Error).message).slice(0, 200)}`);
+        await this.o.gap("gmail_feed", account, `reconcile ${run} for ${account} failed: ${String((err as Error).message).slice(0, 200)}`);
       }
     }
     return { posted, complete };

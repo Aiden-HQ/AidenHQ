@@ -53,12 +53,13 @@ function feedOf(g: ReturnType<typeof mailbox>, legacyInbox?: (account: string) =
   const dir = mkdtempSync(join(tmpdir(), "mailfeed-")), creds = join(dir, "creds.json");
   writeFileSync(creds, JSON.stringify({ client_id: "cid", primary: ME, accounts: { [ME]: { refresh_token: "r1", scopes: SCOPES } } }));
   const ws = new MultiWorkspace(creds, "primary", g.impl), state = new ReachState(join(dir, "state.json"));
-  const events: FeedEvent[] = [], gaps: { account: string; why: string; checkpoint?: string }[] = [], scopes: string[][] = [];
+  const events: FeedEvent[] = [], gaps: { source: string; account: string; why: string; checkpoint?: string }[] = [], passes: { source: string; account: string; history?: string }[] = [], order: string[] = [], scopes: string[][] = [];
   const feed = new MailFeed({
-    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void events.push(...e), scope: async (r) => (scopes.push(r), true), ...(legacyInbox ? { legacyInbox } : {}),
-    gap: async (account, why) => void gaps.push({ account, why, checkpoint: state.history(account)?.id }), link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW,
+    mail: () => ws, addresses: [], state, identities: new Identities((a) => ws.workspace(a)), post: async (e) => void (order.push("post"), events.push(...e)), scope: async (r) => (scopes.push(r), true), ...(legacyInbox ? { legacyInbox } : {}),
+    gap: async (source, account, why) => void (order.push(`gap:${source}`), gaps.push({ source, account, why, checkpoint: state.history(account)?.id })), pass: async (source, account) => void (order.push(`pass:${source}`), passes.push({ source, account, history: state.history(account)?.id })),
+    link: gmailLink, log: { warn: () => {}, info: () => {} }, now: () => NOW,
   });
-  return { ws, state, events, gaps, scopes, feed };
+  return { ws, state, events, gaps, passes, order, scopes, feed };
 }
 
 describe("the Gmail feed", () => {
@@ -108,11 +109,38 @@ describe("the Gmail feed", () => {
     expect(g.box.calls.filter((c) => c === "profile" || c === "list")).toEqual(["profile", "list"]); // the current id first, then the listing
     expect(t.events.map((e) => e.id)).toEqual([`${ME}:new`]); // no id twice
     expect(t.gaps).toHaveLength(1);
-    expect(t.gaps[0]).toMatchObject({ account: ME, checkpoint: "100" }); // the gap is recorded before the new id is adopted
+    expect(t.gaps[0]).toMatchObject({ source: "gmail_feed", account: ME, checkpoint: "100" }); // the gap is recorded before the new id is adopted
     expect(t.state.history(ME)?.id).toBe("900");
     g.box.expired = false;
     await t.feed.poll();
     expect(t.events).toHaveLength(1);
+  });
+
+  it("a gapped pass records gmail_feed and the next clean pass writes its clearing row, after the post and the saved id", async () => {
+    const old = { id: "old", threadId: "to", at: NOW - 30_000 }, fresh = { id: "new", threadId: "tn", at: NOW - 10_000 };
+    const g = mailbox({ messages: [old, fresh], profile: "900", listing: ["new", "old"] });
+    const t = feedOf(g);
+    t.state.setHistory(ME, "100", NOW - 60_000);
+    g.box.expired = true;
+    await t.feed.poll(); // expired History: a gmail_feed gap, no pass row
+    expect(t.gaps.map((x) => x.source)).toEqual(["gmail_feed"]);
+    expect(t.passes).toEqual([]);
+    g.box.expired = false;
+    await t.feed.poll(); // a clean pass: the clearing row, after the post and the new id
+    expect(t.passes).toEqual([{ source: "gmail_feed", account: ME, history: "900" }]);
+    expect(t.order.slice(-2)).toEqual(["post", "pass:gmail_feed"]); // the clean poll posted, saved the id, then wrote its clearing row
+  });
+
+  it("a gap followed by another gapped pass writes no clearing row", async () => {
+    const old = { id: "old", threadId: "to", at: NOW - 30_000 };
+    const g = mailbox({ messages: [old], profile: "900", listing: ["old"] });
+    const t = feedOf(g);
+    t.state.setHistory(ME, "100", NOW - 60_000);
+    g.box.expired = true;
+    await t.feed.poll();
+    await t.feed.poll(); // still expired: a second gap
+    expect(t.gaps.map((x) => x.source)).toEqual(["gmail_feed", "gmail_feed"]);
+    expect(t.passes).toEqual([]);
   });
 
   it("the first poll posts the retired inbox's backlog as a replay (never live: no summons, no routine), and only later mail live", async () => {
