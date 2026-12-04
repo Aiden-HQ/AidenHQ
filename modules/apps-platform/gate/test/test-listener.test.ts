@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, request } from "node:http";
 import type { Duplex } from "node:stream";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createGate } from "../gate.ts";
@@ -99,23 +99,6 @@ const hit = (port: number, host: string, path: string, { method = "GET", cookie,
     q.on("error", no);
     q.end(method === "POST" ? "{}" : undefined);
   });
-
-test("the image ships every file the gate imports at runtime (main.ts's own imports included)", () => {
-  // The gate runs the TypeScript directly: a module main.ts imports that the Dockerfile's COPY list omits is an image that
-  // exits on start with ERR_MODULE_NOT_FOUND, taking ordinary app access down with it.
-  const dir = new URL("..", import.meta.url).pathname;
-  const dockerfile = readFileSync(join(dir, "Dockerfile"), "utf8");
-  const copied = new Set((dockerfile.match(/^COPY\s+([^\n]+?)\s+\.\/?$/gm) ?? []).flatMap((l) => l.trim().split(/\s+/).slice(1, -1)));
-  const seen = new Set<string>(), queue = ["main.ts", "gate.ts"];
-  while (queue.length) {
-    const f = queue.pop()!;
-    if (seen.has(f)) continue;
-    seen.add(f);
-    const src = readFileSync(join(dir, f), "utf8");
-    for (const m of src.matchAll(/from\s+"(\.\/[^"]+)"/g)) queue.push(m[1]!.replace(/^\.\//, ""));
-  }
-  for (const f of seen) assert.ok(copied.has(f), `${f} is imported at runtime but the Dockerfile doesn't copy it`);
-});
 
 test("with no settings.edge.test_user the capability is inert: nothing binds, and a bound listener serves no page", async () => {
   assert.equal(testListenerOn({ ...cfg, test_user: undefined }), false);

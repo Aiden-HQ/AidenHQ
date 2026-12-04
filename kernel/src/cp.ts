@@ -508,7 +508,7 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
       for (let i = 0; i < items.length; i += BATCH_PARALLEL) {
         if (gone.signal.aborted) return out;
         if (outOfTime()) { truncated = true; return out; }
-        out.push(...(await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))));
+        for (const r of await Promise.all(items.slice(i, i + BATCH_PARALLEL).map(f))) out.push(r);
       }
       return out;
     };

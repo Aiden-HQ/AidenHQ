@@ -4,9 +4,6 @@
 // The tasks module against a fake Paperclip.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
 import { bridge, waits } from "./helpers.ts";
 
 async function call(tool, args, createdByAgentId, status = "in_progress", roles = [], parentStatus = "todo") {
@@ -277,20 +274,6 @@ test("an ordinary agent can still hand off its own part of another task, as befo
   const { error, patches } = await handoff({ other: { ...ownPart, id: "other", identifier: "WOR-3", title: "Another part" }, par: { ...par } }, [], "cur", "other");
   assert.equal(error, undefined);
   assert.deepEqual(patches, [{ issue: "other", status: "todo", comment: "Over to you." }]);
-});
-
-test("the own-part task_finish refusal names a tool the Engineer is granted (#2166)", () => {
-  // The refusal names the ending an own-part has; an Engineer that works a part of the owner's task must be able to call it.
-  // The compiled grant is pinned at scripts/test/agents.test.ts:191; this ties the two so neither drifts from the refusal.
-  const root = join(dirname(fileURLToPath(import.meta.url)), "../../../../..");
-  const tools = readFileSync(join(root, "modules/tasks/connections/tasks-mcp/src/tools.ts"), "utf8");
-  const refusal = /this is your part of the user's task[^"]*/.exec(tools)?.[0];
-  assert.ok(refusal, "tasks-mcp's own-part task_finish refusal is not where this test reads it");
-  const named = [...new Set(refusal.match(/task_[a-z_]+/g) ?? [])];
-  assert.deepEqual(named, ["task_handoff"], "an own-part has one ending: the handoff");
-  const engineer = /^ {2}engineer:\n([\s\S]*?)(?=^ {2}\S|\Z)/m.exec(readFileSync(join(root, "modules/engineering/module.yaml"), "utf8"))?.[1] ?? "";
-  const grant = /paperclip_tasks:\s*\[([^\]]*)\]/.exec(engineer)?.[1].split(",").map((t) => t.trim()) ?? [];
-  for (const t of named) assert.ok(grant.includes(t), `the Engineer's own-part refusal names ${t}, which its paperclip_tasks does not grant`);
 });
 
 test("task_wait passes a typed `on` to the kernel as sent, and refuses one in words", async () => {

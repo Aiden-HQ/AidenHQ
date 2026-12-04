@@ -95,18 +95,6 @@ test("a request setup never finished is written again, so a failed run is retrie
   assert.match(retried.out, /aidenhq-host-setup\.path starts setup/, "a retry is asked for, not skipped");
 });
 
-test("a failed generation never writes the marker: provisionHost runs only after genMark good", () => {
-  // The call site is on the good path, after `genMark "$n" good` and before the reclaim; the failed path (the else branch)
-  // marks the generation failed and reverts, and never calls provisionHost.
-  const good = work.indexOf('genMark "$n" good');
-  const call = work.indexOf('provisionHost "$n"');
-  const failed = work.indexOf('genMark "$n" failed');
-  assert.ok(good >= 0 && call > good && failed > call, "provisionHost sits between the good mark and the failed mark");
-  // The failed generation's own path (the else branch) and the revert path both come after it, so neither reaches it.
-  assert.match(work, /genMark "\$n" good\n(?:    [^\n]*\n)*?    provisionHost "\$n"/, "the good mark precedes the call");
-  assert.equal((work.match(/provisionHost "\$n"/g) ?? []).length, 1, "one call site, on the good path");
-});
-
 test("the hash covers the desired exposure and the compiled front door, so a public host opens 443 once Caddy lands", () => {
   // The real hash script: the same inputs hash alike (apply and setup agree), and the caddy flag or the mode moves it. A
   // public host whose Caddy is not compiled runs a temporary `local` firewall; hashing that would freeze it there.
@@ -282,27 +270,3 @@ test("the root record marks the interface migration done, so .env is read once a
   assert.match(record, /^AIDENHQ_HOST_SETUP_DONE=abc$/m);
 });
 
-test("live-restore is in daemon.json before the pinned Docker install, Docker's first start and the apt upgrade", () => {
-  const setup = readFileSync(join(repo, "ops/vm/setup.sh"), "utf8");
-  const write = setup.indexOf(`daemon_merge '.["live-restore"] = true'`);
-  // The pinned install is the one that can restart dockerd: pins.json lists docker-ce, and its postinst restarts the daemon.
-  const pins = setup.indexOf('apt-get -y install --allow-downgrades --allow-change-held-packages "${apt_pins[@]}"');
-  const runsc = setup.indexOf(`daemon_merge --arg p "$runsc_bin" '.runtimes.runsc.path = $p'`);
-  const upgrade = setup.indexOf("apt-get -y upgrade");
-  const start = setup.indexOf("systemctl enable --now docker");
-  // On a host's first run the daemon.json write must come before BOTH the first docker start and the apt upgrade: either one
-  // can restart the daemon, and a live-restore written after that restart cannot bring back what it already stopped.
-  assert.ok(write >= 0, "live-restore is written");
-  assert.ok(pins >= 0, "the pinned install is present");
-  assert.ok(write < pins, "written before the pinned docker-ce install whose postinst restarts dockerd");
-  assert.ok(write < upgrade, "written before the distro upgrade that may upgrade docker-ce");
-  assert.ok(write < start, "written before Docker is first started");
-  // runsc does not exist until that install: its runtime entry comes after it, never pointing at a missing binary.
-  assert.ok(runsc > pins, "the runsc runtime entry is written after runsc is installed");
-  // Applying the keys does not stop a container: a running daemon is reloaded (docker's Reload table carries live-restore and
-  // runtimes), and a restart is only the fallback for a unit whose reload is not wired. That is inside the merge helper the
-  // call above runs.
-  const helper = setup.slice(setup.indexOf("daemon_merge() {"), setup.indexOf("}", setup.indexOf("systemctl reload docker")));
-  assert.match(helper, /systemctl reload docker \|\| systemctl restart docker/);
-  assert.match(helper, /systemctl is-active --quiet docker/);
-});

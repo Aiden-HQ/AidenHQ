@@ -26,6 +26,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { npmCacheDir } from "../../services/computer/lib.ts";
 import { checkAttempt } from "./checkjobs.ts";
 import { emptyTrash, removeTree, trashAway } from "./trash.ts";
+import { maxOf } from "./extent.ts";
 
 export const IDLE_DAYS = 3, CLOSED_DAYS = 1, PRESSURE = 0.8, CACHE_DAYS = 7;
 /** How long the closed rule waits on the control plane's answer before it counts as none. */
@@ -41,7 +42,7 @@ const removeFrozen = (stateDir: string, kind: string, agent: string, task: strin
 };
 
 /** The fraction of each filesystem used (as `df` and the DiskSpaceLow rule count it), the fullest one. */
-export const diskUsed = (paths: string[]) => Math.max(...paths.map((p) => { try { const s = statfsSync(p); return 1 - s.bavail / s.blocks; } catch { return 0; } }));
+export const diskUsed = (paths: string[]) => maxOf(paths.map((p) => { try { const s = statfsSync(p); return 1 - s.bavail / s.blocks; } catch { return 0; } }));
 
 export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, log = () => {}, now = Date.now, used = () => diskUsed([workDir, stateDir, "/"]), stopping = () => false }: {
   db: DatabaseSync; workDir: string; stateDir: string;
@@ -56,7 +57,7 @@ export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, l
   /** Who used a folder: the (agent, task) pairs of its jobs, when the last one ended and when the last one started. */
   type Use = { pairs: { agent: string; task: string }[]; last: number; started: number };
   type Row = { agent: string; task: string; last: number; started: number };
-  const use = (rows: Row[]): Use | undefined => rows.length ? { pairs: rows.map(({ agent, task }) => ({ agent, task })), last: Math.max(...rows.map((r) => r.last)), started: Math.max(...rows.map((r) => r.started)) } : undefined;
+  const use = (rows: Row[]): Use | undefined => rows.length ? { pairs: rows.map(({ agent, task }) => ({ agent, task })), last: maxOf(rows.map((r) => r.last)), started: maxOf(rows.map((r) => r.started)) } : undefined;
   // Read in the folder's own synchronous step, so a job that ended while the pass yielded counts.
   const useIdent = (identifier: string) => use(db.prepare("SELECT agent, task, MAX(COALESCE(ended, at)) AS last, MAX(at) AS started FROM jobs WHERE identifier = ? GROUP BY agent, task").all(identifier) as Row[]);
   // An engine home's name is engineState's normalization of its (agent, task): its pairs are that engine's jobs whose pair
@@ -177,7 +178,7 @@ export const RUNTIME_DAYS = 7;
  */
 export function pruneSkillRuntimes({ companiesDir, log = () => {}, now = Date.now }: { companiesDir: string; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
   const ls = (d: string) => { try { return readdirSync(d); } catch { return []; } };
-  const newest = (d: string): number => Math.max(statSync(d).mtimeMs, ...ls(d).map((n) => statSync(join(d, n)).mtimeMs));
+  const newest = (d: string): number => maxOf(ls(d).map((n) => statSync(join(d, n)).mtimeMs), statSync(d).mtimeMs);
   for (const company of ls(companiesDir)) {
     emptyTrash(join(companiesDir, company, "codex-home", ".trash"), log);
     const root = join(companiesDir, company, "codex-home", "skill-runtimes");
