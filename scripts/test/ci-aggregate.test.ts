@@ -31,7 +31,8 @@ test("ci-required's gate fails a failed suite and passes skipped ones", () => {
 });
 
 test("the PR title is judged by the title workflow alone, in this repo and in the CI template", () => {
-  assert.doesNotMatch(read(".github/workflows/ci.yml"), /Conventional Commit/);
+  // ci.yml's jobs read no PR title: its `policy` job is the supply-chain vets alone.
+  assert.doesNotMatch(JSON.stringify(Object.values(workflow.jobs)), /title/i);
   for (const dir of [".github", "modules/ci/template/.github"]) {
     const title = parse(read(`${dir}/workflows/title.yml`)) as { on: { pull_request: { types: string[] } } };
     assert.deepEqual(title.on.pull_request.types, ["opened", "edited", "synchronize", "reopened"]);
