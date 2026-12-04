@@ -368,6 +368,17 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply("Done.\n<invoke><parameter/>text</invoke>"), "Done.", "a self-closing tag inside a block balances");
   assert.equal(sanitizeReply('Done.\n<invoke name="x" pa'), "Done.", "a cut second attribute is a dangling tag");
   assert.equal(sanitizeReply('The <invoke name="x\nKeep this line.'), 'The <invoke name="x\nKeep this line.', "a cut tag never spans a line");
+  assert.equal(sanitizeReply(`Look for the prefix <${bar}DSML in the raw response.`), `Look for the prefix <${bar}DSML in the raw response.`, "prose after a DSML prefix is the reply's own");
+  assert.equal(sanitizeReply(`Done.\n<${bar}DSML${bar}invoke name="x"`), "Done.", "a cut DSML tag still goes");
+  const unterminated = `<${bar}DSML ` + "plain words here. ".repeat(20_000);
+  const t1 = Date.now();
+  assert.equal(sanitizeReply(unterminated), unterminated.trimEnd(), "an unterminated tag mention stays");
+  assert.ok(Date.now() - t1 < 1_000, "an unterminated tag costs no rescan");
+  assert.equal(sanitizeReply("Example: <invoke>\nmore\n> </invoke>"), "Example: <invoke>\nmore\n> </invoke>", "a quoted closer is not paired with an earlier opener");
+  assert.equal(sanitizeReply("Example: <invoke>\nmore\n\\</invoke>"), "Example: <invoke>\nmore\n\\</invoke>", "an escaped closer is not paired either");
+  assert.equal(sanitizeReply("The <invoke> tag:\n```sh\necho hello\n```\n</invoke>"), "The <invoke> tag:\n```sh\necho hello\n```", "a fence between the tags stops the block");
+  assert.equal(sanitizeReply("The <invoke> tag.\n \nA real paragraph.\n</invoke>"), "The <invoke> tag.\n \nA real paragraph.", "a whitespace-only line stops the block");
+  assert.equal(sanitizeReply("Done.\n<invoke name=\"x\">\n<parameter>London</parameter>\n</invoke>"), "Done.", "a multi-line call block still goes whole");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 

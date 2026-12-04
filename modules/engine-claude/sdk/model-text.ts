@@ -176,13 +176,14 @@ export const hasToolMarkup = (text: string) => TOOL_TAG.test(text);
 /** A complete tool tag at one position (sticky), so a tag at the edge is found from its `<` without scanning the text. */
 const TOOL_TAG_AT = new RegExp(TOOL_TAG.source, "iy");
 const tagAt = (text: string, at: number) => {
-  TOOL_TAG_AT.lastIndex = at;
-  const tag = TOOL_TAG_AT.exec(text);
+  // A tag is a few hundred characters at most: bound the match so an unterminated one never rescans the reply.
+  TOOL_TAG_AT.lastIndex = 0;
+  const tag = TOOL_TAG_AT.exec(text.slice(at, at + 300));
   // The element's name alone (DSML's own spelling included), so a block closes only with its own opening tag.
   return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
 };
 /** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
-const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L[^<>\n]*)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
@@ -217,8 +218,12 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     if (t.closing) { if (open.push(t.name) > 4) return at; }
     else if (open.pop() !== t.name) return at;
     if (open.length === 0) {
-      // A blank line inside is not one block: the closing tag alone goes.
-      return text.slice(p, end).includes("\n\n") ? at : p;
+            // Only a block made of plain reply lines: a blank, fenced, quoted or escaped line in it means prose, and the closer alone goes.
+      for (let l = lineOf(starts, p); l <= lineOf(starts, at); l++) {
+        const line = text.slice(starts[l], l + 1 < starts.length ? starts[l + 1] : end);
+        if (fenced[l] || !/\S/.test(line) || /^\s*>|\\</.test(line)) return at;
+      }
+      return p;
     }
   }
   return at;
