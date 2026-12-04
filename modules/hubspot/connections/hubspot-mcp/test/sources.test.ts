@@ -130,7 +130,11 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
     if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
     return call(tool, args);
   };
-  await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20 }));
+  const partPass = { pass: {} as any };
+  await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20, ...partPass }));
+  // A bulk-edit pass that runs out of time records the counters it measured, unfinished: the whole-scope total it saw and
+  // the distinct ids it read.
+  expect(partPass.pass).toEqual({ total: 451, fetched: 400, finished: false });
   const first = part.scopes.get("contacts")!.cursor!;
   expect(first).toMatch(/^2026-09-01T04:00:00.000Z#\d+$/);
   const done = Number(first.split("#")[1]);
@@ -317,6 +321,38 @@ it("a resumed bulk-edit read that ends short keeps its own id checkpoint and rep
   expect(boundaries).toEqual(["0", "0", "0"]); // 100 - the overlap, floored at 0
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#100` }); // not past the unread time
   expect(pass).toEqual({ total: 2, fetched: 1, finished: false }); // the shortfall is visible on a resumed pass too, unfinished
+});
+
+it("a resumed bulk-edit pass that spends its budget still records the tie range it read, unfinished", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The pass starts inside the tie (#200), reads a full id page (201-400 of 600), and the budget runs out before the next
+  // query answers: it measured 400 of 600 in this range and must record that with finished false.
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return answer([], 0, 0);
+    if (Number(idf.value) === 100) return answer(range(201, 400), 200, 600);
+    await new Promise((r) => setTimeout(r, 40));
+    return answer([], 0, 0);
+  };
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${TIE}#200` });
+  const pass = {} as any;
+  await syncObject(store, call, "contacts", opts({ pass, deadline: Date.now() + 20 }));
+  expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+});
+
+it("a short page whose retry the budget refuses leaves the pass unfinished, with its counters recorded", async () => {
+  const T = new Date(NOW - 60_000).toISOString();
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const page = Array.from({ length: 50 }, (_, i) => contact(i + 1, T));
+  const { store } = fakeStore();
+  const pass = {} as any;
+  // The retry needs a 2 s wait; a 1 s budget refuses it, so the pass stopped early rather than reaching the search's end.
+  await syncObject(store, async () => answer(page, page.length, 100), "contacts", opts({ pass, deadline: Date.now() + 1000 }));
+  expect(pass.fetched).toBe(50);
+  expect(pass).toEqual({ total: 100, fetched: 50, finished: false });
 });
 
 it("a short tie whose first id page gives up keeps the pass start: the id switch is not a read boundary", async () => {

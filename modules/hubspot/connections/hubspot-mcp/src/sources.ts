@@ -200,7 +200,7 @@ export function selected(setting: string[]): string[] {
  * `state.tieGap`, the pass does not mark the time done even if it later pages to the tie's end, and the cursor stays there,
  * so the next pass re-reads from the tie's first id instead of skipping the rows the index hid.
  */
-async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number }, deadline: number): AsyncGenerator<CrmRecord> {
+async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: string; afterId?: string }, state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number }, deadline: number): AsyncGenerator<CrmRecord> {
   let since = Date.parse(from.sinceIso);
   let afterId = from.afterId;
   const shortOf = (returned: number, total: number | null) => returned < SEARCH_LIMIT && typeof total === "number" && total > returned;
@@ -224,7 +224,8 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
         answered = false,
         spent = false,
         gap = false, // the last accepted page was short of its own total
-        gapTotal: number | null = null; // the last total that page reported (a retry may omit it)
+        gapTotal: number | null = null, // the last total that page reported (a retry may omit it)
+        cutByBudget = false; // the budget refused a short page's retry: the pass stopped early, not at the search's end
       for (let attempt = 0; ; attempt++) {
         const answer = await bounded(searchPage(call, def, since), deadline);
         // No answer and nothing read: a failed pass, not a quiet empty one.
@@ -253,8 +254,11 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
             : { total: gapTotal, fetched: new Set(page.map((r) => r.id)).size };
         if (!gap) break;
         if (attempt + 1 >= SHORT_PAGE_ATTEMPTS) break;
-        // No budget for another retry delay: write the page in hand (the shortfall keeps the cursor). Past the deadline nothing new starts.
-        if (!(await wait())) break;
+        // No budget for another retry delay: write the page in hand (the shortfall keeps the cursor), but the pass stopped early, not at the search's end.
+        if (!(await wait())) {
+          cutByBudget = true;
+          break;
+        }
         if (Date.now() >= deadline) {
           spent = true;
           break;
@@ -277,7 +281,7 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       if (!gap) state.partial = partialBefore;
       firstWindow = false;
       newerWindowFirst = false;
-      if (returned < SEARCH_LIMIT) return void (state.ended = true);
+      if (returned < SEARCH_LIMIT) return void (state.ended = !cutByBudget);
       if (last > since) {
         since = last;
         if (Date.now() >= deadline) return void (state.ended = false);
@@ -306,6 +310,11 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       const answer = await bounded(searchTie(call, def, since, id), deadline);
       if (answer === "budget") {
         if (!last && state.seen.size === 0) throw new Error(`search_crm_objects (${def.objectType}) did not answer within the pass budget`);
+        // The ids this pass read against the range's total, even if it never reached the newer window: it measured them.
+        if (tieBase !== null) {
+          state.tieTotal = tieBase;
+          state.tieFetched = tieRead.size + tieDropped;
+        }
         if (short) {
           state.shortfall = true;
           state.partialOnly = true;
@@ -398,6 +407,10 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       state.partial = { total: tieTotal, fetched: tieRead.size + tieDropped };
       return void (state.ended = Date.now() < deadline);
     }
+    if (tieTotal !== null) {
+      state.tieTotal = tieTotal;
+      state.tieFetched = tieRead.size + tieDropped;
+    }
     state.tieId = undefined;
     // A tie read whole advances past it, unless the counts above disproved a boundary: then rows at its time were counted but
     // never served, and paging forward did not read them, so the cursor stays at that time for a re-read.
@@ -434,7 +447,7 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   // published late below the checkpoint is read, not skipped. A saved id that is not a number resumes as it always did.
   const resume = cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(0, Number(cursorId) - OVERLAP_IDS)) : cursorId;
   let tieId = resume || undefined;
-  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
+  const state: { ended: boolean; shortfall: boolean; partial?: { total: number; fetched: number }; partialOnly?: boolean; dropped: number; unusable: Set<string>; tieId?: string; tieGap?: string; doneMs?: number; total?: number | null; seen: Set<string>; windowRead?: Set<string>; windowTotal?: number; windowUnusable: Set<string>; windowDropped?: number; tieTotal?: number; tieFetched?: number } = { ended: false, shortfall: false, dropped: 0, unusable: new Set(), seen: new Set(), windowUnusable: new Set() };
   try {
     for await (const r of records(call, def, { sinceIso: newest, afterId: tieId }, state, o.deadline)) {
       let row: Row;
@@ -488,8 +501,10 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     if (state.partial && (state.partialOnly || !state.ended || !wholeShort)) measured = state.partial;
     else if (state.ended && whole) measured = whole;
   } else if (whole) measured = whole;
-  // A resumed pass starts inside a bulk edit, so it has no whole-scope total; the newer window it ends on is what it measured.
+  // A resumed pass starts inside a bulk edit, so it has no whole-scope total; the newer window it ends on, or the tie range it
+  // read before the budget ran out, is what it measured.
   else if (window) measured = window;
+  else if (state.tieTotal !== undefined) measured = { total: state.tieTotal, fetched: state.tieFetched ?? 0 };
   if (o.pass) {
     if (measured) {
       o.pass.total = measured.total;
