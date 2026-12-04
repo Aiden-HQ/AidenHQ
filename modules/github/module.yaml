@@ -76,7 +76,7 @@ settings:
   github_fleet_org:
     title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
-  # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 90 days of history within the background rate reserve (src_github.velocity_coverage shows progress).
+  # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 90 days of history within the background rate reserve (src_github.velocity_coverage shows progress). An owner named here that isn't in github_orgs or the fleet org gets velocity data only: its issues, PRs and boards are not synced.
   github_warehouse_coverage:
     title: Warehouse coverage
     default: []
@@ -229,8 +229,8 @@ services:
         GITHUB_MAINTAINER_REPOS: "${settings.maintainer_repos}"
         # The listed repos (compile derives them: the Maintainer's and Ship's lists while each module is on; comma-separated): the code host merges and closes there as in the fleet org (plan.ts, merges.ts) and the change feed watches them.
         GITHUB_LISTED_REPOS: "${settings.listed_repos}"
-        # Shared sources (src_github): the orgs it syncs (github_orgs, the fleet org and the owners github_warehouse_coverage names), and the velocity data's coverage (empty: every repo of those orgs).
-        GITHUB_SYNC_ORGS: "${settings.github_warehouse_orgs}"
+        # Shared sources (src_github): the orgs it syncs (github_orgs plus the fleet org), and the velocity data's coverage (empty: every repo of those orgs; an owner named there that isn't synced gets its velocity data only, never its issues or boards).
+        GITHUB_SYNC_ORGS: "${settings.github_sync_orgs}"
         GITHUB_WAREHOUSE_COVERAGE: "${settings.github_warehouse_coverage}"
         CACHE_DIR: /cache
         ALLOWED_ORGS: "${settings.github_sync_orgs}" # the orgs create_repo may create in: github_orgs plus the fleet org (compile derives it)

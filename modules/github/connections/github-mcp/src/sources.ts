@@ -331,7 +331,9 @@ async function retireOrg(store: SourceStore, org: string, scopes: string[], log:
 
 /** One sync pass (feed.ts's scheduler, every 15 minutes): each org in turn, recorded in src_meta.ingest_run (an unreadable org records its error). The configured list is authoritative: an org the writer still holds scope rows for that is no longer in it is retired first (retireOrg), orphans included. */
 export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger, coverage: string[] = []): () => Promise<void> {
-  const configured = new Set(orgs.map((o) => o.toLowerCase()));
+  // The velocity data's owners: the coverage's (any owner, an owner whose issues aren't synced included), else the synced orgs.
+  const velocityOrgs = coverage.length ? [...new Map(coverage.map((e) => [e.split("/")[0]!.toLowerCase(), e.split("/")[0]!])).values()] : orgs;
+  const configured = new Set([...orgs, ...velocityOrgs].map((o) => o.toLowerCase()));
   const retireRemoved = async () => {
     const held = new Map<string, string[]>(); // org (as the scope row spells it) -> its scope rows
     for (const scope of (await store.scopesByPrefix("")).keys()) {
@@ -353,9 +355,12 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
       } catch (err) {
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github sync failed");
       }
-      // The velocity data (velocity.ts) after the org's issues and PRs, its own recorded pass: a failure here never costs the next org its sync.
+    }
+    // The velocity data (velocity.ts) after the issues and PRs, its own recorded pass per owner: a failure here never costs another its sync.
+    const synced = new Set(orgs.map((o) => o.toLowerCase()));
+    for (const org of velocityOrgs) {
       try {
-        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, { coverage, log, pass }));
+        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, { coverage, issuesSynced: synced.has(org.toLowerCase()), log, pass }));
       } catch (err) {
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github velocity failed");
       }

@@ -43,7 +43,7 @@ as the signed-in owner or the App, background calls under the 20% rate reserve: 
 ids (a replay or an overlap re-read is a no-op), times are GitHub's own, and one item that doesn't parse is skipped and logged.
 
 **Coverage** is the setting `github_warehouse_coverage`: org or user names (every repo but forks and archived ones) and `owner/repo`
-entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. A repo entering coverage gets 90
+entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 90
 days of baseline rows (`baseline = true`, never the event log), read in passes of at most 10 minutes: each repo's place is saved, so a
 rate-limit wait or a restart resumes where it stopped. `src_github.velocity_coverage` shows how far each repo is read, and
 `src_meta.ingest_run` (scope `velocity:<org>`) records each pass: `total` = covered repos, `fetched` = repos fully baselined.

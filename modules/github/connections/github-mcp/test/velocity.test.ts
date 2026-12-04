@@ -32,7 +32,8 @@ function fake() {
         if (sql.includes("FROM src_github.pr_stat s")) {
           const checks = [...(tables.get("ci_check")?.values() ?? [])];
           return { rows: [...(tables.get("pr_stat")?.values() ?? [])].filter((s) => (params[0] as string[]).includes(s.repo.toLowerCase()) && s.source_updated_at >= params[1]
-            && checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha && c.status !== "completed")).map((s) => ({ repo: s.repo, number: s.pr_number })) };
+            && (checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha && c.status !== "completed")
+              || (s.state === "open" && !checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha)))).map((s) => ({ repo: s.repo, number: s.pr_number })) };
         }
         return { rows: [] };
       },
@@ -72,10 +73,10 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any } = {}) {
+function github(o: { walk?: (after: string | null) => any; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; deploys?: (after: string | null) => any; pushed?: string } = {}) {
   const queries: string[] = [];
   const repos = [
-    { full_name: "o/a", archived: false, fork: false, pushed_at: "2026-11-21T10:00:00Z", default_branch: "main" },
+    { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
     { full_name: "o/old", archived: true, fork: false, pushed_at: "2026-01-01T00:00:00Z", default_branch: "main" },
     { full_name: "o/fork", archived: false, fork: true, pushed_at: "2026-11-21T10:00:00Z", default_branch: "main" },
   ];
@@ -96,7 +97,7 @@ function github(o: { walk?: (after: string | null) => any; queue?: Record<number
         for (const [i, part] of q.split(/r\d+: repository/).slice(1).entries()) {
           data[`r${i}`] = Object.fromEntries([...part.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, o.queue?.[Number(m[1])] ?? null]));
         }
-        return { data, errors: [{ type: "FORBIDDEN", path: ["r9"] }] };
+        return { data, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
       }
       if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
       if (q.includes("releases(first")) {
@@ -104,6 +105,7 @@ function github(o: { walk?: (after: string | null) => any; queue?: Record<number
           releases: { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] },
         }])) };
       }
+      if (o.deploys) return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { deployments: o.deploys!(/after:"([^"]+)"/.exec(q)?.[1] ?? null) }])) };
       return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
         deployments: { pageInfo: { hasNextPage: false }, nodes: [{ id: "DEP3", environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt: "2026-11-21T09:12:00Z" } }] },
       }])) };
@@ -250,4 +252,59 @@ it("velocity: a baseline page whose pull request couldn't be read whole stays du
   await syncVelocity(store, gh, "o", { now: NOW + 900_000 });
   expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/31", "o/a/32"]);
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+});
+
+it("velocity: a named archived repo is covered, a recent push is read again, and an owner whose issues aren't synced still gets its new PRs", async () => {
+  const named = fake();
+  await syncVelocity(named.store, github().gh, "o", { coverage: ["o/old"], now: NOW });
+  expect([...named.tables.get("coverage_repo")!.keys()]).toEqual(["o/old"]);
+
+  const { store } = fake();
+  const hist = github({ pushed: "2026-11-21T23:50:00Z" });
+  await syncVelocity(store, hist.gh, "o", { now: NOW });
+  await syncVelocity(store, hist.gh, "o", { now: NOW + 600_000 }); // pushed 20 minutes ago: GraphQL may not have shown it yet
+  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(2);
+
+  const live = fake();
+  let updated = "2026-11-21T00:00:00Z";
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(61, updated)] }) });
+  await syncVelocity(live.store, g.gh, "o", { issuesSynced: false, now: NOW });
+  updated = "2026-11-22T00:30:00Z";
+  await syncVelocity(live.store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000 });
+  expect(live.tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z", baseline: false });
+});
+
+it("velocity: a PR GitHub errored on stays due while the rest of its batch lands, and an open PR with no check yet is read again", async () => {
+  const { store, tables, issues } = fake();
+  const noChecks = withContexts(41, []);
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 41: noChecks, 42: pr(42, "2026-11-21T20:00:00Z") },
+    queueErrors: [{ type: "INTERNAL", path: ["r0", "p42", "reviews"] }],
+  });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  issues.push(...[41, 42].map((number) => ({ repo: "o/a", number, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" })));
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/41"]);
+  g.queries.length = 0;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7_200_000 }); // 41 is current by the issue sync's clock, but has no check row
+  expect(g.queries.some((q) => q.includes("p41: pullRequest"))).toBe(true);
+});
+
+it("velocity: a deployment walk the pass can't finish saves its place and resumes there", async () => {
+  const { store, scopes } = fake();
+  const dep = (id: string) => ({ id, environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: null });
+  let blocked = true;
+  const g = github({ deploys: (after) => {
+    if (!after) return { pageInfo: { hasNextPage: true, endCursor: "d1" }, nodes: [dep("D1")] };
+    if (blocked) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
+    return { pageInfo: { hasNextPage: false }, nodes: [dep("D2")] };
+  } });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments).toMatchObject({ after: "d1", top: "2026-11-21T09:10:00Z" });
+  blocked = false;
+  g.queries.length = 0;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000 });
+  expect(g.queries.filter((q) => q.includes("deployments(")).length).toBe(1); // only the rest, from d1
+  expect(g.queries.find((q) => q.includes("deployments("))).toContain('after:"d1"');
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.through).toBeDefined();
 });
