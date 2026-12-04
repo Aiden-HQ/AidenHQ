@@ -27,8 +27,9 @@ describe("the Slack sign-in tile", () => {
 
   it("is named Slack alone on the board's banner; another connection keeps its name", () => {
     expect(bannerName("slack")).toBe("Slack");
+    expect(bannerName("slack_live")).toBe("Slack");
     expect(bannerName("jira")).toBe("Jira");
-    expect(dedupeNames([bannerName("slack"), bannerName("slack_live"), bannerName("jira")])).toEqual(["Slack", "Slack: Aiden's bot", "Jira"]);
+    expect(dedupeNames([bannerName("slack"), bannerName("slack_live"), bannerName("jira")])).toEqual(["Slack", "Jira"]);
     expect(dedupeNames([bannerName("slack"), bannerName("slack")])).toEqual(["Slack"]);
   });
 

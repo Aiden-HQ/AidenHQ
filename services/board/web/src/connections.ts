@@ -192,9 +192,10 @@ export function connectRows(d: ConnectionsData, can: { signIn: boolean }): { row
 
 /**
  * The board banner's short name for a connection: its name alone, never the Settings > Connections tile title (whose `slack`
- * reads "Slack: read as you" to say what it gates). Anything else keeps `displayName`.
+ * reads "Slack: read as you" and `slack_live` "Slack: Aiden's bot" to say what each gates). Both Slack rows are Slack, so a
+ * banner naming both names it once. Anything else keeps `displayName`.
  */
-const BANNER_NAMES: Record<string, string> = { slack: "Slack" };
+const BANNER_NAMES: Record<string, string> = { slack: "Slack", slack_live: "Slack" };
 export const bannerName = (name: string) => BANNER_NAMES[name] ?? displayName(name);
 
 /** The banner's names, one per short name: two owed rows that resolve alike (slack and slack_live) are named once. */

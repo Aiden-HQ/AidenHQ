@@ -33,6 +33,8 @@ export function ReconnectBanner({ can }: { can: Can }) {
   const lapsed = owed.every((w) => w === "Reconnect");
   const word = owed[0]!;
   const only = rows[0];
+  // Slack's tile title ("Slack: read as you") says the bot is separate; alone in the banner, say the same about its own sign-in.
+  const slack = one && names[0] === bannerName("slack");
   const action =
     single && only?.row.signIn && can.signIn ? (
       <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: bannerName(only.row.name), signIn: only.row.signIn }} variant="primary" word={word} />
@@ -45,7 +47,9 @@ export function ReconnectBanner({ can }: { can: Can }) {
     );
   return (
     <Banner tone="warn" action={action}>
-      {one && !lapsed ? (
+      {slack ? (
+        <><strong>{lapsed ? "The Slack sign-in needs reconnecting" : "The Slack sign-in isn't connected yet"}.</strong> Agents can't read Slack as you until you {lapsed ? "reconnect it" : "connect it"}.</>
+      ) : one && !lapsed ? (
         <><strong>{words(names)} isn't connected yet.</strong> Agents can't use it until you connect it.</>
       ) : (
         <><strong>{words(names)} {one ? "needs" : "need"} {lapsed ? "reconnecting" : "connecting"}.</strong> Agents can't use {one ? "it" : "them"} until you do.</>
