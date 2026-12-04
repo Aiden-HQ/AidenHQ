@@ -74,7 +74,7 @@
     const queue = h("div", { className: "card" },
       sec("Waiting for judgment", s.oldest_at ? `Oldest ${ago(s.oldest_at)}` : null,
         h("p", { className: "explain", textContent: "Set aside = dropped as noise by a rule; counts stay here." }),
-        h("div", { className: "stats" }, stat(s.pending, "waiting"), stat(s.offered, "being decided"), stat(s.today?.drop ?? 0, "set aside today"), stat(s.digested_today, "sent to you in a digest today")),
+        h("div", { className: "stats" }, stat(s.pending, "waiting"), stat(s.offered, "being decided"), stat(s.today?.drop ?? 0, "set aside today"), stat(s.digested_today, "set aside for a digest today")),
         ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}${i.resource_name ? ` in ${i.resource_name}` : ""}`, null, ago(i.at),
           i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`), "quiet") : null, i.url))
           : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));

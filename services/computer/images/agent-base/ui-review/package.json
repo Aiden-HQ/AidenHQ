@@ -5,7 +5,7 @@
   "type": "module",
   "description": "The UI review engine: capture, coverage queue, measurements, model review. Runs in the agent-base image (node main.ts).",
   "dependencies": {
-    "@aidenhq/sdk": "0.5.18",
+    "@aidenhq/sdk": "0.5.32",
     "axe-core": "4.14.1",
     "playwright-core": "1.65.1"
   }

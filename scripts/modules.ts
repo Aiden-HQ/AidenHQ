@@ -541,7 +541,7 @@ export const REMOVED_SETTINGS: Record<string, string> = {
   notify_attention: "gone: routine messages are digested, nothing is capped",
   notify_daily_cap: "gone: routine messages are digested, nothing is capped",
   notify_blocked: "gone: routine messages are digested, nothing is muted per agent",
-  notify_digest_hours: "a fixed 9:00, 13:00 and 18:00 owner-local",
+  notify_digest_hours: "a fixed 9:00 owner-local (one digest a day)",
   telegram_backfill_days: "a fixed 30 days",
   hubspot_history_days: "a fixed 365 days",
   history_days: "a fixed 365 days",

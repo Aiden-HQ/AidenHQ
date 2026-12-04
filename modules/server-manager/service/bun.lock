@@ -5,13 +5,13 @@
     "": {
       "name": "server-manager-service",
       "dependencies": {
-        "@aidenhq/sdk": "0.5.24",
+        "@aidenhq/sdk": "0.5.32",
         "pg": "8.23.1",
       },
     },
   },
   "packages": {
-    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.24", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-jn6MI/wZ7myO2AGS3X9f+X9MTM4n4aWtbForLQUGXF07Kv0UIA7HsDkcF+IhRSXDmlq9x80B00e5X6EnZ6yt7w=="],
+    "@aidenhq/sdk": ["@aidenhq/sdk@0.5.32", "", { "peerDependencies": { "@modelcontextprotocol/sdk": "^1.32.2", "pg": "^8.23.1", "pino": "^10.4.0", "zod": "^4.6.5" }, "optionalPeers": ["@modelcontextprotocol/sdk", "pg", "pino", "zod"], "bin": { "aidenhq-module-test": "dist/bin/aidenhq-module-test.js" } }, "sha512-4F+SIPYxdlIlM4ETREFdVG0BQHgmve2Nuat+qdyXa82CmAshn1bViG4XGKMC4r52YeJbxAW78/Kb6xiwxZmLXw=="],
 
     "pg": ["pg@8.23.1", "", { "dependencies": { "pg-connection-string": "^2.14.1", "pg-pool": "^3.14.0", "pg-protocol": "^1.16.1", "pg-types": "2.2.0", "pgpass": "1.0.5" }, "optionalDependencies": { "pg-cloudflare": "^1.4.1" }, "peerDependencies": { "pg-native": ">=3.0.1" }, "optionalPeers": ["pg-native"] }, "sha512-aL96AHANtWjPLDOLqnhx+ngp9+UK7ETEU8VJrDCGvsSSi/mGLcWYsS6Herg7lmaBJe4uwrfqsa7gTEFaSizDoQ=="],
 

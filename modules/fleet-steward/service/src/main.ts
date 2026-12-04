@@ -48,7 +48,7 @@ async function apps<T>(path: string): Promise<T> {
 const hashOf = (text: string) => createHash("sha256").update(text).digest("hex").slice(0, 16);
 /** The owner's lines: only the Steward itself unreachable, or dispatch stalled (the self-healer, or every agent, is down, so
  * someone outside the fleet must know). */
-const ownerNotice = async (text: string) => void (await kernel.call("POST", "/v1/notify", { kind: "alert", text, dedupe_key: `steward:${hashOf(text)}` }));
+const ownerNotice = async (text: string, key?: string) => void (await kernel.call("POST", "/v1/notify", { kind: "alert", text, dedupe_key: key ?? `steward:${hashOf(text)}` }));
 /**
  * Every other fleet notice (a component down, a critical alert, a jammed gate) is a check task for the Steward itself, which
  * owns it to its live resolution: fixed text from code, one per notice and day. The owner and the chief of staff hear nothing

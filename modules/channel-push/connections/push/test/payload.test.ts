@@ -30,6 +30,7 @@ describe("payload", () => {
   it("fyi, done, digest and report are silent; a decision and an alert are not", () => {
     expect(build({ kind: "fyi", text: "news" })!.silent).toBe(true);
     expect(build({ kind: "digest", text: "x" })!.silent).toBe(true);
+    expect(build({ kind: "owner", text: "x" })!.silent).toBe(true);
     expect(build({ kind: "report", text: "x" })!.silent).toBe(true);
     expect(build({ kind: "alert", text: "down" })!.silent).toBe(false);
   });

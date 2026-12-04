@@ -97,5 +97,5 @@ test("the night files the release as one kernel.apply, which codehost-local land
   const s = readState(w.d.dir);
   assert.deepEqual([s.last.outcome, s.current.name, s.flight], ["installed", "2026.11.3", undefined]);
   assert.equal(s.current.kernel, undefined, "no product_fork on this instance: the pin is what runs");
-  assert.equal(lines.filter((l) => /updated to 2026\.11\.3 \(from 2026\.11\.2\)\. What changed: Updates install themselves/.test(l)).length, 1);
+  assert.equal(lines.filter((l) => /updated to 2026\.11\.3 \(from 2026\.11\.2\)\. What changed: Updates install themselves/.test(l.text)).length, 1);
 });

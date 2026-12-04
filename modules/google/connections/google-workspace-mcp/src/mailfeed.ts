@@ -48,8 +48,10 @@ type Deps = {
   /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: a saved position, so the first poll
    *  lists from there and the mail since reaches Intake as news. */
   legacyInbox?: (account: string) => number | undefined;
-  /** Records a gap: mail the feed may have missed (a failed src_meta.ingest_run named gmail_feed). */
-  gap: (account: string, why: string) => Promise<void>;
+  /** Records a gap: mail the feed may have missed (a src_meta.ingest_run `gap` row named gmail_feed). */
+  gap: (source: string, account: string, why: string) => Promise<void>;
+  /** Records a normal pass (a src_meta.ingest_run row with status null): a clean poll is gmail_feed's recovery. */
+  pass: (source: string, account: string) => Promise<void>;
   link: (thread: string, account: string) => string;
   log: Log;
   now?: () => number;
@@ -219,19 +221,19 @@ export class MailFeed {
       events.push(...r.events);
       if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
     }
-    await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap(account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
+    await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap("gmail_feed", account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
   }
 
   /** Gmail no longer holds the saved History id: current id first, then (with a saved poll time) the listing since it, then the gap, then the new id. Without one there is no position to read from: the current id is the new start, and the gap says so. */
   private async expired(account: string, ws: Workspace, mine: Address[], unknown: Set<string>, savedAt: number | undefined, now: number): Promise<void> {
     const profile = await ws.gmailProfile();
-    if (savedAt === undefined) return this.commit(account, [], profile.historyId, now, () => this.o.gap(account, `Gmail History expired for ${account} with no saved poll time: re-baselined at the current History id; mail in the gap was not read`));
+    if (savedAt === undefined) return this.commit(account, [], profile.historyId, now, () => this.o.gap("gmail_feed", account, `Gmail History expired for ${account} with no saved poll time: re-baselined at the current History id; mail in the gap was not read`));
     const from = savedAt - OVERLAP_MS;
     const r = await this.listed(account, ws, from, { agents: true, mine, unknown });
-    await this.commit(account, r.events, profile.historyId, now, () => this.o.gap(account, `Gmail History expired for ${account}: re-listed the mail since ${isoAt(from)} (${r.complete ? "complete" : "incomplete: older mail in that window was not read"}); label changes in the gap are lost`));
+    await this.commit(account, r.events, profile.historyId, now, () => this.o.gap("gmail_feed", account, `Gmail History expired for ${account}: re-listed the mail since ${isoAt(from)} (${r.complete ? "complete" : "incomplete: older mail in that window was not read"}); label changes in the gap are lost`));
   }
 
-  /** Posts the events not posted before, then (after `between`) marks them seen and saves the History id, in one write. */
+  /** Posts the events not posted before, then (after `between`) marks them seen and saves the History id, in one write. A pass with no `between` recorded no gap, so once the events are posted and the id saved it is gmail_feed's recovery: a normal pass row. */
   private async commit(account: string, events: FeedEvent[], historyId: string, now: number, between?: () => Promise<void>): Promise<void> {
     const fresh = this.fresh(events);
     await this.o.post(fresh);
@@ -240,6 +242,7 @@ export class MailFeed {
       for (const e of fresh) this.o.state.markSeen(e.id, now);
       this.o.state.setHistory(account, historyId, now);
     });
+    if (!between) await this.o.pass("gmail_feed", account);
   }
   private fresh(events: FeedEvent[]): FeedEvent[] {
     const ids = new Set<string>();

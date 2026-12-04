@@ -31,7 +31,7 @@ const wanted = (f: DriveFile | undefined): f is DriveFile => !!f && f.mimeType !
 export class DriveFeed {
   private timer?: ReturnType<typeof setInterval>;
   private running = false;
-  constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (account: string, why: string) => Promise<void>; log: Log;
+  constructor(private readonly o: { drive: () => Drive | undefined; state: ReachState; post: (events: FeedEvent[]) => Promise<void>; gap: (source: string, account: string, why: string) => Promise<void>; pass: (source: string, account: string) => Promise<void>; log: Log;
     /** The warehouse writer for an account that feeds it (the primary), else undefined: the files a poll's changes carry (trashed and folders included), and whether the account was just (re)baselined. */
     /** Whether the kernel's accepted scope covers the account (the mail feed states it): a reader scans past an event outside it for good, so nothing is posted before. */
     inScope?: (account: string) => boolean;
@@ -75,7 +75,7 @@ export class DriveFeed {
       } while (page);
     } catch (err) {
       if (!(err instanceof GoogleApiError) || ![400, 404].includes(err.status)) throw err;
-      await this.o.gap(account, `Drive rejected ${account}'s changes page token (${err.status}); files changed since are not events`);
+      await this.o.gap("drive_feed", account, `Drive rejected ${account}'s changes page token (${err.status}); files changed since are not events`);
       const start = await ws.startPageToken(account);
       await docs?.sync([], true);
       return this.o.state.setDriveToken(account, start);
@@ -84,5 +84,8 @@ export class DriveFeed {
     if (events.length) await this.o.post(events);
     await docs?.sync(files, false);
     if (next) this.o.state.setDriveToken(account, next);
+    // A normal pass row per successful poll (after the events, the warehouse and the token all landed): the source's health stays
+    // fresh, and any gap marker (a rejected token) is cleared by the first pass after it.
+    await this.o.pass("drive_feed", account);
   }
 }

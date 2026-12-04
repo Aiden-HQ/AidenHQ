@@ -51,7 +51,7 @@ const slackOf = (text: string): Api => async (method, p) => {
 async function oldStore() {
   const db = new PGlite();
   await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
-    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished boolean, finished_at timestamptz DEFAULT clock_timestamp());`);
   const pool = poolOf(db) as never;
   await new SourceStore("src_slack", pool).migrate(OLD);
   return { db, store: new SourceStore("src_slack", pool) };
@@ -102,7 +102,7 @@ it("keeps a legacy store's own workspace when it is migrated later, and never re
 it("migrates a pre-workspace store to the primary, keeps two workspaces apart, isolates a failing one, deletes a removed one", async () => {
   const db = new PGlite();
   await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
-    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished boolean, finished_at timestamptz DEFAULT clock_timestamp());`);
   const pool = poolOf(db) as never;
   await new SourceStore("src_slack", pool).migrate(OLD);
   const store = new SourceStore("src_slack", pool);
@@ -149,7 +149,7 @@ it("migrates a pre-workspace store to the primary, keeps two workspaces apart, i
 it("events from every workspace: the extra one's DMs and mentions are posted under its team, the primary's keep their ids, overlap dedupes, a failing workspace stops no other", async () => {
   const db = new PGlite();
   await db.exec(`CREATE ROLE agents_open; CREATE SCHEMA src_meta; CREATE SEQUENCE src_meta.seq; CREATE SCHEMA src_slack;
-    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished_at timestamptz DEFAULT clock_timestamp());`);
+    CREATE TABLE src_meta.ingest_run (source text, scope text, started_at timestamptz, rows int, error text, commit text, total int, fetched int, status text, finished boolean, finished_at timestamptz DEFAULT clock_timestamp());`);
   const store = new SourceStore("src_slack", poolOf(db) as never);
   const log = { info: () => undefined, warn: () => undefined, error: () => undefined } as never;
   // The same channel id C1 in both workspaces; Globex also has a DM and a message that mentions its owner (UB).

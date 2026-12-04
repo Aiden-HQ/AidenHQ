@@ -106,29 +106,36 @@ export interface WarehouseDeps {
  * Both apply one condition: a scope whose newest pass carries `status = 'retired'` (its source stopped syncing it, e.g. an
  * org dropped from the source's configured list) is in neither list. Its last failure would otherwise stay "latest" for up
  * to 8 days while nothing syncs it; a re-added scope whose latest pass is normal again returns by itself.
+ *
+ * A `status = 'gap'` row is not a pass: the feed may have missed records, but it neither succeeded nor failed. So gap rows are
+ * left out of every list here — the newest non-gap row is what a scope's failing/short state is read from, gap rows are never
+ * one of the "last two finished passes", and a scope with only gap rows (a writer naming a source it has no pass for) is in
+ * neither list.
  */
 export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ failing: Record<string, unknown>[]; short: Record<string, unknown>[] }> {
-  // Each scope's newest pass; a retired newest row drops the scope from both lists below.
-  const latest = `latest AS (SELECT DISTINCT ON (source, scope) source, scope, error, status, finished_at FROM src_meta.ingest_run ORDER BY source, scope, finished_at DESC)`;
+  // Each scope's newest row that is not a gap: a gap is not a pass, so it neither makes nor clears an incident (a failed feed
+  // stays failed through a gap). A scope whose only rows are gaps has no row here, so it is in neither list. A retired newest
+  // pass drops the scope from both lists below.
+  const pass = `pass AS (SELECT DISTINCT ON (source, scope) source, scope, error, status, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' ORDER BY source, scope, finished_at DESC)`;
   // A retirement is a cutoff for the scope's history: a re-added scope starts fresh, so failures or completed passes from
   // before its retirement never reopen its key or shorten its pass list (the owner's re-add is a new sync, not an old one).
   const since = `since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)`;
-  // A retired row has no error, but it is a marker, not a good pass: it must not count as the scope's last good pass.
+  // A retired or gap row has no error, but it is a marker, not a good pass: it must not count as the scope's last good pass.
   const f = await d.pool.query(
-    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
-          fails AS (SELECT i.source, i.scope, count(*) AS n, min(i.finished_at) AS first FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) LEFT JOIN ok USING (source, scope) WHERE i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity')) GROUP BY i.source, i.scope), ${latest}
-     SELECT l.source, l.scope, left(l.error, 500) AS error, ok.last_ok AS since, f.n AS passes
-     FROM latest l JOIN fails f USING (source, scope) LEFT JOIN ok USING (source, scope)
-     WHERE l.error IS NOT NULL AND l.finished_at > now() - interval '8 days' AND l.status IS DISTINCT FROM 'retired'
+    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
+          fails AS (SELECT i.source, i.scope, count(*) AS n, min(i.finished_at) AS first FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) LEFT JOIN ok USING (source, scope) WHERE i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity')) GROUP BY i.source, i.scope), ${pass}
+     SELECT p.source, p.scope, left(p.error, 500) AS error, ok.last_ok AS since, f.n AS passes
+     FROM pass p JOIN fails f USING (source, scope) LEFT JOIN ok USING (source, scope)
+     WHERE p.error IS NOT NULL AND p.finished_at > now() - interval '8 days' AND p.status IS DISTINCT FROM 'retired'
        AND f.n >= 2 AND f.first < now() - interval '24 hours'
-     ORDER BY l.source, l.scope`,
+     ORDER BY p.source, p.scope`,
   );
   const sh = await d.pool.query(
-    `WITH ${since}, ${latest}
+    `WITH ${since}, ${pass}
      SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched
      FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
-           FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
-           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND l.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')) t
+           FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
+           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity')) t
      WHERE t.n <= 2
      GROUP BY t.source, t.scope
      HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'
@@ -143,13 +150,17 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
  * a failed org) nor keep a source whose every scope was retired looking alive. A source with no scope still syncing drops out.
  * A re-added scope's last good pass is counted from its re-add (the retirement cut its history), so a success from before it
  * left the config never delays the alert on its new failures.
+ *
+ * A `status = 'gap'` row is left out the same way: it is not a pass, so it may neither refresh `last_ok` (a gap masking a
+ * genuinely dead feed) nor pose as the latest pass (its NULL error would report a failed feed as healthy). A source whose only
+ * rows are gap markers has no scope left and drops out, which is what a marker-only name like the phantom `gmail_feed` is.
  */
 export async function sourceHealth(d: Pick<WarehouseDeps, "pool">): Promise<Record<string, unknown>[]> {
   const r = await d.pool.query(
-    `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status FROM src_meta.ingest_run ORDER BY source, scope, finished_at DESC),
+    `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status, error, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' ORDER BY source, scope, finished_at DESC),
           since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)
-     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
-            (array_agg(i.error IS NOT NULL ORDER BY i.finished_at DESC))[1] AS failing
+     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
+            (array_agg(l.error IS NOT NULL ORDER BY l.finished_at DESC))[1] AS failing
      FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
      WHERE l.status IS DISTINCT FROM 'retired'
      GROUP BY i.source
@@ -284,18 +295,68 @@ export async function sourceAck(d: WarehouseDeps, agentId: string, view: string,
 }
 
 /**
- * Security Watch's verdict on a finding (src_security.verdict, shown on the findings view while the finding is unchanged).
- * The finding's current severity, fix and presence are copied in by the statement itself, so the verdict lapses when they change.
+ * Security Watch's verdict (src_security.verdict, shown on the findings view while the finding is unchanged), over one
+ * finding or a group it verified together: explicit finding ids, or the exact package + version + vuln_id scope (optionally
+ * narrowed by target). The rows' current severity, fix and presence are copied in by the statement itself, so a verdict
+ * lapses when they change.
  */
-export async function findingVerdict(d: WarehouseDeps, agentName: string, findingId: string, verdict: "not-affected" | "confirmed", reason: string) {
-  const r = await d.pool.query("SELECT 1 FROM src_security.findings WHERE finding_id = $1", [findingId]);
-  if (!r.rows.length) throw new Error(`no finding ${findingId}`);
+export interface FindingScope {
+  finding_id?: string;
+  finding_ids?: string[];
+  package?: string;
+  version?: string;
+  vuln_id?: string;
+  targets?: string[];
+}
+
+/** One call records one verdict a person can read and audit: a group over this many rows is refused, not swept in. */
+export const VERDICT_MAX_IDS = 200;
+
+const scopeText = (s: FindingScope) => `${s.package} ${s.version} ${s.vuln_id}${s.targets?.length ? ` on ${s.targets.join(", ")}` : ""}`;
+
+/** The concrete finding ids a scope names: validated ids checked to exist, or the exact scope resolved in SQL. */
+async function resolveFindings(d: Pick<WarehouseDeps, "pool">, s: FindingScope): Promise<string[]> {
+  const explicit = s.finding_id != null ? [s.finding_id] : s.finding_ids;
+  const scoped = s.package != null || s.version != null || s.vuln_id != null;
+  if (s.finding_id != null && s.finding_ids) throw new Error("give finding_id or finding_ids, not both");
+  if (explicit && scoped) throw new Error("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
+  if (scoped && !(s.package != null && s.version != null && s.vuln_id != null)) throw new Error("an exact scope needs package, version and vuln_id together");
+  if (s.targets && !scoped) throw new Error("targets narrows the package + version + vuln_id scope; give that scope too");
+  if (s.targets?.length === 0) throw new Error("targets is empty; drop it or name the targets to narrow the scope to");
+  if (explicit) {
+    const ids = [...new Set(explicit)];
+    if (ids.length > VERDICT_MAX_IDS) throw new Error(`${ids.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
+    // The readonly pool reaches the curated view, not the private base table.
+    const r = await d.pool.query("SELECT finding_id FROM src_security.findings WHERE finding_id = ANY($1::text[])", [ids]);
+    const have = new Set(r.rows.map((x) => String(x.finding_id)));
+    const missing = ids.filter((id) => !have.has(id));
+    if (missing.length) throw new Error(`no finding ${missing.join(", ")}`);
+    return ids;
+  }
+  if (!scoped) throw new Error("give finding_id, finding_ids, or package + version + vuln_id");
+  const values: unknown[] = [s.package, s.version, s.vuln_id];
+  let where = "package = $1 AND version = $2 AND vuln_id = $3";
+  if (s.targets?.length) {
+    values.push(s.targets);
+    where += ` AND target = ANY($${values.length}::text[])`;
+  }
+  // count(*) OVER () counts the whole match before LIMIT, so a refusal can name how many rows the scope reaches.
+  const r = await d.pool.query(`SELECT finding_id, count(*) OVER () AS total FROM src_security.findings WHERE ${where} ORDER BY finding_id LIMIT ${VERDICT_MAX_IDS + 1}`, values);
+  const total = Number(r.rows[0]?.total ?? 0);
+  if (!total) throw new Error(`no finding matches ${scopeText(s)}`);
+  if (total > VERDICT_MAX_IDS) throw new Error(`${total} findings match ${scopeText(s)}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
+  return r.rows.map((x) => String(x.finding_id));
+}
+
+export async function findingVerdict(d: WarehouseDeps, agentName: string, scope: FindingScope, verdict: "not-affected" | "confirmed", reason: string) {
+  const ids = await resolveFindings(d, scope);
+  // One INSERT over every resolved id: one statement, so the group's verdicts land together or not at all.
   await d.sql(
     `INSERT INTO src_security.verdict (finding_id, verdict, reason, by_agent, at_severity, at_fixed_version, at_fix_state, at_present)
-     SELECT finding_id, :'verdict', :'reason', :'agent', severity, fixed_version, fix_state, present FROM src_security.finding WHERE finding_id = :'id'
+     SELECT finding_id, :'verdict', :'reason', :'agent', severity, fixed_version, fix_state, present FROM src_security.finding WHERE finding_id IN (SELECT value FROM jsonb_array_elements_text(:'ids'::jsonb))
      ON CONFLICT (finding_id) DO UPDATE SET verdict = EXCLUDED.verdict, reason = EXCLUDED.reason, by_agent = EXCLUDED.by_agent, decided_at = now(),
        at_severity = EXCLUDED.at_severity, at_fixed_version = EXCLUDED.at_fixed_version, at_fix_state = EXCLUDED.at_fix_state, at_present = EXCLUDED.at_present;`,
-    { id: findingId, verdict, reason, agent: agentName },
+    { ids: JSON.stringify(ids), verdict, reason, agent: agentName },
   );
-  return { finding_id: findingId, verdict };
+  return { finding_ids: ids, count: ids.length, verdict };
 }
