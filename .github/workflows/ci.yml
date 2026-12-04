@@ -241,27 +241,6 @@ jobs:
       - id: find
         run: bash .github/ci/find-images.sh
 
-  # The advisory lint (`lint:advisory`: the comment ratio and duplicate blocks), whenever the `lint` suite runs. It never fails, so
-  # it is off the required path: `ci-required` does not wait for it.
-  lint-advisory:
-    needs: checks
-    if: contains(needs.checks.outputs.suites, '"name":"lint"')
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - uses: ./.github/actions/bun
-        with:
-          cache: lint-advisory
-      - run: bun install --frozen-lockfile --ignore-scripts && bun run lint:advisory || echo "::warning::the advisory lint did not run"
-
   # The monitoring rules (promtool, in a docker image), beside the test jobs: the pull takes longer than most suites.
   promtool:
     needs: checks
