@@ -10,6 +10,7 @@ FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a
 # Node and npm come from the node stage; this base has no `node` account, so it is re-created.
 # glibc 2.43-8 fixes CVE-2026-84243 (high); the layer carries 2.43-7. It is a floor: if sid drops 2.43-8 the exact install fails and falls
 # back to upgrading, and the check still fails the build below 2.43-8.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

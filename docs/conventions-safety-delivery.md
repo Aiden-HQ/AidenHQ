@@ -36,7 +36,7 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
 - **Approval records live in the kernel** (`kernel/src/records.ts`, `kinds.ts`): the code host files its plan and card args, the
   kernel validates them strictly and decides who decides. The board keeps no approval store and only reads them.
 - **Supply chain:** unless it is a security fix, never adopt or upgrade to a dependency, library, package or image version
-  published less than 7 days ago. Pin every dependency exactly (images by digest, actions by SHA, apt `pkg=version`,
+  published less than 7 days ago. Pin every dependency exactly (images by digest, actions by SHA, apt `pkg=version` under an `# apt-source:` line naming where it is dated from,
   global installs at a version, no `curl | sh`); pick versions with `modules/ci/template/.github/supply-chain/best-version.ts`, and state the
   release date of any pin you bump. Dependabot (cooldown 7), `modules/ci/template/.github/supply-chain/npm-age.ts` and `pins.ts` (CI,
   exceptions in `.github/supply-chain-exceptions.yaml`, read from the head; a pin that can't be dated is a warning) and gitleaks (`.gitleaks.toml`) enforce it.

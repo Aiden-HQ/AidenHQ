@@ -14,7 +14,7 @@ const hasXz = (() => { try { execFileSync("xz", ["--version"], { stdio: "ignore"
 const now = Date.parse("2026-11-13T00:00:00Z");
 const day = (n) => new Date(now - n * 86400000).toISOString();
 
-test("pins: unpinned images, actions, installs and apt after a repo fail; new pins are dated, old ones are not", async () => {
+test("pins: unpinned images, actions, installs and undeclared apt pins fail; new pins are dated, old ones are not", async () => {
   const d = "@sha256:" + "a".repeat(64);
   assert.deepEqual(scanFile("x/Dockerfile", `# syntax=docker/dockerfile:1.28${d}\nFROM node:24${d} AS build\nFROM build\nCOPY --from=build /a /a\nRUN npm i -g npm@11.21.2 && pip install "x==1.0"\n`).problems, []);
   const bad = scanFile("x/Dockerfile", "FROM node:24\nRUN npm i -g codex && curl -fsSL https://x.example/i.sh | sh\n").problems;
@@ -23,24 +23,23 @@ test("pins: unpinned images, actions, installs and apt after a repo fail; new pi
   const wf = scanFile(".github/workflows/ci.yml", `steps:\n  - uses: actions/checkout@${"b".repeat(40)} # v7.0.1\n  - uses: actions/setup-node@v7\n  - uses: ./local\n`);
   assert.equal(wf.problems.length, 1);
   assert.equal(wf.pins[0].version, "v7.0.1");
-  const sh = scanFile("ops/setup.sh", "apt-get install -y jq\necho \"deb [arch=$arch] https://repo.example/apt $codename main\" >/etc/apt/sources.list.d/r.list\napt-get install -y \\\n  tool=1.2.3 other\n");
-  assert.equal(sh.problems.length, 1);
-  assert.equal(sh.pins[0].release, "noble");
+  // An apt pin is dated from the sources declared above it; none declared is an error that says which line to add.
+  const sh = scanFile("ops/setup.sh", [
+    "apt-get install -y jq",
+    "# apt-source: https://repo.example/apt noble main",
+    "apt-get install -y \\",
+    "  tool=1.2.3",
+  ].join("\n"));
+  assert.deepEqual(sh.problems, []);
   const tried = [];
   await dateApt(sh.pins[0], async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
   assert.deepEqual(tried, ["https://repo.example/apt noble main"]);
-  // Pinned per release: an arm's pins are that release's; a shared pin is dated for every release the file names.
-  const rel = scanFile("ops/setup.sh", [
-    "echo \"deb https://repo.example/apt $codename main\" >/etc/apt/sources.list.d/r.list",
-    "case \"$codename\" in",
-    "  noble) apt-get -y install tool=1.0~noble ;;",
-    "  resolute)",
-    "    apt-get -y install tool=1.0~resolute",
-    "    ;;",
-    "esac",
-    "apt-get -y install shared=2.0",
-  ].join("\n")).pins.map((p) => `${p.name}=${p.version} ${p.release}`);
-  assert.deepEqual(rel, ["tool=1.0~noble noble", "tool=1.0~resolute resolute", "shared=2.0 noble", "shared=2.0 resolute"]);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: https://repo.example/apt noble main\napt-get install -y tool=1.2.3 other\n").apt[0], /apt install other after an apt repository is declared or added/);
+  assert.match(scanFile("ops/setup.sh", "# apt-source: debian\n").apt[0], /neither `<debian\|ubuntu> <suite>` nor/);
+  const bare = scanFile("x/Dockerfile", `FROM node:24-bookworm-slim@sha256:${"a".repeat(64)}\nRUN apt-get install -y tool=1.2.3\n`);
+  assert.deepEqual(bare.pins.filter((p) => p.kind === "apt"), []);
+  assert.deepEqual(bare.problems, []); // a module's image build reads `problems` only: its apt sources are CI's
+  assert.match(bare.apt[0], /x\/Dockerfile:2: apt pin tool=1\.2\.3 declares no source: add a line above it, `# apt-source: debian bookworm`/);
 
   const pins = scanFile("ops/setup.sh", "npm install -g a@1.0.0 b@2.0.0 c@3.0.0\n").pins;
   const dates = { a: day(30), b: day(2), c: day(1) };
@@ -198,78 +197,58 @@ test("pins: a module.yaml re-pin is dated at the head and not at the base", asyn
   }
 });
 
-test("pins: apt repositories and install rules are scoped to their own Docker stage", async () => {
+test("pins: apt sources are declared per Docker stage, distro pockets or a repository", async () => {
   const d = "@sha256:" + "f".repeat(64);
   const text = [
     `FROM debian:trixie-slim${d} AS tools`,
-    `RUN echo "deb [trusted=yes] https://repo.example/apt trixie main" >/etc/apt/sources.list.d/r.list`,
+    "# apt-source: https://repo.example/apt trixie main",
     "RUN apt-get install -y tool=2.0 unpinned-tool",
     `FROM ubuntu:jammy${d}`,
+    "# apt-source: ubuntu jammy",
     "RUN apt-get install -y jq=1.6.1-1 unpinned-ok",
+    `FROM tools`,
+    "RUN apt-get install -y more=1.0",
   ].join("\n");
   const r = scanFile("Dockerfile", text);
   const [tool, jq] = r.pins.filter((p) => p.kind === "apt");
-  assert.deepEqual([tool.sources, tool.distro, tool.release], [["https://repo.example/apt trixie main"], "debian", "trixie"]);
-  assert.deepEqual([jq.sources, jq.distro, jq.release], [[], "ubuntu", "jammy"]);
-  // The earlier stage's repo doesn't leak: its unpinned install is a problem, the later stage's isn't.
-  assert.equal(r.problems.length, 1);
-  assert.match(r.problems[0], /unpinned-tool/);
+  assert.deepEqual(tool.sources, ["https://repo.example/apt trixie main"]);
+  assert.equal(jq.sources[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
+  // Nothing carries over: the earlier stage's repository makes its own unpinned install a problem, and a stage that
+  // extends it declares its own source.
+  assert.equal(r.apt.length, 2);
+  assert.match(r.apt[0], /unpinned-tool/);
+  assert.match(r.apt[1], /Dockerfile:8: apt pin more=1\.0 declares no source/);
+  // A repository written into sources.list.d is one too, declared or not: an unpinned install after it fails, one before it rides on the base, and removing one is not adding.
+  const added = (order: string) => scanFile("Dockerfile", `RUN ${order}\n`).apt;
+  assert.deepEqual(added("apt-get install -y curl && echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list"), []);
+  assert.match(added("echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list && apt-get install -y tool")[0], /apt install tool after an apt repository is declared or added/);
+  assert.match(added("echo 'deb https://v.example/apt s main' > \"/etc/apt/sources.list.d/v.list\" && apt-get install -y tool")[0], /apt install tool after/);
+  assert.deepEqual(added("echo 'add-apt-repository later' && apt-get install -y tool"), []);
+  assert.deepEqual(added("add-apt-repository --remove ppa:x/y && apt-get install -y tool"), []);
+  // A repository written by an earlier RUN of the stage still makes a later unpinned install a problem.
+  assert.match(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt[0], /apt install tool after/);
+  // A workflow's `run:` text is read across `\` continuations.
+  const wf = scanFile(".github/workflows/a.yml", "    steps:\n      - run: |\n          # apt-source: ubuntu noble\n          sudo apt-get install -y \\\n            jq=1.6-2.1\n");
+  assert.deepEqual([wf.apt, wf.pins.map((p) => p.name)], [[], ["jq"]]);
+  // An indented `cat <<EOF` in a run block doesn't swallow the rest of the workflow; removing the repository ends the requirement.
+  assert.equal(scanFile(".github/workflows/a.yml", "      - run: |\n          cat <<EOF > f\n          x\n          EOF\n          npm i -g a@1.0.0\n").pins.length, 1);
+  assert.deepEqual(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN rm /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt, []);
+  // A 404 index is skipped, a 403 is an unreadable source and fails.
+  const idx = (status: number) => async () => { throw Object.assign(new Error("x"), { noIndex: true, status }); };
+  const two = { kind: "apt", name: "t", package: "t", version: "1", at: "x", sources: ["a", "b"] };
+  await assert.rejects(dateApt(two, idx(403)));
+  await assert.rejects(dateApt(two, idx(404)), /no declared apt source/);
+  // A declaration inside a shell heredoc is read like any other.
+  const heredoc = scanFile("Dockerfile", "RUN bash <<'EOF'\n# apt-source: debian bookworm\napt-get install -y tool=1.0\nEOF\n");
+  assert.deepEqual([heredoc.apt, heredoc.pins.map((p) => p.name)], [[], ["tool"]]);
+  // ...but a literal one in data a nested heredoc writes is not.
+  assert.equal(scanFile("Dockerfile", "RUN bash <<'EOF'\ncat <<'X'\n# apt-source: debian bookworm\nX\napt-get install -y tool=1.0\nEOF\n").apt.length, 1);
+  // The first declared source that lists the version dates it; a repository that doesn't list it is passed over.
   const tried = [];
-  await dateApt(jq, async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
-  assert.equal(tried[0], "http://archive.ubuntu.com/ubuntu jammy-updates main");
+  await dateApt({ ...tool, sources: ["https://a.example/apt s main", "https://b.example/apt s main"] }, async (_k, _n, { source }) => {
+    tried.push(source);
+    if (source.startsWith("https://a")) throw Object.assign(new Error("not listed"), { notListed: true });
+    return { published: day(30), via: "test" };
+  });
+  assert.deepEqual(tried, ["https://a.example/apt s main", "https://b.example/apt s main"]);
 });
-
-test("pins: a sources.list.d file copied from another stage carries its repository into the destination", async () => {
-  const d = "@sha256:" + "f".repeat(64);
-  const copy = [
-    `FROM debian:bookworm${d} AS builder`,
-    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
-    `FROM debian:bookworm${d} AS final`,
-    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
-    "RUN apt-get install -y foo",
-  ].join("\n");
-  const copied = scanFile("Dockerfile", copy);
-  assert.equal(copied.problems.length, 1);
-  assert.match(copied.problems[0], /apt install foo/);
-  const [pin] = scanFile("Dockerfile", copy.replace("install -y foo", "install -y foo=1.2")).pins.filter((p) => p.kind === "apt");
-  const tried = [];
-  await dateApt(pin, async (_k, _n, { source }) => { tried.push(source); return { published: day(30), via: "test" }; });
-  assert.deepEqual(tried, ["https://vendor.example/apt bookworm main"]);
-  // A copy appended to what the destination already holds keeps both, and a copy of a file the source stage has not
-  // added, or from outside sources.list.d, changes nothing.
-  const appended = [
-    `FROM debian:bookworm${d} AS builder`,
-    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
-    `FROM debian:bookworm${d}`,
-    "RUN echo 'deb https://own.example/apt bookworm main' > /etc/apt/sources.list.d/own.list",
-    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
-    "RUN apt-get install -y foo=1.2",
-  ].join("\n");
-  assert.deepEqual(scanFile("Dockerfile", appended).pins.filter((p) => p.kind === "apt")[0].sources, ["https://own.example/apt bookworm main", "https://vendor.example/apt bookworm main"]);
-  const missing = [
-    `FROM debian:bookworm${d} AS builder`,
-    `FROM debian:bookworm${d}`,
-    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
-    "RUN apt-get install -y foo",
-  ].join("\n");
-  assert.deepEqual(scanFile("Dockerfile", missing).problems, []);
-  // A stage that extends the builder already has the file: a copy alongside does not count it twice.
-  const extended = [
-    `FROM debian:bookworm${d} AS builder`,
-    "RUN echo 'deb https://vendor.example/apt bookworm main' | tee /etc/apt/sources.list.d/vendor.list",
-    "FROM builder",
-    "COPY --from=builder /etc/apt/sources.list.d/vendor.list /etc/apt/sources.list.d/",
-    "RUN apt-get install -y foo=1.2",
-  ].join("\n");
-  assert.deepEqual(scanFile("Dockerfile", extended).pins.filter((p) => p.kind === "apt")[0].sources, ["https://vendor.example/apt bookworm main"]);
-});
-
-
-
-
-
-
-
-
-
-
