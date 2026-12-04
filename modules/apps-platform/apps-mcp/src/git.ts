@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, renameSync, rmSync } from "node:fs";
 import { promisify } from "node:util";
 import type { App } from "./registry.js";
 import { type CodeHostOps, isLocal, localRepo } from "./codehost.js";
@@ -9,7 +9,6 @@ const run = promisify(execFile);
 export interface GitEnv {
   appsData: string;
   gitDir: string; // bare repos, outside appsData: an app can write anywhere it may mount, so it must never reach a .git
-  sshCommand?: string;
   /** Hosted: a module app's source is its product repository on GitHub (public), fetched at its pin. */
   productRemote?: boolean;
   orgs?: string[]; // GitHub orgs/users apps may be built from (setting github_orgs), besides the fleet org
@@ -46,7 +45,7 @@ function git(args: string[], cwd?: string, extra: NodeJS.ProcessEnv = {}): Promi
 const viaOps = (env: GitEnv, app: App): CodeHostOps | undefined => (env.ops && (inAgentsOrg(env, app.repo) || inOrgs(env, app.repo)) && !isLocal(env.localRoot, app.repo) ? env.ops : undefined);
 
 /** The org allow-list (github_orgs, the fleet org, `local/*`) applies to apps built from GitHub. A module app's source is the host's own product checkout at the instance's pin (fetchAll), never a repo an agent or app chose: only the compiler sets `module`. */
-export function checkOrg(env: GitEnv, app: App): void {
+function checkOrg(env: GitEnv, app: App): void {
   if (app.module) return;
   if (!app.untrusted && !inOrgs(env, app.repo) && !inAgentsOrg(env, app.repo) && !isLocal(env.localRoot, app.repo)) throw new Error(`repo ${app.repo} is outside the allowed orgs; only untrusted apps may use it (add the org to github_orgs, or use the fleet org)`);
 }
@@ -247,88 +246,3 @@ async function diffRange(env: GitEnv, app: App, from: string | undefined, sha: s
 /** A file of the app at a commit, read from the bare repo (never the work tree); undefined if absent. */
 export const show = (env: GitEnv, app: App, sha: string, path: string): Promise<string | undefined> =>
   git([`--git-dir=${env.gitDir}/${app.name}.git`, "show", `${sha}:${path}`]).then((s) => s, () => undefined);
-
-const registrySlug = (url: string) => /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+?)(?:\.git)?$/.exec(url)?.[1];
-
-/**
- * The registry (instance repo) clone at origin/main, exactly (created on first use; local changes are discarded), in
- * apps-mcp's own clone (never the apply's checkout). An https github.com URL comes through the code host's fetch op; any
- * other URL as it is, over SSH with the deploy key.
- */
-export async function syncRegistry(env: GitEnv, dir: string, url: string): Promise<void> {
-  if (!existsSync(`${dir}/.git`)) {
-    mkdirSync(dir, { recursive: true });
-    await git(["init", "-q", dir]);
-  }
-  const slug = registrySlug(url);
-  if (slug && env.ops) {
-    await env.ops.fetch(slug, "refs/heads/main", `${dir}/.git`);
-    await git(["reset", "-q", "--hard", "refs/remotes/origin/main"], dir);
-    return;
-  }
-  await git(["fetch", url, "main"], dir, env.sshCommand ? { GIT_SSH_COMMAND: env.sshCommand } : {});
-  await git(["reset", "-q", "--hard", "FETCH_HEAD"], dir);
-}
-
-interface BootRegistryOptions {
-  attempts?: number;
-  baseDelayMs?: number;
-  sleep?: (ms: number) => Promise<void>;
-}
-
-/**
- * What a failed sync can say about itself without the registry's repo or org: the kernel's status when the failure came
- * from a token mint, else the git error's code. The raw messages name both, and the log never does.
- */
-const failureReason = (err: unknown): string => {
-  const status = /the kernel said (\d{3})/.exec(String((err as Error)?.message ?? err))?.[1];
-  const code = (err as { code?: unknown })?.code;
-  if (status) return `the kernel said ${status}`;
-  return typeof code === "string" || typeof code === "number" ? `git exit ${code}` : "no further detail";
-};
-
-/**
- * The boot's registry sync: `syncRegistry` retried up to `attempts` times with exponential backoff (`baseDelayMs` doubling,
- * capped), so one transient failure (a token mint answering 500) cannot restart-loop the container before it listens.
- * After the bound the outcome depends on whether there is a registry to serve: with `${dir}/apps.yaml` on disk from an
- * earlier run, boot resolves and the reconcile loop retries in the background; with no registry yet there is nothing to
- * serve, so the last error is thrown and the process still fails closed. The warning per attempt names the attempt and
- * `failureReason` only: never the error's message, which names the registry's repo and org.
- */
-export async function bootRegistry(env: GitEnv, dir: string, url: string, opts: BootRegistryOptions = {}): Promise<void> {
-  const attempts = Math.max(1, Math.floor(opts.attempts ?? 5));
-  const baseDelayMs = opts.baseDelayMs ?? 1_000;
-  const sleep = opts.sleep ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  let last: unknown;
-  for (let attempt = 1; attempt <= attempts; attempt++) {
-    try {
-      await syncRegistry(env, dir, url);
-      return;
-    } catch (err) {
-      last = err;
-      console.warn(`registry sync attempt ${attempt}/${attempts} failed (${failureReason(err)})`);
-      if (attempt < attempts) await sleep(Math.min(baseDelayMs * 2 ** (attempt - 1), 30_000));
-    }
-  }
-  if (existsSync(`${dir}/apps.yaml`)) {
-    console.warn(`registry sync failed after ${attempts} attempts; serving the registry already on disk until the reconcile loop syncs it`);
-    return;
-  }
-  throw last;
-}
-
-/**
- * One file of the registry clone committed to main. An https github.com URL: one `commit` op on the synced HEAD (the code
- * host refuses a main that moved); any other URL: a local commit pushed over SSH. The clone was synced just before the edit.
- */
-export async function commitPush(env: GitEnv, repoDir: string, file: string, message: string, pushUrl: string): Promise<void> {
-  const slug = registrySlug(pushUrl);
-  if (slug && env.ops) {
-    const parent = await git(["rev-parse", "HEAD"], repoDir);
-    await env.ops.commit({ repo: slug, branch: "main", path: file, content: readFileSync(`${repoDir}/${file}`, "utf8"), parent, message });
-    return;
-  }
-  await git(["add", file], repoDir);
-  await git(["-c", "user.name=apps-mcp", "-c", "user.email=apps-mcp@agents.local", "commit", "-m", message, "--", file], repoDir);
-  await git(["push", pushUrl, "HEAD:main"], repoDir, env.sshCommand ? { GIT_SSH_COMMAND: env.sshCommand } : {});
-}

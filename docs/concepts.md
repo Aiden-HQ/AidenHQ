@@ -31,8 +31,9 @@ handbooks, connection services, apps and a `compose.yaml`. The instance lists th
 local modules in the instance repo are always on.
 
 **Instance repo.** Your private repo holding everything specific to your deployment: `instance.yaml` (the pinned
-`product:` commit, enabled `modules`, `settings`, limited `overrides`), `apps.yaml` (your apps) and `modules/<name>/`
-(local modules: agents, skills and routines defined just for you). The product repo (this one) is shared; the instance repo is yours. Secrets are in
+`product:` commit, enabled `modules`, `settings`, limited `overrides`, and `apps.<name>`: who each app is shared with)
+and `modules/<name>/` (local modules: agents, skills, routines and apps defined just for you). An app is always part of
+a module, beside the agent that owns it. The product repo (this one) is shared; the instance repo is yours. Secrets are in
 neither: they live in the vault on the server.
 
 **Connections.** Each external system (Google Workspace, Slack, GitHub, Glean, Jira, Primer, Grafana, ClickHouse) is

@@ -30,14 +30,14 @@ test("front door: the board on 443, the admin listener on 8446 with the edge sec
 test("module door: 8447's Caddy site and flag exist only while a module shares a service with no host", () => {
   const ip = "203.0.113.7", env = { publicIp: ip, boardUrl: `https://${ip}`, adminUrl: `https://${ip}:8446` };
   const primer = { name: "primer", service: "primer", port: 3141, share: {} };
-  const withDoor = edgeConfig({ exposure: "public" }, [primer], [], env)!.gate;
-  const without = edgeConfig({ exposure: "public" }, [], [], env)!.gate;
+  const withDoor = edgeConfig({ exposure: "public" }, [primer], env)!.gate;
+  const without = edgeConfig({ exposure: "public" }, [], env)!.gate;
   assert.ok(hasFrontDoor(withDoor));
   assert.ok(!hasFrontDoor(without));
   assert.match(caddyfile(ip, undefined, undefined, hasFrontDoor(withDoor)), new RegExp(`https://${ip}:${DOOR_PORT} \\{`));
   assert.doesNotMatch(caddyfile(ip, undefined, undefined, hasFrontDoor(without)), new RegExp(`:${DOOR_PORT}`));
   // A local door is the gate's own port, not 8447.
-  assert.ok(!hasFrontDoor(edgeConfig({ exposure: "local" }, [primer], [], {})!.gate));
+  assert.ok(!hasFrontDoor(edgeConfig({ exposure: "local" }, [primer], {})!.gate));
 });
 
 test("host serve: the gate's upstream is kept only while a module door is open", async () => {

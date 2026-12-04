@@ -260,6 +260,34 @@ test("a module installs by name@marketplace; the same bare name from another sou
   assert.throws(() => checkTyped({ kind: "module", name: "twin@acme", on: true }, { compiled: {}, catalog: taken }), /already installed from other/);
 });
 
+test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel's task, written by the code host; nothing again once filed", async () => {
+  const { bare, apply, filed } = setup();
+  const w = join(mkdtempSync(join(tmpdir(), "apps-move-")), "w");
+  git(tmpdir(), "clone", "-q", bare, w);
+  writeFileSync(join(w, "apps.yaml"), "apps:\n  - { name: notes, repo: acme-agents/notes, owner: app-maintainer, description: Notes., port: 8081, panel: Notes }\n");
+  git(w, "add", "-A"), git(w, "commit", "-qm", "an app"), git(w, "push", "-q", "origin", "HEAD:main");
+  const tasks = [];
+  const task = async (t) => (tasks.push(t), { id: "task-apps-move" });
+  const prior = () => filed.map((f) => ({ state: "review", branch: f.args.branch }));
+  const r = await apply.moveApps({ task, filed: prior });
+  assert.equal(tasks[0].source.startsWith("kernel:apps-move:"), true);
+  assert.equal(filed.length, 1);
+  assert.equal(filed[0].task, "task-apps-move");
+  const sha = filed[0].args.sha;
+  assert.deepEqual(git(bare, "diff", "--name-only", "main", sha).split("\n").sort(), ["apps.yaml", "instance.yaml", "modules/notes/module.yaml"]);
+  assert.equal(YAML.parse(git(bare, "show", `${sha}:modules/notes/module.yaml`)).apps[0].port, 8081);
+  assert.deepEqual(YAML.parse(git(bare, "show", `${sha}:instance.yaml`)).apps, { notes: { panel: "Notes" } });
+  assert.ok(r);
+  assert.equal(await apply.moveApps({ task, filed: prior }), undefined);
+  assert.equal(filed.length, 1);
+  // Failed on this same main: not again. Failed because main moved on: filed again on the new main.
+  assert.equal(await apply.moveApps({ task, filed: () => [{ state: "failed", branch: filed[0].args.branch }] }), undefined);
+  git(w, "commit", "-q", "--allow-empty", "-m", "an owner's push"), git(w, "push", "-q", "origin", "HEAD:main");
+  assert.ok(await apply.moveApps({ task, filed: () => [{ state: "failed", branch: filed[0].args.branch }] }));
+  assert.equal(filed.length, 2);
+  assert.notEqual(filed[1].args.branch, filed[0].args.branch);
+});
+
 test("the owner's every-agent skill list: checked against the compiled skills, written to overrides.all.skills.add, emptied away", () => {
   const src = { compiled: { agents: {}, skills: { "library.brand": {} } }, catalog: [] };
   checkTyped({ kind: "all_skills", add: ["library.brand"] }, src);

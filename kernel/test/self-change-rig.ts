@@ -52,8 +52,8 @@ export async function rig(t) {
       moveNext = false;
       const w = join(dir, "mover");
       git(dir, "clone", "-q", bare, w);
-      writeFileSync(join(w, "apps.yaml"), "apps: []\n");
-      git(w, "add", "apps.yaml");
+      writeFileSync(join(w, "notes.md"), "owner notes\n");
+      git(w, "add", "notes.md");
       git(w, "commit", "-qm", "owner edit");
       git(w, "push", "-q", "origin", "main");
     }
