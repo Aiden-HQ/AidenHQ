@@ -11,6 +11,7 @@ import { Projects, issueLink, parseProductRepo, productTarget, upstreamReport } 
 import { originIds, ownerTerms, publicText } from "./scrub.js";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { syncPass } from "./sources.js";
+import { parseCoverage } from "./velocity.js";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
@@ -143,7 +144,7 @@ const sources = SourceStore.fromEnv("github");
 const syncOrgs = (process.env.GITHUB_SYNC_ORGS ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 // A process with the warehouse and no orgs still syncs, so it retires the orgs it last synced (syncPass's sweep): the last
 // org removed from the config must clear its scope too. The code host's change feed schedules each pass (feed.ts).
-const sync = sources ? syncPass(sources, projects, syncOrgs, log) : undefined;
+const sync = sources ? syncPass(sources, projects, syncOrgs, log, parseCoverage(process.env.GITHUB_WAREHOUSE_COVERAGE)) : undefined;
 if (!sources) log.warn("warehouse not configured; src_github is off");
 if (sources && !syncOrgs.length) log.warn("no orgs to sync (github_orgs, fleet org): only retiring removed ones");
 

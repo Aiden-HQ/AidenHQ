@@ -178,14 +178,15 @@ export class Projects {
     return out;
   }
 
-  /** A REST or GraphQL call for the src_github sync, as background work; throws on any failure. `deadline`: the latest it may wait out a rate limit before refusing as a rate_limited need, so a time-bounded pass yields instead of sleeping to the hourly reset. */
-  async request(org: string, method: string, path: string, body?: unknown, o: { deadline?: number } = {}): Promise<any> {
+  /** A REST or GraphQL call for the src_github sync, as background work; throws on any failure (a `partial` GraphQL call returns its data with its errors beside it). `deadline`: the latest it may wait out a rate limit before refusing as a rate_limited need, so a time-bounded pass yields instead of sleeping to the hourly reset. */
+  async request(org: string, method: string, path: string, body?: unknown, o: { deadline?: number; partial?: boolean } = {}): Promise<any> {
     if (!NAME.test(org)) throw new Error("invalid org");
     if (path === "/graphql") {
       const b = body as { query: string; variables?: Record<string, unknown> };
       const json = await this.access.graphql(b.query, b.variables ?? {}, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });
       const bad = fatalErrors(json?.errors);
-      if (bad.length) throw new Error(`GitHub GraphQL failed: ${JSON.stringify(bad).slice(0, 500)}`);
+      // `partial`: errors on single items (a repo the sign-in can't read) leave `data` usable; the caller reads `errors` and skips the nulls.
+      if (bad.length && !(o.partial && json?.data)) throw new Error(`GitHub GraphQL failed: ${JSON.stringify(bad).slice(0, 500)}`);
       return json;
     }
     const r = await this.access.rest(method, path, body, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });

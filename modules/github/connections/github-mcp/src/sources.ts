@@ -3,6 +3,7 @@
 import type { Logger } from "pino";
 import { isContentRefusal, type Projects } from "./projects.js";
 import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
+import { syncVelocity, velocityTablesDdl } from "./velocity.js";
 
 export const ISSUE: Table = {
   name: "issue",
@@ -43,6 +44,7 @@ export const DDL = `${tableDdl("src_github", ISSUE)}
 ${tableDdl("src_github", PROJECT)}
 ${tableDdl("src_github", ITEM)}
 ${tableDdl("src_github", USERS)}
+${velocityTablesDdl("src_github")}
 CREATE OR REPLACE VIEW src_github.issues AS
   SELECT repo, number, kind, title, body, body_truncated, state, draft, author, assignees, labels, milestone, url, created_at_src, closed_at,
     merged_at, source_updated_at, ${common}, tsv FROM src_github.issue;
@@ -57,7 +59,33 @@ CREATE OR REPLACE VIEW src_github.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_github.change;
 COMMENT ON VIEW src_github.changes IS 'Field changes after the baseline: entity issue (scope = repo) or project_item (scope = project, field e.g. fields.Status), with observed_at (when the sync saw it; GitHub''s own time is the row''s source_updated_at).';
 COMMENT ON TABLE src_github.users IS 'GitHub people seen in issues and pull requests: user_id (GitHub id), handle (login), email (the public profile email, else an address from their commits; never a noreply one; null when GitHub shows none).';
-GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users TO agents_open;`;
+CREATE OR REPLACE VIEW src_github.pr_stats AS
+  SELECT repo, pr_number, url, title, labels, author, state, draft, created_at_src, merged_at, closed_at, merged_by, additions, deletions, changed_files, commit_count,
+    first_commit_authored_at, first_commit_committed_at, head_sha, base_ref, merge_commit_sha, source_updated_at, ${common} FROM src_github.pr_stat;
+COMMENT ON VIEW src_github.pr_stats IS 'One row per pull request in the covered repos (velocity data): size (additions, deletions, changed_files, commit_count), first_commit_authored_at / first_commit_committed_at (git''s own dates of its first commit: lead time starts there), head_sha and base_ref at the last read, merged_at and closed_at from GitHub, merged_by. state is open, closed or merged. All times are GitHub''s; source_updated_at is the PR''s updatedAt, ingested_at ours. Reviews, timeline and checks join on (repo, pr_number); labels and the body are also in issues. baseline = read in the repo''s first 90-day sync.';
+CREATE OR REPLACE VIEW src_github.pr_reviews AS
+  SELECT repo, pr_number, review_id, reviewer, state, submitted_at, commit_sha, ${common} FROM src_github.pr_review;
+COMMENT ON VIEW src_github.pr_reviews IS 'Submitted reviews of covered pull requests: reviewer (login), state (approved, changes_requested, commented, dismissed), submitted_at (GitHub''s), commit_sha reviewed. A pending review is not here. Review wait = the first submitted_at after the PR was ready (pr_timeline) or opened.';
+CREATE OR REPLACE VIEW src_github.pr_timeline AS
+  SELECT repo, pr_number, event_id, kind, actor, subject, at, ${common} FROM src_github.pr_event;
+COMMENT ON VIEW src_github.pr_timeline IS 'Events in a pull request''s life: kind review_requested (subject = the reviewer login or team slug), ready_for_review, convert_to_draft, merged, closed, reopened; actor = who did it; at = GitHub''s time. A merged PR has both merged and closed events.';
+CREATE OR REPLACE VIEW src_github.checks AS
+  SELECT repo, head_sha, check_id, pr_number, kind, name, app, status, conclusion, started_at, completed_at, ${common} FROM src_github.ci_check;
+COMMENT ON VIEW src_github.checks IS 'CI on each covered pull request''s head commit as last read: kind check_run (status queued, in_progress or completed; conclusion success, failure, cancelled, skipped, timed_out, ...; started_at and completed_at GitHub''s, so CI time = completed_at - started_at) or status (a commit status context: conclusion success, failure, error or pending; completed_at = when it was set). A rerun is a new check_id. Earlier heads of a PR keep the rows read while they were the head.';
+CREATE OR REPLACE VIEW src_github.releases AS
+  SELECT repo, release_id, tag, name, draft, prerelease, target_sha, created_at_src, published_at, url, ${common} FROM src_github.gh_release;
+COMMENT ON VIEW src_github.releases IS 'Releases of the covered repos: tag, draft, prerelease, target_sha (the tag''s commit), created_at_src and published_at (GitHub''s; published_at is null for a draft).';
+CREATE OR REPLACE VIEW src_github.deployments AS
+  SELECT repo, deployment_id, environment, sha, created_at_src, state, state_at, ${common} FROM src_github.deployment;
+COMMENT ON VIEW src_github.deployments IS 'GitHub deployments of the covered repos: environment, sha, created_at_src (GitHub''s) and the latest status (state: success, failure, error, inactive, in_progress, queued, pending, ...) with state_at, its time. Repos that deploy without GitHub deployments have none: use releases or merges.';
+CREATE OR REPLACE VIEW src_github.commits AS
+  SELECT repo, sha, author_login, author_email, authored_at, committed_at, pr_number, is_revert, message_line, ${common} FROM src_github.repo_commit;
+COMMENT ON VIEW src_github.commits IS 'Commits on the covered repos'' default branch, by committed_at (GitHub''s; a commit merged in with an older committed_at than the last read is only in pr_stats). author_login is GitHub''s account for the author (null if none); author_email is the address in the commit, never a noreply one (null then): match people by it only as given. pr_number = the PR GitHub associates with the commit; is_revert = the message starts with Revert " or says This reverts commit; message_line is the first line.';
+CREATE OR REPLACE VIEW src_github.velocity_coverage AS
+  SELECT repo, default_branch, pushed_at, prs_from, prs_done, commits_through, releases_through, deployments_through, baselined, ${common} FROM src_github.coverage_repo;
+COMMENT ON VIEW src_github.velocity_coverage IS 'Which repos the velocity data covers and how far each is read: prs_from..now for pull requests once prs_done, commits_through, releases_through and deployments_through (GitHub times read up to), baselined = all four done (the first 90 days). Counts and ratios over the other views are only complete from there.';
+GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users, src_github.pr_stats, src_github.pr_reviews, src_github.pr_timeline,
+  src_github.checks, src_github.releases, src_github.deployments, src_github.commits, src_github.velocity_coverage TO agents_open;`;
 
 /** How long a search or list API may take to show an item: a sync re-reads this far behind its newest item (unchanged rows are no-ops). */
 const LATE_WINDOW_MS = 2 * 3_600_000;
@@ -285,14 +313,14 @@ export async function syncEmails(store: SourceStore, gh: Gh, orgs: string[], now
 
 /** The org of a scope row: `org:<org>`, `issues:<org>`, `prs:<org>` or `board:<org>/<n>`; undefined for another shape. */
 const scopeOrg = (scope: string): string | undefined =>
-  /^(?:org|issues|prs):(.+)$/.exec(scope)?.[1] ?? /^board:([^/]+)\//.exec(scope)?.[1];
+  /^(?:org|issues|prs):(.+)$/.exec(scope)?.[1] ?? /^(?:board|velocity):([^/]+)\//.exec(scope)?.[1];
 
 /** An org no longer configured: one `status = 'retired'` ingest_run row for `org:<org>` (a marker, not an error) so readers drop the stale failure at once, then its scope rows so a re-added org syncs from a clean baseline. Data rows stay. The writer role holds INSERT, not SELECT, on src_meta.ingest_run (sources.sql), so the marker is a direct INSERT. */
 async function retireOrg(store: SourceStore, org: string, scopes: string[], log: Logger): Promise<void> {
   try {
     // Org names are case-insensitive and a config's spelling can change: passes may be recorded under either, so mark both (folded).
     const spellings = [...new Set([org, org.toLowerCase()])];
-    for (const name of spellings) await store.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, now(), 0, NULL, 'retired')`, ["github", `org:${name}`]);
+    for (const name of spellings) for (const kind of ["org", "velocity"]) await store.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, now(), 0, NULL, 'retired')`, ["github", `${kind}:${name}`]);
     for (const scope of scopes) await store.pool.query(`DELETE FROM src_github.scope WHERE scope = $1`, [scope]);
   } catch (err) {
     // The next tick sees the scope rows still there and retires the org then; one org never stops the others' passes.
@@ -301,7 +329,7 @@ async function retireOrg(store: SourceStore, org: string, scopes: string[], log:
 }
 
 /** One sync pass (feed.ts's scheduler, every 15 minutes): each org in turn, recorded in src_meta.ingest_run (an unreadable org records its error). The configured list is authoritative: an org the writer still holds scope rows for that is no longer in it is retired first (retireOrg), orphans included. */
-export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger): () => Promise<void> {
+export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger, coverage: string[] = []): () => Promise<void> {
   const configured = new Set(orgs.map((o) => o.toLowerCase()));
   const retireRemoved = async () => {
     const held = new Map<string, string[]>(); // org (as the scope row spells it) -> its scope rows
@@ -323,6 +351,12 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
         log.info({ org, rows }, "src_github sync done");
       } catch (err) {
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github sync failed");
+      }
+      // The velocity data (velocity.ts) after the org's issues and PRs, its own recorded pass: a failure here never costs the next org its sync.
+      try {
+        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, coverage, { log, pass }));
+      } catch (err) {
+        log.warn({ org, err: String(err).slice(0, 300) }, "src_github velocity failed");
       }
     }
     await syncEmails(store, gh, orgs, Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));

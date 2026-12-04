@@ -926,6 +926,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // Derived (not settable): the orgs the src_github sync covers, github_orgs plus the fleet org.
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
+  // Derived: what src_github covers, the sync orgs plus the owners the warehouse coverage names (`org` or `owner/repo`), so a named repo's issues sync with its velocity data. create_repo's allowed orgs stay github_sync_orgs.
+  settings.github_warehouse_orgs = [...new Set([...String(settings.github_sync_orgs).split(","), ...[settings.github_warehouse_coverage ?? []].flat().map((e: unknown) => String(e).split("/")[0])].filter(Boolean))].join(",");
   // Derived: the repos whose merges ask code review's verdict, for the github module's merge queue.
   settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review).join(",") : "";
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
