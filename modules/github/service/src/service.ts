@@ -837,7 +837,7 @@ export function createService(o: Options) {
     const r = await actor.rest("PATCH", `/repos/${s.slug}/pulls/${n}`, { base: a.to });
     return r.status < 300 ? { ok: true, text: `${url} now targets \`${a.to}\`.` } : { ok: false, text: `GitHub refused the retarget of ${url}: HTTP ${r.status} ${String(r.body?.message ?? "").slice(0, 200)}` };
   }
-  /** An adopted PR's title replaced with a Conventional Commit one (ship's `retitle`): the `policy` title check is red and no commit can fix it. Only the title (never body, base or state), only at the bound head and generation, only while the PR is open and still says what the record read; already that title is done. */
+  /** An adopted PR's title replaced with a Conventional Commit one (ship's `retitle`): the `title` check is red and no commit can fix it. Only the title (never body, base or state), only at the bound head and generation, only while the PR is open and still says what the record read; already that title is done. */
   async function retitle(a: any): Promise<{ ok: boolean; text: string }> {
     const s = slugOf(a.repo);
     const n = Number(a.number);

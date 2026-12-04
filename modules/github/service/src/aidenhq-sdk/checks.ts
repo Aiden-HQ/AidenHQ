@@ -6,8 +6,6 @@ type Json = any;
 export const CODE_REVIEW_STATUS = "aidenhq/review";
 /** The aggregate check a repository's CI may end with (the product's ci.yml `ci-required`). */
 export const GATE_CHECK = "ci-required";
-/** The product's PR-metadata job: its title check (and the supply-chain checks), the one job an `edited` run still runs. */
-export const POLICY_CHECK = "policy";
 
 /** The conclusions a check run fails a head on: a re-run is the recovery for the transient ones. */
 export const FAILING_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
@@ -73,43 +71,21 @@ export function namedChecks(rollup: Json): Check[] {
   return contextChecks(rollup).filter((c) => c.name !== CODE_REVIEW_STATUS);
 }
 
-/** A check is the aggregate gate reporting it judged nothing: `ci-required` skipped (job `if`, as in an `edited` run) or cancelled before it started. GitHub counts a skip as a pass for branch protection; nothing here does. A suite's own skip is a real result. */
+/** A check is the aggregate gate reporting it judged nothing: `ci-required` skipped or cancelled before it started. GitHub counts a skip as a pass for branch protection; nothing here does. A suite's own skip is a real result. */
 export const gateJudgedNothing = (c: { name?: string; status?: string | null }) => c.name === GATE_CHECK && ["SKIPPED", "CANCELLED"].includes(String(c.status ?? "").toUpperCase());
 
-export const judgedSomething = (c: { status?: string | null }) => !["SKIPPED", "CANCELLED"].includes(String(c.status ?? "").toUpperCase());
-
-/** Whether the head's newest aggregate report judged nothing (the `ci-required` an `edited` run posts, with a skip for every job it didn't run): those skips are newer than the run that tested the head and are no verdict. */
+/** Whether the head's newest aggregate report judged nothing (a skipped or cancelled `ci-required`): no verdict. */
 export function newestGateSkipped<T extends { name?: string; kind?: "run" | "status"; rank?: number; status?: string | null }>(checks: T[]): boolean {
   const runs = checks.filter((c) => c.name === GATE_CHECK && (c.kind ?? "run") === "run" && typeof c.rank === "number");
   const newest = runs.reduce<T | undefined>((a, b) => (a === undefined || (b.rank as number) > (a.rank as number) ? b : a), undefined);
   return newest !== undefined && gateJudgedNothing(newest);
 }
 
-/** The reports that judge a head: per name and kind, when the newest report is `skipped` and an older report of that name judged something, the skip is dropped (an `edited` run's skips must not read as green over a real failure). A name whose only report is a skip keeps it (the change didn't touch that suite); an unranked report is never dropped; `cancelled` is left alone (latestChecks reads it as a superseded run's red). */
-export function judgedOnHead<T extends { name?: string; kind?: "run" | "status"; rank?: number; status?: string | null }>(checks: T[]): T[] {
-  const groups = new Map<string, T[]>();
-  for (const c of checks) {
-    if (typeof c.rank !== "number") continue;
-    const key = `${c.name ?? ""}\u0000${c.kind ?? "run"}`;
-    groups.set(key, [...(groups.get(key) ?? []), c]);
-  }
-  const drop = new Set<T>();
-  for (const group of groups.values()) {
-    const ranked = [...group].sort((a, b) => (b.rank as number) - (a.rank as number));
-    if (String(ranked[0]?.status ?? "").toUpperCase() !== "SKIPPED") continue;
-    // Drop the newest run of skips only when something older judged the name: then they are a later run's skips, not its result.
-    const firstJudged = ranked.findIndex((c) => judgedSomething(c));
-    if (firstJudged <= 0) continue;
-    for (const c of ranked.slice(0, firstJudged)) drop.add(c);
-  }
-  return drop.size ? checks.filter((c) => !drop.has(c)) : checks;
-}
-
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
-/** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. The newest report that judged the head decides (judgedOnHead). A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
+/** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
 export function skippedImageScan(pr: Json): boolean {
   const nodes = rollupOf(pr)?.contexts?.nodes ?? [];
-  const scans = latestChecks(judgedOnHead(contextChecks({ contexts: { nodes } })).filter((c) => c.name === "image-scan"));
+  const scans = latestChecks(contextChecks({ contexts: { nodes } }).filter((c) => c.name === "image-scan"));
   if (!scans.some((c) => c.status === "SKIPPED")) return false;
   // No file list at all (ship's list read carries none) is no evidence: the full PR read answers instead.
   if (!Array.isArray(pr.files?.nodes)) return true;
