@@ -189,6 +189,12 @@ test("activity: waiting counts the wakes that could start now (open and due, or 
   assert.deepEqual(work.activity().waiting.reasons, [{ reason: "capacity", count: 1, oldest_at: new Date(now - 30 * 60_000).toISOString() }, { reason: null, count: 1, oldest_at: new Date(now - 20 * 60_000).toISOString() }]);
   assert.equal(work.activity().waiting.count, 2, "the existing count is unchanged");
   assert.equal(work.activity().waiting.oldest_cause, "cause-lease-expired", "the existing oldest_cause is unchanged");
+  // `lease-expired` is a row a dispatcher claimed and admission never held: no pass's silence, and not "never claimed" either.
+  records.db.prepare("DELETE FROM facts WHERE subject = 'wake:lease-expired'").run();
+  assert.deepEqual(work.activity().waiting.reasons, [
+    { reason: null, count: 1, oldest_at: new Date(now - 30 * 60_000).toISOString(), claimed: true },
+    { reason: null, count: 1, oldest_at: new Date(now - 20 * 60_000).toISOString() },
+  ]);
 });
 
 test("an agent's timeline: each job's wake and who caused it, why it ended, its billed cost and the records it filed; a task's request chain for the board", async (t) => {

@@ -269,6 +269,12 @@ test("notices (the Steward's checks, and the owner's two lines) are marked told 
   assert.equal(sent.length, 1);
   // The page names why each held wake waits, from the kernel's reasons: a `job.held` reason, and a wake no pass claimed.
   assert.match(sent[0], /2 wakes wait \(oldest: x\); held: 1 capacity, 1 no claim recorded\./);
+  // A wake a dispatcher claimed but admission never recorded a hold for is not "never claimed": it says so on its own.
+  const k2b = kvOf(), sent2 = [];
+  const claimedKernel = { call: async () => ({ waiting: { count: 1, oldest_at: minsAgo(20), oldest_cause: "x", reasons: [{ reason: null, count: 1, claimed: true }] }, last_started_at: minsAgo(20) }) };
+  const c2 = checks({ kernel: claimedKernel, kv: k2b, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner: async (t) => void sent2.push(t), now: () => NOW });
+  await c2.dispatch();
+  assert.match(sent2[0], /1 wake wait \(oldest: x\); held: 1 claimed, no hold recorded\./);
   // The unreachable-Steward notice, and unfiled recoveries beyond 20 are kept.
   const k3 = kvOf(), msgs = [];
   const old = new Date(NOW - 2 * 86_400_000).toISOString();
