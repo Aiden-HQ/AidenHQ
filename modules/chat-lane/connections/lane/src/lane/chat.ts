@@ -60,8 +60,8 @@ export function lineOf(agent: LaneAgent, c: Comment): ChatLine {
 }
 
 export function kernelChat(kernel: Kernel): Chat {
-  // A thread's reply names the asks it answers: by each viewer line, that viewer's asks up to it the kernel still holds open,
-  // kept from the history read the turn starts with.
+  // A thread's reply names the asks it answers: by each viewer line, that viewer's asks up to it in the history the turn read
+  // (the kernel answers those still open and leaves the rest).
   const requests = new Map<string, string[]>();
   return {
     async history(agent, since, limit) {
@@ -70,9 +70,8 @@ export function kernelChat(kernel: Kernel): Chat {
       if (agent.thread) {
         lines = lines.filter((l) => l.viewer === agent.thread!.viewer).slice(0, limit).sort((a, b) => a.at - b.at);
         if (requests.size > 5000) requests.clear();
-        const open = new Set(agent.thread.open);
         let upTo: string[] = [];
-        for (const l of lines) if (l.request) requests.set(l.id, (upTo = [...upTo, l.request]).filter((r) => open.has(r)));
+        for (const l of lines) if (l.request) requests.set(l.id, (upTo = [...upTo, l.request]).slice(-50));
         return lines;
       }
       return lines.sort((a, b) => a.at - b.at);
