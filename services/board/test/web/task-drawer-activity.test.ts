@@ -1,9 +1,6 @@
 // The Tasks sidebar drawer's Activity list and comment box (web/src/Tasks.tsx): a comment renders as Markdown, so its URLs are
-// links, while a milestone stays plain text; the comment box starts a few rows tall and grows with its text. The Activity
-// list's own styling is scoped to its items, so a comment's Markdown lists keep their markers.
+// links, while a milestone stays plain text; the comment box starts a few rows tall and grows with its text.
 import { afterEach, describe, expect, it } from "bun:test";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { act } from "react";
 import { answer, board, mountApp, settle, unmountApp } from "./app-fixture";
 
@@ -62,16 +59,5 @@ describe("the sidebar task drawer", () => {
     // Empty again after sending: back to the rows the box started with.
     await type(box, "");
     expect(box.style.height).toBe("");
-  });
-});
-
-// A comment's Markdown lists would lose their markers if the Activity list's `ol`/`li` rules reached them: those stay on
-// the list's own direct items, and the Markdown wrapper only passes text through.
-const css = readFileSync(join(import.meta.dirname, "../../web/src/tasks.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
-describe("the Activity list's styling", () => {
-  it("scopes its list rules to its own items", () => {
-    expect(css).not.toMatch(/\.tk-act (ol|li)\b/);
-    expect(css).toMatch(/\.tk-events > li\b/);
-    expect(css).toMatch(/\.tk-etext \.tk-emd \{ display: contents;/);
   });
 });

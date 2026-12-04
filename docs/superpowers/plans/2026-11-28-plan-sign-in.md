@@ -91,7 +91,7 @@ Lane 0 lands on `feat/plan-sign-in` first. Lanes A–D then branch from it and r
 | **0 foundation** | `kernel/src/gateway/*`; `kernel/src/{admin,main,auth-api}.ts`; `kernel/sdk/src/{provider,responses,judge}.ts` and their copies; every caller named in 0.4–0.6; `modules/models-openrouter/*`; `scripts/{modules,compile}.ts`; `services/board/src/{costs,cost-ledger,lineage,model-catalog,board,settings-change,welcome,mcp,mcp-tools}.ts`; `modules/warehouse/search/*`; `ops/setup.sh`; `ops/test/unattended-install.sh`; `compose.yaml` |
 | **A ChatGPT** | `modules/models-chatgpt/**` (new) |
 | **B Claude HTTP** | `modules/models-claude/**` (new); `services/computer/{launcher,lib,standing}.ts`; `services/computer/images/{agent-base,claude}/` |
-| **C Claude engine** | `modules/engine-claude/**` (new); `kernel/src/{admission,boxes,sandbox,jobs}.ts` (after lane 0 lands); `modules/code-review/recipe/{engines,deepsec}.ts` and their `images/engineer/code-review/` copies |
+| **C Claude engine** | `modules/engine-claude/**` (new); `kernel/src/{admission,boxes,sandbox,jobs}.ts` (after lane 0 lands); `modules/code-review/recipe/{engines,deepsec}.ts` |
 | **D switch + review routing** | `kernel/src/provider-switch.ts` (new); `services/board/src/settings-provider.ts` (new) and the board's Settings web files except `Welcome.tsx`; `modules/code-review/service/src/{config,catalog.json}` |
 
 - **Shared lists:** `scripts/sync-shared.ts`, `.github/ci/areas.json` and `modules/marketplace.json` get one row per lane. On a conflict, merge `feat/plan-sign-in`; never force-push.
