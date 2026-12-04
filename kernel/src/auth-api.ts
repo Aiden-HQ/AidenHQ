@@ -61,7 +61,7 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         const b = await json(req);
         const app = need(b, "app", APP);
         // The kinds the asking agent handles (apps-mcp: an app's owner both, the App builder access only).
-        const kinds = b.kinds === undefined ? undefined : need(b, "kinds", (v) => Array.isArray(v) && v.length > 0 && v.every((k) => k === "access" || k === "feedback")) as ("access" | "feedback")[];
+        const kinds = b.kinds === undefined ? undefined : need(b, "kinds", (v) => Array.isArray(v) && v.length > 0 && v.length <= 2 && v.every((k) => k === "access" || k === "feedback")) as ("access" | "feedback")[];
         switch (op) {
           case "requests": return send(res, 200, { requests: a.apps.open(app, kinds) });
           case "reply": return send(res, 200, a.apps.reply(app, need(b, "id", (v) => typeof v === "string" && v.length <= 40), need(b, "status", (v) => ["done", "declined", "answered"].includes(v as string)), need(b, "reply", (v) => typeof v === "string" && v.length >= 1 && v.length <= 1000), kinds));
