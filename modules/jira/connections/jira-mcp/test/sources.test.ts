@@ -104,6 +104,25 @@ it("src_jira emails: a stored address is refreshed monthly and a changed one wri
   expect(writes).toEqual([{ table: "users", row: { user_id: "r1", email: null }, baseline: false }]);
 });
 
+it("src_jira changelog: a site without Jira Software (no sprint field) still reads status history; a failed field lookup keeps the queue waiting", async () => {
+  const writes: { table: string; row: Record<string, any> }[] = [];
+  const store = {
+    migrate: async () => undefined,
+    upsert: async (t: { name: string }, row: Record<string, any>) => (writes.push({ table: t.name, row }), "new"),
+    pool: { query: async () => ({ rows: writes.some((w) => w.table === "issue_changelog_sync") ? [] : [{ key: "PRJ-1", source_updated_at: null }] }) },
+  } as unknown as SourceStore;
+  const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
+  const call = async (tool: string, args: Record<string, any>) => {
+    if (args.view === "evidence") return { isError: true, content: [{ type: "text", text: "Field 'sprint' does not exist or you do not have permission to view it." }] };
+    if (tool === "searchJiraIssuesUsingJql") return json({ issues: [], isLast: true });
+    return json({ values: [{ created: "2026-11-01T10:00+0000", author: { accountId: "a1" }, items: [{ field: "status", fromString: "To Do", toString: "Done" }] }], isLast: true });
+  };
+  await syncChangelogs(store, call, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0);
+  expect(writes.map((w) => w.table)).toEqual(["issue_change", "issue_changelog_sync"]);
+  const throttled = async (_tool: string, args: Record<string, any>) => (args.view === "evidence" ? { isError: true, content: [{ type: "text", text: "429 rate limited" }] } : json({ issues: [], isLast: true }));
+  await expect(syncChangelogs(store, throttled, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0)).rejects.toThrow(/waits/);
+});
+
 it("src_jira boards: boards, their filter and project keys, and board sprints land as baseline; a tool error is thrown for the ingest run", async () => {
   const { store, writes, scopes } = fakeStore();
   const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });

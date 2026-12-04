@@ -177,7 +177,7 @@ const discovered = new WeakMap<CallJira, { at: number; ids: FieldIds }>();
 
 /**
  * Field ids from a sample of recent sprint issues read with every field (Jira's field list is not offered through the MCP): the sprint field is the custom field holding sprint objects, the story-point field the one labelled
- * "Story Points" or "Story point estimate". Kept a day. A failed lookup (a site without Jira Software has no sprint JQL, or a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
+ * "Story Points" or "Story point estimate". Kept a day. A site without Jira Software has no sprint field: kept as no sprints. Any other failed lookup (a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
  */
 async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logger, "warn">): Promise<FieldIds> {
   const hit = discovered.get(call);
@@ -192,6 +192,11 @@ async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logge
         if (/^story points?( estimate)?$/i.test(label.trim()) && !ids.points.includes(c.id)) ids.points.push(c.id); // company- and team-managed projects can use different fields
       }
   } catch (err) {
+    // A site without Jira Software has no sprint field: JQL answers that the field does not exist. That is an answer (no sprints), kept; any other failure is not.
+    if (/field 'sprint' does not exist|sprint.{0,40}(does not exist|is not a valid field)/i.test(String(err))) {
+      discovered.set(call, { at: now, ids });
+      return ids;
+    }
     log?.warn({ err: String(err).slice(0, 200) }, "src_jira: sprint and story-point fields not found, issues are read without them and the changelog waits");
     return { points: [], failed: true };
   }
