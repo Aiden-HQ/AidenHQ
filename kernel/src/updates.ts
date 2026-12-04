@@ -621,7 +621,8 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       s.current = { name: isMain(f.release) ? f.from : f.release, product: f.kernel, ...(kernel ? { kernel } : {}) };
       place(s, runningRelease(generations, s.current, kernel) ?? { name: s.current.name, product: kernel ?? f.kernel, generation: null, at });
       if (!isMain(f.release)) s.available = null;
-      s.failed = (s.failed ?? []).filter((n) => n !== f.release);
+      // A re-apply that installed also settles the release whose landed pin it re-applied.
+      s.failed = (s.failed ?? []).filter((n) => n !== f.release && !(f.reapply && n === f.from));
       delete s.moved;
       event(s, `installed:${f.release}`, `AidenHQ is updated to ${labelOf(f.release)} (from ${f.from}).${f.notes.length ? ` What changed: ${f.notes.slice(0, 5).join("; ")}.` : ""} Every change: ${f.compare}`);
     } else if (moved && (f.by === "auto-update" || times < MOVED_TRIES)) {
