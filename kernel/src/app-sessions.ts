@@ -26,7 +26,7 @@ interface Session { account: string; email: string; name: string; app: string; r
 interface AppSessionDeps {
   /** Whether the MCP bearer (by its hash) is still live for `resource` and its account a ready admin. */
   grantLive: (hash: string, resource: string) => Promise<boolean>;
-  /** The apps apps-mcp runs, by name. */
+  /** The apps apps-mcp serves on a port now (its apps.json, the gate's own list), by name. */
   apps: () => Promise<string[]>;
   /** An app's own roles (its manifest's); a manifest that can't be read has none. */
   roles: (app: string) => Promise<string[]>;
@@ -41,7 +41,7 @@ export function createAppSessions(d: AppSessionDeps) {
   return {
     /** A session for the MCP bearer's admin on `app` as `role` (default admin): its token, the origin to name it by, and when it ends. */
     async mint(i: { account: { id: string; email: string; name: string }; mcpToken: string; resource: string; expires: string; app: string; role?: string }) {
-      if (!APP.test(i.app) || !(await d.apps()).includes(i.app)) throw new AppSessionError(404, `no app named ${i.app}: call apps for the names`);
+      if (!APP.test(i.app) || !(await d.apps()).includes(i.app)) throw new AppSessionError(404, `${i.app} isn't running an HTTP service: call apps for the names and their state`);
       const role = i.role ?? "admin";
       if (!CORE.includes(role) && !(await d.roles(i.app)).includes(role)) throw new AppSessionError(400, `role must be admin, member or one of ${i.app}'s own roles`);
       for (const [k, s] of sessions) if (s.until <= now()) sessions.delete(k);
@@ -53,7 +53,7 @@ export function createAppSessions(d: AppSessionDeps) {
     },
 
     /** The gate's check of one request: who and as what, or null (unknown, ended, another app, or its MCP sign-in is gone). */
-    async check(token: string, app: string): Promise<{ email: string; name: string; role: string; origin: string } | null> {
+    async check(token: string, app: string): Promise<{ email: string; name: string; role: string; origin: string; until: number } | null> {
       const k = hash(token);
       const s = sessions.get(k);
       if (!s || s.app !== app) return null;
@@ -62,7 +62,7 @@ export function createAppSessions(d: AppSessionDeps) {
         d.log("app session ended", { account: s.account, app: s.app });
         return null;
       }
-      return { email: s.email, name: s.name, role: s.role, origin: sessionOrigin(s.app) };
+      return { email: s.email, name: s.name, role: s.role, origin: sessionOrigin(s.app), until: s.until };
     },
   };
 }
@@ -81,7 +81,11 @@ export function relayToGate(gateUrl: string, req: IncomingMessage, res: ServerRe
     for (const k of HOP) delete h[k];
     res.writeHead(r.statusCode ?? 502, h);
     r.pipe(res);
+    // An answer cut off upstream is cut off here too, never ended as if whole.
+    r.on("aborted", () => res.destroy());
   });
+  // The client gone (a closed stream, a closed page): the upstream request goes too.
+  res.on("close", () => { if (!res.writableFinished) up.destroy(); });
   up.on("error", (e) => {
     if (!res.headersSent) res.writeHead(502, { "content-type": "text/plain" }).end(`the gate isn't reachable (${e.message})\n`);
     else res.destroy();

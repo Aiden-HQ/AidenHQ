@@ -763,7 +763,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     return { site, ...who, role, app: site.app, token };
   }
 
-  const appSessions = new Map<string, { at: number; email: VerifiedEmail; name: string; role: string; origin: string }>(); // sha256(app, token) → the kernel's answer
+  const appSessions = new Map<string, { at: number; until: number; email: VerifiedEmail; name: string; role: string; origin: string }>(); // sha256(app, token) → the kernel's answer
   /**
    * <app>.app-session.internal (the kernel's relay of the owner's own Claude): the session's token, checked by the kernel for
    * this app (cached 10 s), names the admin and their role; the app's upstream is apps-mcp's for any app it serves. Writes,
@@ -775,7 +775,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     if (typeof token !== "string" || !APP_SESSION_TOKEN.test(token)) return { status: 401, msg: "unauthorized: no app session" };
     const key = createHash("sha256").update(`${app}\n${token}`).digest("hex");
     let s = appSessions.get(key);
-    if (!s || now() - s.at >= APP_SESSION_TTL_MS) {
+    if (!s || now() - s.at >= APP_SESSION_TTL_MS || now() >= s.until) {
       let r: { status: number; body: unknown };
       try {
         r = await board(cfg, "/.auth/api/app-session/check", { token, app });
@@ -788,15 +788,15 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
         log({ msg: "denied", app, why: "app session" });
         return { status: 401, msg: "unauthorized: this app session has ended: call app_session again" };
       }
-      const b = (r.body ?? {}) as { email?: unknown; name?: unknown; role?: unknown; origin?: unknown };
+      const b = (r.body ?? {}) as { email?: unknown; name?: unknown; role?: unknown; origin?: unknown; until?: unknown };
       // The kernel checked the session: the brand is minted here, in sessionEmail and in accessEmail only.
       const email = (typeof b.email === "string" ? b.email.trim().toLowerCase() : "") as VerifiedEmail;
-      if (r.status !== 200 || !email.includes("@") || typeof b.role !== "string" || !/^[a-z][a-z0-9-]{1,30}$/.test(b.role) || b.role === "blocked" || typeof b.origin !== "string" || !b.origin.startsWith(`https://${app}.`)) {
+      if (r.status !== 200 || !email.includes("@") || typeof b.role !== "string" || !/^[a-z][a-z0-9-]{1,30}$/.test(b.role) || b.role === "blocked" || typeof b.origin !== "string" || !b.origin.startsWith(`https://${app}.`) || typeof b.until !== "number") {
         log({ msg: "app session check failed", app, status: r.status });
         return { status: 503, msg: "unavailable: can't check the app session right now" };
       }
       if (appSessions.size >= SESSION_CACHE_MAX) appSessions.clear();
-      appSessions.set(key, (s = { at: now(), email, name: typeof b.name === "string" ? b.name : "", role: b.role, origin: b.origin }));
+      appSessions.set(key, (s = { at: now(), until: b.until, email, name: typeof b.name === "string" ? b.name : "", role: b.role, origin: b.origin }));
     }
     let t;
     try {
@@ -1060,7 +1060,9 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const toKernel = i.kernel_paths.some(under) || (url.pathname === "/auth/handoff" && url.searchParams.has("to"));
     const u = new URL(toKernel ? i.kernel : i.board);
     const headers = { ...req.headers };
-    for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-"))]) delete headers[k];
+    // The board's app-session relay (/mcp/apps/) takes its one credential header; nothing else AidenHQ-named passes.
+    const keep = !toKernel && url.pathname.startsWith("/mcp/apps/") ? APP_SESSION_HEADER : "";
+    for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-") && h !== keep)]) delete headers[k];
     proxyHttp(req, res, { host: u.hostname, port: Number(u.port) || 80, method: req.method, path: req.url, headers });
   };
 

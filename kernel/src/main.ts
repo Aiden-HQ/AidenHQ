@@ -1153,7 +1153,7 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ownerEmail: () => modulesFile().owner?.email,
   ownerName: () => modulesFile().owner?.name,
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
-  notify: toOwner("done"), manifest, appNames: async () => (await appListing()).map((a) => a.name),
+  notify: toOwner("done"), manifest, appNames: async () => { try { return Object.keys(JSON.parse(readFileSync(path.join(dataDir, "previews", "apps.json"), "utf8")) ?? {}); } catch { return []; } }, // ignore: no apps file yet is no running app
   // The app intake (app-access.ts): an access request's `app.request` event wakes the App builder's routine, a feedback item's
   // `app.feedback` the app's owning agent's (its module subscribes); asks and actions go onto the app task for its owning agent's
   // fast lane (lane.ts). A log still activating (503) or behind (429) is retried for about half a minute; the id makes a retry safe.

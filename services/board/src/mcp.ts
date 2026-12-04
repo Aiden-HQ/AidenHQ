@@ -693,14 +693,25 @@ export function createMcp(d: McpDeps) {
       async (a) => {
         const s = await d.appSession(ctx.token, ctx.resource, a.app, a.role);
         const base = `${ctx.origin}/mcp/apps/${a.app}`, header = "x-aidenhq-app-session";
+        // Node's fetch, not route.fetch: the board's address never enters the browser's cookie jar, the app's cookies ride on the
+        // made-up origin both ways, and a redirect within the app is followed here (a fulfilled one isn't routed again).
         const snippet = [
           `const context = await browser.newContext({ serviceWorkers: "block" });`,
           `await context.route("${s.origin}/**", async (route) => {`,
-          `  const r = route.request(), u = new URL(r.url());`,
-          `  const res = await route.fetch({ url: "${base}" + u.pathname + u.search, headers: { ...r.headers(), "${header}": TOKEN }, maxRedirects: 0 });`,
-          `  const to = res.headers().location;`,
-          `  if (to && r.isNavigationRequest()) return route.fulfill({ status: 200, headers: { ...res.headers(), "content-type": "text/html" }, body: \`<meta http-equiv="refresh" content="0;url=\${new URL(to, r.url()).href}">\` });`,
-          `  await route.fulfill({ response: res });`,
+          `  const r = route.request(), h = await r.allHeaders(), body = r.postDataBuffer() ?? undefined;`,
+          `  for (const k of ["host", "connection", "content-length"]) delete h[k];`,
+          `  let at = new URL(r.url()), res;`,
+          `  for (let hop = 0; hop < 5; hop++) {`,
+          `    res = await fetch("${base}" + at.pathname + at.search, { method: hop ? "GET" : r.method(), headers: { ...h, "${header}": TOKEN }, body: hop ? undefined : body, redirect: "manual" });`,
+          `    const to = res.headers.get("location") && new URL(res.headers.get("location"), at);`,
+          `    if (!to || to.origin !== at.origin || r.isNavigationRequest()) break;`,
+          `    at = to;`,
+          `  }`,
+          `  const headers = Object.fromEntries([...res.headers].filter(([k]) => !["set-cookie", "content-encoding", "content-length"].includes(k)));`,
+          `  if (res.headers.getSetCookie().length) headers["set-cookie"] = res.headers.getSetCookie().join("\\n");`,
+          `  const to = res.headers.get("location");`,
+          `  if (to && r.isNavigationRequest()) return route.fulfill({ status: 200, headers: { ...headers, "content-type": "text/html" }, body: \`<meta http-equiv="refresh" content="0;url=\${new URL(to, at).href}">\` });`,
+          `  await route.fulfill({ status: res.status, headers, body: Buffer.from(await res.arrayBuffer()) });`,
           `});`,
           `const page = await context.newPage();`,
           `await page.goto("${s.origin}/");`,

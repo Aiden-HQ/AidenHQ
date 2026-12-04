@@ -4084,7 +4084,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const up = httpRequest({ host: k.hostname, port: Number(k.port) || 80, method: req.method, path: `/v1/app-session/${m[1]}${m[2] ?? "/"}${url.search}`, headers }, (r) => {
       res.writeHead(r.statusCode ?? 502, r.headers);
       r.pipe(res);
+      r.on("aborted", () => res.destroy());
     });
+    res.on("close", () => { if (!res.writableFinished) up.destroy(); });
     up.on("error", () => (res.headersSent ? res.destroy() : send(res, 503, JSON.stringify({ error: "the kernel isn't answering: retry" }), "application/json")));
     req.pipe(up);
   }

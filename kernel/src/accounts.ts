@@ -169,7 +169,7 @@ interface AccountsOptions {
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
   manifest?: (app: string) => Promise<Manifest>;
-  /** The apps apps-mcp runs, by name (an app session's app must be one). */
+  /** The apps apps-mcp serves on a port now, by name (an app session's app must be one). */
   appNames?: () => Promise<string[]>;
   /** The app intake's hooks to the rest of the kernel (app-access.ts AppAccessDeps; main.ts wires them). */
   intake?: Pick<AppAccessDeps, "requested" | "askable" | "actionOf" | "asked">;

@@ -26,17 +26,18 @@ exactly as for a visitor at its front door.
    token (`ahqs_` + 32 random bytes), the made-up origin and an end: at most an hour, never past the MCP bearer's own expiry. The
    kernel keeps only the token's hash, in memory (a kernel restart ends every session: call again).
 2. **Drive.** The tool's text holds the Playwright snippet: route `app_origin/**` to `relay` (`<board>/mcp/apps/<app>`) with the
-   token in `X-AidenHQ-App-Session`, then `page.goto(app_origin)`. A redirect on a navigation is followed in the browser (a
-   fulfilled redirect isn't routed again); service workers are blocked so the route sees every request. curl and fetch send the
-   same header to `relay` + the app's path.
+   token in `X-AidenHQ-App-Session`, then `page.goto(app_origin)`. It relays with Node's fetch, so the board's address never
+   enters the browser's cookie jar and the app's cookies stay on the made-up origin. A fulfilled redirect isn't routed again, so a
+   redirect within the app is followed in the handler (a page's through a meta refresh); the token never goes to another origin.
+   Service workers are blocked so the route sees every request. curl and fetch send the same header to `relay` + the app's path.
 3. **Relay.** The board's `/mcp/apps/<app>/<path>` (bearer-like: the header is the credential, no board cookie is read) streams to
    the kernel's `ANY /v1/app-session/<app>/<path>` (the board's key), which streams to the gate (`AIDENHQ_GATE_URL`, default
    `http://127.0.0.1:3130`; hosted, the gate's Service) as host `<app>.app-session.internal`, dropping the board's key and every
    other `x-aidenhq-*` header.
 4. **Gate.** For that host the gate asks the kernel's sign-in listener (`/.auth/api/app-session/check`, its own secret) who the
-   token names for this app (cached 10 seconds). The check re-reads the MCP bearer: revoked, expired, or its account no longer a
+   token names for this app (cached 10 seconds, never past the session's end). The check re-reads the MCP bearer: revoked, expired, or its account no longer a
    ready admin, and the session ends. The app's upstream comes from apps-mcp's `apps.json` (every app it serves, beside the doors
-   file), with the doors' port guards. The gate then does what it does for any visitor: its own `/.aidenhq/*` paths (the intake
+   file), with the doors' port guards; the kernel mints only for an app in that file. The gate then does what it does for any visitor: its own `/.aidenhq/*` paths (the intake
    included), header stripping (the token never reaches the app), and an identity token (`idp: app-session`, the session's role)
    per request. Writes, upgrades and the intake carry the made-up origin or none (a script); any other Origin is refused. App
    cookies are host-only. `/.auth/*` is a 404.
@@ -50,7 +51,10 @@ exactly as for a visitor at its front door.
   passes on, and the check still needs the token.
 - **Only admins.** Minting needs a ready admin's MCP bearer; each request re-checks it through the session.
 - **Audit.** The kernel logs each mint and end (account, app, role, end; never the token); the gate logs refusals as for any host.
-- **Not supported:** WebSockets (Playwright's routing can't carry them) and an app's own `Authorization` header (the relay uses it).
+- **Hosted:** the gate in front of the instance host passes this one header on `/mcp/apps/` only.
+- **Not supported:** WebSockets (Playwright's routing can't carry them); an app's own `Authorization` header (the relay uses it);
+  a 307/308 on a page's form post (followed as a GET). The intake (`/.aidenhq/ask`) answers as the account's own role on an app
+  with a front door (an admin's: admin) and refuses on an app without one, as it does for that app's visitors.
 
 ## New installs
 
