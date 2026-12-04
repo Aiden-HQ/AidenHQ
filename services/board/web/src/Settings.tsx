@@ -414,7 +414,7 @@ function UpdatesPage({ data }: { data: SettingsData }) {
   // What the pin actually runs: its kernel fork when it names one, so an applied fork is not shown as the pin unapplied.
   const eff = u?.current ? u.current.kernel ?? u.current.product : undefined;
   const run: { name: string | null; product: string } | null = u?.running ?? (u?.current && eff ? { name: u.current.name, product: eff } : null);
-  const differs = !!run && !!eff && run.product !== eff;
+  const differs = u?.differs === true;
   const pinned = u?.current && run?.name !== u.current.name ? u.current.name : "The pinned update";
   // "Didn't install" only when the pin's own apply failed (a rollback also leaves it behind); its reason when that is a short
   // sentence (an apply's outcome with its log is not).

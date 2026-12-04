@@ -9,7 +9,7 @@ export const HEADERS = {
   "cache-control": "no-store",
 };
 
-const esc = (s: string) => s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+export const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 
 /** A page; `next` (a same-host path) rides along as a data attribute (no inline script). */
 const page = (title: string, form: string, next?: string) =>

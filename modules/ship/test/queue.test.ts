@@ -6,7 +6,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { round as roundWith } from "../service/src/rounds.ts";
-import { RISK } from "./risk.ts";
+import { RISK, withRaw } from "./risk.ts";
 // Every round here sees a classified head whose tier approves and merges (risk.ts).
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
 import { effective } from "../service/src/settings.ts";
@@ -31,7 +31,7 @@ function world() {
     },
   };
   const deps = {
-    state, kernel, log: () => {}, paused: () => false,
+    state, kernel: withRaw(kernel), log: () => {}, paused: () => false,
     settings: (repo: string) => effective({ repos: { "a/b": { preset: "full" } } }, repo, { fleet: ["a/b"], listed: [] }),
     updateBranch: async () => {}, assign: async () => {}, comment: async (_r: string, _n: number, body: string) => (calls.push({ what: "comment", body }), 9),
   };

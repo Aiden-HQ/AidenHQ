@@ -2,38 +2,10 @@
 Description=AidenHQ Docker cleanup (build cache capped at the disk-sized ceiling, images unused for two days, one-off containers stopped over a day)
 
 [Service]
-# Every deploy rebuilds images; old ones and the build cache filled the disk. Keep two days of images for rollbacks (images a
-# container still uses are never removed). The build cache is held at the shared ceiling (ops/lib/build-cache.sh), least
-# recently used first, through ops/prune-docker-builder.sh: an `until` filter freed nothing on the containerd image store.
-#
-# Each prune is independent (the `-` prefix ignores its exit status) and has its own `timeout`, so one hung or failed prune
-# never skips the later steps or the verification. One of the two cache-cap forms failing is expected on an older CLI; both
-# failing means no form capped the cache, and the verification must see that.
-ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh builder-buildx /usr/bin/timeout 15m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-builder.sh --max-used-space
-ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh builder-classic /usr/bin/timeout 15m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-builder.sh --keep-storage
-# The cache as it is once the two builder prunes have finished, read here — before the image and container prunes, which
-# take minutes on a large host — so the verification judges the ceiling on the result of pruning, not on a snapshot a build
-# started since has grown. Prefixed like every other step; its status and rows are what the verification reads.
-ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh build-cache /usr/bin/timeout 30 /usr/bin/docker system df --format '{{json .}}'
-# The image prune goes through ops/prune-docker-step.sh, which records its status for the last step: the failure must not
-# skip the steps below, but it must still fail the unit, and running the same 48 h prune a second time in the verification
-# would double the work on a large host.
-ExecStart=-/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-step.sh images /usr/bin/timeout 10m /usr/bin/docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true
-# A one-off that dies without --rm keeps its whole writable layer forever, and nothing else prunes stopped containers. Only
-# containers that are stopped AND over a day old go; container prune never removes a volume, so no data is touched. The
-# script (ops/prune-docker-containers.sh) checks `State.FinishedAt` — `docker container prune --filter until=` filters on
-# created time, so it could remove a compose service an apply's generation snapshot had just stopped. The script records its
-# own exit status under this invocation (the same record the image step's wrapper writes): a listing that failed while the
-# daemon was unreachable can recover before the verification's own re-listing, and a fresh listing with nothing to remove
-# would then read as a clean scan — the record is how the verification still sees this run's scan never completed.
-ExecStart=-/usr/bin/timeout 5m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-containers.sh
-# Not prefixed: the one step whose failure must reach systemd. It re-reads the host — daemon answering, build cache under
-# its ceiling (ops/lib/build-cache.sh: the prune's 15% of the disk, 20-60 GB, plus 20 GB of headroom for a soft,
-# unshared-only budget; a backstop for a prune that did nothing), no
-# one-off stopped over a day still there — and reads the image and container steps' recorded status, so a prune that did
-# nothing at all is a failed unit (UnitFailed), not a silent success, while each step above still ran whatever the ones
-# before it did.
-ExecStart=/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-verify.sh
+# Every deploy rebuilds images; old ones and the build cache filled the disk. ops/prune-docker.sh caps the build cache at the
+# disk-sized ceiling, drops images unused for two days (rollback images are kept) and removes one-off containers stopped over
+# a day. Every step runs whatever the ones before it did, and one failing fails the unit.
+ExecStart=/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker.sh
 
 # The product checkout: ~/aidenhq, or where ops/setup.sh recorded it (~/.config/aidenhq-checkout.env).
 Environment=AIDENHQ_DIR=%h/aidenhq
@@ -42,8 +14,7 @@ EnvironmentFile=-%h/.config/aidenhq-checkout.env
 EnvironmentFile=-%h/.config/aidenhq-prune-docker.env
 Type=oneshot
 # A 100 GB build cache takes longer than systemd's 90 s default to prune; a start timeout would kill it mid-run and mark
-# the unit failed while it was working. It is the ceiling for the whole run, so it is above the per-command timeouts
-# (15 + 15 + 10 + 5 min + 30 s) plus the verification.
+# the unit failed while it was working. It is the ceiling for the whole run, so it is above the per-command timeouts.
 TimeoutStartSec=50min
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 

@@ -3,6 +3,8 @@
 // status alone, so bad data never opens an incident or rolls a deploy back. The board's detector raises failing ones as
 // quality:<app>:<check> for Fleet Ops to route to the app's owner. Everything here is app-authored data, bounded.
 
+import { script } from "./scripts.js";
+
 /** PROBE's error codes → its class: a refused connection, no DNS answer, a reset, an unreachable address. Anything else is `request-failed`. */
 export const ERROR_CLASSES = {
   ECONNREFUSED: "connection-refused",
@@ -17,30 +19,7 @@ export const ERROR_CLASSES = {
 /** The classes PROBE prints; a `PROBE <class>` line naming anything else is never echoed. */
 const PRINTED: readonly string[] = [...new Set<string>([...Object.values(ERROR_CLASSES), "no-status-in-5s", "request-failed"])];
 /** The closed set of a failed probe's classes: the ones PROBE prints, and a helper container docker never started. */
-export const PROBE_CLASSES: readonly string[] = [...PRINTED, "helper-not-started"];
-
-/**
- * The probe, run with node inside a one-shot container on the app's network: exit 0 when the status is under 400 (healthy),
- * printing the body's `checks` (or null) for parseChecks; an HTTP error prints `HTTP <status>` and exits 2 (the app answered:
- * evidence for the post-deploy watch); anything else prints one `PROBE <class>` line and exits 1, so the caller can name the
- * failure class without reading a url, an exception or tool output.
- */
-export const PROBE = String.raw`
-const u = process.argv[1];
-const classes = ${JSON.stringify(ERROR_CLASSES)};
-const code = (e) => (e && e.cause && e.cause.code) || (e && e.code) || "";
-const cls = (e) => (e && e.name === "TimeoutError" ? "no-status-in-5s" : classes[code(e)] || "request-failed");
-// argv[2] "manual" (hosted, where the probe runs outside the app's network): a redirect is never followed.
-fetch(u, { signal: AbortSignal.timeout(5000), redirect: process.argv[2] === "manual" ? "manual" : "follow" })
-  .then(async (r) => {
-    // Hosted, a redirect isn't followed, so it proves nothing: a failed probe.
-    if (r.status >= 400 || (process.argv[2] === "manual" && r.status >= 300)) return process.stdout.write("HTTP " + r.status, () => process.exit(2));
-    let c = null;
-    try { const j = JSON.parse((await r.text()).slice(0, 200000)); c = j && j.checks !== undefined ? j.checks : null; } catch {}
-    process.stdout.write(JSON.stringify(c) ?? "null", () => process.exit(0));
-  })
-  .catch((e) => process.stdout.write("PROBE " + cls(e) + "\n", () => process.exit(1)));
-`;
+export const PROBE = script({ classes: ERROR_CLASSES }, "probe");
 
 /**
  * A failed probe's one reason, `health probe failed: <class>`, from PROBE's own `PROBE <class>` line and, for what only the

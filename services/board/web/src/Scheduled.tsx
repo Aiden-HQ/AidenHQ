@@ -13,6 +13,7 @@ import { usePoll } from "./settings-ui";
 import { DEFAULT_TIME } from "@aidenhq/sdk/schedule";
 import { ScheduleField, specFromWords } from "./ScheduleField";
 import { titleOf } from "./Library";
+import { cap } from "./format";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
@@ -141,4 +142,3 @@ function Row({ r, reload, onSignIn }: { r: ScheduledRow; reload: () => Promise<v
   );
 }
 
-const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);

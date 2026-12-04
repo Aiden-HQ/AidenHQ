@@ -999,29 +999,39 @@ test("gateway: interactive slot: with one agent call in flight on {max: 2, inter
 
 test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
   const held = [];
-  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
-  // Pricing is async and slow, so the caller is hung up during it: before the slot's close listener exists (the gate's case).
-  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { await new Promise((ok) => setTimeout(ok, 150)); return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
-  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
-  // One agent call in flight fills the only slot; a second waits, then hangs up before the slot frees.
+  // Only the first vendor response is held; any later one answers at once, so a regression fails without hanging requests.
+  const upstream = await serve(async (req, res) => { const body = await read(req); const send = () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }; held.push({ body, send }); if (held.length > 1) send(); });
+  // The second call's price lookup is held open until the test releases it: its caller hangs up during it, before the slot's
+  // close listener exists (the gate's case).
+  let priced = 0, pricing2, releasePrice2;
+  const price2Started = new Promise((ok) => (pricing2 = ok));
+  const price2Gate = new Promise((ok) => (releasePrice2 = ok));
+  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { if (++priced === 2) { pricing2(); await price2Gate; } return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
+  const wait = async (n) => { for (let i = 0; i < 500 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  const serverSocketClosed = new Promise((ok) => rig.front.s.on("connection", (sock) => sock.on("close", ok)));
+  // One agent call in flight fills the only slot.
   const first = rig.post(rig.job(1));
   await wait(1);
-  // A raw request whose socket is destroyed during the gateway's price lookup: the response's `close` fires before `slot()`
-  // registers its listener, so nothing would ever abort the wait.
-  const token = rig.job(2);
+  // A raw request (its own connection) whose socket is destroyed during the gateway's price lookup.
   const u = new URL(`${rig.front.url}/api/v1/responses`);
-  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", agent: false, headers: { authorization: `Bearer ${rig.job(2)}`, "content-type": "application/json" } });
   raw.on("error", () => {});
   raw.end(JSON.stringify({ model: "role:default", stream: true, input: [] }));
-  await new Promise((ok) => setTimeout(ok, 60));
+  await price2Started;
   raw.destroy();
-  await new Promise((ok) => setTimeout(ok, 120));
-  held[0]();
+  await serverSocketClosed;
+  await new Promise((ok) => setImmediate(ok));
+  releasePrice2();
+  await new Promise((ok) => setImmediate(ok));
+  held[0].send();
   assert.equal((await first).status, 200);
-  await new Promise((ok) => setTimeout(ok, 150));
-  // The slot freed but the caller was gone: nothing was sent to the vendor for it (one call, not two).
-  assert.equal(held.length, 1);
-  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
+  // A third call queues behind where the hung-up one would have been: if that one had been sent up, it would reach the vendor first.
+  const third = rig.post(rig.job(3), "/api/v1/responses", { model: "role:default", stream: true, input: "third" });
+  await wait(2);
+  assert.equal(held.length, 2);
+  assert.equal(held[1].body.input, "third", "the hung-up caller was skipped");
+  assert.equal((await third).status, 200);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 2);
 });
 
 test("gateway: a check's stopped call is cut off upstream and settles now, not read to its end and billed in full", async (t) => {
@@ -1129,67 +1139,4 @@ test("gateway: a stop that lands while the request is in flight answers 503 and 
   assert.equal(row.status, "upstream_error");
   assert.ok(row.cost_usd > 0, `not free (${JSON.stringify(row)})`);
   assert.equal(gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n, 0, "no hold left for settled() to wait on");
-});
-
-// Temporary (#2415): function_call items whose arguments miss a required field, or differ between the stream's forms, are logged.
-test("gateway: a tool call with empty or disagreeing arguments is written to diag/tool-args.jsonl; a normal one is not", async (t) => {
-  const rig = await streamRig(t);
-  const file = join(rig.dir, "diag", "tool-args.jsonl");
-  const lane = signed("lane-secret", { k: "agent", a: "ag2", c: "Aria" }, Date.now());
-  const tools = [{ type: "function", name: "slack_read_thread", parameters: { type: "object", required: ["channel_id"] } }];
-  const call = (events) => { rig.answers.push(streamed(sse([...opened("gen-t"), ...events, { type: "response.completed", response: { id: "gen-t", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }]))); return fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text()); };
-  const item = (args) => ({ type: "function_call", id: "fc_1", call_id: "call_1", name: "slack_read_thread", arguments: args });
-  const flow = (deltas, done, itemDone) => [
-    { type: "response.output_item.added", output_index: 0, item: item("") },
-    ...deltas.map((delta) => ({ type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta })),
-    { type: "response.function_call_arguments.done", item_id: "fc_1", output_index: 0, arguments: done },
-    { type: "response.output_item.done", output_index: 0, item: item(itemDone) },
-  ];
-  const post = () => fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text());
-  const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-
-  await call(flow(['{"channel_id":', '"C1"}'], '{"channel_id":"C1"}', '{"channel_id":"C1"}'));
-  assert.equal(lines().length, 0, "a normal call logs nothing");
-
-  await call(flow([], "{}", "{}"));
-  let [first] = lines();
-  assert.deepEqual([first.tool, first.missing, first.agent, first.gen, first.args.done], ["slack_read_thread", ["channel_id"], "ag2", "gen-t", "{}"]);
-  assert.ok(first.events.length >= 3);
-  assert.deepEqual(first.events.map((e) => e.type).slice(0, 1), ["response.output_item.added"]);
-  assert.ok(first.events.every((e) => e.delta === undefined && e.arguments === undefined), "an event carries a shape, not argument text");
-
-  await call(flow(['{"channel_id":"C1"}'], "{}", "{}"));
-  const [, second] = lines();
-  assert.equal(second.disagree, true);
-  assert.equal(second.args.delta, '{"channel_id":"C1"}');
-  assert.equal(lines().length, 2);
-
-  // A huge opening event (Codex's echoed instructions) drops no later item's deltas.
-  rig.answers.push(streamed(sse([...opened("gen-big", "x".repeat(300_000)), ...flow(['{"channel_id":"C1"}'], "{}", "{}"), { type: "response.completed", response: { id: "gen-big", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const [, , third] = lines();
-  assert.equal(third.args.delta, '{"channel_id":"C1"}', "the delta survived an oversized earlier event");
-
-  // A stream cut before completion is not evidence of empty arguments.
-  rig.answers.push(streamed(sse([...opened("gen-cut"), ...flow([], "{}", "{}"), failed("gen-cut", "server_error")])));
-  await post();
-  assert.equal(lines().length, 3, "an aborted stream logs nothing");
-
-  // A credential in a delta (even one the done form drops) is redacted, as are the raw events.
-  const key = "sk-live_abcdefghijklmnopqrstuvwx";
-  rig.answers.push(streamed(sse([...opened("gen-key"), ...flow([`{"channel_id":"${key}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-key", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const [, , , fourth] = lines();
-  assert.equal(fourth.args.delta, '{"channel_id":"[secret]"}');
-  assert.ok(!JSON.stringify(fourth).includes(key), "no representation or event carries the key");
-  assert.equal(lines().length, 4);
-
-  // A key split across two delta events: neither fragment reaches the file, though no single event matches a shape.
-  const split = key.slice(0, 6), rest = key.slice(6);
-  rig.answers.push(streamed(sse([...opened("gen-split"), ...flow([`{"channel_id":"${split}`, `${rest}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-split", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const last = lines().at(-1);
-  assert.equal(last.args.delta, '{"channel_id":"[secret]"}');
-  assert.ok(!JSON.stringify(last).includes(split) && !JSON.stringify(last).includes(rest), "no event or representation carries a fragment");
-  assert.equal(lines().length, 5);
 });

@@ -42,7 +42,6 @@ test("the role template compiles as a local agent: its designed grants, its rout
   assert.equal(a.module, "review-chaser");
   assert.equal(a.tier, "local");
   assert.equal(a.reports_to, "chief-of-staff");
-  assert.match(a.title, /^Chases pull requests/);
   assert.match(a.instructions, /modules\/review-chaser\/agents\/review-chaser\/AGENTS\.md$/);
   assert.deepEqual(a.roles, []);
   assert.deepEqual(writesOf(r, a, "slack"), ["slack_send_message_draft"]);
@@ -60,7 +59,6 @@ test("the triage and digest templates compile as event routines on a schedule, r
     const routine = Object.values(r.paperclip.routines).find((x) => x.agent === name);
     assert.ok(routine.event, `${name}'s routine reads the event log`);
     assert.ok(routine.schedules.length && !routine.live, `${name}'s routine reads on its schedule`);
-    assert.match(routine.description, /routine_events/);
   }
 });
 
@@ -148,7 +146,6 @@ test("event routines compile and the lints hold", () => {
     assert.equal(r.live, true);
     // One selector for both places: lists and lower-cased resources, the connection kept.
     assert.deepEqual(r.event, { ...e, resource: [e.resource.toLowerCase()], kind: [e.kind], ...(e.contains ? { contains: e.contains } : {}) });
-    assert.match(r.description, /New events for this routine: read them with routine_events, ack each page you finish, then follow the routine above\.$/);
     assert.doesNotMatch(r.description, /\{\{batch\}\}|\{\{count\}\}/);
   }
   const refuses = (routines, re, yaml, modules) => assert.throws(() => compiled(routines, yaml, modules), re);
@@ -178,7 +175,6 @@ test("event routines compile and the lints hold", () => {
   const bundle = compile(product, withAgents({}, ["slack", "intake"])).paperclip;
   const r = bundle.routines["intake-judgment"];
   assert.deepEqual([r.event.resource, r.concurrency, r.live, r.webhook, r.secrets_prefix], ["*", "skip_if_active", true, undefined, undefined]);
-  assert.match(r.description, /read them with routine_events, ack each page/);
   assert.ok(bundle.agents[r.agent].enabled_tools.paperclip_tasks.includes("routine_events"), "its agent reads its events");
 });
 

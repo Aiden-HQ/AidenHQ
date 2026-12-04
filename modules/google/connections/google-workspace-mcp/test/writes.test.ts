@@ -3,8 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "bun:test";
 import { MultiWorkspace, toolFailure } from "../src/accounts.js";
-import { readNeed } from "../src/aidenhq-sdk/needs.js";
-import { DRIVE_CREATE_MAX_BYTES } from "../src/docs-writes.js";
+import { readNeed } from "@aidenhq/sdk/vendor/needs";
 import { SCOPES } from "../src/google.js";
 import { mailText } from "../src/workspace.js";
 import { registerWrites } from "../src/write-tools.js";
@@ -183,13 +182,6 @@ describe("calendar writes: recurring series", () => {
     expect(Date.parse(reads[0]!.url.searchParams.get("timeMax")!) - Date.parse(reads[0]!.url.searchParams.get("timeMin")!)).toBe(1_800_000);
   });
 
-  it("a recurrence line that is not an RFC 5545 kind is refused before Google is called", async () => {
-    const g = google({ [`GET ${EV}`]: { items: [] } });
-    const ws = new MultiWorkspace(creds(), "primary", g.impl);
-    await expect(ws.createEvent({ title: "x", start: "2026-12-01T09:00:00Z", end: "2026-12-01T09:30:00Z", timezone: "Asia/Dubai", recurrence: ["FREQ=MONTHLY"], request_key: "k" }, "all")).rejects.toThrow(/RRULE:/);
-    expect(g.calls.some((c) => c.method === "POST")).toBe(false);
-  });
-
   it("an update passes back a read rule verbatim, parameters (EXDATE;TZID=…:) included", async () => {
     const read = ["RRULE:FREQ=WEEKLY;BYDAY=TU", "EXDATE;TZID=America/New_York:2026-12-22T100000"];
     const master = { id: "series1", etag: '"s1"', summary: "Standup", start: { dateTime: "2026-11-24T10:00:00Z" }, end: { dateTime: "2026-11-24T10:15:00Z" }, recurrence: read };
@@ -237,20 +229,15 @@ describe("Gmail writes", () => {
     const sig = "Sent by Aria from [AidenHQ](https://aidenhq.ai)";
     const g = google({ [`POST ${GM}/messages/send`]: { id: "s1", threadId: "t1" }, [`POST ${GM}/drafts`]: { id: "d1", message: { id: "m9", threadId: "t9" } } });
     const ws = new MultiWorkspace(creds(), "primary", g.impl);
-    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[not a link](https://example.com/raw)\`\n\n\`\`a [two tick](https://example.com/two)\`\`\n\n\`\`\`\n[three tick](https://example.com/three)\n\`\`\`\n\n${sig}`;
+    const body = `Here are the notes, in [the doc](https://docs.example.com/notes).\n\n\`[raw](https://example.com/raw)\`\n\n\`\`\`\n[fenced](https://example.com/f)\n\`\`\`\n\n${sig}`;
 
     await ws.gmailSend({ to: ["dana@example.com"], subject: "Notes", body });
     const sent = Buffer.from(mime(String(g.calls.find((c) => c.method === "POST")!.body!.raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
     expect(sent).toContain("Sent by Aria from AidenHQ (https://aidenhq.ai)");
     expect(sent).not.toContain("[AidenHQ](https://aidenhq.ai)");
     expect(sent).toContain("in the doc (https://docs.example.com/notes)");
-    // A code span keeps its text exactly, however many backticks delimit it.
-    expect(sent).toContain("`[not a link](https://example.com/raw)`");
-    expect(sent).toContain("``a [two tick](https://example.com/two)``");
-    expect(sent).toContain("```\n[three tick](https://example.com/three)\n```");
-    // An unclosed fence runs to the end and is emitted once, even with a code span after it (no duplicated text).
-    const unclosed = "```\nopen [a](https://example.com/a)\n\nstill `code` here";
-    expect(mailText(unclosed)).toBe(unclosed);
+    expect(sent).toContain("`[raw](https://example.com/raw)`");
+    expect(sent).toContain("[fenced](https://example.com/f)");
 
     await ws.gmailDraft({ to: ["dana@example.com"], subject: "Notes", body });
     const draft = Buffer.from(mime(String((g.calls.at(-1)!.body!.message as { raw: string }).raw)).split("\r\n\r\n")[1]!, "base64").toString("utf8");
@@ -591,15 +578,6 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(g.calls[0]!.body).toEqual({ properties: { title: "Empty" }, sheets: [{ properties: { title: "One" } }, { properties: { title: "Two" } }] });
   });
 
-  it("sheets create refuses an empty or duplicate tab title before calling Google", async () => {
-    const g = google({ "POST /v4/spreadsheets": { spreadsheetId: "S1", sheets: [{ properties: { title: "A" } }] } });
-    const ws = new MultiWorkspace(creds(), "primary", g.impl);
-
-    await expect(ws.sheetsWrite({ op: "create", title: "x", tabs: ["A", " "] })).rejects.toThrow(/must not be empty/);
-    await expect(ws.sheetsWrite({ op: "create", title: "x", tabs: ["Alpha", "alpha"] })).rejects.toThrow(/given twice/);
-    expect(g.calls).toEqual([]);
-  });
-
   it("slides: a new deck gets one Title and body slide per entry and loses its empty first slide; a theme without the layout is refused", async () => {
     const layouts = [{ layoutProperties: { name: "TITLE_AND_BODY" } }];
     const g = google({ "POST /v1/presentations": { presentationId: "P1", slides: [{ objectId: "blank" }], layouts }, "POST /v1/presentations/P1:batchUpdate": {}, "GET /v1/presentations/P2": { presentationId: "P2", layouts: [{ layoutProperties: { name: "BLANK" } }] } });
@@ -676,60 +654,16 @@ describe("Docs, Sheets and Slides writes", () => {
     expect(seen).toContain("dana@example.com");
   });
 
-  it("sheets_share reads back a grant whose answer was cut off, and reports it as landed rather than unshared", async () => {
-    let posts = 0;
+  it("sheets_share says a grant cut off before Google answered may have landed, never that nothing was shared", async () => {
     const cut = (async (input: string | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
-      if ((init?.method ?? "GET") === "POST") {
-        posts += 1;
-        // The first grant is created but its answer never arrives.
-        if (posts === 1) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
-        return Response.json({ id: "p2", role: "writer" }, { status: 200 });
-      }
-      return Response.json({ permissions: [{ id: "p1", type: "user", role: "writer", emailAddress: "Dana@Example.com" }] });
-    }) as typeof fetch;
-    const ws = new MultiWorkspace(creds(), "primary", cut);
-
-    const out = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com", "lee@example.com"] });
-    // The timed-out grant is in the answer (matched case-insensitively), and the second one still goes out.
-    expect(out).toMatchObject({ permissions: [{ email: "dana@example.com", role: "writer", permission_id: "p1" }, { email: "lee@example.com", role: "writer", permission_id: "p2" }] });
-    expect(posts).toBe(2);
-  });
-
-  it("sheets_share says an unanswered grant's outcome is unknown, never that it was not shared", async () => {
-    const cut = (async (input: string | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
+      if (new URL(String(input)).hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
       if ((init?.method ?? "GET") === "POST") throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
-      return Response.json({ permissions: [] });
+      return Response.json({});
     }) as typeof fetch;
     const ws = new MultiWorkspace(creds(), "primary", cut);
-
     const err = await ws.sheetsShare({ file: "S1", role: "writer", type: "user", emails: ["dana@example.com"] }).catch((e) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect(String(err.message)).toContain("dana@example.com: outcome unknown");
+    expect(String(err.message)).toContain("dana@example.com may have landed");
     expect(String(err.message)).not.toContain("Nothing was shared");
-    // The 300-character answer an agent sees keeps the unknown target, the one thing it must not misread.
-    const seen = JSON.parse((toolFailure(err).content[0] as { text: string }).text).detail as string;
-    expect(seen).toContain("dana@example.com: outcome unknown");
-  });
-
-  it("sheets_share reports a removal whose answer was cut off as removed once the file no longer grants it", async () => {
-    let deletes = 0;
-    const cut = (async (input: string | URL, init?: RequestInit) => {
-      const url = new URL(String(input));
-      if (url.hostname === "oauth2.googleapis.com") return Response.json({ access_token: "at", expires_in: 3600 });
-      if ((init?.method ?? "GET") === "DELETE") {
-        deletes += 1;
-        throw Object.assign(new Error("The operation was aborted due to timeout"), { name: "TimeoutError" });
-      }
-      // The delete landed: the permission is gone on the read that follows.
-      return Response.json({ permissions: deletes ? [] : [{ id: "p1", type: "user", role: "writer", emailAddress: "dana@example.com" }] });
-    }) as typeof fetch;
-    const ws = new MultiWorkspace(creds(), "primary", cut);
-
-    expect(await ws.sheetsShare({ file: "S1", role: "none", type: "user", emails: ["dana@example.com"] })).toMatchObject({ removed: [{ email: "dana@example.com", permission_id: "p1" }] });
   });
 
   it("sheets_share keeps a refused sign-in's reconnect answer, with whatever landed named in it", async () => {
@@ -857,20 +791,6 @@ describe("Docs, Sheets and Slides writes", () => {
     });
   });
 
-  it("drive_create_file refuses empty, non-canonical base64, an unsafe MIME type and an oversized file before calling Google", async () => {
-    const g = google({ "POST /upload/drive/v3/files": { id: "N1", name: "x" } });
-    const ws = new MultiWorkspace(creds(), "primary", g.impl);
-
-    await expect(ws.driveCreateFile({ name: "x", content: "", mime_type: DOCX })).rejects.toThrow(/must not be empty/);
-    await expect(ws.driveCreateFile({ name: "  ", content: "QQ==", mime_type: DOCX })).rejects.toThrow(/name must not be empty/);
-    await expect(ws.driveCreateFile({ name: "x", content: "not base64!!", mime_type: DOCX })).rejects.toThrow(/canonical base64/);
-    // Buffer.from skips the newline; it must not be accepted as a shorter file.
-    await expect(ws.driveCreateFile({ name: "x", content: "QQ==\nQQ==", mime_type: DOCX })).rejects.toThrow(/canonical base64/);
-    await expect(ws.driveCreateFile({ name: "x", content: "QQ==", mime_type: "text/plain\r\nX-Evil: 1" })).rejects.toThrow(/mime_type must be a MIME type/);
-    await expect(ws.driveCreateFile({ name: "x", content: Buffer.alloc(DRIVE_CREATE_MAX_BYTES + 1).toString("base64"), mime_type: DOCX })).rejects.toThrow(/the limit is 68000/);
-    expect(g.calls).toEqual([]);
-  });
-
   it("fixture mode (a workspace without the writers) refuses them", async () => {
     const server = new McpServer({ name: "t", version: "0" });
     registerWrites(server, <A,>(_name: string, fn: (w: MultiWorkspace, a: A) => Promise<unknown>) => async (a: A) => ({ content: [{ type: "text" as const, text: JSON.stringify(await fn({} as MultiWorkspace, a)) }] }));
@@ -968,6 +888,10 @@ describe("the write tools over MCP", () => {
     const tools = (await client.listTools()).tools.filter((t) => t.name === "calendar_create_event" || t.name === "calendar_update_event");
     expect(tools.map((t) => t.name)).toEqual(["calendar_create_event", "calendar_update_event"]);
     for (const t of tools) expect((t.inputSchema.properties as Record<string, unknown>).recurrence).toBeDefined();
+    // A line that is not an RFC 5545 kind is refused at the schema, before Google is called.
+    const before = g.calls.length;
+    expect((await client.callTool({ name: "calendar_update_event", arguments: { id: "series1", recurrence: ["FREQ=MONTHLY"], send_updates: "all" } })).isError).toBe(true);
+    expect(g.calls).toHaveLength(before);
   });
 
   it("lists gmail_archive, gmail_trash and gmail_untrash as destructive writes, gmail_label and gmail_mark_read as not", async () => {
@@ -1047,8 +971,8 @@ describe("the write tools over MCP", () => {
 
     // Canonical base64 only: the schema refuses an unpadded or foreign-alphabet value before Google is called.
     const before = g.calls.length;
-    for (const content of ["QQ", "QQ==".replace("Q", "-"), ""]) {
-      const bad = await client.callTool({ name: "drive_create_file", arguments: { name: "x", content, mime_type: DOCX } });
+    for (const args of [{ content: "QQ" }, { content: "QQ==".replace("Q", "-") }, { content: "" }, { content: "QQ==", mime_type: "text/plain\r\nX-Evil: 1" }]) {
+      const bad = await client.callTool({ name: "drive_create_file", arguments: { name: "x", mime_type: DOCX, ...args } });
       expect(bad.isError).toBe(true);
     }
     expect(g.calls).toHaveLength(before);

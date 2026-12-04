@@ -2,7 +2,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
-import { scanFile } from "../supply-chain/pins.ts";
+import { scanFile } from "../../modules/ci/template/.github/supply-chain/pins.ts";
 import { CONNECTOR_MODULE } from "./upstream.ts";
 import { sourceSecret } from "./warehouse.ts";
 

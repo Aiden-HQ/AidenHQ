@@ -1,12 +1,9 @@
 // The Tasks page's Agent work: GET /api/board reads only (the sweep writes), every issue is its own card in its kernel lane,
 // and saved boards refuse a write at a stale revision.
-import { request, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
-import pino from "pino";
 import { afterAll, beforeAll, describe, expect, it } from "bun:test";
-import { createApp } from "../src/app.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
+import { startBoard } from "./board.js";
 import { fakeStates, row } from "./fake-states.js";
 
 const AGENT = "11111111-1111-4111-8111-111111111111";
@@ -43,23 +40,13 @@ const states = fakeStates([
 ]);
 
 describe("Agent work", () => {
-  let app: Server & { sweep(): Promise<void> };
   const store = new Store(":memory:");
+  let board: Awaited<ReturnType<typeof startBoard>> | undefined;
   beforeAll(async () => {
-    app = createApp({ paperclip: pc, store, taskStates: states, log: pino({ level: "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
-    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    board = await startBoard({ paperclip: pc, store, taskStates: states });
   });
-  afterAll(() => void app.close());
-  const call = (method: string, path: string, body?: unknown) =>
-    new Promise<{ status: number; json: any }>((resolve, reject) => {
-      const req = request({ host: "127.0.0.1", port: (app.address() as AddressInfo).port, method, path, headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1" } }, (res) => {
-        let text = "";
-        res.on("data", (c) => (text += c));
-        res.on("end", () => resolve({ status: res.statusCode!, json: text ? JSON.parse(text) : undefined }));
-      });
-      req.on("error", reject);
-      req.end(body === undefined ? undefined : JSON.stringify(body));
-    });
+  afterAll(() => board?.close());
+  const call = (method: string, path: string, body?: unknown) => board!.request(method, path, body);
 
   it("GET /api/board writes nothing and draws every issue in its kernel lane; the sweep does the writes", async () => {
     const r = await call("GET", "/api/board");
@@ -73,7 +60,7 @@ describe("Agent work", () => {
     expect(r.json.projects).toEqual([{ id: "p1", name: "Launch" }]);
     expect(states.reads.at(-1)).toMatchObject({ open: true, closed_since: expect.any(String) });
 
-    await app.sweep();
+    await board!.app.sweep();
     expect(writes).toEqual([`updateIssue ["2",{"status":"cancelled"}]`]);
     // Every open task here is held by an agent: agent work, with no place in the owner's columns.
     expect(store.placements().size).toBe(0);

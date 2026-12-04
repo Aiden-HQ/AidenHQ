@@ -24,7 +24,7 @@ import { createService, shipAdoptions } from "./service.ts";
 import { createReviewGate } from "./review-gate.ts";
 import { serveOps } from "./ops.ts";
 import { shipRoutes } from "./ship-routes.ts";
-import { isModule } from "../../connections/github-mcp/dist/src/module-caller.js";
+import { isModuleToken } from "../../connections/github-mcp/dist/src/module-caller.js";
 import { startTidy } from "./tidy.ts";
 import { createFeed } from "./feed.ts";
 import { kernelClient } from "@aidenhq/sdk/kernel-client";
@@ -94,7 +94,7 @@ const ship = shipRoutes({
   checkRuns: (repo, sha) => feed.checkRuns(repo, sha),
   allowed: (repo) => mergeable(repo, fleetOrg, env.PRODUCT_REPO || undefined, listed),
   actorFor: (repo, op) => access.actorFor({ repo }, op),
-  isShip: (auth) => isModule(kernelUrl, auth, "ship"),
+  isShip: (auth) => isModuleToken(kernelUrl, auth, "ship"),
 });
 /** Who a request's GitHub calls are for, in the hourly count: ship, an op (`ops:<op>`), an apply step, or the code host's writes. */
 const routeCaller = (url = "") => {

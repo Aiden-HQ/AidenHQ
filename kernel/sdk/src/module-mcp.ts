@@ -4,11 +4,14 @@
 import { readFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { timingSafeEqual } from "node:crypto";
-import type { Caller } from "./caller.ts";
+import { verifyCaller, CALLER_HEADER, type Caller, type JWKS } from "./caller.ts";
+import type { KernelClient } from "./kernel-client.ts";
 
 type Dict = Record<string, unknown>;
 export interface Tool {
   name: string; description: string; inputSchema: object; roles?: string[];
+  /** Set, the tool is listed with MCP annotations (the kernel proposes a read grant only for `readOnlyHint: true`); unset, with none. */
+  write?: boolean;
   run: (args: Dict, caller: { agent: string; roles: string[]; assertion?: string; task?: string; kind?: string }) => Promise<unknown>;
 }
 type Msg = { id?: unknown; method?: string; params?: { name?: string; arguments?: Record<string, unknown>; uri?: string } };
@@ -28,7 +31,7 @@ export function createMcp(name: string, tools: Tool[], views: View[] = []) {
   return async function handle(msg: Msg, caller: () => Promise<Caller & { assertion?: string }>): Promise<object | undefined> {
     const reply = (result: unknown) => ({ jsonrpc: "2.0", id: msg.id ?? null, result });
     if (msg.method === "initialize") return reply({ protocolVersion: "2025-03-26", capabilities: { tools: {}, ...(views.length ? { resources: {} } : {}) }, serverInfo: { name, version: "0.1.0" } });
-    if (msg.method === "tools/list") return reply({ tools: tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) });
+    if (msg.method === "tools/list") return reply({ tools: tools.map(({ name, description, inputSchema, write }) => ({ name, description, inputSchema, ...(write === undefined ? {} : { annotations: write ? { readOnlyHint: false, destructiveHint: true, openWorldHint: false } : { readOnlyHint: true, openWorldHint: false } }) })) });
     if (msg.method === "resources/read") {
       const v = views.find((x) => x.uri === msg.params?.uri);
       return v ? reply({ contents: [{ uri: v.uri, mimeType: "text/html;profile=mcp-app", text: v.html }] }) : { jsonrpc: "2.0", id: msg.id ?? null, error: { code: -32002, message: "no such resource" } };
@@ -63,4 +66,33 @@ export function serveMcp(handle: ReturnType<typeof createMcp>, key: () => string
     res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify(out));
     return true;
   };
+}
+
+/** A module service's MCP endpoint in one call: its tools and views, its service key, and each call's caller checked against the kernel's keys with the assertion kept (for a tool that files on the caller's behalf). `maxBody`: the request size cap in bytes. */
+export function serveModuleMcp(o: { name: string; tools: Tool[]; views?: View[]; key: () => string; jwks: JWKS | (() => Promise<JWKS>); maxBody?: number }) {
+  return serveMcp(createMcp(o.name, o.tools, o.views), o.key, async (req) => ({ ...(await verifyCaller(req, o.jwks, o.name)), assertion: String(req.headers[CALLER_HEADER] ?? "") }), o.maxBody);
+}
+
+/** A settings change filed as the calling agent (POST /v1/settings/agent with its caller assertion): the kernel judges and applies it. A refusal throws with the kernel's words. */
+export const fileSettingsChange = (kernel: Pick<KernelClient, "raw">) => async (changes: unknown, assertion: string): Promise<any> => {
+  const r = await kernel.raw("POST", "/v1/settings/agent", { changes }, { [CALLER_HEADER]: assertion });
+  if (r.status >= 300) throw new Error(`Refused: ${String(r.json?.error?.message ?? r.json?.error ?? r.status).slice(0, 1000)}`);
+  return r.json;
+};
+
+/**
+ * Whether a bearer is the named module's own token, asked of the kernel (GET /v1/whoami), so no secret is shared between modules.
+ * undefined: the kernel couldn't answer now (restart, timeout, 5xx), which a caller answers 503 (try again), never as the 401 of a refused token.
+ */
+export async function isModuleToken(kernelUrl: string, authorization: string, module: string, fetcher: typeof fetch = fetch): Promise<boolean | undefined> {
+  const bearer = authorization.replace(/^Bearer\s+/i, "").trim();
+  if (!bearer) return false;
+  try {
+    const r = await fetcher(new URL("/v1/whoami", kernelUrl), { headers: { authorization: `Bearer ${bearer}` }, signal: AbortSignal.timeout(5_000) });
+    if (!r.ok) return r.status === 401 || r.status === 403 ? false : undefined;
+    const who = (await r.json()) as { kind?: string; module?: string };
+    return who.kind === "module" && who.module === module;
+  } catch {
+    return undefined;
+  }
 }

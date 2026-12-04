@@ -23,6 +23,7 @@ import { TaskState } from "./ui/TaskState";
 import "./settings.css";
 import "./agent-page.css";
 import { Face, Tabs, faceProps } from "./ui";
+import { usdFine as usd } from "./format";
 
 export type AgentTab = "overview" | "activity" | "handbook" | "settings";
 const TABS: [AgentTab, string][] = [["overview", "Overview"], ["activity", "Activity"], ["handbook", "Handbook"], ["settings", "Settings"]];
@@ -208,5 +209,4 @@ function Week({ id }: { id: string }) {
     </Section>
   );
 }
-const usd = (n: number) => `$${n > 0 && n < 1 ? n.toFixed(3) : n.toFixed(2)}`;
 

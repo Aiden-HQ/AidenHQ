@@ -14,6 +14,7 @@ export const COMPUTER_IMAGES = { browser: null, "agent-base": "browser", enginee
  */
 export const COMPUTER_CONTEXTS: Record<string, Record<string, string>> = {
   "agent-base": { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" },
+  engineer: { "code-review-recipe": "modules/code-review/recipe" },
 };
 /**
  * A context folder's files the image never carries: install and build output, and a local run's own screenshot/test output.

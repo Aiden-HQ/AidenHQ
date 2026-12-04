@@ -1373,16 +1373,6 @@ test("an added opening reviewer queued when a held head's post settles doesn't s
   assert.deepEqual(at3().sort(), ["open", "push"], "the head's push review runs after the added opening reviewer");
 });
 
-test("an overtaken opening review whose post GitHub refuses for good: the newest head gets the opening review whole", async () => {
-  const w = world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH] }] });
-  await opened(w, 2, sha("2"));
-  w.pr(2, sha("3")); await w.tick();
-  const first = w.db.prepare("SELECT id FROM runs WHERE head = ?").get(sha("2")).id;
-  w.refusals.set(first, { state: "refused", why: "not allowed" });
-  w.finish(0); await w.tick(); await w.tick();
-  assert.deepEqual(w.started.slice(1).map((s) => [s.head, label(s), s.full]), [[sha("3"), "codex/medium", true]]);
-});
-
 test("no mandatory on_push: a mandatory opening run a push superseded is run again at the newest head; `always` adds no gate", async () => {
   const w = world({ repos: [{ repo: REPO, on_open: [CLAUDE, MUST], on_push: [] }] });
   await opened(w, 2, sha("2"));

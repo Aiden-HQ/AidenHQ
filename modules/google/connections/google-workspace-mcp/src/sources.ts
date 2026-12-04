@@ -9,7 +9,7 @@ import type { Logger } from "pino";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { readFileSync } from "node:fs";
 import type { DriveFile } from "./workspace.js";
-import { capText, type SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
+import { capText, SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 
 const BASELINE_DAYS = 30;
 const VISIBILITY_HOURS = 2;
@@ -208,16 +208,10 @@ export function startSync(store: SourceStore, drive: () => Drive | undefined, lo
   }
   if (!key) log.warn("no gateway key; src_docs stores metadata without summaries");
   const summarise = key ? gatewaySummarise(key) : undefined;
-  const tick = async () => {
+  SourceStore.schedule("src_docs summaries", async () => {
     const d = drive();
-    if (d) {
-      try {
-        if (summarise) { const model = await defaultModel(key); log.info({ summaries: await store.run("docs", "summaries", () => summariseDocs(store, d, summarise, model)) }, "src_docs summaries done"); }
-      } catch (err) {
-        log.warn({ err: String(err).slice(0, 300) }, "src_docs sync failed");
-      }
-    }
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 60_000).unref();
+    if (!d || !summarise) return;
+    const model = await defaultModel(key);
+    return store.run("docs", "summaries", () => summariseDocs(store, d, summarise, model));
+  }, { everyMs, log });
 }

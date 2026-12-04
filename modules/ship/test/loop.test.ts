@@ -14,6 +14,7 @@ import { ciRecover } from "../service/src/ci-recover.ts";
 import { PRESETS } from "../service/src/settings.ts";
 import { openState } from "../service/src/state.ts";
 import { namedChecks } from "@aidenhq/sdk/checks";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
 // The merge gate's rule is github's (ship asks it through /internal/ship/decision): the test asks the same function on the list node.
 import { decide } from "../../github/service/src/merge-gate.ts";
 
@@ -43,12 +44,7 @@ const startPrWatch = (o) => {
   // Read from the file on every call, so a test can seed adoptions after the loop started.
   const file = join(o.cacheDir, "state.json");
   const state = { get: (r, n) => openState(file).get(r, n), put: (a) => openState(file).put(a), all: () => openState(file).all() };
-  const kernel = { async call(method, path, body) {
-    const r = await fetch(`${o.kernelUrl}${path}`, { method, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
-    const j = await r.json().catch(() => ({}));
-    if (!r.ok) throw Object.assign(new Error(`${path}: ${r.status}`), { status: r.status });
-    return j;
-  } };
+  const kernel = kernelClient(o.kernelUrl, o.key);
   const comments = o.comments ?? [];
   return startLoop({
     sweep: async () => ({ deleted: [], kept: [] }),
@@ -135,8 +131,8 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     for await (const c of req) body += c;
     if (req.url === "/v1/wakes" && wakeFails-- > 0) return res.writeHead(503).end("{}");
     if (req.url === "/v1/wakes") woke.push(JSON.parse(body));
-    if (req.url === "/v1/writes") { merges.push(JSON.parse(body)); const [status, answer] = merge(); return res.writeHead(status).end(JSON.stringify(answer)); }
-    if (req.url.startsWith("/v1/writes/")) return res.writeHead(200).end(JSON.stringify(record()));
+    if (req.url === "/v1/writes") { merges.push(JSON.parse(body)); const [status, answer] = merge(); if (status === "drop") return res.destroy(); return res.writeHead(status).end(JSON.stringify(answer)); }
+    if (req.url.startsWith("/v1/writes/")) return res.writeHead(200).end(JSON.stringify(record(req.url.split("/")[3])));
     // A task close is recorded, and its task's status changes, exactly as the kernel's own close would: an assertion that a task
     // was not closed must observe the request, never only a readback the fake would answer from its seed.
     const close = String(req.url).match(/^\/v1\/tasks\/([^/]+)\/close$/);
@@ -152,8 +148,9 @@ async function rig(t, { taskStatus = "in_progress", behind = 0, steps = [{ name:
     const asked = String(req.url).match(/^\/v1\/work\?task=([^&]+)/)?.[1];
     if (req.url.startsWith("/v1/work")) {
       const t = tasks && asked ? tasks[decodeURIComponent(asked)] : undefined;
-      if (tasks) return res.writeHead(200).end(JSON.stringify({ status: t?.status ?? null, ...(t?.description ? { description: t.description } : {}), records }));
-      return res.writeHead(200).end(JSON.stringify({ status: taskStatus, records }));
+      const rows = typeof records === "function" ? records() : records;
+      if (tasks) return res.writeHead(200).end(JSON.stringify({ status: t?.status ?? null, ...(t?.description ? { description: t.description } : {}), records: rows }));
+      return res.writeHead(200).end(JSON.stringify({ status: taskStatus, records: rows }));
     }
     res.writeHead(200).end(JSON.stringify({}));
   });
@@ -657,6 +654,74 @@ test("a green task's PR is adopted on its task and ship files its merge once per
 });
 
 
+test("a stale merge is followed to the kernel's re-filing; only a decision holds", async (t) => {
+  const filed = (id) => () => [200, { id, tier: 1, state: "review" }];
+  const merge = (c, n) => openState(join(c.cacheDir, "state.json")).get("acme/app", n).merge;
+  // Stale with its re-filing named: followed, never filed again.
+  const follow = await rig(t, { merge: filed("r1"), record: (id) => (id === "r1" ? { id, state: "stale", next: "r2" } : { id, state: "review" }) });
+  follow.set([follow.agentPr(3)]);
+  await follow.watch.tick(); await follow.watch.tick(); await follow.watch.tick();
+  assert.equal(follow.merges.length, 1, "the kernel's re-filing stands for it");
+  assert.equal(merge(follow, 3).record, "r2");
+  assert.equal(follow.woke.length, 0);
+  // The re-filing vetoed: a veto is final for this head.
+  const veto = await rig(t, { merge: filed("r1"), record: (id) => (id === "r1" ? { id, state: "stale", next: "r2" } : { id, state: "rejected", reason: "no" }) });
+  veto.set([veto.agentPr(3)]);
+  await veto.watch.tick(); await veto.watch.tick(); await veto.watch.tick();
+  assert.equal(veto.merges.length, 1);
+  assert.match(veto.woke[0]?.text ?? "", /Ship stopped on .*pull\/3.*rejected/);
+  // Stale with none (the kernel's re-filing was refused): filed again against the PR as read now, and nothing holds.
+  let ids = 0;
+  const none = await rig(t, { merge: () => [200, { id: `n${++ids}`, tier: 1, state: "review" }], record: (id) => (id === "n1" ? { id, state: "stale", outcome: { ok: false, text: "stale: what it acts on changed since it was approved; not filed again: GitHub GET: 502" } } : { id, state: "review" }) });
+  none.set([none.agentPr(3)]);
+  await none.watch.tick(); await none.watch.tick(); await none.watch.tick();
+  assert.deepEqual(none.merges.map((m) => m.args.attempt), [1, 2]);
+  assert.equal(merge(none, 3).record, "n2");
+  assert.equal(none.woke.length, 0);
+  // A head that moved since Ship read it, refused at filing: read again next pass, never a hold.
+  const moved = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "ship-head-moved: acme/app#5 moved to `h9` since `h5`: read it again", rule: "ship-head-moved" } }] });
+  moved.set([moved.agentPr(5)]);
+  await moved.watch.tick(); await moved.watch.tick();
+  assert.deepEqual([moved.merges.length, moved.woke.length], [2, 0]);
+  assert.equal(openState(join(moved.cacheDir, "state.json")).get("acme/app", 5).hold, null);
+  // A plan that failed without a rule (the code host's GitHub read failing): no decision, so read again next pass, never a hold.
+  const unread = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "GitHub GET /repos/acme/app/pulls/6: 502 Bad Gateway" } }] });
+  unread.set([unread.agentPr(6)]);
+  await unread.watch.tick(); await unread.watch.tick();
+  assert.deepEqual([unread.merges.length, unread.woke.length], [2, 0]);
+  assert.equal(openState(join(unread.cacheDir, "state.json")).get("acme/app", 6).hold, null);
+  // A plan that keeps failing without a rule (a closed PR, an in-process throw): bounded, so it holds instead of retrying forever.
+  const wedged = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "GitHub GET /repos/acme/app/pulls/8: 502 Bad Gateway" } }] });
+  wedged.set([wedged.agentPr(8)]);
+  for (let i = 0; i < 8; i++) await wedged.watch.tick();
+  assert.equal(openState(join(wedged.cacheDir, "state.json")).get("acme/app", 8).hold?.kind, "stalled");
+  assert.equal(wedged.merges.length, 6, "the limit bounds the re-filings");
+  assert.deepEqual([wedged.woke.length, wedged.woke[0]?.to], [1, "asker"]);
+  assert.match(wedged.woke[0].text, /Ship stopped on .*pull\/8/);
+  // One with a rule is a decision: it holds.
+  const ruled = await rig(t, { merge: () => [422, { error: { code: 422, type: "refused", message: "the owner said no to merges on this task", rule: "owner_veto" } }] });
+  ruled.set([ruled.agentPr(7)]);
+  await ruled.watch.tick(); await ruled.watch.tick();
+  assert.deepEqual([ruled.merges.length, ruled.woke.length], [1, 1]);
+  // A filing whose answer never came: the record it made is found among the task's records filed since, never filed twice. An
+  // earlier record with the same args (filed before the call) is not it.
+  let landed = [{ id: "old", kind: "github.merge", state: "failed", args: { prs: [{ repo: "acme/app", number: 3, head: "h3", base: "main" }], generation: 1, attempt: 1 }, created_at: "2020-01-01T00:00:00.000Z" }];
+  const lost = await rig(t, { merge: () => { landed = [...landed, { ...landed[0], id: "r7", state: "review", created_at: new Date().toISOString() }]; return ["drop"]; }, records: () => landed, record: (id) => ({ id, state: "review" }) });
+  lost.set([lost.agentPr(3)]);
+  await lost.watch.tick(); await lost.watch.tick();
+  assert.equal(lost.merges.length, 1);
+  assert.equal(merge(lost, 3).record, "r7");
+  // Its record turns up only after the call gave up (the kernel was still planning it): the next pass adopts it, never asks again.
+  let later = [];
+  const slow = await rig(t, { merge: () => ["drop"], records: () => later, record: (id) => ({ id, state: "rejected", reason: "no" }) });
+  slow.set([slow.agentPr(3)]);
+  await slow.watch.tick();
+  later = [{ id: "r9", kind: "github.merge", state: "rejected", args: { prs: [{ repo: "acme/app", number: 3, head: "h3", base: "main" }], generation: 1, attempt: 1 }, created_at: new Date().toISOString() }];
+  await slow.watch.tick(); await slow.watch.tick();
+  assert.equal(slow.merges.length, 1, "the vetoed filing is never sent again for another decision");
+  assert.match(slow.woke[0]?.text ?? "", /rejected/);
+});
+
 test("a wake the kernel doesn't take (a restart) is sent again on the next tick", async (t) => {
   const c = await rig(t, { wakeFails: 1 });
   c.set([c.agentPr(3, redPr(3))]);
@@ -1133,7 +1198,7 @@ test("the change feed drives the passes: every repo once at the start, then a re
   const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "other/lib" && log.length === 0) { log.push(1); throw new Error("GitHub 502"); } return next[r]; } };
   const queue = [];
   let seq = 0;
-  const feed = followFeed(loop, { now: () => t, paused: () => paused, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
+  const feed = followFeed(loop, { now: () => t, paused: () => paused, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
   feed.stop();
   await feed.pump();
   assert.deepEqual(passed.splice(0), ["acme/app", "other/lib"], "the start reads every repo");
@@ -1162,7 +1227,7 @@ test("repos pass side by side: a slow repo's pass never holds another's, and an 
   const loop = { sweepDaily: async () => {}, repos: ["acme/app", "other/lib"], pass: async (r) => { passed.push(r); if (r === "acme/app" && passed.length === 1) await slow; return undefined; } };
   const queue = [];
   let seq = 0;
-  const feed = followFeed(loop, { paused: () => false, feed: async (after) => after === undefined ? { events: [], next: seq, gap: false } : { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } });
+  const feed = followFeed(loop, { paused: () => false, kernel: { call: async (_m, url) => url.includes("&after=") ? { events: queue.splice(0).map((e) => ({ seq: ++seq, ...e })), next: seq, gap: false } : { events: [], next: seq, gap: false } } });
   feed.stop();
   const first = feed.pump();
   await new Promise((done) => setImmediate(done));

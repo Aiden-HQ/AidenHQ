@@ -293,7 +293,7 @@ export function createConnectionState(o: {
       // Registered before the wait is armed, so a Connect that lands while it is being armed still finds and wakes this task.
       q("INSERT INTO connection_waits (module, account, task, agent, at, full, need) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(module, account, task) DO UPDATE SET agent = excluded.agent, at = excluded.at, full = excluded.full, need = excluded.need").run(connection, n.account ?? "", who.task!, who.agent!, t, full ? 1 : 0, key);
       try {
-        await o.idle.wait({ agent: who.agent!, key: who.key ?? "", task: who.task! }, { reason: `waiting for the ${label} connection`, on: `${connection} connection`, ...(full ? { until: iso(t + FULL_WAIT) } : {}) });
+        await o.idle.wait({ agent: who.agent!, key: who.key ?? "", task: who.task! }, { reason: `waiting for the ${label} connection`, until: iso(t + (full ? FULL_WAIT : DAY)) });
       } catch (e) {
         log("connection need: the wait wasn't recorded", { connection, task: who.task, err: (e as Error).message });
         q("DELETE FROM connection_waits WHERE module = ? AND account = ? AND task = ?").run(connection, n.account ?? "", who.task!); // no orphan registration

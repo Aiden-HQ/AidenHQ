@@ -100,6 +100,8 @@ export interface WarehouseDeps {
 /**
  * The Fleet Ops detector's two scope lists (`/internal/sources`), from src_meta.ingest_run.
  *   failing: every pass failed for 24 hours, counted from its first failure after its last good pass; recording within 8 days.
+ *            A scope needs at least two failed passes since then: one failure with no pass after it is not "every pass has
+ *            failed", and that is the shape a scope left behind by a rename has (nothing syncs it any more).
  *   short:   its last two passes that reported a total both fetched fewer records than the source held; recording within 8 days.
  * Both apply one condition: a scope whose newest pass carries `status = 'retired'` (its source stopped syncing it, e.g. an
  * org dropped from the source's configured list) is in neither list. Its last failure would otherwise stay "latest" for up
@@ -113,11 +115,12 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
   const since = `since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)`;
   // A retired row has no error, but it is a marker, not a good pass: it must not count as the scope's last good pass.
   const f = await d.pool.query(
-    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope), ${latest}
-     SELECT l.source, l.scope, left(l.error, 500) AS error, ok.last_ok AS since
-     FROM latest l LEFT JOIN ok USING (source, scope) LEFT JOIN since s USING (source, scope)
+    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
+          fails AS (SELECT i.source, i.scope, count(*) AS n, min(i.finished_at) AS first FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) LEFT JOIN ok USING (source, scope) WHERE i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity')) GROUP BY i.source, i.scope), ${latest}
+     SELECT l.source, l.scope, left(l.error, 500) AS error, ok.last_ok AS since, f.n AS passes
+     FROM latest l JOIN fails f USING (source, scope) LEFT JOIN ok USING (source, scope)
      WHERE l.error IS NOT NULL AND l.finished_at > now() - interval '8 days' AND l.status IS DISTINCT FROM 'retired'
-       AND (SELECT min(i.finished_at) FROM src_meta.ingest_run i WHERE i.source = l.source AND i.scope = l.scope AND i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity'))) < now() - interval '24 hours'
+       AND f.n >= 2 AND f.first < now() - interval '24 hours'
      ORDER BY l.source, l.scope`,
   );
   const sh = await d.pool.query(
@@ -140,32 +143,16 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
  * a failed org) nor keep a source whose every scope was retired looking alive. A source with no scope still syncing drops out.
  * A re-added scope's last good pass is counted from its re-add (the retirement cut its history), so a success from before it
  * left the config never delays the alert on its new failures.
- *
- * `interval_min` is the source's expected pass interval: the median gap between consecutive good passes in the last 24 h,
- * in whole minutes, null under 3 good passes. Gaps are taken per scope (a source with several scopes writes one row each
- * per pass, and same-timestamp rows would otherwise be zero gaps) and pooled across its scopes, so a multi-scope source
- * gets its cadence, not half of it. The median, not the mean: one long gap (an outage, a paused sync) would drag a mean
- * far off the cadence, while the median over 24 h still spans the ~24 samples of a 1-minute connector.
  */
 export async function sourceHealth(d: Pick<WarehouseDeps, "pool">): Promise<Record<string, unknown>[]> {
   const r = await d.pool.query(
     `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status FROM src_meta.ingest_run ORDER BY source, scope, finished_at DESC),
-          since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope),
-          good AS (SELECT DISTINCT i.source, i.scope, i.finished_at
-                   FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
-                   WHERE l.status IS DISTINCT FROM 'retired' AND i.error IS NULL AND i.status IS DISTINCT FROM 'retired'
-                     AND i.finished_at > COALESCE(s.at, '-infinity') AND i.finished_at > now() - interval '24 hours'),
-          gaps AS (SELECT source, EXTRACT(EPOCH FROM finished_at - lag(finished_at) OVER (PARTITION BY source, scope ORDER BY finished_at)) AS secs
-                   FROM good),
-          interval AS (SELECT source, CASE WHEN count(secs) >= 2 THEN round((percentile_cont(0.5) WITHIN GROUP (ORDER BY secs) / 60)::numeric)::int END AS interval_min
-                       FROM gaps GROUP BY source)
+          since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)
      SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
-            (array_agg(i.error IS NOT NULL ORDER BY i.finished_at DESC))[1] AS failing,
-            v.interval_min
+            (array_agg(i.error IS NOT NULL ORDER BY i.finished_at DESC))[1] AS failing
      FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
-     LEFT JOIN interval v USING (source)
      WHERE l.status IS DISTINCT FROM 'retired'
-     GROUP BY i.source, v.interval_min
+     GROUP BY i.source
      ORDER BY i.source`,
   );
   return r.rows;

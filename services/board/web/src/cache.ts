@@ -20,9 +20,6 @@ interface Entry {
   data: unknown;
   /** When it was fetched (read back from storage, it keeps that time). */
   at: number;
-  /** When the request that produced it started (not known for a copy read back from storage): a caller waiting for a read
-   * that started after its own change compares against this, not `at`, since a slow older read can land later. */
-  since?: number;
 }
 
 const mem = new Map<string, Entry>();
@@ -85,9 +82,9 @@ export function clearCache() {
 }
 
 /** The cached response for this key (the same object until it changes): memory first, then the account's storage. */
-export function peek<T>(key: string): { data: T; at: number; since?: number } | undefined {
+export function peek<T>(key: string): { data: T; at: number } | undefined {
   const m = mem.get(key);
-  if (m || !account) return m as { data: T; at: number; since?: number } | undefined;
+  if (m || !account) return m as { data: T; at: number } | undefined;
   try {
     const raw = storage()?.getItem(PREFIX + key);
     if (!raw) return undefined;
@@ -122,10 +119,10 @@ export function share<T>(prev: unknown, next: T): T {
 /** Kept on the device (true), memory only (false), or only what the function returns kept. */
 export type Persist = boolean | ((data: any) => unknown);
 
-export function put(key: string, data: unknown, persist: Persist = true, since?: number) {
+export function put(key: string, data: unknown, persist: Persist = true) {
   const at = Date.now();
   data = share(mem.get(key)?.data, data);
-  mem.set(key, { data, at, since });
+  mem.set(key, { data, at });
   notify(key);
   if (!persist || !account) return;
   const s = storage();
@@ -159,11 +156,10 @@ export function load<T>(key: string, fetcher: () => Promise<T>, persist: Persist
     return followUps.get(key) as Promise<T>;
   }
   if (running) return running as Promise<T>;
-  const since = Date.now();
   const p = fetcher().then(
     (data) => {
       if (inflight.get(key) !== p) return data;
-      put(key, data, persist, since);
+      put(key, data, persist);
       // The server showed its last good answer while it reads a fresh one (swr.ts `stale`): ask again in a moment.
       if ((data as { stale?: unknown } | null)?.stale === true) retryStale(key, fetcher, persist);
       else (clearTimeout(staleRetries.get(key)?.timer), staleRetries.delete(key));

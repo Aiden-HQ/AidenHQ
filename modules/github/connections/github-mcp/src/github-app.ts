@@ -13,8 +13,17 @@ export function appJwt(appId: string, key: string, now = Date.now()): string {
   return `${body}.${createSign("RSA-SHA256").update(body).sign(key, "base64url")}`;
 }
 
-/** The App is set up but broken: never silently falls back to the owner. */
-export class AppError extends Error {}
+/** The App is set up but broken: never silently falls back to the owner. `status`: the HTTP status to answer with when GitHub's own
+ *  failure was transient (a 5xx or 429 the kernel retries) — only a real error status (>= 400) is kept, never a synthetic 0 or a
+ *  success code, which the service would pass straight to `writeHead` — otherwise absent, and the fault is a refusal. */
+export class AppError extends Error {
+  readonly status?: number;
+  constructor(message: string, status?: number) {
+    super(message);
+    // A status `writeHead` would reject (0, a 1xx/2xx/3xx) is not a refusal GitHub gave: it is not carried.
+    if (status !== undefined && status >= 400 && status <= 599) this.status = status;
+  }
+}
 /** GitHub's token endpoint answered 404: the installation is definitely gone, not transient. */
 export class AppGone extends AppError {}
 
@@ -58,15 +67,27 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
 
   async function api(method: string, path: string, auth: string, body?: unknown): Promise<{ status: number; body: any }> {
     const held = auth ? blockedUntil : anonBlockedUntil;
-    if (held > now()) throw new AppError(`${auth ? "the GitHub App is" : "the GitHub App: this server's anonymous GitHub requests are"} rate limited until ${new Date(held).toISOString()}`);
+    // A limit still in effect is transient: 429, so the kernel waits out the reset instead of holding the write.
+    if (held > now()) throw new AppError(`${auth ? "the GitHub App is" : "the GitHub App: this server's anonymous GitHub requests are"} rate limited until ${new Date(held).toISOString()}`, 429);
     const r = await fetchImpl(`${API}${path}`, { method, headers: { ...(auth ? { authorization: `Bearer ${auth}` } : {}), accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(body ? { "content-type": "application/json" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(20_000) })
-      .catch((e: Error) => { throw new AppError(`the GitHub App: GitHub didn't answer (${String(e.message).slice(0, 120)})`); });
+      // No answer at all (a reset, a dropped socket, a fetch timeout): transient, so the wrapping app_broken need keeps its 503.
+      .catch((e: Error) => { throw new AppError(`the GitHub App: GitHub didn't answer (${String(e.message).slice(0, 120)})`, 503); });
     const retry = Number(r.headers.get("retry-after"));
+    // A rate limit is transient whatever status carries it (429, or a 403 while the quota is out): read as a 429 by every caller, so
+    // the kernel waits out the reset rather than treating a quota as a refusal.
     if (r.status === 429 || (r.status === 403 && ((Number.isFinite(retry) && retry > 0) || r.headers.get("x-ratelimit-remaining") === "0"))) {
       const until = Number.isFinite(retry) && retry > 0 ? now() + retry * 1000 : Number(r.headers.get("x-ratelimit-reset")) * 1000 || now() + 60_000;
       if (auth) blockedUntil = until; else anonBlockedUntil = until;
     }
-    return { status: r.status, body: await r.json().catch(() => ({})) };
+    // The body read is inside the attempt: a reset after the headers (a truncated body) is the same "no answer" as a refused fetch,
+    // never an empty installation that reads as a refusal.
+    let parsed: any;
+    try { parsed = await r.json(); } catch {
+      if (!r.ok) parsed = {};
+      else throw new AppError(`the GitHub App: GitHub's answer to ${path.split("?")[0]} was cut off`, 503);
+    }
+    const limited = r.status === 429 || (r.status === 403 && ((Number.isFinite(retry) && retry > 0) || r.headers.get("x-ratelimit-remaining") === "0"));
+    return { status: limited ? 429 : r.status, body: parsed };
   }
   const jwt = (c: { id: string; key: string }) => appJwt(c.id, c.key, now());
   const installationToken = async (installation: number, fresh = false): Promise<string> => {
@@ -80,7 +101,8 @@ export function gitHubApp({ dir, fetchImpl = fetch, now = Date.now }: { dir: str
     tokens.set(installation, { token: r.body.token, expires: Date.parse(r.body.expires_at) || now() + 3_600_000 });
     return r.body.token;
   };
-  const refused = (what: string, r: { status: number; body: any }): AppError => new AppError(`the GitHub App: ${what} (GitHub said ${r.status} ${String(r.body?.message ?? "").slice(0, 150)})`.trim());
+  // GitHub's own status rides along: a 5xx or 429 is transient to the kernel (it retries), any other refusal is a real one.
+  const refused = (what: string, r: { status: number; body: any }): AppError => new AppError(`the GitHub App: ${what} (GitHub said ${r.status} ${String(r.body?.message ?? "").slice(0, 150)})`.trim(), r.status);
   const perms = (p: unknown) => (p && typeof p === "object" ? Object.fromEntries(Object.entries(p).map(([k, v]) => [k, String(v)])) : {});
 
   const installationsList = async (): Promise<any[]> => {

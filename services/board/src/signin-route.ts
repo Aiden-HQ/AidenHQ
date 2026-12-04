@@ -1,9 +1,8 @@
 // The one decision for a module sign-in (board.signins): does the vendor send the browser back to the board's own https
 // callback (one click, the tab says "Connected"), or to the loopback address the owner pastes back (a tunnel lands on it by
 // itself)? Connect, the setup instructions' {redirect_url} and the actual start all ask this, so they always agree.
-import { isIP } from "node:net";
 import { SIGNIN_LOOPBACK } from "./mcpauth.js";
-import { signinOrigin } from "./signin-host.js";
+import { signinOrigin } from "@aidenhq/sdk/vendor/signin-host";
 
 /**
  * What the vendor accepts as a redirect (a module's `redirect`):
@@ -22,13 +21,6 @@ export interface Route {
   origin?: string;
   /** In words, why (the dialog and the tests read it). */
   why: string;
-}
-
-/** How the board is reached from its https address: no https address is a tunnel or LAN (`local`), an IP address is the public front door, *.ts.net is Tailscale, any other name a Cloudflare domain. */
-export function exposureOf(board: URL | undefined): Exposure {
-  if (!board) return "local";
-  if (isIP(board.hostname.replace(/^\[|\]$/g, ""))) return "public";
-  return board.hostname.endsWith(".ts.net") ? "tailscale" : "cloudflare";
 }
 
 export interface RouteInput {

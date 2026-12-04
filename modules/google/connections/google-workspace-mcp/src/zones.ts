@@ -97,12 +97,9 @@ export function instantIn(iso: string, zone: string | undefined): string {
   }
 }
 
-/**
- * The first instant `date` (YYYY-MM-DD) exists on `zone`'s wall clock, in ms: its midnight, or the first minute after it
- * when midnight is skipped (clocks going forward, as Santiago's do at 00:00). Undefined when the whole date is skipped.
- */
+/** The first instant `date` exists on `zone`'s wall clock: its midnight, or the first quarter hour after it when midnight is skipped (Santiago's clocks go forward at 00:00). Undefined when none of the first two hours exists. */
 function dayStart(date: string, zone: string): number | undefined {
-  for (let m = 0; m < 24 * 60; m++) {
+  for (let m = 0; m <= 120; m += 15) {
     const t = wallOn(date, m, zone);
     if (t !== undefined) return t;
   }

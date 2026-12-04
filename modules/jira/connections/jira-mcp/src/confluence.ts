@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import type { Logger } from "pino";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 import { BASELINE_DAYS, type CallJira, DAY, DDL, LATE_WINDOW_MS, PAGE_T, textsOf, toolJson } from "./sources.js";
-import { capText, type Row, type SourceStore, USERS } from "@aidenhq/sdk/source-store";
+import { capText, type Row, SourceStore, USERS } from "@aidenhq/sdk/source-store";
 
 const MAX_PAGES = 500;
 const PAGE = 50;
@@ -206,14 +206,10 @@ export function startConfluenceSync(store: SourceStore, call: CallJira, site: st
   }
   if (!key) log.warn("no gateway key; src_jira stores Confluence pages without summaries");
   const summarise = key ? gatewaySummarise(key) : undefined;
-  const tick = async () => {
-    try {
-      log.info({ rows: await store.run("jira", "confluence", () => syncConfluence(store, call, site)) }, "src_jira confluence sync done");
-      if (summarise) { const model = await defaultModel(key); log.info({ summaries: await store.run("jira", "confluence_summaries", () => summarisePages(store, call, summarise, model)) }, "src_jira confluence summaries done"); }
-    } catch (err) {
-      log.warn({ err: String(err).slice(0, 300) }, "src_jira confluence sync failed");
-    }
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 180_000).unref();
+  SourceStore.schedule("src_jira confluence sync", async () => {
+    const rows = await store.run("jira", "confluence", () => syncConfluence(store, call, site));
+    if (!summarise) return { rows };
+    const model = await defaultModel(key);
+    return { rows, summaries: await store.run("jira", "confluence_summaries", () => summarisePages(store, call, summarise, model)) };
+  }, { everyMs, firstMs: 180_000, log });
 }

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { intake, type PrView } from "../service/src/handoff.ts";
 import { round as roundWith } from "../service/src/rounds.ts";
-import { RISK, verdict as classified } from "./risk.ts";
+import { RISK, verdict as classified, withRaw } from "./risk.ts";
 // Every round here sees a classified head whose tier approves and merges (risk.ts).
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
 import { canApprove, carries, effectRefusal, judge, riskOf, type ChangedFile, type Verdict } from "../service/src/safe.ts";
@@ -79,7 +79,7 @@ function world(approve: string) {
   const settings = (repo: string) => effective({ repos: { "a/b": { preset: "full", by_tier: { standard: { approve } } } } }, repo, scope);
   const reports: string[] = [];
   const deps = {
-    state, kernel, settings, log: () => {}, paused: () => false,
+    state, kernel: withRaw(kernel), settings, log: () => {}, paused: () => false,
     permission: async () => "admin", askReview: async () => {}, unassign: async () => {}, assign: async () => {}, updateBranch: async () => {},
     askFresh: async (url: string, head: string) => void calls.push({ what: "fresh", body: `${url}@${head.slice(0, 1)}` }),
     comment: async (_: string, __: number, body: string) => (reports.push(body), 501),

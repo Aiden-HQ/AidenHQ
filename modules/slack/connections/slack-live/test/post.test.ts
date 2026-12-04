@@ -1,7 +1,7 @@
 // slack.post: an agent's post is a kernel record; outside the allowed channels it is the owner's; it goes out as the
 // labelled AI bot (never as the owner).
 import { afterEach, describe, expect, it } from "bun:test";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 import { poster, slackPost } from "../src/post.js";
 
 const sent: { url: string; body: any }[] = [];
@@ -19,14 +19,14 @@ const caller = { name: "Roadmap Keeper" };
 describe("slack_post", () => {
   it("posts to an allowed channel, headed with the agent's name as an AI agent, with no broadcast pings", async () => {
     fakeSlack();
-    const r = await slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "Today: <!channel> 2 slips <!here>" }, caller);
+    const r = await slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "Today: <!channel> 2 slips <!here>" }, caller);
     expect(r).toEqual({ ok: true, channel: "C0123ABC", ts: "1700.01" });
     expect(sent[0]!.url).toBe("https://slack.com/api/chat.postMessage");
     expect(sent[0]!.body).toMatchObject({ channel: "C0123ABC", text: "*Roadmap Keeper* (AI agent)\nToday: channel 2 slips here" });
   });
   it("plan: the agent from the requester; a channel outside the setting is raised to the owner; execute posts", async () => {
     fakeSlack();
-    const ex = poster(openStore(":memory:"), cfg);
+    const ex = poster(kv(openDb(":memory:")), cfg);
     const requester = { agent: "a1", key: "rk", name: "Roadmap Keeper", roles: [], kind: "run" };
     const ok = await ex.plan({ kind: "slack.post", args: { channel: "C0123ABC", text: "hi", agent: "Someone Else" }, requester, task: "t" });
     expect(ok).toMatchObject({ args: { channel: "C0123ABC", text: "hi", agent: "Roadmap Keeper" } });
@@ -37,7 +37,7 @@ describe("slack_post", () => {
   });
   it("refuses a caller it can't name", async () => {
     fakeSlack();
-    await expect(slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "x" }, undefined)).rejects.toThrow(/agent/);
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "x" }, undefined)).rejects.toThrow(/agent/);
     expect(sent).toEqual([]);
   });
 });
@@ -45,7 +45,7 @@ describe("slack_post", () => {
 describe("slack_post can't be tricked into a ping or a forged header", () => {
   it("nested or unusual special mentions and odd names are neutralised", async () => {
     fakeSlack();
-    await slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "a <!<!here>here> b <!subteam^S1|@eng> c <!EVERYONE>" }, { name: "Bot*\n<!channel> x" });
+    await slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "a <!<!here>here> b <!subteam^S1|@eng> c <!EVERYONE>" }, { name: "Bot*\n<!channel> x" });
     const text = sent[0]!.body.text as string;
     expect(text).not.toMatch(/<!/);
     expect(text.split("\n")[0]).toBe("*Bot channel x* (AI agent)");
@@ -69,7 +69,7 @@ function fakeDmSlack(opts: { postError?: string; info?: { is_private?: boolean; 
 describe("slack_post reaches a DM and names a missing private-channel membership", () => {
   it("normalises a D conversation id, names its recipient on the card, posts to it and raises it as outside the setting", async () => {
     fakeDmSlack({ info: { user: "U0OTHER1" } });
-    const ex = poster(openStore(":memory:"), cfg);
+    const ex = poster(kv(openDb(":memory:")), cfg);
     const requester = { agent: "a1", key: "rk", name: "Roadmap Keeper", roles: [], kind: "run" };
     const ok = await ex.plan({ kind: "slack.post", args: { channel: "D0123ABCD", text: "hi", thread_ts: "1700000000.000100" }, requester, task: "t" });
     expect(ok.raise).toMatchObject({ tier: 2 });
@@ -83,7 +83,7 @@ describe("slack_post reaches a DM and names a missing private-channel membership
   });
   it("resolves a U user id through conversations.open, names the user on the card, stores the D id, and only posts to that D id", async () => {
     fakeDmSlack({ openChannel: "D0999XYZ" });
-    const ex = poster(openStore(":memory:"), cfg);
+    const ex = poster(kv(openDb(":memory:")), cfg);
     const requester = { agent: "a1", key: "rk", name: "Roadmap Keeper", roles: [], kind: "run" };
     const ok = await ex.plan({ kind: "slack.post", args: { channel: "U0123ABCD", text: "hi" }, requester, task: "t" });
     expect(ok.args).toMatchObject({ channel: "D0999XYZ" });
@@ -100,7 +100,7 @@ describe("slack_post reaches a DM and names a missing private-channel membership
       sent.push({ url: String(url), body: JSON.parse(String(init?.body)) });
       return new Response(JSON.stringify({ ok: false, error: "user_not_found" }));
     }) as unknown as typeof fetch;
-    const ex = poster(openStore(":memory:"), cfg);
+    const ex = poster(kv(openDb(":memory:")), cfg);
     const requester = { agent: "a1", key: "rk", name: "Roadmap Keeper", roles: [], kind: "run" };
     const err = await ex.plan({ kind: "slack.post", args: { channel: "U0123ABCD", text: "hi" }, requester, task: "t" }).then(() => undefined, (e: Error) => e);
     expect(err!.message).toMatch(/couldn't open a DM: user_not_found/);
@@ -108,15 +108,15 @@ describe("slack_post reaches a DM and names a missing private-channel membership
   });
   it("names the missing membership for a private channel, and keeps the old message for a public one", async () => {
     fakeDmSlack({ postError: "channel_not_found", info: { is_private: true } });
-    await expect(slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow(/not a member of private channel C0123ABC; invite it/);
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow(/not a member of private channel C0123ABC; invite it/);
     fakeDmSlack({ postError: "channel_not_found", info: { is_private: false } });
-    await expect(slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow("Slack refused the post: channel_not_found");
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow("Slack refused the post: channel_not_found");
     fakeDmSlack({ postError: "not_in_channel", info: { is_private: false } });
-    await expect(slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow(/not a member of channel C0123ABC; invite it/);
+    await expect(slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "hi" }, caller)).rejects.toThrow(/not a member of channel C0123ABC; invite it/);
   });
   it("names a membership problem when conversations.info can't see the channel at all (a private channel the bot hasn't joined)", async () => {
     fakeDmSlack({ postError: "channel_not_found", infoFails: true });
-    const err = await slackPost(openStore(":memory:"), cfg, { channel: "C0123ABC", text: "hi" }, caller).then(() => undefined, (e: Error) => e);
+    const err = await slackPost(kv(openDb(":memory:")), cfg, { channel: "C0123ABC", text: "hi" }, caller).then(() => undefined, (e: Error) => e);
     expect(err!.message).toMatch(/the bot can't see channel C0123ABC/);
     expect(err!.message).toMatch(/invite the bot to the channel first/);
     expect(err!.message).not.toContain("xoxb");

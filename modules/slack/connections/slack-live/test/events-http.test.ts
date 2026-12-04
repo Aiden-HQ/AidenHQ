@@ -6,14 +6,14 @@ import { expect, it } from "bun:test";
 import { slackEvents } from "../src/events-http.js";
 import { handleEnvelope } from "../src/socket.js";
 import { once } from "../src/once.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 const SECRET = "signing-secret";
 const quiet = { info() {}, warn() {}, error() {} } as never;
 const sign = (raw: string, ts: number, secret = SECRET) => `v0=${createHmac("sha256", secret).update(`v0:${ts}:${raw}`).digest("hex")}`;
 
 async function receiver(over: { forward?: (e: unknown) => Promise<void>; now?: number; accept?: (b: Record<string, unknown>) => Promise<boolean> } = {}) {
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   const seen = once(store);
   const delivered: unknown[] = [];
   // As main.ts forwards an addressed event: once per event id, its mark set only after a successful intake.

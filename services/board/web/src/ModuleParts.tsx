@@ -5,6 +5,7 @@ import { pairingNext, useFlows } from "./SetupButton";
 import { ChangePreview, IN_FLIGHT, useFiled } from "./settings-ui";
 import type { Advisory, FiledChange, ModuleRow } from "./types";
 import { StatusDot, Switch, type StatusTone } from "./ui";
+import { plural } from "./format";
 
 /** The installed modules whose setup flow isn't done, and the unfinished ones whose next step is pairing. */
 export function useSetupState(): { needed: Set<string>; pairing: Set<string> } {
@@ -120,7 +121,6 @@ export function ModuleStatus({ s }: { s: { tone: StatusTone; word: string } }) {
   return <StatusDot tone={s.tone}>{s.word}</StatusDot>;
 }
 
-const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
 const Icon = ({ d }: { d: string }) => (
   <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden>
     <path d={d} />

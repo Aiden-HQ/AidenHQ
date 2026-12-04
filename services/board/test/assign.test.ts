@@ -1,12 +1,9 @@
 // Assigning and reassigning one of the owner's tasks is the issue update with `assignee` (and an optional note): the new holder,
 // the end of the old holder's live run, the owner's note as a comment, and Today for a task handed back.
-import { request } from "node:http";
-import type { AddressInfo } from "node:net";
-import pino from "pino";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "bun:test";
-import { createApp } from "../src/app.js";
 import type { Issue, Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
+import { startBoard } from "./board.js";
 
 const R = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
 const P = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb";
@@ -32,29 +29,21 @@ describe("PATCH /api/issues/:ref with an assignee", () => {
   let stopFails = false;
   const work = { job: async () => null, task: async () => [], agent: async () => [], activity: async () => ({ running: [], recent: [], queued: [], parked: [], failing: [] }), stop: async (what: object, account: string) => (calls.push(`stop ${JSON.stringify(what)} by ${account}`), stopFails ? Promise.reject(new Error("kernel down")) : []) };
   const store = new Store(":memory:");
-  const app = createApp({ work, paperclip: pc, store, log: pino({ level: process.env.LOUD ? "error" : "silent" }), allowedHosts: ["localhost:3120"], staticDir: "/nonexistent", timezone: "UTC", session: () => ({ accountId: "owner", role: "admin" as const }) });
-  let port = 0;
+  let board: Awaited<ReturnType<typeof startBoard>> | undefined;
   beforeAll(async () => {
-    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
-    port = (app.address() as AddressInfo).port;
+    board = await startBoard({ work, paperclip: pc, store });
   });
-  afterAll(() => app.close());
+  afterAll(() => board?.close());
   beforeEach(() => {
     calls.length = 0;
     stopFails = false;
     store.delMeta(`handoff:${TASK}`);
     issue = fresh();
   });
-  const patch = (body: unknown) =>
-    new Promise<{ status: number; body: any }>((resolve, reject) => {
-      const req = request({ host: "127.0.0.1", port, method: "PATCH", path: `/api/issues/${issue.id}`, headers: { host: "localhost:3120", "content-type": "application/json", "x-aidenhq-board": "1", origin: "http://localhost:3120" } }, (res) => {
-        let text = "";
-        res.on("data", (c) => (text += c));
-        res.on("end", () => resolve({ status: res.statusCode ?? 0, body: text ? JSON.parse(text) : null }));
-      });
-      req.on("error", reject);
-      req.end(JSON.stringify(body));
-    });
+  const patch = async (body: unknown) => {
+    const r = await board!.request("PATCH", `/api/issues/${issue.id}`, body, { origin: "http://localhost:3120" });
+    return { status: r.status, body: r.json ?? null };
+  };
 
   it("agent to agent: the new holder, the old run stopped, then the owner's note as a comment", async () => {
     const r = await patch({ assignee: P, note: "Start with the venue shortlist" });

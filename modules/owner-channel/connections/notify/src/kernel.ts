@@ -23,7 +23,7 @@ export function kernelClient(url: string, token: string, f: typeof fetch = fetch
     brake: (task: string, agent: string, decision: boolean): Promise<{ allow: boolean; note?: string }> => call("POST", "/v1/brake/notify", { task, agent, ...(decision ? { decision: true } : {}) }),
     /** The calling job's own task waits on an answer (kernel idle.ts): `question` is recorded, not sent, when it goes to the owner (`to: "owner"`: this message carries it); otherwise the kernel gives it to the chief of staff. `refused`: the kernel turned the question away (inner content = its words), so nothing is recorded or sent. */
     wait: async (task: string, assertion: string, question: string, detail?: string): Promise<{ to?: string; open?: boolean; since?: string; refused?: string }> => {
-      const r = await raw("POST", "/v1/wait", { task, reason: "the answer to my question", on: "the answer", for: "owner", asked: true, question, ...(detail ? { detail } : {}) }, { "x-aidenhq-caller": assertion });
+      const r = await raw("POST", "/v1/wait", { task, reason: "the answer to my question", for: "owner", asked: true, question, ...(detail ? { detail } : {}) }, { "x-aidenhq-caller": assertion });
       // The task's earlier question is still open (idle.ts, escalate.ask): nothing was recorded or sent.
       if (r.status === 409 && r.json?.error?.type === "conflict") return { open: true };
       // A chief of staff's decision form on a task the owner isn't on (escalate.ts): the kernel's own words, never a status.

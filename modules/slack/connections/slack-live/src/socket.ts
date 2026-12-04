@@ -5,13 +5,13 @@ import { ownCommand } from "./bind.js";
 import { toSourceEvent, type Route, type SourceEvent } from "./map.js";
 import { once } from "./once.js";
 import { carriesCode } from "./pair.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 const { SocketModeClient } = socketMode;
 
 interface Deps {
   appToken: string;
-  store: Store;
+  store: Kv;
   chat?: { owner: () => { user: string; channel: string } | undefined; deliver: (text: string) => Promise<void> };
   /** A pairing DM (pair.ts): true when it was one. `ack` acknowledges once the decision is durable, so posting the reply never holds the ack past Slack's 3 s deadline. */
   pair?: (body: unknown, ack: () => Promise<void>) => Promise<boolean>;

@@ -23,7 +23,6 @@
     "*.ts",
     "dev/*.ts",
     "lean/*.ts",
-    "supply-chain/*.ts",
     "../.github/ci/select.ts",
     "../modules/agent-builder/scripts/agent-eval.ts",
     "../modules/ai-reviewer/scripts/reviewer-eval.ts",

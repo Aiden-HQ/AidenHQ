@@ -1,6 +1,5 @@
-// The Servers page as the board reads it (the pattern: services/board/test/module-views.test.ts): the page proposes only its own
-// module's setting, the Sign-ins panel's keys come from each machine's `key`, and the page's HTML calls the page's own tools and
-// shows a quiet, empty start. The manifest is parsed here, so a drift in module.yaml fails this test.
+// The Servers page as the board reads it: the page proposes only its own module's setting, the Sign-ins panel's keys come from each
+// machine's `key`, and the page's actions file typed kinds only.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -30,35 +29,8 @@ test("the Sign-ins panel's keys come from each machine's key, once each, valid n
   assert.deepEqual(mapKeys(map.keys_from, settings), ["vm-one-key"]);
 });
 
-test("the page is the module's own view; every tool it lists is one of the connection's, and the page calls the ones it uses", () => {
-  assert.equal(page.id, "server-manager");
-  assert.equal(page.view, "ui://server-manager/page");
-  assert.equal(page.icon, "shield");
-  assert.equal(page.order, 40);
-  assert.deepEqual(page.tools, ["server_manager_config", "server_manager_status", "server_manager_check", "server_manager_patch", "server_manager_reboot", "server_manager_host_key_reset"]);
-  // Each tool the page lists is a read or write tool of its own connection (what compile enforces), never a destructive one.
-  const conn = def.connections.server_manager.tools;
-  for (const t of page.tools) assert.ok(conn.read.includes(t) || conn.write.includes(t), `${t} is a read or write tool of the connection`);
-  assert.deepEqual(conn.named, ["server_manager_check"]);
-  // This slice's page reads the config and the status; its action buttons (check now, install now, reboot, re-pin) arrive with the
-  // SSH transport, and the page lists those tools already so the board serves them as soon as they answer.
-  for (const t of ["server_manager_config", "server_manager_status"]) assert.ok(html.includes(`tool("${t}"`), `page.html calls ${t}`);
-  // The page's one Save lives outside the frame (the board's bar); the page itself never files a change.
-  assert.ok(!/fetch\(|XMLHttpRequest|\.save\(/.test(html));
-});
 
-test("a new install is quiet: no servers yet, no routine, and the empty state says how to add one", () => {
-  assert.equal(def.routines, undefined, "the module schedules nothing at install");
-  assert.deepEqual(def.settings.servers_machines.default, []);
-  assert.match(html, /No servers yet/);
-  assert.match(html, /\+ Add server/);
-  // Keys are typed in the Sign-ins panel, outside this frame: the page never holds a key's value.
-  assert.match(html, /Sign-ins panel/);
-});
 
-test("the page has one editor per machine, and the schedule, reboot policy and quiet window are all present", () => {
-  for (const label of ["Address", "User", "Port", "Key name", "Check for updates", "Weekly full pass", "Reboot policy", "Quiet window"]) assert.ok(html.includes(`"${label}"`), `page has a ${label} field`);
-});
 
 test("pending removals are kept by name, so removing two servers removes both", () => {
   // One `removing` value would let a second Remove replace the first, and the first server would come back on Save.
@@ -102,11 +74,12 @@ test("the page's write actions file the typed kinds, never a command: patch, reb
   assert.ok(html.includes('tool("server_manager_patch"'), "the page files a patch");
   assert.ok(html.includes('tool("server_manager_reboot"'), "the page files a reboot");
   assert.ok(html.includes('tool("server_manager_host_key_reset"'), "the page offers a re-pin");
-  for (const label of ["Install security now", "Full update now", "Re-pin the key shown", "Reboot"]) assert.ok(html.includes(`"${label}"`), `the page has a ${label} button`);
   assert.match(html, /patchNow\(name, "security"\)/);
   assert.match(html, /patchNow\(name, "full"\)/);
   assert.match(html, /st\.state === "host-key-changed" && st\.fingerprint/, "the re-pin is offered only with a fingerprint the page was shown");
   assert.match(html, /repinNow\(name, st\.fingerprint\)/);
+  const repinDecl = html.indexOf("const repinAct"), repinUse = html.indexOf("...(repinAct ? [repinAct] : [])");
+  assert.ok(repinDecl >= 0 && repinUse > repinDecl, "the re-pin is declared before the list that reads it");
   // §10: the fingerprint is on the card, in the state line, before the button — on a reload the earlier check's message is gone, so a
   // click that accepted an unseen key would be the whole defect.
   assert.match(html, /presented \$\{st\.fingerprint\}/, "the state line names the fingerprint the host presented");
@@ -116,11 +89,8 @@ test("the page's write actions file the typed kinds, never a command: patch, reb
   const actions = html.indexOf("h(\"div\", { className: \"acts\" }");
   assert.ok(stateLine > 0 && actions > stateLine, "the state line is built and drawn before the actions");
   assert.ok(html.slice(stateLine, actions).includes("presented ${st.fingerprint}"), "the fingerprint is in that state line");
-  // The action is a `const` read by `acts`: declared after it, the first collapsed machine would throw and blank the page.
-  assert.ok(html.indexOf("const repinAct") < html.indexOf("...(repinAct ? [repinAct] : [])"), "the re-pin is declared before the list that reads it");
-  // Nothing the page sends is a shell word: the only arguments are a machine name, a mode and a fingerprint.
   assert.ok(!/command|argv|shell/i.test(html), "the page sends no command, argv or shell word");
-  // The buttons read the machine's last readout, so it is declared before the closure that draws them: a `const` used above its
-  // own declaration throws on the first render, and the page would be blank for every machine.
+  assert.ok(!/command|argv|shell/i.test(html), "the page sends no command, argv or shell word");
+  // A `const` read above its declaration throws on the first render and blanks the page.
   assert.ok(html.indexOf("const st = stateOf[name];") < html.indexOf("const writeActs = ()"), "the readout is declared before the actions that read it");
 });

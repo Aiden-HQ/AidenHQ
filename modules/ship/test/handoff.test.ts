@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AUTHOR_PUSHED, HEAD_UNSEEN, intake, generationOf, type PrView } from "../service/src/handoff.ts";
 import { retryReport, round as roundWith } from "../service/src/rounds.ts";
-import { RISK } from "./risk.ts";
+import { RISK, withRaw } from "./risk.ts";
 // Every round here sees a classified head whose tier approves and merges (risk.ts).
 const round = ((d: any, pr: any, v: any, f: any = {}) => roundWith(d, pr, v, { risk: RISK, ...f })) as typeof roundWith;
 import { effective } from "../service/src/settings.ts";
@@ -37,7 +37,7 @@ function world(raw: Record<string, unknown> = { repos: { "a/b": "cautious" } }) 
   const deps = {
     madeFrom: async (_: unknown, pr: PrView, from: string) => (made.has(`${from}>${pr.head}`) ? "ours" as const : undefined),
     sameChange: async (pr: PrView, from: string) => same.has(`${from}>${pr.head}`),
-    state, kernel, log: () => {},
+    state, kernel: withRaw(kernel), log: () => {},
     settings: (repo: string) => effective(raw, repo, scope),
     paused: () => false,
     permission: async (_: string, login: string) => ROLES[login] ?? null,

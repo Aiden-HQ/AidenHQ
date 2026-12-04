@@ -10,18 +10,15 @@
 //   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the agent-base image (lib/tools.ts: no install step beside the generated tool files)
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/instance-details.ts, pass-rule.ts  in the reviewer module's service (no install step: its eval runs from a bare snapshot)
-//   kernel/sdk/src/tools-client.ts   the box's one MCP client: also in code review's recipe and the engineer image (the Engineer's self-review)
-//   kernel/sdk/src/tiers.ts          risk tiers, in code review's service (the compiler imports its config.ts), its recipe, the engineer image and the CI template (copied into app repos)
+//   kernel/sdk/src/tools-client.ts   the box's one MCP client: also in code review's recipe (the engineer image builds from that folder)
+//   kernel/sdk/src/tiers.ts          risk tiers, in code review's service (the compiler imports its config.ts), its recipe and the CI template (copied into app repos)
 //   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
-//   modules/apps-platform/design-system/{tokens,shadcn}.css and presets/  the design system's theme, in the app starter
-//                                       (the agent computers' image reads the design system, the starter and design/eval as build contexts: scripts/computers.ts)
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
 //   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the session image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
-//   modules/code-review/recipe/{brief,engines,deepsec,proc,review-checklist,scope,self-review}.ts  an Engineer's pre-publish review, in the engineer image
 //   modules/ci/template/.github/{code-review,review-tools,review-checklist}.ts  the review core, in the code review recipe
 //   node scripts/sync-shared.ts
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
@@ -40,9 +37,9 @@ export function sharedCopies(root = repo) {
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
   // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
-  // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client). The Engineer's self-review (recipe/self-review.ts,
-  // and the engineer image's copy of it) asks code review for the gate's combos through it.
-  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "modules/code-review/recipe/tools-client.ts", "services/computer/images/engineer/code-review/tools-client.ts"],
+  // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client). The Engineer's self-review (recipe/self-review.ts)
+  // asks code review for the gate's combos through it.
+  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "modules/code-review/recipe/tools-client.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.
@@ -54,8 +51,8 @@ export function sharedCopies(root = repo) {
   // The eval's pass rule: the kernel's check job and the reviewer's own eval script apply this one copy.
   "kernel/sdk/src/pass-rule.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/pass-rule.ts"],
   // Risk tiers: code review's service (the compiler and the kernel import its config.ts from the checkout, which has no service install) and its
-  // recipe (no install step; the engineer image's self-review runs it); the CI template classifies an app repo's PR itself.
-  "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "services/computer/images/engineer/code-review/tiers.ts", "modules/ci/template/.github/tiers.ts"],
+  // recipe (no install step; the engineer image builds from that folder); the CI template classifies an app repo's PR itself.
+  "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts", "modules/ci/template/.github/tiers.ts"],
   // The judges' shared library (design §4.4): the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
   // The one Responses reader and the provider's words (roles, error kinds): every other first-party model caller imports @aidenhq/sdk.
@@ -64,8 +61,8 @@ export function sharedCopies(root = repo) {
     // A check recipe's folder is flat (compile reads regular files only) and its job runs with no node_modules, so the planner's copies sit beside plan.ts.
     "modules/code-review/recipe/" + f,
   ]])),
-  // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect and the Slack app that lists it (the board's own, and Caddy's site, import it).
-  "services/board/src/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts", "modules/slack/connections/slack-live/src/signin-host.ts"],
+  // Where a named_host sign-in returns on a board at an IP: the proxies that check that redirect (the board and the Slack app that lists it import it from the SDK; so does Caddy's site).
+  "kernel/sdk/src/vendor/signin-host.ts": ["modules/hubspot/connections/hubspot-mcp/src/signin-host.ts", "modules/slack/connections/slack-mcp/src/signin-host.ts"],
   // The changed files' shaping: the code host's plan shapes them for the reviewer, which (and its eval) reads this copy.
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The reliability checklist's matcher: the CI template's (MIT), used by its code review and by the AI reviewer.
@@ -73,23 +70,8 @@ export function sharedCopies(root = repo) {
   // The review core (the CI reviewer's codex runner, its brief and parse, and its read-only repo tools): CI's code-review job
   // and the code review module's recipe run the same code (canonical in the CI template, MIT, copied as is into app repos).
   ...Object.fromEntries(["code-review.ts", "review-tools.ts"].map((f) => [`modules/ci/template/.github/${f}`, [`modules/code-review/recipe/${f}`]])),
-  // The supply-chain checks, version picker and image scan, for app repos (the app CI template is copied into each as it is).
-  "scripts/supply-chain/best-version.ts": ["modules/ci/template/.github/supply-chain/best-version.ts", "modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
-  "scripts/supply-chain/pins.ts": ["modules/ci/template/.github/supply-chain/pins.ts"],
-  "scripts/supply-chain/npm-age.ts": ["modules/ci/template/.github/supply-chain/npm-age.ts"],
-  "scripts/supply-chain/image-scan.ts": ["modules/ci/template/.github/supply-chain/image-scan.ts"],
-  // An Engineer's review of its own change before it publishes (self-review.ts) runs the check's codex-native engine and brief from the
-  // engineer image: its context is its own folder, so it holds the copy (/opt/aidenhq/code-review).
-  ...Object.fromEntries(["brief.ts", "engines.ts", "deepsec.ts", "proc.ts", "review-checklist.ts", "scope.ts", "self-review.ts"].map((f) => [`modules/code-review/recipe/${f}`, [`services/computer/images/engineer/code-review/${f}`]])),
-  // The design system: the app starter vendors its theme (tokens.css, shadcn.css), since it is copied out into users' repos.
-  ...Object.fromEntries(["tokens.css", "shadcn.css"].map((f) => [`modules/apps-platform/design-system/${f}`, [`modules/apps-platform/starter/src/styles/${f}`]])),
-  // The theme presets (one file each): an app imports the one it picks; the starter's catalog imports them all.
-  ...Object.fromEntries(
-    readdirSync(join(root, "modules/apps-platform/design-system/presets")).map((f) => [
-      `modules/apps-platform/design-system/presets/${f}`,
-      [`modules/apps-platform/starter/src/styles/presets/${f}`],
-    ]),
-  ),
+  // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
+  "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
   // opencode's curated plugin set: the session image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
   "modules/engine-opencode/plugins.json": ["services/computer/images/session/plugins.json"],

@@ -138,7 +138,7 @@ settings:
     default: []
     entry: address
     editable: true
-    pattern: '^[^\s<>,;:"()\\@]+@[^\s<>,;:"()\\@]+\.[^\s<>,;:"()\\@]+$'
+    pattern: '^[^\s<>,;:"()\\@'']+@[^\s<>,;:"()\\@'']+\.[^\s<>,;:"()\\@'']+$'
     writers: [ owner ]
   # "on": every gmail_send, an email sent as the owner, waits for the owner's approval card with no AI review first (connections.google_workspace.tools.owner). An agent's own address replies in a conversation (summon) are not gmail_send.
   google_send_needs_owner:

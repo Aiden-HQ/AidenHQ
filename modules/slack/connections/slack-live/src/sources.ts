@@ -4,7 +4,10 @@ import { carriesCode } from "./pair.js";
 import type { Logger } from "pino";
 import { capText, SourceStore, tableDdl, type Row, type Table } from "@aidenhq/sdk/source-store";
 import { permalink } from "./map.js";
-import type { Store } from "./store.js";
+import type { DatabaseSync } from "node:sqlite";
+import type { EventPost } from "@aidenhq/sdk/event-send";
+import { outbox } from "@aidenhq/sdk/outbox";
+import { tx, type Kv } from "@aidenhq/sdk/sqlite";
 
 export type Workspace = { team_id: string; name?: string; domain: string; user_id?: string };
 export type Workspaces = { primary: string | null; bot: string | null; workspaces: Workspace[]; removed: string[] };
@@ -277,25 +280,40 @@ const PERMANENT = /channel_not_found|not_in_channel|missing_scope|is_archived|ac
 // A thread Slack can't resolve doesn't make its channel unreadable: it is skipped, counted, and left out of the reconcile tombstones so its replies aren't taken for deleted.
 const GONE_THREAD = /thread_not_found/;
 
-/** The outbox to the kernel's log: every kept event, attested, in order, until the kernel has answered for it (main.ts drains it). `unverified` holds events not yet attested (a gap replay whose attest failed, or what an older release queued): they go through `forward` again, never straight to the kernel. */
-export type ReplayQueue = {
-  keep: (e: SourceEvent) => void; pending: () => SourceEvent[]; done: (id: string) => void;
-  keepUnverified: (e: SourceEvent) => void; unverified: () => SourceEvent[]; doneUnverified: (id: string) => void;
-};
 /** A message older than this (by its own Slack timestamp) is not replayed by a gap pass: a message from yesterday must not become a task today. */
 export const REPLAY_KEEP_MS = 6 * 3_600_000;
-/** The queues in slack-live's own sqlite kv (store.ts): `outbox:<event id>` attested, `replay:<event id>` not yet; an event already there is not kept twice. */
-export function replayQueue(kv: Pick<Store, "getKv" | "setKv" | "delKv" | "listKv">, now = () => Date.now()): ReplayQueue {
-  const list = (prefix: string) => kv.listKv(prefix).map(({ v }) => JSON.parse(v) as { e: SourceEvent; at?: number }).sort((x, y) => (x.at ?? 0) - (y.at ?? 0)).map((x) => x.e);
+/**
+ * The outbox to the kernel's log, in slack-live's sqlite: every kept event, attested, oldest first, until the kernel has answered
+ * for it (a refusal is set aside, never retried). `replay:<event id>` kv rows hold events not attested yet (a gap replay whose
+ * attest failed): each `pass` attests them into the outbox first, never through `forward` again, so the seen mark and a bound
+ * channel's admission they already passed don't drop them. `pass` is a drainLoop flush.
+ */
+export function kernelQueue(db: DatabaseSync, kv: Kv, attest: (e: SourceEvent) => Promise<SourceEvent>, now = () => Date.now()) {
+  const box = outbox(db, "kernel", now);
+  // One pending row per event id, as before: a Slack redelivery while the first is still queued adds nothing.
+  const queued = db.prepare(`SELECT 1 FROM outbox WHERE target = 'kernel' AND dead = 0 AND json_extract(payload, '$.id') = ? LIMIT 1`);
+  const push = (e: SourceEvent) => { if (!queued.get(e.id)) box.push(e); };
+  const list = (prefix: string) => kv.list(prefix).map(([k, v]) => ({ k, ...(JSON.parse(v) as { e: SourceEvent; at?: number }) })).sort((x, y) => (x.at ?? 0) - (y.at ?? 0));
+  // Releases before the SDK outbox kept attested events as `outbox:<event id>` kv rows: they move over once, in their order.
+  tx(db, () => { for (const r of list("outbox:")) { push(r.e); kv.del(r.k); } });
   return {
-    keep: (e) => { if (!kv.getKv(`outbox:${e.id}`)) kv.setKv(`outbox:${e.id}`, JSON.stringify({ e, at: now() })); },
-    pending: () => list("outbox:"),
-    done: (id) => kv.delKv(`outbox:${id}`),
-    keepUnverified: (e) => { if (!kv.getKv(`replay:${e.id}`)) kv.setKv(`replay:${e.id}`, JSON.stringify({ e, at: now() })); },
-    unverified: () => list("replay:"),
-    doneUnverified: (id) => kv.delKv(`replay:${id}`),
+    keep: push,
+    keepUnverified: (e: SourceEvent): void => { if (!kv.get(`replay:${e.id}`)) kv.set(`replay:${e.id}`, JSON.stringify({ e, at: now() })); },
+    pass: (post: EventPost, onRefused: (r: { id: string; why: string }) => void) => {
+      const send = box.events(post, onRefused);
+      return async () => {
+        for (const r of list("replay:")) {
+          // One whose attest fails again waits for the next pass.
+          const a = await attest(r.e).catch(() => undefined);
+          if (a) tx(db, () => { push(a); kv.del(r.k); });
+        }
+        return send();
+      };
+    },
   };
 }
+export type KernelQueue = ReturnType<typeof kernelQueue>;
+
 
 /** The workspace with the live feed: the one slack-live's own bot token verified (`bot`), else what slack-mcp holds for it, else the primary. */
 const homeOf = (ws: Workspaces, bot?: string) => bot ?? ws.bot ?? ws.primary;
@@ -599,16 +617,10 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
 /** Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the owner through `relay`; with none connected only removed ones are cleaned up. */
 export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, everyMs = 15 * 60_000): void {
   let warned = false;
-  const tick = async () => {
-    try {
-      const ws = await workspaces();
-      if (!ws.workspaces.length && !warned) log.warn("Slack isn't connected; src_slack gets nothing until Connect");
-      warned = !ws.workspaces.length;
-      await gapPass(store, relay, ws, log, replay(), purged);
-    } catch (err) {
-      log.warn({ err: String(err).slice(0, 300) }, "src_slack gap sync failed");
-    }
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 30_000).unref();
+  SourceStore.schedule("src_slack gap pass", async () => {
+    const ws = await workspaces();
+    if (!ws.workspaces.length && !warned) log.warn("Slack isn't connected; src_slack gets nothing until Connect");
+    warned = !ws.workspaces.length;
+    return gapPass(store, relay, ws, log, replay(), purged);
+  }, { everyMs, firstMs: 30_000, log });
 }

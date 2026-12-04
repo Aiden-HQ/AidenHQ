@@ -112,63 +112,31 @@ test("the host-metrics check passes when the unit runs this checkout's script", 
   assert.match(r.out, /^  ok    host metrics timer runs the applied checkout$/m, r.out);
 });
 
-// prune-docker.service has several ExecStart= lines; systemd prints them one per line, and the check must read the ones
-// that run the applied checkout's scripts.
-const pruneExecStart = (dir, { container, verify }) => [
-  `{ path=/usr/bin/docker ; argv[]=/usr/bin/docker builder prune -f --max-used-space 20GB ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-  `{ path=/usr/bin/env ; argv[]=/usr/bin/env bash ${join(dir, "ops/prune-docker-step.sh")} images /usr/bin/docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-  `{ path=/usr/bin/env ; argv[]=/usr/bin/env bash ${container} ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-  `{ path=/usr/bin/env ; argv[]=/usr/bin/env bash ${verify} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-].join("\n") + "\n";
+// prune-docker.service runs one script; the check must read the one in the applied checkout, whatever the checkout file says.
+const pruneExecStart = (script) => `{ path=/usr/bin/env ; argv[]=/usr/bin/env bash ${script} ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }\n`;
 
-test("the docker prune check fails when the container step is another checkout's script, naming both paths", { skip: NOT_LINUX }, async () => {
-  const dir = checkout({ name: "prune-docker-containers", service: "prune-docker.service", timerUnit: "prune-docker.timer" });
-  writeFileSync(join(dir, "ops/prune-docker-verify.sh"), "#!/usr/bin/env bash\n");
-  const other = join(dir, "old-checkout/ops/prune-docker-containers.sh");
+test("the docker prune check fails when the unit runs another checkout's script, naming both paths", { skip: NOT_LINUX }, async () => {
+  const dir = checkout({ name: "prune-docker", service: "prune-docker.service", timerUnit: "prune-docker.timer" });
+  const other = join(dir, "old-checkout/ops/prune-docker.sh");
   mkdirSync(dirname(other), { recursive: true });
   writeFileSync(other, "#!/usr/bin/env bash\n");
   // No per-apply file yet: ~/.config/aidenhq-checkout.env's checkout is what the unit resolves to.
   writeFileSync(join(dir, "home/.config/aidenhq-checkout.env"), `AIDENHQ_DIR=${join(dir, "old-checkout")}\n`);
-  writeFileSync(join(dir, "execstart"), pruneExecStart(dir, {
-    container: join(dir, "old-checkout/ops/prune-docker-containers.sh"),
-    verify: "${AIDENHQ_DIR}/ops/prune-docker-verify.sh",
-  }));
+  writeFileSync(join(dir, "execstart"), pruneExecStart("${AIDENHQ_DIR}/ops/prune-docker.sh"));
   const r = await run(dir);
-  const line = r.out.split("\n").find((l) => l.includes("container step"));
-  assert.ok(line, r.out);
-  assert.match(line, /^  FAIL  docker prune timer runs the applied checkout's container step  /, line);
-  assert.ok(line.includes(realpathSync(other)), line);
-  assert.ok(line.includes(join(realpathSync(dir), "ops/prune-docker-containers.sh")), line);
+  const line = r.out.split("\n").find((l) => l.includes("docker prune timer")) ?? "";
+  assert.match(line, /^  FAIL  docker prune timer runs the applied checkout's prune script/, r.out);
+  assert.ok(line.includes(join(realpathSync(dir), "old-checkout/ops/prune-docker.sh")), line);
+  assert.ok(line.includes(join(realpathSync(dir), "ops/prune-docker.sh")), line);
 });
 
-test("the docker prune check passes when both steps run this checkout, through the apply's per-unit file", async () => {
-  const dir = checkout({ name: "prune-docker-containers", service: "prune-docker.service", timerUnit: "prune-docker.timer" });
-  writeFileSync(join(dir, "ops/prune-docker-verify.sh"), "#!/usr/bin/env bash\n");
+test("the docker prune check passes when the unit runs this checkout, through the apply's per-unit file", async () => {
+  const dir = checkout({ name: "prune-docker", service: "prune-docker.service", timerUnit: "prune-docker.timer" });
   writeFileSync(join(dir, "home/.config/aidenhq-checkout.env"), `AIDENHQ_DIR=${join(dir, "old-checkout")}\n`);
   writeFileSync(join(dir, "home/.config/aidenhq-prune-docker.env"), `AIDENHQ_DIR=${dir}\n`);
-  writeFileSync(join(dir, "execstart"), pruneExecStart(dir, {
-    container: "${AIDENHQ_DIR}/ops/prune-docker-containers.sh",
-    verify: "${AIDENHQ_DIR}/ops/prune-docker-verify.sh",
-  }));
+  writeFileSync(join(dir, "execstart"), pruneExecStart("${AIDENHQ_DIR}/ops/prune-docker.sh"));
   const r = await run(dir);
-  assert.match(r.out, /^  ok    docker prune timer runs the applied checkout's container step$/m, r.out);
-  assert.match(r.out, /^  ok    docker prune timer runs the applied checkout's verification$/m, r.out);
-  assert.match(r.out, /^  ok    docker prune timer runs the applied checkout's step wrapper$/m, r.out);
-});
-
-test("a timeout-wrapped container step still resolves to the applied checkout", { skip: NOT_LINUX }, async () => {
-  // prune-docker.service runs `timeout 5m /usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker-containers.sh`: the check must
-  // follow timeout to the command it runs, not report the unit runs /usr/bin/timeout.
-  const dir = checkout({ name: "prune-docker-containers", service: "prune-docker.service", timerUnit: "prune-docker.timer" });
-  writeFileSync(join(dir, "ops/prune-docker-verify.sh"), "#!/usr/bin/env bash\n");
-  writeFileSync(join(dir, "ops/prune-docker-step.sh"), "#!/usr/bin/env bash\n");
-  writeFileSync(join(dir, "home/.config/aidenhq-prune-docker.env"), `AIDENHQ_DIR=${dir}\n`);
-  writeFileSync(join(dir, "execstart"), [
-    `{ path=/usr/bin/timeout ; argv[]=/usr/bin/timeout 5m /usr/bin/env bash \${AIDENHQ_DIR}/ops/prune-docker-containers.sh ; ignore_errors=yes ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-    `{ path=/usr/bin/env ; argv[]=/usr/bin/env bash \${AIDENHQ_DIR}/ops/prune-docker-verify.sh ; ignore_errors=no ; start_time=[n/a] ; stop_time=[n/a] ; pid=0 ; code=(null) ; status=0/0 }`,
-  ].join("\n") + "\n");
-  const r = await run(dir);
-  assert.match(r.out, /^  ok    docker prune timer runs the applied checkout's container step$/m, r.out);
+  assert.match(r.out, /^  ok    docker prune timer runs the applied checkout's prune script$/m, r.out);
 });
 
 const services = [
