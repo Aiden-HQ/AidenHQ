@@ -514,9 +514,13 @@ function focusStep() {
   li?.scrollIntoView({ block: "center", behavior: "smooth" });
 }
 
+/** The placeholder an inline code span may hold instead of a value (`@handle` in Slack's steps): never copy the word. */
+const COPY_PLACEHOLDER = /^@?handle$/i;
+
 /**
  * The flow's steps, with a copy button after each inline code span (an address or value to paste elsewhere). A list item that
  * starts with `{#id}` is a named step (links and errors point at it; the id isn't shown) and its first link is a button.
+ * A placeholder (`@handle`) is not a value: it gets no Copy, which would put the word itself on the clipboard.
  */
 export function Steps({ text }: { text: string }) {
   const el = useRef<HTMLDivElement>(null);
@@ -535,6 +539,8 @@ export function Steps({ text }: { text: string }) {
     focusStep();
     for (const code of root.querySelectorAll<HTMLElement>(":not(pre) > code")) {
       if (code.nextElementSibling?.classList.contains("setup-copy")) continue;
+      // A placeholder isn't a value: Copy would put the word itself on the clipboard, and the person would paste `@handle`.
+      if (COPY_PLACEHOLDER.test((code.textContent ?? "").trim())) continue;
       const b = document.createElement("button");
       b.type = "button";
       b.className = "setup-copy";

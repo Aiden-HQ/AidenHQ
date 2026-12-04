@@ -340,3 +340,12 @@ test("an agent's effort is one its engine takes, by the one rule the board uses"
   // opencode's efforts are its model's variants: no fixed list to hold them to.
   checkTyped(effort("session", "max"), src);
 });
+
+test("a module change is judged against instance.yaml at main: a listed module the last apply left off is named, not \"already on\"", async () => {
+  const { apply, config } = setup();
+  // INSTANCE lists chief-of-staff, slack and glean in modules:; the compiled catalog (config/modules.json) has them on. A module
+  // instance.yaml lists while the catalog has it off is the half-landed state: the config text is identical, so a turn-on would
+  // write nothing. Both routes answer the same way, naming the state, rather than "already on" (which reads as running).
+  writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }, { name: "kernel", enabled: true }]));
+  await assert.rejects(apply(TASK, [{ kind: "module", name: "slack", on: true }]), (e: any) => e.status === 422 && /slack is already listed in instance\.yaml modules:/.test(e.message) && !/already on/.test(e.message));
+});

@@ -26,7 +26,11 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
   const orgSigns = !own && org !== null && fields.length > 0 && fields.every((f) => app?.org_secrets.includes(f.secret));
   const clientReady = orgSigns || fields.every((f) => flow.present[f.secret]);
   const botSaved = advFields.length > 0 && advFields.every((f) => flow.present[f.secret]);
-  const botStarted = botSaved || advFields.some((f) => flow.present[f.secret]) || status?.part === "advanced";
+  // The bot app step ran (the manifest made here or added to the sign-in app), or its tokens were saved. A lone bot secret on its
+  // own is not enough: with no bot scopes Slack's Reinstall returns no xoxb and no error, so the install step would open on a
+  // bot that can't be made.
+  const botAppRan = status?.part === "advanced";
+  const botStarted = botSaved || botAppRan;
   // An app updated here takes its new events only once reinstalled in Slack: the install step stays open until the owner says so
   // (remembered in this browser across reloads; a convenience, so a browser without storage just forgets it).
   const key = `setup-reinstall:${flow.module}`;
@@ -163,6 +167,11 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
       state: botSaved && !botEventsChange && !reinstall ? "done" : botStarted ? "open" : "wait",
       body: (
         <>
+          {!botStarted && (
+            <p className="setup-hint" role="status">
+              Make the bot app first, above: with no bot scopes, Slack's Reinstall returns no bot token (it starts xoxb-) and no error, so there is nothing to copy and paste below.
+            </p>
+          )}
           {reinstall && (
             <div className="setup-actions setup-paired">
               <p className="setup-hint">Updated. Reinstall it in Slack (the Install page below), then come back.</p>

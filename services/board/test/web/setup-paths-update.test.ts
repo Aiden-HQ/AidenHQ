@@ -75,3 +75,23 @@ describe("the Slack bot step", () => {
     expect(el.textContent).toContain("App ID");
   });
 });
+
+describe("the install step waits for the bot app", () => {
+  it("stays waiting without the bot app step, and says what is missing, even with one bot secret present", async () => {
+    // One bot secret saved but no bot app made (part null, no link): the old gate opened the install step on this alone.
+    const f = flow({ app_id: null, part: null, current: false, url: null });
+    const el = await mount({ ...f, present: { ...f.present, slack_bot_token: true, slack_app_token: false } });
+    const install = [...document.querySelectorAll(".setup-step")].find((s) => (s.textContent ?? "").includes("Install it and copy two tokens"))!;
+    expect(install.className).toContain("wait");
+    expect(install.textContent).toContain("Make the bot app first");
+    expect(install.textContent).toContain("no bot token");
+  });
+
+  it("opens once the bot app step has run (status part advanced)", async () => {
+    const f = flow({ app_id: "A0123ABCD", part: "advanced", current: true, url: "https://api.slack.com/apps/A0123ABCD" });
+    const el = await mount({ ...f, present: { ...f.present, slack_bot_token: false, slack_app_token: false } });
+    const install = [...document.querySelectorAll(".setup-step")].find((s) => (s.textContent ?? "").includes("Install it and copy two tokens"))!;
+    expect(install.className).toContain("open");
+    expect(install.textContent).not.toContain("Make the bot app first");
+  });
+});

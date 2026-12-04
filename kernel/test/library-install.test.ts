@@ -151,3 +151,17 @@ test("a marketplace module's services: the plan names the source each builds fro
   assert.notEqual(after.inputs.web, entry.inputs.web);
   assert.equal(after.inputs.worker, entry.inputs.worker);
 });
+
+test("a retry of an install whose config commit landed but whose module never came up names the state, and commits nothing", async () => {
+  // The half-landed state a failed install leaves: instance.yaml at main already lists the module, but the compiled catalog (the
+  // last apply) still has it off. Writing the install again would be the same text, so the code host refuses an empty commit
+  // (`files: instance config paths, each a text or null`). The plan refuses first, naming the module and the state.
+  const { sc, inst, written } = setup();
+  const y = YAML.parse(readFileSync(join(inst, "instance.yaml"), "utf8"));
+  writeFileSync(join(inst, "instance.yaml"), YAML.stringify({ ...y, modules: [...y.modules, "digest"] }));
+  await assert.rejects(
+    sc.libraryPlan("digest", { digest_project: "WOR", digest_days: 2 }),
+    (e: any) => e.status === 422 && /digest is already listed in instance\.yaml modules:/.test(e.message) && /last apply did not bring it up/.test(e.message) && !/files: instance config paths/.test(e.message),
+  );
+  assert.equal(written.length, 0, "nothing was committed: no empty map reached the code host");
+});
