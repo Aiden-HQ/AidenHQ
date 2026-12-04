@@ -51,7 +51,7 @@ test("the Architect: high effort, only its own role, no fleet tools, reads every
   assert.deepEqual([a.model, a.reasoning_effort], [undefined, "high"]); // the provider's default model
   assert.deepEqual(a.roles, ["kernel.architect", "kernel.repo-checkout"]);
   assert.deepEqual(a.enabled_tools.owner_channel, ["notify"]);
-  assert.deepEqual(a.enabled_tools.apps, ["app_list", "app_status", "app_logs", "app_view", "web_view", "warehouse_query"]); // research reads only: no deploys, and the request and role reads would refuse it anyway
+  assert.deepEqual(a.enabled_tools.apps, ["app_list", "app_status", "app_logs", "app_view", "web_view", "warehouse_query", "app_build_update"]); // research reads, plus its hire's own build record: no deploys, and the request and role reads would refuse it anyway
   assert.ok(a.enabled_tools.slack.includes("slack_read_thread") && !a.enabled_tools.slack.some((t) => /send|draft/.test(t)));
   assert.ok(a.enabled_tools.github.includes("github_issue_read") && !a.enabled_tools.github.some((t) => /comment|create|update|review|rerun/.test(t)));
   for (const t of ["fleet_control", "fleet_status", "task_relay_owner_words", "task_update", "task_create"]) assert.ok(!a.enabled_tools.paperclip_tasks.includes(t), t);

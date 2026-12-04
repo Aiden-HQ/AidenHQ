@@ -116,9 +116,9 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
 
 const NOW = Date.parse("2026-11-22T00:00:00Z");
 
-it("velocity: a repo's first read lands 90 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
+it("velocity: a repo's first read lands 365 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
   const { store, tables, scopes, issues } = fake();
-  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z", { body: "Does x.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)" }), pr(2, "2026-06-01T00:00:00Z")] }); // #2 is older than 90 days: not part of the baseline
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z", { body: "Does x.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)" }), pr(2, "2025-06-01T00:00:00Z")] }); // #2 is older than 365 days: not part of the baseline
   const { gh, queries } = github({ walk, queue: { 7: pr(7, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null }) } });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW, pass });
@@ -146,7 +146,7 @@ it("velocity: a repo's first read lands 90 days as baseline rows, a replay write
   expect(rewritten).toBe(0);
   expect(tables.get("repo_commit")!.size).toBe(2);
 
-  // Rows from before ai_tools existed (a saved place without `rev`): the 90 days are read again and the old rows get filled.
+  // Rows from before ai_tools existed (a saved place without `rev`): the baseline window is read again and the old rows get filled.
   const sc = scopes.get("velocity:o/a")!;
   scopes.set("velocity:o/a", { ...sc, cursor: JSON.stringify({ ...JSON.parse(sc.cursor!), rev: undefined }) });
   for (const t of ["pr_stat", "repo_commit"]) for (const row of tables.get(t)!.values()) delete row.ai_tools;
@@ -525,4 +525,34 @@ it("velocity: a coverage-only owner's live window starts where its baseline walk
   // Days later the walk finishes; its live window must reach back to when the walk began (NOW), not to this pass's time less the overlap.
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 5 * 86_400_000 });
   expect(tables.get("pr_stat")!.get("o/a/80")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z" });
+});
+
+it("velocity: a re-baseline lands a release or deployment created while it waits as news, not as baseline", async () => {
+  const { store, tables, scopes } = fake();
+  const dep = (id: string, createdAt: string) => ({ id, environment: "production", createdAt, commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt } });
+  const rel = (id: string, createdAt: string) => ({ id, tagName: id, name: id, isDraft: false, isPrerelease: false, createdAt, publishedAt: createdAt, url: "u", tagCommit: { oid: "c1" } });
+  // The first read ends before a release/new deployment; days later the saved place moves on and a re-baseline starts.
+  let deps = [dep("D1", "2026-11-21T09:10:00Z")];
+  let rels = [rel("REL1", "2026-11-21T09:00:00Z")];
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }),
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: deps }),
+    releases: () => ({ pageInfo: { hasNextPage: false }, nodes: rels }),
+  });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(tables.get("deployment")!.get("o/a/D1")!.baseline).toBe(true);
+
+  // Only the pull requests are read again for the re-baseline; before they land, a release and a deployment are created.
+  const sc = scopes.get("velocity:o/a")!;
+  scopes.set("velocity:o/a", { ...sc, cursor: JSON.stringify({ ...JSON.parse(sc.cursor!), rev: undefined, prs: undefined }) });
+  const later = NOW + 5 * 86_400_000;
+  rels = [rel("REL2", "2026-11-26T09:00:00Z"), ...rels];
+  deps = [dep("D2", "2026-11-26T09:10:00Z"), ...deps];
+  await syncVelocity(store, g.gh, "o", { now: later });
+
+  // REL2/D2 are after the places the re-baseline started from: they stay news, while the older rows land as history.
+  expect(tables.get("gh_release")!.get("o/a/REL2")).toMatchObject({ tag: "REL2", baseline: false });
+  expect(tables.get("deployment")!.get("o/a/D2")).toMatchObject({ environment: "production", baseline: false });
+  expect(tables.get("gh_release")!.get("o/a/REL1")!.baseline).toBe(true);
+  expect(tables.get("deployment")!.get("o/a/D1")!.baseline).toBe(true);
 });

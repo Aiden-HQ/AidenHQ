@@ -36,7 +36,7 @@ export interface Declared { render?: string[]; agent?: string[] }
 
 export const MAX_PAGES = 5;
 export const PAGE_TIMEOUT_MS = 8_000; // per page, to the load event
-export const CHECK_TIMEOUT_MS = 25_000; // the render script exits itself by then; docker run gets a little more
+export const CHECK_TIMEOUT_MS = 28_000; // 25 s for the pages plus the front page's screenshot (3 s, check.cjs); the render script exits itself by then; docker run gets a little more
 export const AGENT_TIMEOUT_MS = 5_000;
 
 /** Short, one-line, no markup: page text quoted as data. */
@@ -78,6 +78,7 @@ export interface PageFacts {
   console?: string[];
   failed?: { type: string; url: string; why: string }[];
   sheets?: { href: string; applied: boolean }[];
+  png?: string; // the front page's desktop screenshot (base64), when it loaded
 }
 
 /** One page's facts → its findings. Hard only for a 5xx and a declared page that is missing or not HTML; what the render shows is a warning. */

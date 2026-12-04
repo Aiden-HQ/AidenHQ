@@ -4,7 +4,7 @@
 import { useEffect, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { ConnectButton, connectWord } from "./Connect";
-import { cleanGrants, authOf, guideOf } from "./AddConnection";
+import { canWriteGrants, cleanGrants, authOf, guideOf } from "./AddConnection";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { useEvents } from "./events";
 import { displayName } from "./connections";
@@ -128,7 +128,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
     const list = c.kind === "http" ? c.tools.map(({ name, class: k, on }) => ({ name, class: k, on })) : tools.map(({ name, class: k, on }) => ({ name, class: k, on }));
     // The stored secret and client stay as they are: only what changed is sent.
     const auth = c.auth.mode === "header" ? authOf("header", { header: c.auth.header ?? "", value: "", clientId: "", clientSecret: "" }) : c.auth.mode === "oauth" ? authOf("oauth", { header: "", value: "", clientId: c.auth.client_id ?? "", clientSecret: "" }) : authOf("none", { header: "", value: "", clientId: "", clientSecret: "" });
-    const body: SaveBody = { name: c.name, label: c.label, kind: c.kind, url: c.url, auth, tools: list, grants: cleanGrants(grants, list), revision: base, ...(c.kind === "http" ? { guide: guideOf("", guide), review_all: reviewAll } : {}) };
+    const body: SaveBody = { name: c.name, label: c.label, kind: c.kind, url: c.url, auth, tools: list, grants: cleanGrants(grants, list, c.kind), revision: base, ...(c.kind === "http" ? { guide: guideOf("", guide), review_all: reviewAll } : {}) };
     api.saveConnection(body).then(() => (setDirty(false), setRefreshed(null), onChanged()), fail).finally(() => setBusy(""));
   };
   const remove = () => {
@@ -183,7 +183,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
 
         <section className="lc-step">
           <h3>Who uses it</h3>
-          <WhoUses agents={agents} grants={grants} onChange={edit(setGrants)} destructive={destructive} disabled={!mine} />
+          <WhoUses agents={agents} grants={grants} onChange={edit(setGrants)} destructive={destructive} disabled={!mine} canWrite={canWriteGrants(c.kind, tools)} />
         </section>
         <Disclosure summary="About this connection">
           <dl className="st-facts compact">

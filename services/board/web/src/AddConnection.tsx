@@ -9,7 +9,7 @@ import { Banner, Button, Disclosure, Field, Input, Segmented, Switch } from "./u
 import { Page } from "./settings-ui";
 import "./listed-connections.css";
 
-const NAME = /^[a-z][a-z0-9]{1,30}$/;
+const NAME = /^[a-z][a-z0-9_]{1,30}$/;
 type Kind = "mcp" | "http";
 type Mode = "oauth" | "header" | "none";
 
@@ -28,12 +28,21 @@ export function authOf(mode: Mode, f: { header: string; value: string; clientId:
   return { mode };
 }
 
+const hasWrites = (tools: { class: ToolClass; on: boolean }[]) => tools.some((t) => t.on && t.class === "write");
+
+/** Whether "Reads and reviewed writes" is offered: an HTTP API always; an MCP server only once its confirmed tools include a
+ * write. An unconfirmed list (`null` in the Add form, `[]` in a saved dialog before sign-in or Refresh) keeps the choice. */
+export const canWriteGrants = (kind: Kind, tools: { class: ToolClass; on: boolean }[] | null) => kind === "http" || tools === null || tools.length === 0 || hasWrites(tools);
+
 /** Destructive tools an agent may run by name must still exist and be on and destructive. */
-export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[]): Grants {
+export function cleanGrants(grants: Grants, tools: { name: string; class: ToolClass; on: boolean }[], kind: "mcp" | "http"): Grants {
   const live = new Set(tools.filter((t) => t.on && t.class === "destructive").map((t) => t.name));
+  // A confirmed MCP tool list with no write tool on has nothing to review: "reads and reviewed writes" saves as plain reads.
+  // An HTTP API always has its request tool, and an unconfirmed list (an OAuth server before sign-in) keeps the choice.
+  const writes = kind === "http" || tools.length === 0 || hasWrites(tools);
   return Object.fromEntries(Object.entries(grants).map(([id, g]) => {
     const d = (g.destructive ?? []).filter((n) => live.has(n));
-    return [id, { access: g.access, ...(d.length ? { destructive: d } : {}) }] as const;
+    return [id, { access: g.access === "write" && !writes ? "read" as const : g.access, ...(d.length ? { destructive: d } : {}) }] as const;
   }));
 }
 
@@ -75,7 +84,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
   }, []);
 
   const clash = taken.some((c) => c.name === name);
-  const nameError = name && !NAME.test(name) ? "Use 2 to 31 lower-case letters and digits, starting with a letter." : clash ? "A connection with that name exists." : null;
+  const nameError = name && !NAME.test(name) ? "Use 2 to 31 lower-case letters, digits and underscores, starting with a letter." : clash ? "A connection with that name exists." : null;
   const urlOk = /^https?:\/\/[^\s/]+/.test(url.trim());
   // The docs are one field: over the kernel's limit the save is refused (a silently dropped guide is worse than a refusal).
   const docsOk = kind !== "http" || guideOf(purpose, docs).length <= GUIDE_MAX;
@@ -122,7 +131,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
     const body: SaveBody = {
       ...draft,
       tools: list,
-      grants: cleanGrants(grants ?? {}, list),
+      grants: cleanGrants(grants ?? {}, list, kind),
       ...(kind === "http" ? { guide: guideOf(purpose, docs), review_all: reviewAll } : {}),
     };
     api.saveConnection(body).then(
@@ -142,7 +151,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         <section className="lc-step">
           <h2>What it is</h2>
           <div className="lc-grid">
-            <Field label="Name" help="Lower-case letters and digits. Agents see it as the connection's name." error={nameError}>
+            <Field label="Name" help="Lower-case letters, digits and underscores. Agents see it as the connection's name." error={nameError}>
               {(id, d) => <Input id={id} aria-describedby={d} value={name} maxLength={31} placeholder="notion" autoCapitalize="none" spellCheck={false} onChange={(e) => setName(e.target.value.toLowerCase())} aria-invalid={Boolean(nameError)} />}
             </Field>
             <div className="ui-field">
@@ -213,7 +222,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
 
         <section className="lc-step">
           <h2>Who uses it</h2>
-          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} />}
+          {grants && <WhoUses agents={agents} grants={grants} onChange={setGrants} destructive={destructive} canWrite={canWriteGrants(kind, tools)} />}
         </section>
 
         <div className="lc-actions">
