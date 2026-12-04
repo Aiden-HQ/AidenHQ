@@ -2,10 +2,14 @@ import { describe, expect, it } from "bun:test";
 import { botsOf } from "../src/bot-users.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
-const storeOf = (bots: string[], rowFor: (id: string) => boolean) =>
-  ({ pool: { query: async (_sql: string, params: string[]) => ({ rows: bots.filter((id) => rowFor(id)).map((user_id) => ({ user_id })) }) } }) as unknown as SourceStore;
+/** The store as botsOf reads it: the bot rows of one team, and whether that team's people sync is baselined. */
+const storeOf = (bots: string[], rowFor: (id: string) => boolean, baselined = true) =>
+  ({ pool: { query: async (sql: string, params: string[]) =>
+    String(sql).includes("FROM src_slack.scope") ? { rows: baselined ? [{ "?column?": 1 }] : [] }
+      : { rows: bots.filter((id) => rowFor(id)).map((user_id) => ({ user_id })) } } }) as unknown as SourceStore;
 const log = { warn: () => undefined } as never;
 const tick = () => new Promise((r) => setTimeout(r, 0));
+const DAY = 86_400_000;
 
 describe("workspace bots", () => {
   it("answers from src_slack.users once read, and nothing for an id the table has no row for", async () => {
@@ -21,7 +25,7 @@ describe("workspace bots", () => {
   });
   it("re-reads a workspace's people after a day, and never throws into a live message when the read fails", async () => {
     let calls = 0, at = 1000;
-    const store = { pool: { query: async () => { calls++; return { rows: [{ user_id: "U_BOT" }] }; } } } as unknown as SourceStore;
+    const store = { pool: { query: async (sql: string) => { if (String(sql).includes("FROM src_slack.scope")) return { rows: [{ "?column?": 1 }] }; calls++; return { rows: [{ user_id: "U_BOT" }] }; } } } as unknown as SourceStore;
     const bots = botsOf(store, log, () => at);
     bots.warm(["T1"]);
     await tick();
@@ -36,7 +40,11 @@ describe("workspace bots", () => {
     expect(calls).toBe(2);
     // A set with no bots may be a read before the people sync filled the table: it is read again shortly, not kept for a day.
     let members: string[] = [], reads = 0, t = 0;
-    const syncing = { pool: { query: async () => { reads++; return { rows: members.map((user_id) => ({ user_id })) }; } } } as unknown as SourceStore;
+    let synced = false;
+    const syncing = { pool: { query: async (sql: string) => {
+      if (String(sql).includes("FROM src_slack.scope")) return { rows: synced ? [{ "?column?": 1 }] : [] };
+      reads++; return { rows: members.map((user_id) => ({ user_id })) };
+    } } } as unknown as SourceStore;
     const early = botsOf(syncing, log, () => t);
     early.warm(["T1"]);
     await tick();
@@ -47,6 +55,16 @@ describe("workspace bots", () => {
     await tick();
     expect(early.isBot("T1", "U_BOT")).toBe(true);
     expect(reads).toBe(2);
+    // A sync still writing its baseline is never standing for a day, even once it has found some bots.
+    synced = true;
+    t += 60_000 + 1;
+    expect(early.isBot("T1", "U_BOT")).toBe(true);
+    await tick();
+    expect(reads).toBe(3);
+    t += DAY + 1;
+    expect(early.isBot("T1", "U_BOT")).toBe(true);
+    await tick();
+    expect(reads).toBe(4);
     const broken = botsOf({ pool: { query: async () => Promise.reject(new Error("warehouse down")) } } as unknown as SourceStore, log, () => at);
     broken.warm(["T1"]);
     await tick();

@@ -8,15 +8,20 @@ import type { SourceStore } from "@aidenhq/sdk/source-store";
 const DAY = 86_400_000, EMPTY_MS = 60_000;
 
 export function botsOf(store: SourceStore | undefined, log: Pick<Logger, "warn">, now = Date.now) {
-  const known = new Map<string, { at: number; bots: Set<string> }>();
-  /** How long a read stands: a workspace with no bots may simply not have been synced yet. */
-  const fresh = (k: { at: number; bots: Set<string> }) => now() - k.at <= (k.bots.size ? DAY : EMPTY_MS);
+  const known = new Map<string, { at: number; complete: boolean; bots: Set<string> }>();
+  /** How long a read stands: an unfinished people sync, or one with no bots, may just not have been written yet. */
+  const fresh = (k: { at: number; complete: boolean; bots: Set<string> }) => now() - k.at <= (k.complete && k.bots.size ? DAY : EMPTY_MS);
   const loading = new Set<string>();
   const refresh = (team: string) => {
     if (!store || loading.has(team)) return;
     loading.add(team);
-    store.pool.query(`SELECT user_id FROM src_slack.users WHERE team_id = $1 AND coalesce(is_bot, false)`, [team])
-      .then((r) => void known.set(team, { at: now(), bots: new Set((r.rows as { user_id: string }[]).map((x) => String(x.user_id))) }))
+    // A people sync that hasn't finished writing its baseline is read again after EMPTY_MS, never kept for a day: the day's read
+    // starts only once `<team>:users` is baselined, so a half-written table never stands as the workspace's people.
+    Promise.all([
+      store.pool.query(`SELECT user_id FROM src_slack.users WHERE team_id = $1 AND coalesce(is_bot, false)`, [team]),
+      store.pool.query(`SELECT 1 FROM src_slack.scope WHERE scope = $1 AND baselined_at IS NOT NULL`, [`${team}:users`]),
+    ])
+      .then(([r, s]) => void known.set(team, { at: now(), complete: s.rows.length > 0, bots: new Set((r.rows as { user_id: string }[]).map((x) => String(x.user_id))) }))
       .catch((err: unknown) => log.warn({ team, err: String(err).slice(0, 200) }, "src_slack users couldn't be read; a mention of an unknown bot suppresses nothing"))
       .finally(() => void loading.delete(team));
   };
