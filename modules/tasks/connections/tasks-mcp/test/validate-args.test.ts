@@ -64,8 +64,12 @@ test("the check is generic over every tasks tool: a missing required argument an
   assert.match(parse(await call("task_get", {})).error ?? "", /expected string, received undefined at issue/);
   // A typo on task_comment's declared key is refused, not silently dropped.
   assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", reopne: true })).error ?? "", /unexpected key `reopne` at reopne/);
-  // A wrong type on a non-required field.
-  assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", reopen: "yes" })).error ?? "", /expected boolean, received string at reopen/);
+  assert.match(parse(await call("task_list", { status: "todo" })).error ?? "", /unexpected key `status` at status/);
+  // A wrong type on a non-required field, and a value outside an enum.
+  assert.match(parse(await call("task_comment", { issue: "WOR-1", body: "x", reopen: "false" })).error ?? "", /expected boolean, received string at reopen/);
+  assert.match(parse(await call("task_list", { attention: "everyone" })).error ?? "", /expected one of any, owner, agent, reviewer, received "everyone" at attention/);
+  // Array items are checked too: an array of the wrong items is refused by index.
+  assert.match(parse(await call("task_block", { blocked_by: ["WOR-1", 7] })).error ?? "", /expected string, received number at blocked_by\[1\]/);
   // Nested object arguments are checked too: task_create's recurring.owner_words is a string.
   assert.match(parse(await call("task_create", { title: "t", description: "d", recurring: { owner_words: 7 } })).error ?? "", /expected string, received number at recurring\.owner_words/);
   assert.deepEqual(posts, [], "nothing was posted");
@@ -78,8 +82,8 @@ test("an `anyOf` field accepts any one matching branch, and task_create still ta
     const err = parse(await call("self_change", { changes: [{ kind: "routine_def", key: "k", routine: { title: "t", event: { connection: "slack", resource } } }], why: "w" })).error ?? "";
     assert.doesNotMatch(err, /expected .* at resource/, `resource ${JSON.stringify(resource)} is a valid branch`);
   }
-  // task_create requires `marker`, or `recurring` in its place: neither is the call's error.
-  assert.match(parse(await call("task_create", { title: "t", description: "d" })).error ?? "", /expected string, received undefined at marker/);
+  // task_create requires `marker`, or `recurring` in its place (its run checks that, before anything is written).
+  assert.match(parse(await call("task_create", { title: "t", description: "d" })).error ?? "", /marker is required/);
   const recurring = parse(await call("task_create", { title: "t", description: "d", recurring: { owner_words: "11111111-2222-4333-8444-555555555555" } }));
   assert.doesNotMatch(recurring.error ?? "", /marker/, JSON.stringify(recurring));
   assert.deepEqual(posts, []);

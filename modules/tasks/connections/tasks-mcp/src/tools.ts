@@ -99,63 +99,32 @@ function authHeaders() {
 
 const kindOf = (v: Json) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 const isPlainObject = (v: Json) => v !== null && typeof v === "object" && !Array.isArray(v);
-const at = (path: string) => (path ? ` at ${path}` : "");
-function typeMatches(v: Json, type: string) {
-  switch (type) {
-    case "string": return typeof v === "string";
-    case "boolean": return typeof v === "boolean";
-    case "number": return typeof v === "number" && Number.isFinite(v);
-    case "integer": return typeof v === "number" && Number.isInteger(v);
-    case "array": return Array.isArray(v);
-    case "object": return isPlainObject(v);
-    case "null": return v === null;
-    default: return true;
-  }
-}
+const isType: Record<string, (v: Json) => boolean> = {
+  string: (v) => typeof v === "string",
+  boolean: (v) => typeof v === "boolean",
+  number: Number.isFinite,
+  integer: Number.isInteger,
+  array: Array.isArray,
+  object: isPlainObject,
+};
 /**
- * Check one value against a declared JSON-schema node: its `type` (or `anyOf`), `enum`, and, for objects, its `properties`,
- * `required` and `additionalProperties`; arrays are checked item by item. Returns the first mismatch, phrased like the GitHub
- * tool's (`expected string, received undefined at body`), or undefined when the value conforms.
+ * The first way `v` breaks its declared schema node (`type`, `enum`, one `anyOf` branch, an array's `items`, an object's `required` and
+ * closed keys), phrased like the GitHub tool's (`expected string, received undefined at body`); undefined when it conforms.
  */
-function schemaMismatch(schema: Json, value: Json, path: string): string | undefined {
-  if (!schema || typeof schema !== "object") return undefined;
-  if (Array.isArray(schema.anyOf)) {
-    // At least one branch must hold; its own object checks still run below, so a matching branch doesn't skip the rest.
-    // A branch that only states `required` takes the sibling's declared types, so its message names the field's type too (`marker` is a string).
-    const errors = schema.anyOf.map((s: Json) => schemaMismatch({ ...s, ...(s.properties ? {} : { properties: schema.properties }) }, value, path));
-    if (!errors.some((e: string | undefined) => e === undefined)) return errors[0];
-  }
-  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `expected one of ${schema.enum.map((e: Json) => JSON.stringify(e)).join(", ")}, received ${JSON.stringify(value)}${at(path)}`;
-  if (schema.type) {
-    const types: string[] = Array.isArray(schema.type) ? schema.type : [schema.type];
-    if (!types.some((t) => typeMatches(value, t))) return `expected ${types.join(" or ")}, received ${kindOf(value)}${at(path)}`;
-  }
-  if (isPlainObject(value)) {
-    const props: Json = schema.properties ?? {};
-    for (const [k, sub] of Object.entries(props) as [string, Json][]) {
-      if (value[k] === undefined) continue;
-      const e = schemaMismatch(sub, value[k], path ? `${path}.${k}` : k);
-      if (e) return e;
-    }
-    for (const k of Array.isArray(schema.required) ? schema.required : []) {
-      if (value[k] === undefined || value[k] === null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(value[k])}${at(path ? `${path}.${k}` : k)}`;
-    }
-    if (schema.additionalProperties === false) {
-      for (const k of Object.keys(value)) if (!Object.hasOwn(props, k)) return `unexpected key \`${k}\`${at(path ? `${path}.${k}` : k)}`;
-    }
-  }
-  if (Array.isArray(value) && schema.items) {
-    for (let i = 0; i < value.length; i++) {
-      const e = schemaMismatch(schema.items, value[i], `${path}[${i}]`);
-      if (e) return e;
-    }
+function schemaMismatch(s: Json, v: Json, path: string): string | undefined {
+  const at = (k: string | number) => (typeof k === "number" ? `${path}[${k}]` : path ? `${path}.${k}` : k);
+  if (s.anyOf) return s.anyOf.some((b: Json) => !schemaMismatch(b, v, path)) ? undefined : `expected ${s.anyOf.map((b: Json) => b.type).join(" or ")}, received ${kindOf(v)} at ${path}`;
+  if (s.type && !isType[s.type]!(v)) return `expected ${s.type}, received ${kindOf(v)} at ${path || "arguments"}`;
+  if (s.enum && !s.enum.includes(v)) return `expected one of ${s.enum.join(", ")}, received ${JSON.stringify(v)} at ${path}`;
+  if (Array.isArray(v) && s.items) for (const [i, x] of v.entries()) { const e = schemaMismatch(s.items, x, at(i)); if (e) return e; }
+  if (!isPlainObject(v)) return undefined;
+  const props: Json = s.properties ?? {};
+  for (const k of s.required ?? []) if (v[k] == null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(v[k])} at ${at(k)}`;
+  for (const [k, x] of Object.entries(v)) {
+    if (!props[k]) { if (s.additionalProperties === false) return `unexpected key \`${k}\` at ${at(k)}`; }
+    else if (x !== undefined) { const e = schemaMismatch(props[k], x, at(k)); if (e) return e; }
   }
   return undefined;
-}
-/** Refuse a call whose `args` don't match the tool's declared `inputSchema`: a missing or wrong-typed field fails loudly, by name. */
-function argsMismatch(schema: Json, args: Json): string | undefined {
-  if (!isPlainObject(args)) return `expected object, received ${kindOf(args)} at arguments`;
-  return schemaMismatch(schema.type === "object" ? schema : { ...schema, type: "object" }, args, "");
 }
 
 function toolMarkup(args: Json) {
@@ -926,9 +895,9 @@ const READ = { readOnlyHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const ADD = { ...WRITE, idempotentHint: false };
 /** One tool: its schema is always a closed object (`props`, `required`), and `hint` its MCP annotations. */
-const tool = (o: { description: string; props: Json; required?: string[]; anyOf?: Json[]; hint: Json; run: Tool["run"] }): Tool => ({
+const tool = (o: { description: string; props: Json; required?: string[]; hint: Json; run: Tool["run"] }): Tool => ({
   description: o.description,
-  inputSchema: { type: "object", properties: o.props, ...(o.required ? { required: o.required } : {}), ...(o.anyOf ? { anyOf: o.anyOf } : {}), additionalProperties: false },
+  inputSchema: { type: "object", properties: o.props, ...(o.required ? { required: o.required } : {}), additionalProperties: false },
   annotations: o.hint,
   run: o.run,
 });
@@ -1286,9 +1255,8 @@ const TOOLS: Record<string, Tool> = {
       deliverable: { ...DELIVERABLE_INPUT, description: `with an assignee: ${DELIVERABLE_INPUT.description}` },
       rubric: RUBRIC_INPUT,
     },
-    // A recurring request's marker is its owner message id, which the run derives: it needs no `marker` of its own.
+    // `marker` is required without `recurring` (run checks it): a recurring request's marker is its owner message id.
     required: ["title", "description"],
-    anyOf: [{ required: ["marker"] }, { required: ["recurring"] }],
     hint: WRITE,
     run: async ({ title, description, marker, labels, priority, assignee, project, status, dedupe_closed, related_markers, deliverable, rubric, recurring }: Args) => {
       if (!COMPANY()) throw new Error("no company for this agent");
@@ -2230,7 +2198,7 @@ export async function callTool(caller: Caller, assertion: string, name: string, 
       ctx.company = await companyOf(caller.agent);
       const leaked = toolMarkup(args);
       if (leaked) throw new Error(`Refused: \`${leaked}\` holds raw tool-call markup, not words for people. Make that call as a real tool call, and write only the message here.`);
-      const mismatch = argsMismatch(tool.inputSchema, args ?? {});
+      const mismatch = schemaMismatch(tool.inputSchema, args ?? {}, "");
       if (mismatch) throw new Error(mismatch);
       const result = await tool.run(args ?? {});
       return { content: result?.mcpContent ?? [{ type: "text", text: JSON.stringify(result, null, 2) }] };
