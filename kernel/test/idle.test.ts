@@ -587,7 +587,7 @@ test("a task idle in review whose parent holds no agent goes to the Fleet Stewar
   assert.equal(w.asked.steward.length, 1);
 });
 
-// ---- A settled wait is not the sweep's work (WOR-9033, Aiden-HQ/AidenHQ#1004) ----
+// ---- A settled wait is not the sweep's work ----
 /** The pinned sweep's candidate test: todo/in_progress/in_review, an agent assignee, no user assignee. */
 const sweepWouldScan = (i) => ["todo", "in_progress", "in_review"].includes(i.status) && Boolean(i.assigneeAgentId) && !i.assigneeUserId;
 

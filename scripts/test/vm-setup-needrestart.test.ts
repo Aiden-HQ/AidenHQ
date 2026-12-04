@@ -1,4 +1,4 @@
-// ops/vm/setup.sh and needrestart (Aiden-HQ/AidenHQ#2574): during setup's apt work needrestart must only list what it would
+// ops/vm/setup.sh and needrestart: during setup's apt work needrestart must only list what it would
 // restart, and must never restart a user@<uid> manager — the systemd instance the installer itself runs under. A user manager
 // restart kills the installer halfway with no error, because setup exports DEBIAN_FRONTEND=noninteractive and needrestart reads
 // that as "act without asking". The script is sliced from its top to the first package install and run against stubs, so no

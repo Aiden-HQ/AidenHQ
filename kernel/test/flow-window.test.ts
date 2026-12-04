@@ -1,5 +1,5 @@
 // Flow's window read (flow.ts): the summary reads the facts of every task the window touches in 400-id pages, and a busy
-// instance's facts for one page run past V8's spread-argument ceiling (Aiden-HQ/AidenHQ#2284): appending row by row keeps the
+// instance's facts for one page run past V8's spread-argument ceiling: appending row by row keeps the
 // read whole instead of throwing `Maximum call stack size exceeded`.
 import { test } from "node:test";
 import assert from "node:assert/strict";

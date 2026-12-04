@@ -1325,7 +1325,7 @@ test("the record's wait is the whole queue's: one PR leaving its wait never clea
 });
 
 test("a PR cut at 100 files is read page by page: non-image files with a skipped image scan merge, an image on a later page does not", async (t) => {
-  // Aiden-HQ/AidenHQ#1955: a PR over 100 files is truncated by `files(first: 100)`, and the truncation alone used to read as
+  // A PR over 100 files is truncated by `files(first: 100)`, and the truncation alone used to read as
   // "changes an image". The gate now reads every page first, so a skip over ordinary files is no image change and an image
   // definition past the first page is caught.
   const plain = Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`);

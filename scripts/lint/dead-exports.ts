@@ -2,7 +2,7 @@
 // when not. The SDK (kernel/sdk/src) is the public surface third-party modules import, so an unused SDK export only warns.
 // A mention is the name as a whole word in another tracked code or manifest file (tests and bin/ scripts count) that does not
 // declare it itself, so the byte-identical shared copies (scripts/sync-shared.ts) never vouch for each other.
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { check, assert, root } from "./lib.ts";
@@ -20,7 +20,7 @@ const LIST = /^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/gm;
 const word = (name: string) => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
 
 const dir = fileURLToPath(root);
-const files = spawnSync("git", ["ls-files", "-z"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 }).stdout.split("\0").filter((f) => READ.test(f) && !SKIP.test(f));
+const files = spawnSync("git", ["ls-files", "-z"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 }).stdout.split("\0").filter((f) => READ.test(f) && !SKIP.test(f) && existsSync(dir + f)); // a file deleted before staging is still listed
 const text = new Map(files.map((f) => [f, readFileSync(dir + f, "utf8")]));
 const copies = new Set(Object.values(SHARED).flat()); // a copy declares what its canonical declares: only the canonical is judged
 
@@ -33,7 +33,10 @@ const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean }[] 
 for (const [file, src] of text) {
   if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
-  for (const m of src.matchAll(DECL)) names.set(m[1], [...m[2].matchAll(/,\s*([A-Za-z_$][\w$]*)\s*(?::[^=,]+)?=\s/g)].map((x) => x[1]));
+  for (const m of src.matchAll(DECL)) {
+    const rest = m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0].slice(0, 4000); // the whole statement, which may span lines
+    names.set(m[1], /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]) : []);
+  }
   for (const m of src.matchAll(LIST)) for (const part of m[1].split(",")) { const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, ""); if (n) names.set(n, []); }
   for (const [name, same] of names) {
     if ([name, ...same].some((n) => mentionedElsewhere(n, file))) continue;

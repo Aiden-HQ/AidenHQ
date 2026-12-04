@@ -94,7 +94,8 @@ const rules = {
       return {
         Program() {
           for (const comment of context.sourceCode.getAllComments()) {
-            const text = comment.value.replace(/[\w.-]+\/[\w.-]+#\d+|RFC \d+ §[\d.]+/g, "");
+            // Syntax examples, not references: placeholder owner/repo#n, an HTML entity, an RFC section.
+            const text = comment.value.replace(/\b(?:owner|acme|o)\/[\w.-]+#\d+|&(?:amp;)?#\d+;?|RFC \d+ §[\d.]+/g, "");
             if (real.test(text) || (!isTest && fixture.test(text))) context.report({ loc: comment.loc, message: "Drop the issue, PR or section number and keep the non-obvious why: history belongs in git and the decision logs." });
           }
         },
