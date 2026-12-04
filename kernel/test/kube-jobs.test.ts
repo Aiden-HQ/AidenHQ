@@ -167,6 +167,26 @@ test("a stop whose Job deletion stalls says so before the follower exits", async
   assert.match(said2.join(""), /not confirmed removed/);
 });
 
+test("a stop during a reattach retry still deletes its Job and leaves as a stop", async () => {
+  // A kernel restart reattaches with a UID; the API answers 503 to the Job GET, so `ask` retries. SIGTERM lands in that retry:
+  // the follower leaves as 143 only after the Job's deletion, never as a rejection cut off before the DELETE was made.
+  const dir = tmp();
+  const removed: { path: string; uid?: string }[] = [];
+  const kube = {
+    async request(method: string) {
+      if (method === "GET") return { status: 503, json: {} };
+      return { status: 200, json: {} };
+    },
+    async remove(path: string, o: { uid?: string } = {}) { removed.push({ path, ...(o.uid ? { uid: o.uid } : {}) }); },
+  } as never;
+  const stop = new AbortController();
+  const said: string[] = [];
+  const sleep = async (ms: number) => { if (ms === 5_000) return new Promise<void>((r) => setTimeout(r, 5)); if (!stop.signal.aborted) stop.abort(); };
+  assert.equal(await runFollow(spec(dir, { uid: "mine" }), kube, { out: (s: string) => void said.push(s), sleep, signal: stop.signal }), 143);
+  assert.deepEqual(removed, [{ path: "/apis/batch/v1/namespaces/jobs/jobs/aj-job-1-1", uid: "mine" }]);
+  assert.doesNotMatch(said.join(""), /not confirmed removed/);
+});
+
 test("a stop while waiting for the files marker leaves as a stop (143), not the run's code", async () => {
   // The container ended, its commit marker never appears, and SIGTERM lands during the wait: the follower must stop, not report
   // the run's own exit (or "files were not returned") while its Job deletion is cut off.

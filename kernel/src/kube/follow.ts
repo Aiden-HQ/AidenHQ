@@ -40,45 +40,16 @@ function eventsSoFar(file: string): number {
 
 export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)), out = (s: string) => void process.stdout.write(s), signal, commitWaitMs = COMMIT_WAIT_MS }: { sleep?: (ms: number) => Promise<void>; out?: (s: string) => void; signal?: AbortSignal; commitWaitMs?: number } = {}): Promise<number> {
   const spec = JSON.parse(readFileSync(specFile, "utf8")) as FollowSpec;
-  // The API's blips (no answer, a timeout, a 5xx or 429) are waited out for a few minutes, never a run's end: a create retried
-  // after a lost answer meets its own Job (409 and its nonce, below).
-  const ask = async <T,>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> => {
-    for (let n = 0; ; n++) {
-      try {
-        const r = await kube.request<T>(method, path, body);
-        if (r.status < 500 && r.status !== 429) return r;
-        if (n >= 30) return r;
-      } catch (e) { if (n >= 30) throw e; }
-      if (signal?.aborted) throw new Error("stopped");
-      await sleep(Math.min(10_000, 1000 * (n + 1)));
-    }
-  };
   const jobs = `/apis/batch/v1/namespaces/${spec.namespace}/jobs`, job = `${jobs}/${spec.name}`;
   const note = (s: string) => out(`# ${new Date().toISOString()} ${s}\n`);
   const gone = (why: string) => { note(`the attempt's Job is gone: ${why}`); writeFileSync(`${spec.log}.gone`, `${why}\n`); return 137; };
   let uid = spec.uid;
-  if (!uid) {
-    const r = await ask<KubeObject>("POST", jobs, spec.manifest);
-    if (r.status === 201 || r.status === 200) uid = r.json.metadata.uid;
-    else if (r.status === 409) {
-      // A create whose answer was lost: ours only when it carries this attempt's nonce.
-      const g = await ask<KubeObject>("GET", job);
-      if (g.status !== 200 || g.json.metadata.annotations?.["aidenhq.ai/run"] !== spec.nonce) return gone("another Job holds its name");
-      uid = g.json.metadata.uid;
-    } else throw new Error(`creating Job ${spec.name}: ${r.status} ${String((r.json as { message?: string })?.message ?? "").slice(0, 300)}`);
-    if (!uid) throw new Error(`Job ${spec.name} came back without a UID`);
-    writeFileSync(`${specFile}.tmp`, JSON.stringify({ ...spec, uid }), { mode: 0o600 });
-    renameSync(`${specFile}.tmp`, specFile);
-    note(`Job ${spec.name} created (${uid})`);
-  } else {
-    const g = await ask<KubeObject>("GET", job);
-    if (g.status === 404) return gone("deleted while no kernel followed it");
-    if (g.status !== 200) throw new Error(`reading Job ${spec.name}: ${g.status}`);
-    if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
-    note(`Job ${spec.name} reattached (${uid})`);
-  }
+  // The create doesn't know its Job's UID until the API answers; a stop that lands first still deletes it once that answer is in.
+  let knownUid: (u: string | undefined) => void = () => {};
+  const uidKnown = new Promise<string | undefined>((r) => (knownUid = r));
+  if (uid) knownUid(uid);
   let deletion: Promise<void> | undefined;
-  const stopped = () => (deletion ??= kube.remove(job, { uid }).catch((e) => note(`aborted Job ${spec.name} not removed: ${String((e as Error)?.message ?? e).slice(0, 200)}`)));
+  const stopped = () => (deletion ??= uidKnown.then(async (u) => { if (!u) return; await kube.remove(job, { uid: u }).catch((e) => note(`aborted Job ${spec.name} not removed: ${String((e as Error)?.message ?? e).slice(0, 200)}`)); }));
   /** A stop: the deletion starts here, and the budget counts from here too (never from a poll), so a stalled read can't outlive it. */
   let settled: Promise<void> | undefined;
   let confirmed = false;
@@ -90,15 +61,55 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
       if (r === "timeout" && !confirmed) note(`aborted Job ${spec.name} not confirmed removed: it may still be running`);
     });
   };
+  // Installed before the create/reattach call, so a stop during it still starts (and waits out) the Job's deletion.
   if (signal?.aborted) onStop();
   else signal?.addEventListener("abort", onStop);
   /** Leave once the budget's outcome is written; an unconfirmed deletion is said, never left as a silent exit. */
-  const stopAndExit = async () => { await settled; return 143; };
+  const stopAndExit = async () => { if (!settled) onStop(); await settled; return 143; };
   /** The stop as a value: every long wait races it, so a stalled read or API call can't keep the follower past its budget. */
   const STOPPED = Symbol("stopped");
   const stopping = new Promise<typeof STOPPED>((r) => { if (signal?.aborted) r(STOPPED); else signal?.addEventListener("abort", () => r(STOPPED), { once: true }); });
   const unlessStopped = <T,>(p: Promise<T>) => Promise.race([p, stopping]);
-
+  // The API's blips (no answer, a timeout, a 5xx or 429) are waited out for a few minutes, never a run's end: a create retried
+  // after a lost answer meets its own Job (409 and its nonce, below).
+  const ask = async <T,>(method: string, path: string, body?: unknown): Promise<{ status: number; json: T }> => {
+    for (let n = 0; ; n++) {
+      try {
+        const r = await kube.request<T>(method, path, body);
+        if (r.status < 500 && r.status !== 429) return r;
+        if (n >= 30) return r;
+      } catch (e) { if (n >= 30) throw e; }
+      if (signal?.aborted || (await unlessStopped(sleep(Math.min(10_000, 1000 * (n + 1))))) === STOPPED) throw new Error("stopped");
+    }
+  };
+  // A stop that lands during the create or reattach leaves as one (143) once its deletion's budget is written, never as a
+  // thrown "stopped" the process's rejection path exits from before the DELETE has a chance.
+  const attach = async (): Promise<number | undefined> => {
+    if (!uid) {
+      const r = await ask<KubeObject>("POST", jobs, spec.manifest);
+      if (r.status === 201 || r.status === 200) uid = r.json.metadata.uid;
+      else if (r.status === 409) {
+        // A create whose answer was lost: ours only when it carries this attempt's nonce.
+        const g = await ask<KubeObject>("GET", job);
+        if (g.status !== 200 || g.json.metadata.annotations?.["aidenhq.ai/run"] !== spec.nonce) return gone("another Job holds its name");
+        uid = g.json.metadata.uid;
+      } else throw new Error(`creating Job ${spec.name}: ${r.status} ${String((r.json as { message?: string })?.message ?? "").slice(0, 300)}`);
+      if (!uid) throw new Error(`Job ${spec.name} came back without a UID`);
+      writeFileSync(`${specFile}.tmp`, JSON.stringify({ ...spec, uid }), { mode: 0o600 });
+      renameSync(`${specFile}.tmp`, specFile);
+      knownUid(uid);
+      note(`Job ${spec.name} created (${uid})`);
+    } else {
+      const g = await ask<KubeObject>("GET", job);
+      if (g.status === 404) return gone("deleted while no kernel followed it");
+      if (g.status !== 200) throw new Error(`reading Job ${spec.name}: ${g.status}`);
+      if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
+      note(`Job ${spec.name} reattached (${uid})`);
+    }
+  };
+  const attached = await attach().catch((e) => { if (!signal?.aborted) throw e; return undefined; });
+  if (attached !== undefined) return attached;
+  if (signal?.aborted) return stopAndExit();
   let have = spec.events ? eventsSoFar(spec.events) : 0;
   const event = (rest: string) => {
     const sp = rest.indexOf(" "), n = Number(rest.slice(0, sp));
@@ -184,6 +195,11 @@ if (process.argv[1] && import.meta.url === new URL(`file://${process.argv[1]}`).
     // 143 is `stopAndExit`, which already awaited the deletion's budget; any other code that races a stop still gives the
     // DELETE it started the budget before the process exits, rather than cutting it off.
     async (code) => { if (stop.signal.aborted && code !== 143) await new Promise((r) => setTimeout(r, STOP_WAIT_MS)); process.exit(code); },
-    (e) => { process.stdout.write(`# follow failed: ${(e as Error).message}\n`); process.exit(1); },
+    (e) => {
+      process.stdout.write(`# follow failed: ${(e as Error).message}\n`);
+      // A stop's DELETE has the same budget on this path: exit only after the deletion's outcome (or its 5 s) is written.
+      if (stop.signal.aborted) setTimeout(() => process.exit(1), STOP_WAIT_MS);
+      else process.exit(1);
+    },
   );
 }
