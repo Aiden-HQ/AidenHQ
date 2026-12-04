@@ -445,8 +445,9 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
       tieId = state.tieId;
     }
     // The checkpoint never moves back below the one this pass started from: a resumed pass that read only part of the overlap
-    // (budget out) keeps the saved id, so the ids it re-read stay behind the cursor, not in front of it.
-    tieId = state.tieId && cursorId && Number.isFinite(Number(cursorId)) ? String(Math.max(Number(state.tieId), Number(cursorId))) : state.tieId;
+    // (budget out) keeps the saved id, so the ids it re-read stay behind the cursor, not in front of it. An id belongs to its own
+    // timestamp: once the pass reached a newer time, its ids start over.
+    tieId = state.tieId && cursorId && newest === from && Number.isFinite(Number(cursorId)) ? String(Math.max(Number(state.tieId), Number(cursorId))) : state.tieId;
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
     // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before now, for late-indexed records.
