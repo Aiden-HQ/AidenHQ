@@ -93,11 +93,12 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
       if (q.includes("contexts(first:100, after:")) return o.more!(q);
       if (q.includes("pullRequests(first:")) return { data: { repository: { pullRequests: o.walk?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } } }, ...(o.walkErrors?.length ? { errors: o.walkErrors } : {}) };
       if (q.includes("pullRequest(number:")) {
+        // A retry reads `repository{ p<i>: pullRequest(number:<n>) }`; a batched read wraps each repo as `r<k>: repository{ p<n>: … }`.
         const data: any = {};
-        for (const [i, part] of q.split(/r\d+: repository/).slice(1).entries()) {
-          data[`r${i}`] = Object.fromEntries([...part.matchAll(/p(\d+): pullRequest/g)].map((m) => [`p${m[1]}`, o.queue?.[Number(m[1])] ?? null]));
-        }
-        return { data, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
+        const chunks = q.split(/r\d+: repository/);
+        const pick = (part: string) => Object.fromEntries([...part.matchAll(/p(\d+): pullRequest\(number:(\d+)\)/g)].map((m) => [`p${m[1]}`, o.queue?.[Number(m[2])] ?? null]));
+        if (chunks.length > 1) { chunks.slice(1).forEach((part, i) => { data[`r${i}`] = pick(part); }); return { data, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] }; }
+        return { data: { repository: pick(q) }, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
       }
       if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
       if (q.includes("releases(first")) {
@@ -250,7 +251,8 @@ it("velocity: two pull requests on one head each keep their checks, and a repo G
 it("velocity: a baseline page where one PR's later pages fail still lands the rest and reaches done, with the item recorded", async () => {
   const { store, tables, scopes } = fake();
   const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [withContexts(31, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" }), pr(32, "2026-11-21T00:00:00Z")] });
-  const { gh } = github({ walk, more: () => { throw new Error("GitHub 502"); } });
+  let broken = true;
+  const { gh } = github({ walk, more: () => { if (broken) throw new Error("GitHub 502"); return { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("B", "COMPLETED", "SUCCESS")] } } } } } }; } });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { now: NOW, pass });
   // #31's first page landed; #32 landed whole; the walk went past both and finished.
@@ -260,6 +262,18 @@ it("velocity: a baseline page where one PR's later pages fail still lands the re
   expect(state.prs.done).toBe(true);
   expect(state.prs.unread["31"]).toMatchObject({ error: expect.stringContaining("GitHub 502") }); // never a silent skip
   expect(pass).toMatchObject({ fetched: 1, finished: true });
+
+  // The recorded PR is read again next pass, without walking its page again, and the missing rows land.
+  broken = false;
+  const next = github({
+    walk: () => { throw new Error("the walk must not run for a finished repo"); },
+    queue: { 31: withContexts(31, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" }) },
+    queueErrors: [],
+    more: () => ({ data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("B", "COMPLETED", "SUCCESS")] } } } } } }),
+  });
+  await syncVelocity(store, next.gh, "o", { now: NOW + 900_000 });
+  expect(tables.get("ci_check")!.get("o/a/31/head31/run:B")).toMatchObject({ conclusion: "success" });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["31"]).toBeUndefined();
 });
 
 it("velocity: a baseline page error on one PR doesn't stall the page or the repo", async () => {
@@ -276,6 +290,30 @@ it("velocity: a baseline page error on one PR doesn't stall the page or the repo
   expect(state.prs.done).toBe(true);
   expect(state.prs.unread["51"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
   expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a field GitHub refuses on a PR keeps the stored row instead of writing nulls over it", async () => {
+  const { store, tables, scopes } = fake();
+  const good = pr(61, "2026-11-21T09:00:00Z", { author: { login: "ann", __typename: "User", databaseId: 1 } });
+  // First read: the PR lands, but one of its later pages fails, so it is recorded unread.
+  const first = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [withContexts(61, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" })] }),
+    more: () => { throw new Error("GitHub 502"); },
+  });
+  await syncVelocity(store, first.gh, "o", { now: NOW });
+  expect(tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ author: "ann", additions: 10 });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["61"]).toBeDefined();
+
+  // The retry comes back with its author nulled by a field error on the node itself: the stored row must not be overwritten.
+  const bad = github({
+    walk: () => { throw new Error("the walk is done"); },
+    queue: { 61: { ...good, author: null, body: null } },
+    queueErrors: [{ type: "FORBIDDEN", path: ["p0", "pullRequest", "author"], message: "Resource not accessible by integration" }],
+  });
+  await syncVelocity(store, bad.gh, "o", { now: NOW + 900_000 });
+  expect(tables.get("pr_stat")!.get("o/a/61")).toMatchObject({ author: "ann", additions: 10 });
+  // Still recorded, so a later pass tries it again rather than treating nulls as the truth.
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["61"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
 });
 
 it("velocity: a repo whose releases and deployments connections are empty or null is marked through", async () => {
