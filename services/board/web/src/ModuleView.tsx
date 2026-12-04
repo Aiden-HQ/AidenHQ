@@ -210,7 +210,8 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
           if (err instanceof SignInRequired) onSignIn();
           return { error: { code: -32000, message: err.message } };
         })) as { result?: unknown; error?: { code?: number; message?: string } };
-        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it).
+        // A settings change the tool proposed: shown on the bar below, saved only by the owner's click (/save checks it). A newer
+        // call that failed clears a proposal its own tool made, so the bar never holds values the draft on screen has left behind.
         const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
         // A refusal comes either as a JSON-RPC error or, from the module itself, as a result with isError. Record it here, inside the
         // promise Save awaits, so Save can't check the old sequence before the refusal lands.

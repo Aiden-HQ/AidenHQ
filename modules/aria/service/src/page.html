@@ -58,7 +58,7 @@
 /*kit:js*/
   const eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
   const DAYS = [["mon", "Monday"], ["tue", "Tuesday"], ["wed", "Wednesday"], ["thu", "Thursday"], ["fri", "Friday"], ["sat", "Saturday"], ["sun", "Sunday"]];
-  let cfg = null, draft = null, lastGood = null, sentRev = 0, offered = [], boardOrigin = "";
+  let cfg = null, draft = null, sentRev = 0, offered = [], boardOrigin = "";
   // A board route as a link (plain text until the host has told us its address).
   const boardLink = (route, text) => (boardOrigin ? link(`${boardOrigin}/#/${route}`, text) : h("span", { textContent: text }));
   const srow = (title, desc, ctl) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, ...desc.map((d) => (typeof d === "string" ? h("span", { textContent: d }) : d))), h("div", { className: "ctl" }, ctl));
@@ -66,12 +66,21 @@
 
   // The proposal: every setting's draft, whole; the tool leaves out what equals the saved value, so the board's bar holds exactly what differs.
   // Every edit is sent at once (the board numbers them and keeps the newest, and its Save waits for them all), never queued behind an answer.
-  let okRev = 0;
   function propose() {
     const sent = structuredClone(draft), rev = ++sentRev;
     tool("aria_configure", { changes: sent }).then(
-      () => { if (rev > okRev) { okRev = rev; lastGood = sent; } if (rev === sentRev) say(Object.keys(sent).some((k) => !eq(sent[k], cfg.settings[k])) ? "Changes are proposed: Save in the bar above applies them." : ""); },
-      (e) => { if (rev === sentRev) { draft = structuredClone(lastGood); redraw(); } say(e.message, true); });
+      (out) => {
+        if (rev !== sentRev) return;
+        // A field the tool leaves out is named, never silently dropped: the rest of the draft is still proposed, so the fix is the
+        // owner correcting that field, never this edit vanishing.
+        const bad = Object.values(out?.problems ?? {});
+        const why = bad.length ? `Not saved: ${bad.join("; ")}` : "";
+        const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0;
+        say(proposed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
+      },
+      // A draft the tool refuses is not proposed; the page keeps what the owner typed so the field to fix stays visible (it says why).
+      // A superseded draft's refusal no longer counts: a correction answered first must not be reported as refused.
+      (e) => { if (rev === sentRev) say(e.message, true); });
   }
   const set = (key, value, live) => { draft[key] = value; if (!live) soon(redraw); propose(); };
   const patch = (key, p, live) => set(key, { ...draft[key], ...p }, live);
@@ -175,7 +184,7 @@
     try {
       boardOrigin = typeof ctx?.origin === "string" ? ctx.origin : "";
       cfg = await tool("aria_config", {});
-      draft = structuredClone(cfg.settings); lastGood = structuredClone(draft);
+      draft = structuredClone(cfg.settings);
       offered = offers();
       draw();
     } catch (e) { say(e.message, true); }
