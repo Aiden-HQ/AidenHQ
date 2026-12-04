@@ -22,7 +22,7 @@ services:
   paperclip:
     <<: *hardening
     # Pinned upstream release (2026.1117.0, commit c0f13289) by digest.
-    image: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
+    image: ghcr.io/paperclipai/paperclip:2026.1202.0@sha256:ab6ee18e02ff5ea985339753dff3c1d5aec0318f1024be8e450d6f5ea71c0c57
     user: "${PUID:-1000}:${PGID:-100}"
     # Docker's default 10s kills the embedded Postgres mid-shutdown, leaving postmaster.pid and a crash-looping next start
     # (2026-11-14). tini forwards SIGTERM to the server, which stops Postgres first.
