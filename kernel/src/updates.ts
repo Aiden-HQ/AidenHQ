@@ -34,7 +34,7 @@ import { hourWords, NIGHT } from "./clock.ts";
 import { ciRefusal, ciRunsUrl, resolveRelease } from "../../scripts/compiler/release.ts";
 import { fleetGenerations } from "./generations.ts";
 import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler/sources.ts";
-import { descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
+import { appliedProduct, descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
 
 type Dict = Record<string, unknown>;
 export const DISTRO = "Aiden-HQ/aidenhq-distro";
@@ -470,7 +470,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
   // a failure on record, never after the owner's rollback.
   const night = !!s.auto && atNight(now, s.timezone), newestHop = [...hops][0];
   const failedA = !!a && (s.failed ?? []).includes(a.name);
-  const landedFailed = !a && !!cur && !!s.differs && s.last?.release === cur.name && s.last.outcome === "failed";
+  const landedFailed = !a && !!cur && !!s.differs && (s.failed ?? []).includes(cur.name);
   const retryKey = !newestHop ? "" : failedA ? `${a!.name}>${newestHop}` : landedFailed ? `${cur!.name}>${newestHop}` : "";
   const retry = night && !asked && !busy && !!retryKey && s.hopRetry !== retryKey;
   const by = !a || busy ? null : asked && (asked.release === a.name || hops.has(asked.release)) ? String(asked.by).slice(0, 100)
@@ -545,7 +545,7 @@ function prepareMain(d: Deps, m: MainMove, text: string, by: string): Ready {
 
 /** The installer run again (ops/setup.sh): the pin moves to the release the installer verified, when newer than the one followed; the same is
  * nothing to do, an older refused. Only the release file is read here; setup's own apply follows. */
-export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "generations">, name: string, sha: string, product: string): string {
+export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "generations" | "dir">, name: string, sha: string, product: string): string {
   const text = instanceText(d.inst);
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
@@ -567,8 +567,11 @@ export function pinTo(d: Pick<Deps, "base" | "fetch" | "inst" | "product" | "gen
   const file = JSON.parse(execFileSync("git", ["--git-dir", distro, "show", `${sha}:releases/${name}.json`], { encoding: "utf8" })) as Dict;
   if (file.kernel !== product) throw new Refused(`${name}'s kernel is ${String(file.kernel).slice(0, 12)}, but this checkout is at ${product.slice(0, 12)}`);
   // Before main moves (compile refuses it anyway, but a failed revert would leave the pin there).
-  const hop = floorRefusal(parseFloor(readFileSync(join(d.product, FLOOR_FILE), "utf8")), ["-C", d.product], d.generations ? goodProduct(dirname(d.generations)) : null);
-  if (hop) throw new Refused(hop);
+  const floor = parseFloor(readFileSync(join(d.product, FLOOR_FILE), "utf8"));
+  for (const ran of [d.generations ? goodProduct(dirname(d.generations)) : null, appliedProduct(dirname(d.dir))]) {
+    const hop = floorRefusal(floor, ["-C", d.product], ran);
+    if (hop) throw new Refused(hop);
+  }
   const next = pinText(text, file, name, sha);
   resolveRelease(file, (YAML.parse(next) ?? {}) as Dict);
   commitOn(d.inst, "main", `update: AidenHQ ${name} (the installer, from ${cur.name})`, (clone) => over(clone, next));

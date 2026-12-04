@@ -37,9 +37,11 @@ is `kernel/src/updates.ts`.
   release from the checkpoint on still converts the data it needs). The next check goes on from there: the same night while the
   window lasts. An Update now (or graduation's candidate run) for a release that needs a hop prepares the hop; with auto-updates
   off the owner presses Update now again for the next one. A main commit past this host's checkpoint is refused. A failed hop
-  blocks every newer release, so the night retries it once per newest release that needs it: the hop when it never landed, else
-  a re-apply of its landed pin. Compile refuses to run on a host whose newest good generation is older than the checkpoint, and
-  the installer's pin move refuses first, so no path starts code on data it no longer reads. The rule for moving the checkpoint
+  blocks every newer release, so the night retries it once per newest release that needs it, only after a failure on record
+  (never after the owner's rollback): the hop when it never landed, else a re-apply of its landed pin. Compile refuses to run
+  when the host's newest good generation or the data's `applied-product` (a restored backup brings its own back) is older
+  than the checkpoint; the planner's preflight sees the same, and the installer's pin move refuses first, so no path starts
+  code on data it no longer reads. The rule for moving the checkpoint
   is in `docs/conventions-safety-delivery.md`.
 - **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. They compare part by part as numbers.
 - **When it is filed.** The owner asked (Update now), or auto-updates are on, it is 02:00-05:00 in `settings.timezone` (`NIGHT`)
