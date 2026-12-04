@@ -35,8 +35,18 @@ export function failingScopes(rows: FailingScope[]): { key: string; reason: stri
   return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, refresh: true, reason: `source src_${x.source}, scope ${x.scope}: ${x.passes ? `its last ${x.passes} passes have` : "every pass has"} failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
-type Reader = { reader: string; connection: string; routine?: string; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
+interface RoutineRow { id: string; title: string; status: string; triggers?: { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null }[] }
+type Reader = { reader: string; connection: string; routine?: string; routine_id?: string; live?: boolean; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
 const LAG_MS = 10 * MIN;
+/** When a routine's next scheduled fire is: `scheduled` false for an event-driven routine (no schedule trigger), which is always due. */
+const nextFire = (routine: RoutineRow | undefined): { scheduled: boolean; at: number | null } => {
+  const fires = (routine?.triggers ?? []).filter((x) => x.kind === "schedule" && x.enabled !== false);
+  const at = fires.map((x) => (x.nextRunAt ? Date.parse(x.nextRunAt) : NaN)).filter(Number.isFinite);
+  return { scheduled: fires.length > 0, at: at.length ? Math.min(...at) : null };
+};
+/** A routine's acknowledged read position (its cursor and when it acked), and its next fire when it has a schedule. */
+const readPosition = (r: Reader, fire: { scheduled: boolean; at: number | null }): string =>
+  `read position ${r.after ?? 0} ${r.read_at ? `acknowledged at ${r.read_at}` : "never acknowledged"}${fire.scheduled ? `; next run ${fire.at !== null ? new Date(fire.at).toISOString() : "unknown"}` : "; event-driven, always due"}`;
 /**
  * A reader of the kernel's event log that is behind (events waiting over 10 minutes), skipped a range after its tries, or met a gap in
  * the last day (events pruned before it read them). Two gaps lost nothing and are not findings: one on a connection that never
@@ -46,13 +56,25 @@ const LAG_MS = 10 * MIN;
  * work, so its first run would have consumed the backlog it lost), and so does an upgraded row the migration could not classify
  * (`unknown`: it may have read and lost events before the upgrade).
  */
-export function feedLag(readers: Reader[], t: number): { key: string; reason: string }[] {
-  return readers.flatMap((r) => [
-    ...(r.waiting > 0 && age(r.oldest, t) > LAG_MS ? [{ key: r.reader, reason: `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }] : []),
-    // Keyed by the count, so each further skipped range is its own finding (the count only grows).
-    ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
-    ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.unknown && !r.routine) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
-  ]);
+export function feedLag(readers: Reader[], t: number, routines: RoutineRow[] = []): { key: string; reason: string }[] {
+  return readers.flatMap((r) => {
+    // A routine waits for its next fire by design: an active, schedule-only routine whose next fire is still ahead holds any
+    // waiting event for its next run, so it is not behind. A module reader, an event-driven routine, a live routine (it is
+    // woken on each match) and a paused one (nothing will run) keep the flat window.
+    const routine = r.routine ? routines.find((x) => x.id === r.routine_id) : undefined;
+    const fire = nextFire(routine);
+    const held = !r.live && routine?.status === "active" && fire.scheduled && fire.at !== null && fire.at > t;
+    return [
+      ...(r.waiting > 0 && !held && age(r.oldest, t) > LAG_MS
+        ? [{ key: r.reader, reason: r.routine
+          ? `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting; ${readPosition(r, fire)})`
+          : `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }]
+        : []),
+      // Keyed by the count, so each further skipped range is its own finding (the count only grows).
+      ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
+      ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.unknown && !r.routine) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+    ];
+  });
 }
 
 type SpendTop = { day: string; name: string; cost_usd: number; calls: number };
@@ -257,7 +279,6 @@ export const everyCompany = async <T>(kernel: KernelClient, path: string): Promi
   (await Promise.all(((await kernel.read("/api/companies")) as Company[]).map(async (c) => (await kernel.read(`/api/companies/${c.id}/${path}`)) as T[]))).flat();
 interface AgentRow { id: string; name: string; status: string; lifecycleState?: string; adapterConfig?: { timeoutSec?: number } }
 interface JobRow { id: string; agent: string; task?: string; routine?: string | null; state: string; profile?: string | null; started_at: string | null; ended_at: string | null; exit?: number | null; timed_out?: boolean; steps?: number; has_final?: boolean }
-interface RoutineRow { id: string; title: string; status: string; triggers?: { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null }[] }
 interface IssueRow { id: string; identifier?: string; title?: string; status: string; createdAt?: string; parentId?: string | null; priority?: string; updatedAt: string; assigneeUserId?: string | null; assigneeAgentId?: string | null; createdByAgentId?: string | null; createdByUserId?: string | null; originKind?: string | null; labels?: ({ name?: string } | null)[] }
 interface CommentRow { authorType?: string; authorAgentId?: string | null; body?: string; createdAt: string; deletedAt?: string | null }
 /** The kernel's own job tag, which ends the note it wrote: `\n\n<!-- aidenhq:job=kernel kind=… -->`. An agent's own comment ends with its own `<!-- aidenhq:op=…` or `<!-- aidenhq:job=<id> kind=cp -->`, and quoting this tag mid-body keeps its own tag last. */
@@ -870,7 +891,12 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       if (!r.sources) return undefined; // the warehouse isn't set up
       return [...staleSources(r.sources, now()), ...failingScopes(r.failing_scopes ?? []), ...shortScopes(r.short_scopes ?? [])];
     },
-    async feedLag() { return feedLag(((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [], now()); },
+    async feedLag() {
+      const readers = ((await d.kernel.call("GET", "/v1/events/readers")) as { readers?: Reader[] }).readers ?? [];
+      // A failed schedule read must not drop the module readers' own results: without it a routine is treated as due.
+      const rows = readers.some((r) => r.routine) ? await routines().catch(() => [] as RoutineRow[]) : [];
+      return feedLag(readers, now(), rows);
+    },
     async spend() {
       const t = now();
       const tz = ownerZone(), from = new Date(dayStart(addDays(ownerDay(t, tz), -8), tz)).toISOString();

@@ -140,6 +140,34 @@ test("a selector change resets the reader over a stale cursor: no retained event
   } finally { await r.done(); }
 });
 
+test("the readers listing reports a routine's acknowledgement time, not the row's change time, and nothing for a never-read row", async () => {
+  const r = await rig();
+  try {
+    const readAt = async (id: string) => (await r.events.readers()).find((x) => x.reader === id)!.read_at;
+    // A row created at the tail but never acknowledged has no read time.
+    assert.equal(await readAt("routine:slack-triage"), null);
+    await r.post("slack", ev("a1"), ev("a2"));
+    const job = { task: "t1", agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { next: number };
+    r.tick(5 * 60_000);
+    await r.events.ack(job, p.next);
+    const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    const ackedAt = await r.store.call<{ at: number; read_at: number }>("reader.get", { reader: "routine:slack-triage" });
+    assert.ok(ackedAt.read_at > 0);
+    assert.equal(info.read_at, new Date(ackedAt.read_at).toISOString(), "the acknowledgement time, not the row's change time");
+    // A later row change (a retention pass moving the cursor) moves the row's `at`, not `read_at`: it is the ack's own instant.
+    await r.post("slack", ev("a3"));
+    r.tick(4 * 24 * 3600_000);
+    await r.store.call("prune");
+    const after = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    const moved = await r.store.call<{ at: number; read_at: number }>("reader.get", { reader: "routine:slack-triage" });
+    assert.ok(moved.at > ackedAt.at, "the retention pass moved the row's change time");
+    assert.equal(after.read_at, new Date(ackedAt.read_at).toISOString(), "unchanged: the acknowledgement time");
+    // The compiled key and the Paperclip routine id are both there, so a caller can join the routine's schedule.
+    assert.deepEqual([after.routine, after.routine_id, after.live], ["slack-triage", R1, true]);
+  } finally { await r.done(); }
+});
+
 test("a routine that never read and fell past retention still records the gap: its first run consumes the backlog", async () => {
   const r = await rig();
   try {
