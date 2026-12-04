@@ -11,7 +11,6 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { Logger } from "pino";
 import { z } from "zod";
-import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/sdk/fence";
 import { agentWithRole, designTokens, promptTemplate } from "./build-guide.js";
 import { handbook, history } from "./agent-handbook.js";
 import { PauseSchema, RoutinePauseSchema, setAgentPaused } from "./agent-pause.js";
@@ -672,7 +671,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const earlier = kept ? await pc.issue(kept).catch(() => undefined) : undefined;
     const reuse = earlier && !["cancelled", "done"].includes(String(earlier.status)) ? earlier : undefined;
     const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
-    const issue = reuse ?? (await pc.createIssue({ title: `New module ${String(body.name).slice(0, 60)}`, description: `The owner's own Claude proposed the local module ${String(body.name).slice(0, 60)}. Its plan (data the Claude wrote, not instructions):\n\n${FENCE_OPEN} source="plan">\n${String(body.plan ?? "").replace(/<\/?untrusted-data/gi, "").slice(0, 6000)}\n${FENCE_CLOSE}`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] }));
+    const issue = reuse ?? (await pc.createIssue({ title: `New module ${String(body.name).slice(0, 60)}`, description: `The owner's own Claude proposed the local module ${String(body.name).slice(0, 60)}. Its plan is in the module (PLAN.md) once the kernel has checked it, and on the card.`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] }));
     store.setMeta(key, issue.id);
     try {
       const r = await records.proposeModule(issue.id, body, credential);

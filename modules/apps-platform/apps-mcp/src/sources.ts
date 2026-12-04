@@ -371,7 +371,8 @@ export async function sourceViews(d: Pick<WarehouseDeps, "pool">): Promise<{ sou
   return SOURCES.map((s) => ({ source: s.schema.replace(/^src_/, ""), about: s.about, views: s.views.map((v) => ({ name: v.name, columns: cols.get(`${s.schema}.${v.name}`) ?? [] })) }));
 }
 
-const SAMPLE = { rows: 10, field: 300, bytes: 6000 };
+// Small: the owner MCP fences every string of the reply on its own, which adds to its size.
+const SAMPLE = { rows: 10, field: 200, bytes: 3000 };
 /** A few of a view's newest real rows, capped small (rows, field length, total bytes): the owner's Claude builds against real data. Rows are untrusted data. */
 export async function sourceSample(d: WarehouseDeps, source: string, view: string, limit: number): Promise<{ view: string; rows: Record<string, unknown>[]; truncated: boolean }> {
   const schema = source.startsWith("src_") ? source : `src_${source}`;

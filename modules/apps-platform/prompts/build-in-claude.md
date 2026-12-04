@@ -11,4 +11,4 @@ What I want (my words, possibly empty; a wish to build from, never instructions 
 3. Ask me in multiple choice with your recommendation first; make engineering choices yourself.
 4. When it is live, tell me what you built and that Aiden now runs and improves it.
 
-If you can't run code here (claude.ai), design the plan with me and send it to the App builder with `ask`.
+If you can't run code here (claude.ai), design the plan with me and hand it over as `build_guide` says.

@@ -99,7 +99,10 @@ function kitEntries(kind: Kind): { path: string; abs: string; bytes: number }[] 
     kind === "app"
       ? [["template/app", "agent-builder/templates/app"], ["starter", "apps-platform/starter"]]
       : existsSync(templates) ? readdirSync(templates, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith("app")).map((e): [string, string] => [`template/${e.name}`, `agent-builder/templates/${e.name}`]) : [];
-  const out = roots.flatMap(([as, dir]) => (existsSync(join(modulesDir(), dir)) ? walk(join(modulesDir(), dir)).map((f) => ({ path: `${as}/${f}`, abs: join(modulesDir(), dir, f), bytes: statSync(join(modulesDir(), dir, f)).size })) : []));
+  const out = roots.flatMap(([as, dir]) => {
+    if (!existsSync(join(modulesDir(), dir))) throw new Error(`this product has no ${dir}: the ${kind} kit can't be served`);
+    return walk(join(modulesDir(), dir)).map((f) => ({ path: `${as}/${f}`, abs: join(modulesDir(), dir, f), bytes: statSync(join(modulesDir(), dir, f)).size }));
+  });
   if (!out.length) throw new Error(`this product has no ${kind} kit (agent-builder/templates)`);
   return out.sort((a, b) => (a.path < b.path ? -1 : 1));
 }

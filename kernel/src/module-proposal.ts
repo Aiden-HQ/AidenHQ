@@ -25,6 +25,7 @@ export function checkProposal(b: unknown): Proposal {
   const name = typeof p.name === "string" && MODULE_NAME.test(p.name) ? p.name : refuse("name: lowercase letters, digits and hyphens, at most 41 characters");
   const base = typeof p.base === "string" && BASE.test(p.base) ? p.base : refuse("base: the 40-character commit build_guide named as the instance's main");
   const plan = typeof p.plan === "string" && p.plan.trim() && p.plan.length <= PROPOSAL_LIMITS.plan && TEXT.test(p.plan) ? p.plan : refuse(`plan: one page of text, at most ${PROPOSAL_LIMITS.plan} characters`);
+  if (maskSecrets(plan) !== plan) refuse("plan: holds what looks like a credential: the plan is written into the module and shown on the card");
   const files = p.files && typeof p.files === "object" && !Array.isArray(p.files) ? (p.files as Record<string, unknown>) : refuse("files: a map of path (relative to the module's folder) to text");
   const paths = Object.keys(files);
   if (!paths.length || paths.length > PROPOSAL_LIMITS.files) refuse(`files: one to ${PROPOSAL_LIMITS.files} files`);
@@ -44,9 +45,9 @@ export function checkProposal(b: unknown): Proposal {
   return { name, base, plan, files: files as Record<string, string> };
 }
 
-/** The proposal's identity: the same module, files and plan always give the same key (a retry), any change a new one. */
+/** The proposal's identity: the same module, base, files and plan always give the same key (a retry), any change a new one (a refreshed base too: the commit must land on the main it names). */
 export const proposalHash = (p: Proposal): string =>
-  createHash("sha256").update(JSON.stringify([p.name, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
+  createHash("sha256").update(JSON.stringify([p.name, p.base, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1))])).digest("hex");
 
 /** One module's proposals are `module/<name>-<12 hex of its hash>` branches: the name is what a re-proposal supersedes by. */
 export const branchOf = (name: string, hash: string) => `module/${name}-${hash.slice(0, 12)}`;

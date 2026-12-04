@@ -20,12 +20,14 @@ Phases:
 
 The plan is one page: what it is for, screens, its own data, sources, calls (reads and writes), actions, the agent's jobs, who opens it.
 
-If you can't run code (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
-
 ## App
 
 An app is a module with an `apps:` entry (and, when it answers questions or acts, its own agent and routine). The apply card shows the owner and reviewer at most about 55,000 characters of changed text (lockfiles excluded), so build lean: take from the kit only the files the app uses, leave out the starter's catalog and unused components. If the plan truly needs more, say so to the owner instead of splitting the module.
 
+Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
+
 ## Teammate
 
 A teammate is an agent module: handbook, skills, routines, grants and a `teammate:` block, from the templates in the kit. After it lands, the hiring flow's normal setup runs.
+
+Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the agent that builds teammates (`teammates` names it as `builder`) with `ask`.

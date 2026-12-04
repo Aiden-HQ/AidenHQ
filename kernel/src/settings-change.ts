@@ -664,7 +664,15 @@ export function createSettingsChanges(d: SettingsDeps) {
    * the card. The same content again is the same card; different content closes the module's open card and files a new one.
    * The plan is written into the module as PLAN.md, so the card, the reviewer and the owning agent all read it.
    */
+  /** One proposal per module at a time: the lookup of its open cards, the filing and the closing of the old ones are one step. */
+  const proposing = new Map<string, Promise<unknown>>();
   async function proposeModule(taskId: unknown, body: unknown, credential?: unknown) {
+    const name = String((body as { name?: unknown } | null)?.name ?? "");
+    const turn = (proposing.get(name) ?? Promise.resolve()).catch(() => undefined).then(() => proposeOne(taskId, body, credential));
+    proposing.set(name, turn);
+    try { return await turn; } finally { if (proposing.get(name) === turn) proposing.delete(name); }
+  }
+  async function proposeOne(taskId: unknown, body: unknown, credential?: unknown) {
     if (credential === undefined) refuse("sign in again: a module is proposed only in the owner's own sign-in");
     const { issue } = await ownerTask(taskId, credential);
     const lists = d.proposals ?? refuse("modules can't be proposed on this kernel");

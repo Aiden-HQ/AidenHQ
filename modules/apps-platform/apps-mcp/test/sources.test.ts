@@ -85,7 +85,7 @@ it("sourceSample reads only a known view, caps rows and text, and says it cut", 
   const r = await sourceSample(d, "slack", "messages", 50);
   expect(sent[0]).toContain("FROM src_slack.messages");
   expect(sent[0]).toContain("LIMIT 10");
-  expect(r.rows[0]!.text).toBe(`${"x".repeat(300)}…`);
+  expect(r.rows[0]!.text).toBe(`${"x".repeat(200)}…`);
   expect(r.truncated).toBe(true);
   await expect(sourceSample(d, "slack", "messages; DROP TABLE x", 5)).rejects.toThrow(/no readable view/);
 });

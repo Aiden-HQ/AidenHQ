@@ -47,6 +47,7 @@ test("a proposal outside the module's folder, hidden, binary or holding a secret
     [{ "agents/a/AGENTS.md": "x\n" }, /module\.yaml/],
     [{ ...ok, "module.yaml": MODULE("other") }, /module\.yaml's name/],
   ] as [Record<string, string>, RegExp][]) await assert.rejects(propose("acme-tracker", bad), why);
+  await assert.rejects(propose("acme-tracker", ok, `The key is ${j("sk-", "proj-abcdefghijklmnopqrstuvwxyz0123456789")}`), /plan: holds what looks like a credential/);
   await assert.rejects(propose("Bad Name", ok), /name:/);
   await assert.rejects(propose("acme-tracker", ok, "One page.", "0".repeat(40)), /main is/);
   assert.throws(() => checkProposal({ name: "x", base: "0".repeat(40), files: { "module.yaml": "name: x\n" }, plan: "" }), /plan/);
