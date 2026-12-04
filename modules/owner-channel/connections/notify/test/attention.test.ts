@@ -221,7 +221,9 @@ it("a day of digest items is kept, and only items past a day are shed", async ()
   queueDigest(store, { agent: "Worker", text: "stale" }, at);
   queueDigest(store, { agent: "Worker", text: "fresh" }, at + 2 * 86_400_000);
   const texts = (JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text);
-  expect(texts).toEqual(["fresh"]);
+  // An item queued just after one 9:00 slot is under 26 hours old at the next, even across a fall-back.
+  queueDigest(store, { agent: "Worker", text: "just after the slot" }, at + 25 * 3600_000);
+  expect((JSON.parse(store.getKv("digest:queue")!) as { text: string }[]).map((i) => i.text)).toEqual(["fresh", "just after the slot"]);
 });
 
 // No channel set up at 9:00 keeps the day's items for the next tick, so one added soon after still gets them.
@@ -248,4 +250,19 @@ it("an unchanged connection line returns on the next local day across a DST chan
   expect(await run(Date.parse("2027-03-13T14:00:00Z"))).toBe(true); // 09:00 EST
   expect(await run(Date.parse("2027-03-14T13:00:00Z"))).toBe(true); // 09:00 EDT, 23h later
   expect(sent.join("\n").split("Lightdash isn't connected").length - 1).toBe(2);
+});
+
+// A caller-less kernel notice is routine now, but it keeps its whole text: a release notice's notes and its "Every change" link
+// are not clipped to an agent line's 300 characters (AidenHQ#2684).
+it("a long kernel notice keeps its whole text in the digest", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  const notes = Array.from({ length: 5 }, (_, n) => `fix(area${n}): ${"detail ".repeat(20)}`).join("; ");
+  const text = `AidenHQ is updated to generation 898 (from 897). What changed: ${notes}. Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def`;
+  await notify({ store, transports: ["slack"], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text }, undefined, at);
+  let out = "";
+  await flushDigest(store, cfg, async (t) => ((out = t), true), at);
+  expect(out).toContain("Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def");
+  expect(out).toContain("fix(area4)");
 });

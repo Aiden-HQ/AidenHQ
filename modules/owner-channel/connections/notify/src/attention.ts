@@ -10,7 +10,7 @@ export interface AttentionConfig {
 /** One digest a day, at 9:00 owner-local: routine, detector, backlog and release notices collect until then. */
 export const DIGEST_HOURS = [9];
 export type Attend = { do: "pass" } | { do: "digest" };
-type Item = { id?: string; agent: string; task?: string; text: string; source?: string; kind?: string; at?: number; told?: true };
+type Item = { id?: string; agent: string; task?: string; text: string; source?: string; kind?: string; at?: number; told?: true; /** A caller-less notice: kept whole, like it was on a channel (a release notice's notes and link). */ whole?: true };
 
 /** A decision always passes, and so does the chief of staff (fleet-admin). Everything else routine is digested, unless the owner
  * is talking on that chat or the message has buttons. A caller-less notice (the kernel's, the board's, the runner's) has no roles:
@@ -21,11 +21,11 @@ export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { co
 }
 
 export function queueDigest(store: Store, item: Item, now = Date.now()): void {
-  // Nothing waits more than a day (the retry store's own policy): an item older than that is dropped, never a newer one, so a
-  // full day of notices is delivered and nothing is lost to a queue cap.
-  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => now - (i.at ?? now) < 24 * 60 * 60_000);
+  // Nothing waits more than a day (the retry store's own policy): an item older than 26 hours is dropped, never a newer one. The
+  // window is past the longest gap between two 9:00 slots (25 hours, across a fall-back), so a day of notices is never lost.
+  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => now - (i.at ?? now) < 26 * 60 * 60_000);
   // One line per item: agent-supplied whitespace and newlines collapse so an item can't forge another agent's line.
-  q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: clip(item.text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}) });
+  q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: clip(item.text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}), ...(item.whole ? { whole: true as const } : {}) });
   store.setKv("digest:queue", JSON.stringify(q));
 }
 
@@ -41,7 +41,7 @@ export function slotNow(cfg: AttentionConfig, now: number): string | undefined {
 
 const DIGEST_MAX = 3000;
 /** A connection line carries its reconnect link whole: clipping would cut off the URL the owner needs. */
-const line = (i: Item) => `- ${i.agent}${i.task ? ` · ${i.task}` : ""}: ${i.id?.startsWith("need:") ? i.text : clip(i.text, 300)}`;
+const line = (i: Item) => `- ${i.agent}${i.task ? ` · ${i.task}` : ""}: ${i.id?.startsWith("need:") || i.whole ? i.text : clip(i.text, 300)}`;
 /** Sends the queued digest once per slot (timer), in as many messages as it takes to stay under DIGEST_MAX. A message's items leave the queue (and are told) only once it went; a failed send keeps the rest for the next tick. */
 export async function flushDigest(store: Store, cfg: AttentionConfig, send: (text: string) => Promise<boolean | "off">, now = Date.now(), needs?: () => Promise<any>): Promise<boolean> {
   const slot = slotNow(cfg, now);

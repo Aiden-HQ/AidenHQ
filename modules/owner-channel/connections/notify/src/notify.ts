@@ -286,7 +286,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     const mirror = found && caller && d.postReply;
     const onChat = mirror ? await d.postReply!(found.issueId, replyBody(text + quoted, a.actions, a.questions), caller.assertion).catch(() => false) : false;
     // A digest line already on the owner's chat is told now; its digest line then goes without a second ledger row.
-    if (digested) queueDigest(d.store, { agent: found?.agentName ?? caller?.name ?? "agent", ...(a.task ? { task: a.task } : {}), text, source: who?.key ?? "kernel", kind, ...(onChat ? { told: true } : {}) }, now);
+    if (digested) queueDigest(d.store, { agent: found?.agentName ?? caller?.name ?? "AidenHQ", ...(a.task ? { task: a.task } : {}), text, source: who?.key ?? "kernel", kind, ...(onChat ? { told: true } : {}), ...(!who && !found ? { whole: true as const } : {}) }, now);
     const only = a.questions?.length === 1 ? a.questions[0]! : undefined;
     const answer = since && only && !only.multi && only.options.length >= 2 && only.options.length <= 4 && !a.actions?.length ? { options: only.options, since } : undefined;
     let out: "sent" | "down" | "off" | "board" = "board";
