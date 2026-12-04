@@ -153,6 +153,28 @@ describe("src_slack", () => {
     expect(sent.slice(before).map((e) => e.text)).toEqual(["D".repeat(22)]);
   });
 
+  it("gap sync: a message Slack lists late, older than the newest seen but inside the late-item window, is written and posted once", async () => {
+    const { store, writes } = fakeStore();
+    const history: any[] = [{ ts: "100.0", text: "first", user: "U1" }];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") return { ok: true, messages: history.filter((m) => Number(m.ts) > Number(p.oldest)) };
+      return { ok: true, members: [], messages: [] };
+    };
+    const sent: any[] = [];
+    const forward = async (e: unknown) => void sent.push(e);
+    await gapSync(store, api, A, 110_000, undefined, undefined, forward);
+    history.push({ ts: "150.0", text: "newest", user: "U1" });
+    await gapSync(store, api, A, 260_000, undefined, undefined, forward);
+    history.push({ ts: "120.0", text: "late", user: "U2" }); // indexed after 150.0 was read
+    writes.length = 0;
+    sent.length = 0;
+    await gapSync(store, api, A, 320_000, undefined, undefined, forward);
+    expect(writes.filter((w) => w.table === MESSAGE.name).map((w) => w.row.ts)).toEqual(["120.0"]);
+    expect(sent.map((e) => e.id)).toEqual(["C1:120.0"]);
+    await gapSync(store, api, A, 380_000, undefined, undefined, forward);
+    expect(sent).toHaveLength(1);
+  });
   it("gap sync posts news however late it is read: a row new to the store past the channel's history line, wherever it was found", async () => {
     const { store, scopes, clock } = fakeStore();
     const history: any[] = [{ ts: "100.0", text: "seed", user: "U1" }];

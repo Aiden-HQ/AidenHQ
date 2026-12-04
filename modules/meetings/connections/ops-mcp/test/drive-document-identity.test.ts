@@ -155,6 +155,32 @@ describe("one Drive document, one meeting", () => {
     expect(note).toContain('id: "src_notes"');
   });
 
+  it("keeps the owner's edits when adopting an existing note", async () => {
+    const env = makeEnv({ routing: ROUTING });
+    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
+    const first = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
+    const v1 = env.app.meetings.storeDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
+    await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [first], hints: { title_guesses: [], people: [] } });
+    const path = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
+    await env.app.meetings.publish(v1.source_id, EXTRACTION);
+    const edited = `${readFileSync(join(env.vault, path), "utf8")}\nA sentence the owner added.\n`;
+    writeFileSync(join(env.vault, path), edited);
+
+    // A duplicate meeting for the same document, whose publish adopts the owner-edited note.
+    env.app.db
+      .prepare(
+        `INSERT INTO meetings (id, calendar_provider, calendar_event_id, title, start_at, end_at, timezone, attendees_json, match_status, created_at, updated_at)
+         VALUES ('mtg_dup', 'google', 'evt_ab', 'Product Weekly', ?, ?, 'Europe/Madrid', '[]', 'matched', ?, ?)`,
+      )
+      .run("2026-12-01T13:00:00.000Z", "2026-12-01T13:30:00.000Z", new Date().toISOString(), new Date().toISOString());
+    const src = env.app.db.prepare("SELECT id FROM sources WHERE external_id = 'drive_2480'").get() as { id: string };
+    env.app.db.prepare("UPDATE match_decisions SET chosen_event_id = 'evt_ab' WHERE source_id = ?").run(src.id);
+
+    const pub = (await env.app.meetings.publish(src.id, EXTRACTION)) as { canonical_note: { path: string; state: string } };
+    expect(pub.canonical_note).toEqual({ path, state: "kept_user_edits" });
+    expect(readFileSync(join(env.vault, path), "utf8")).toBe(edited);
+    expect(readdirSync(join(env.vault, "Meetings", "2026", "12"))).toEqual(["2026-12-01 1400 - Product Weekly.md"]);
+  });
   it("does not fold a meeting that holds a different Drive document into this one", async () => {
     const env = makeEnv({ routing: ROUTING });
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
