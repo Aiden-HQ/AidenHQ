@@ -44,7 +44,11 @@ is `kernel/src/updates.ts`.
   code on data it no longer reads. A hosted kernel image has no git history, so compile can't answer there: the hosted
   platform rolls releases out in order. The rule for moving the checkpoint
   is in `docs/conventions-safety-delivery.md`.
-- **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. They compare part by part as numbers.
+- **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. The bridge keeps its plain name: it
+  is the first graduated release whose kernel reads both formats, and only once it is GitHub's latest does the distro name
+  releases with a `v` (`v2026.12.20`), a tag no updater before the bridge lists. Those installs stop at the newest plain
+  release, the bridge or a plain cut after it, whose updater carries on to the `v` releases. Every `v` name orders after
+  every plain one; within a format they compare part by part as numbers (`compareRelease`, `scripts/compiler/release.ts`).
 - **When it is filed.** The owner asked (Update now), or auto-updates are on, it is 02:00-05:00 in `settings.timezone` (`NIGHT`)
   and this release never failed here.
 - **Preparing it.** The kernel commit is put on the product checkout's `origin/main`, where the planner reads the product move;

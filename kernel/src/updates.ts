@@ -31,7 +31,7 @@ import type { DatabaseSync } from "node:sqlite";
 import YAML, { Scalar } from "yaml";
 import { pinOwner } from "../sdk/src/pin-owner.ts";
 import { hourWords, NIGHT } from "./clock.ts";
-import { ciRefusal, ciRunsUrl, resolveRelease } from "../../scripts/compiler/release.ts";
+import { ciRefusal, ciRunsUrl, compareRelease, NAME, resolveRelease } from "../../scripts/compiler/release.ts";
 import { fleetGenerations } from "./generations.ts";
 import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler/sources.ts";
 import { appliedProduct, descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
@@ -40,7 +40,6 @@ type Dict = Record<string, unknown>;
 export const DISTRO = "Aiden-HQ/aidenhq-distro";
 export const KERNEL = "Aiden-HQ/AidenHQ";
 const GITHUB = "https://github.com";
-const NAME = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/;
 const SHA = /^[0-9a-f]{40}$/;
 const isMap = (v: unknown): v is Dict => !!v && typeof v === "object" && !Array.isArray(v);
 
@@ -54,12 +53,7 @@ export class NeedsHop extends Behind {}
 /** The host's candidate exception (graduation's test instance): read only by the CLI's check, from the shell that runs it. */
 export const CANDIDATE_ENV = "AIDENHQ_UPDATE_CANDIDATE";
 
-/** Release names in order: 2026.11 < 2026.11.2 < 2026.11.18 (a nightly) < 2026.11.18.1 (its day's second cut) < 2026.11.19. */
-export function compareRelease(a: string, b: string): number {
-  const [x, y] = [a, b].map((s) => s.split(".").map(Number));
-  for (let i = 0; i < 4; i++) { const d = (x![i] ?? 0) - (y![i] ?? 0); if (d) return Math.sign(d); }
-  return 0;
-}
+export { compareRelease };
 
 /** The release an instance follows from the official distro repo; null for an instance that pins product itself. */
 export function followed(text: string): { name: string; sha: string } | null {

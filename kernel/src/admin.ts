@@ -24,6 +24,7 @@ import { ORG, manifest, type MadeApp } from "./github-app.ts";
 import type { Api } from "./channels.ts";
 import { NIGHT, hourWords } from "./clock.ts";
 import type { State as UpdateState } from "./updates.ts";
+import { NAME as RELEASE_NAME } from "../../scripts/compiler/release.ts";
 import { OidcRefusal, type Oidc } from "./oidc.ts";
 
 type Deps = {
@@ -618,7 +619,7 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
               said = await d.updates.requestPin(by);
               log("update re-apply", { by });
             } else {
-              if (!/^\d{4}\.\d{1,2}(\.\d+){0,2}$/.test(release)) throw new Refusal(400, "which release?");
+              if (!RELEASE_NAME.test(release)) throw new Refusal(400, "which release?");
               said = d.updates.requestNow(release, by);
               log("update now", { release, by });
             }
