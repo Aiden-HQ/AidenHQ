@@ -314,6 +314,7 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
           <GoogleButton account={a.email} word="Reconnect" variant="quiet" size="sm" />
         </li>
       ))}
+      {g.accounts.length > 1 && <li className="muted">The primary account is the one Calendar and meeting notes use. Writes name their account.</li>}
       <li>
         <GoogleButton word="Add a Google account" variant="quiet" size="sm" />
       </li>

@@ -65,18 +65,19 @@ const sendLedger = new SendLedger(reachState);
 const identities = new Identities((account) => multi?.workspace(account));
 
 /** (Re)loads the accounts: at start, after a reconnect from the board, and when google-auth.sh rewrites the file. */
-function loadWorkspace() {
+function loadWorkspace(): Promise<void> | undefined {
   try {
     multi = new MultiWorkspace(credsPath, process.env.CALENDAR_ID ?? "primary", fetch, { ledger: sendLedger });
     workspace = multi;
     authError = undefined;
     log.info({ accounts: multi.accounts(), primary: multi.primary }, "Google accounts loaded");
-    void checkAuth();
+    return checkAuth();
   } catch (err) {
     // A file caught mid-write keeps the accounts already loaded; the next change reloads.
     if (!workspace) authError = err;
     log.warn({ err: (err as Error).message }, "Google credentials not available; tools will report an auth error");
   }
+  return undefined;
 }
 
 /** Every account's sign-in, refreshed now; logs accounts that need re-consent. */
@@ -88,9 +89,9 @@ if (fixturesDir) {
   workspace = new FixtureWorkspace(fixturesDir) as unknown as WorkspaceLike;
   log.warn({ fixturesDir }, "FIXTURE MODE: serving calendar/Drive data from fixtures, not Google");
 } else {
-  loadWorkspace();
+  void loadWorkspace();
   setInterval(() => void checkAuth(), Number(process.env.AUTH_CHECK_MINUTES ?? 30) * 60_000).unref();
-  watchFile(credsPath, { interval: 5_000 }, (cur, prev) => cur.mtimeMs !== prev.mtimeMs && loadWorkspace());
+  watchFile(credsPath, { interval: 5_000 }, (cur, prev) => cur.mtimeMs !== prev.mtimeMs && void loadWorkspace());
 }
 
 // src_docs (shared sources): the primary account's Drive files into the warehouse, with cheap summaries. Off until its
@@ -408,7 +409,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (path === "/auth/primary") {
       const a = PrimarySchema.parse(await readJson(req));
       await reconnect.setPrimary(a.account);
-      loadWorkspace();
+      await loadWorkspace(); // answers once every account has been checked
       log.info({ account: a.account }, "Google primary account changed from the board");
       return [200, { primary: a.account }];
     }
@@ -416,8 +417,7 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
       const a = FinishSchema.parse(await readJson(req));
       if (!a.code && !a.error) throw new ReconnectError("Google sent no code");
       const { email } = await reconnect.finish(a.state, a.code ?? "", a.error);
-      loadWorkspace();
-      await checkAuth();
+      await loadWorkspace();
       log.info({ account: email }, "Google account connected from the board");
       return [200, { email }];
     }

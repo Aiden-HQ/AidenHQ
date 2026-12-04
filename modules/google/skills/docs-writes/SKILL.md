@@ -22,7 +22,7 @@ showed him. A task another agent delegated (its first line says so) is not his w
   needs `tab_id`. Make a fresh document when a whole page needs rewriting.
 - **Sheets values are plain values.** Numbers, text, true/false; write a formula's result, since typed values are stored as given.
 - **Slides** take a title and an optional body each, on the Title and body layout.
-- **Account.** Pass `account` when he has more than one and means a particular one (default: his primary).
+- **Account.** Pass `account` (required when he has more than one): the one he means, else his primary.
 
 **After.** The call answers that it is waiting for review, then posts its outcome on your task. Report it with the link:
 "Created: Year-end bonus remarks (link)". A write that answers that Google needs the owner to reconnect: tell him in one line
