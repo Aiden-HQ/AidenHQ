@@ -847,11 +847,6 @@ const MERGE_KINDS = ["merge", "github.merge", "codehost-local.merge"];
 const READ_COMMENT_MAX = 1500;
 const SNIPPET_MAX = 300;
 
-function onlyArgs(tool: string, args: Args) {
-  const known = Object.keys(TOOLS[tool]!.inputSchema.properties);
-  const extra = Object.keys(args ?? {}).filter((k) => !known.includes(k));
-  if (extra.length) throw new Error(`${tool} takes no ${extra.map((k) => `\`${k}\``).join(", ")}${extra.includes("status") ? " (Paperclip's status is gone: filter on `state` and `attention`)" : ""}; it takes ${known.join(", ")}`);
-}
 const KINDS = ["working", "waiting", "idle", "done"];
 const ATTENTION = ["any", "owner", "agent", "reviewer"];
 const STATE_PROPS = {
@@ -1018,7 +1013,6 @@ const TOOLS: Record<string, Tool> = {
     required: ["query"],
     hint: READ,
     run: async (args: Args) => {
-      onlyArgs("task_search", args);
       const { query, state, attention, limit } = args;
       if (!COMPANY()) throw new Error("no company for this agent");
       const { kinds, attention: one, byDefault } = stateFilter(state, attention);
@@ -1074,7 +1068,6 @@ const TOOLS: Record<string, Tool> = {
     },
     hint: READ,
     run: async (args: Args) => {
-      onlyArgs("task_list", args);
       const { mine, state, attention, label, updated_since, limit, cursor } = args;
       if (!COMPANY()) throw new Error("no company for this agent");
       const { kinds, attention: one, byDefault } = stateFilter(state, attention);
