@@ -415,6 +415,31 @@ it("a full id page that begins above ids the index has not published is no check
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(TIE) + 1).toISOString() }); // read whole, past the tie
 });
 
+it("a gap proven at a boundary keeps the tie's time instead of advancing past the tie", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The time window agrees with itself (200 served, total 200), so the whole-pass check is not what holds the cursor. Id paging
+  // then over-reports once: the first id answer is short (50 of a claimed 1000) and its retry serves a full page (801-1000,
+  // total 200, read whole). The query above 1000 counts 0, and 1000 - 0 > 200 shows ~800 ids below the boundary were counted
+  // but never served: a gap below the ids read. `tieRead` (200) now reaches `tieTotal` (200), so the old code cleared the gap,
+  // marked the tie whole and moved the cursor to TIE+1ms — past the ~800 unread ids. The cursor must stay at the tie's time.
+  let idCalls = 0;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return Number(mod.value) <= Date.parse(TIE) ? answer(range(801, 1000), 200, 200) : answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return idCalls++ === 0 ? answer(range(951, 1000), 50, 1000) : answer(range(801, 1000), 200, 200);
+    if (after === 1000) return answer([], 0, 0); // 1000 - 0 > 200 proves the gap; the tie ends here
+    throw new Error(`unexpected id query above ${after}`);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200); // 801-1000 were served and written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not TIE+1ms: ids below 801 were counted, not read
+});
+
 it("an id published below a checkpoint, inside the resume overlap, is re-read by the next pass instead of skipped", async () => {
   const TIE = "2026-09-01T04:00:00.000Z";
   const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
