@@ -147,7 +147,7 @@ export function AddConnection({ prefill, onDone, onCancel, onSignIn }: { prefill
         <section className="lc-step">
           <h2>What it is</h2>
           <div className="lc-grid">
-            <Field label="Name" help="Lower-case letters and digits. Agents see it as the connection's name." error={nameError}>
+            <Field label="Name" help="Lower-case letters, digits and underscores. Agents see it as the connection's name." error={nameError}>
               {(id, d) => <Input id={id} aria-describedby={d} value={name} maxLength={31} placeholder="notion" autoCapitalize="none" spellCheck={false} onChange={(e) => setName(e.target.value.toLowerCase())} aria-invalid={Boolean(nameError)} />}
             </Field>
             <div className="ui-field">
