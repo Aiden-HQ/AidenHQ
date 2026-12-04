@@ -1,11 +1,12 @@
 # Grafana's MCP server as published (a folder of its own so Dependabot bumps it); release date in docs/design/monitoring.md.
 # The published tag is bookworm, which has no fix for zlib CVE-2026-85091 or pam CVE-2025-6020, so only its prebuilt binary and
 # its CA trust store are copied in, onto a digest-pinned Debian sid base (its own layer is CGO_ENABLED=0, statically linked).
-FROM grafana/mcp-grafana:2.3.0@sha256:c27248b5919d09d64ea273ca1b128b32902c6796f6e2dfcd11849d4f1363f9ed AS upstream
+FROM grafana/mcp-grafana:2.4.0@sha256:63d4501d3166c2b9242d8a2b5b7df8892c59c6c477be3a2a61bcf8a252671f31 AS upstream
 
-FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
+FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # sid-slim ships no CA certificates and the server calls Grafana over TLS: take the upstream image's bundle rather than fetching packages at build time.
 # glibc >= 2.43-8 fixes CVE-2026-84243 (libc-gconv-modules-extra follows libc6's Depends): installed exactly, upgraded if sid dropped it from the pool, and the build fails below the floor.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

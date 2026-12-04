@@ -17,6 +17,7 @@
 // across kernel restarts.
 import type { DatabaseSync } from "node:sqlite";
 import { repoKey } from "./kinds.ts";
+import { ensureColumns } from "./schema.ts";
 
 type Project = { id: string; name: string; archivedAt?: string | null };
 type Issue = { id: string; companyId: string; projectId?: string | null; status?: string; updatedAt?: string; completedAt?: string | null; cancelledAt?: string | null };
@@ -42,7 +43,7 @@ export function createProjects({ db, owner, products = () => ({}), log = () => {
     CREATE TABLE IF NOT EXISTS project_backfilled (done INTEGER)`);
   // `placed`: the project this kernel put the task in (a fill, a move), null for a task it only remembers. A task whose project
   // is no longer its `placed` was retagged by someone (an agent's name): the sync leaves it where it is.
-  if (!(db.prepare("PRAGMA table_info(project_tasks)").all() as { name: string }[]).some((c) => c.name === "placed")) db.exec("ALTER TABLE project_tasks ADD COLUMN placed TEXT");
+  ensureColumns(db, "project_tasks", { placed: "TEXT" });
   // The tasks PRs touched before this table existed: from the fact log's pr.opened, once (a repo's own facts name it lower-case).
   // Only the facts the live path takes (backplane's /v1/facts): a code host's own, recorded live, first one per task. Every
   // remembered task is then queued for a fill (one with a project is left alone), so existing work joins its repo's project

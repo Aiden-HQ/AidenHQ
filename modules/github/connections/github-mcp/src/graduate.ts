@@ -9,10 +9,13 @@ import { GitHubNeed } from "./client.js";
 import { GitHubRefused } from "./github.js";
 
 type Rest = (method: string, path: string, body?: unknown) => Promise<{ status: number; body: any }>;
-const NAME = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/;
+// A release name as the kernel's scripts/compiler/release.ts reads it (a package of its own: a copy).
+const NAME = /^v?\d{4}\.\d{1,2}(\.\d+){0,2}$/;
 const REJECTED = /^graduation: failed\b/m;
 const compare = (a: string, b: string) => {
-  const [x, y] = [a, b].map((s) => s.split(".").map(Number));
+  const v = Number(a.startsWith("v")) - Number(b.startsWith("v"));
+  if (v) return v;
+  const [x, y] = [a, b].map((s) => s.replace(/^v/, "").split(".").map(Number));
   for (let i = 0; i < 4; i++) { const d = (x![i] ?? 0) - (y![i] ?? 0); if (d) return Math.sign(d); }
   return 0;
 };
@@ -41,7 +44,7 @@ async function tested(rest: Rest, repo: string, tag: string, body: string) {
 }
 
 export async function graduationCheck(rest: Rest, repo: string, tag: string): Promise<{ release: { id: number; body: string }; run: string }> {
-  if (!NAME.test(tag)) throw new GitHubRefused(`${tag} isn't a release name (YYYY.MM.DD[.N])`);
+  if (!NAME.test(tag)) throw new GitHubRefused(`${tag} isn't a release name ([v]YYYY.MM.DD[.N])`);
   const releases: any[] = [];
   for (let page = 1; page <= 10; page++) {
     const rows = await get(rest, `/repos/${repo}/releases?per_page=100&page=${page}`);

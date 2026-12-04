@@ -116,13 +116,15 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   await syncObject(newest.store, searchOver(data, contact), "contacts", opts());
   expect(newest.scopes.get("contacts")?.cursor).toBe(new Date(Date.parse(TIE) + 1).toISOString());
 
-  // A budget that runs out inside the tie saves "<time>#<id>"; the next pass starts after that id.
+  // A budget that runs out inside the tie saves "<time>#<id>" for the last confirmed page; the next pass starts one overlap
+  // behind that id, so a record published late just below it is read again (the upsert is a no-op) rather than skipped.
   const part = fakeStore();
   part.scopes.set("contacts", { baselined: true, cursor: TIE });
-  // The first id page completes (so the checkpoint is a real id); the next id request runs past the deadline.
+  // The first id page completes and the query above it confirms #200; the request above #200 then runs past the deadline, so
+  // #200 is the last confirmed checkpoint.
   let ties = 0;
   const slowTie = async (tool: string, args: Record<string, any>) => {
-    if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 0) await new Promise((r) => setTimeout(r, 40));
+    if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
     return call(tool, args);
   };
   await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20 }));
@@ -133,8 +135,38 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   calls.length = 0;
   part.writes.length = 0;
   await syncObject(part.store, call, "contacts", opts());
-  expect(calls[0]!.filterGroups[0].filters[1]).toMatchObject({ propertyName: "hs_object_id", operator: "GT", value: String(done) });
-  expect(Number(part.writes[0]!.row.contact_id)).toBe(done + 1);
+  expect(calls[0]!.filterGroups[0].filters[1]).toMatchObject({ propertyName: "hs_object_id", operator: "GT", value: String(done - 100) });
+  expect(Number(part.writes[0]!.row.contact_id)).toBe(done - 99); // one overlap reads back; every id still lands once
+});
+
+it("a resumed tie's id checkpoint does not carry into a newer bulk edit with lower ids", async () => {
+  const T1 = "2026-09-01T04:00:00.000Z", T2 = "2026-09-01T05:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const data = [{ id: 1000, time: T1 }, ...Array.from({ length: 450 }, (_, i) => ({ id: i + 1, time: T2 }))];
+  const calls: Record<string, any>[] = [];
+  const call = searchOver(data, contact, calls);
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${T1}#1000` });
+  // A controlled clock: the budget runs out exactly when the third T2 request is answered.
+  let clock = Date.now();
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const deadline = clock + 1000;
+  let ties = 0;
+  const slow = async (tool: string, args: Record<string, any>) => {
+    if (args.filterGroups[0].filters[0].operator === "EQ" && Number(args.filterGroups[0].filters[0].value) === Date.parse(T2) && ties++ > 0) clock = deadline;
+    return call(tool, args);
+  };
+  try {
+    await syncObject(store, slow, "contacts", opts({ deadline }));
+  } finally {
+    now.mockRestore();
+  }
+  const [time, id] = scopes.get("contacts")!.cursor!.split("#");
+  expect(time).toBe(T2);
+  expect(Number(id)).toBeLessThan(1000); // T1's id 1000 would make the next pass skip T2's ids above it
+  calls.length = 0;
+  await syncObject(store, call, "contacts", opts());
+  expect(scopes.get("contacts")?.cursor).toBe(new Date(Date.parse(T2) + 1).toISOString()); // T2 read whole
 });
 
 it("activities: one table keyed by type and id, body capped, the setting selects types and rejects unknown words", async () => {
@@ -273,15 +305,39 @@ it("a resumed bulk-edit read that ends short keeps its own id checkpoint and rep
     calls++;
     const [mod, idf] = args.filterGroups[0].filters;
     expect(mod).toMatchObject({ propertyName: "lastmodifieddate", operator: "EQ", value: String(Date.parse(TIE)) });
-    boundaries.push(idf.value); // every attempt starts at the same boundary
+    boundaries.push(idf.value); // every attempt starts at the same boundary, one overlap behind the saved id
     return answer([contact(101, TIE)], 1, 2); // 2 matches reported, only id 101 served
   };
   const pass = {} as any;
   await withRetries(() => syncObject(store, shortTie, "contacts", opts({ pass })));
   expect(calls).toBe(3);
-  expect(boundaries).toEqual(["100", "100", "100"]);
+  expect(boundaries).toEqual(["0", "0", "0"]); // 100 - the overlap, floored at 0
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#100` }); // not past the unread time
   expect(pass.complete).toEqual({ total: 2, fetched: 1 }); // the shortfall is visible on a resumed pass too
+});
+
+it("a short tie whose first id page gives up keeps the pass start: the id switch is not a read boundary", async () => {
+  const T = new Date(NOW - 60_000).toISOString();
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const all = Array.from({ length: 450 }, (_, i) => ({ id: i + 1, time: T }));
+  const calls: Record<string, any>[] = [];
+  // The GTE page fills (200 of the 450 matched), so the search switches to id paging at "0"; every id page (GT 0) then serves
+  // 100 of the 250 left (shorter than the limit, its own total says 250): no id page completes, so no id-ordered page is a safe boundary.
+  const call = async (_: string, args: Record<string, any>) => {
+    calls.push(args);
+    const [mod, idf] = args.filterGroups[0].filters;
+    const eq = mod.operator === "EQ";
+    const after = eq ? Number(idf.value) : -1;
+    const hit = all.filter((d) => d.id > after).sort((a, b) => a.id - b.id);
+    const served = eq ? Math.min(100, hit.length) : hit.slice(0, args.limit).length;
+    return answer(hit.slice(0, served).map((d) => contact(d.id, d.time)), args.limit, 450);
+  };
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: T });
+  const pass = {} as any;
+  await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
+  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: T }); // not `${T}#0`: no id page completed, so rows at that time may be unindexed
 });
 
 it("a short page that fills out on retry is read whole in the same pass", async () => {
@@ -299,6 +355,180 @@ it("a short page that fills out on retry is read whole in the same pass", async 
   expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(150);
   expect(pass.complete).toEqual({ total: 150, fetched: 150 });
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(NOW - 2 * 3_600_000).toISOString() }); // caught up, with the late-item window
+});
+
+it("a bulk-edit tie larger than one page keeps the ids it read when a pass gives up, and later pages become visible over several passes and complete", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const TOTAL = 450;
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  // Every record is at TIE, so every query after the time is one id-ordered tie. HubSpot's index publishes the bulk edit over
+  // passes: `visible` ids now, the rest cases: GTE by time, or EQ time above the id boundary (`total` counts the ids it has not served yet).
+  let visible = 200;
+  const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    const eq = mod.operator === "EQ";
+    const after = eq ? Number(idf.value) : -1;
+    const total = eq ? TOTAL - after : Date.parse(TIE) >= Number(mod.value) ? TOTAL : 0;
+    const hit = all.filter((id) => id > after && (eq || Date.parse(TIE) >= Number(mod.value)) && id <= visible).sort((a, b) => a - b);
+    return answer(hit.slice(0, args.limit).map((id) => contact(id, TIE)), args.limit, total);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  const seenIds = new Set<string>();
+  const collect = () => writes.forEach((w) => seenIds.add(w.row.contact_id as string));
+  const pass = {} as any;
+  await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
+  collect();
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200);
+  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  expect(pass.complete.fetched).toBeLessThan(pass.complete.total);
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` }); // not the pass start: the ids read are kept
+
+  visible = 400; // the next page of the tie becomes visible
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  collect();
+  // The pass starts 100 behind the checkpoint (the overlap: a late id just below it is re-read, its upsert a no-op) and
+  // reads a full page on from there; the checkpoint must advance inside the tie, not fall back to its start.
+  const second = new Set(writes.map((w) => w.row.contact_id));
+  expect(second.has("101")).toBe(true);
+  expect(second.has("300")).toBe(true);
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#300` }); // advances inside the tie, not back to TIE
+
+  visible = TOTAL; // the rest lands
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  collect();
+  // The remaining ids plus the overlap read; the tie is read whole and the cursor moves past it.
+  expect(new Set(writes.map((w) => w.row.contact_id))).toContain("450");
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(TIE) + 1).toISOString() }); // read whole, past the tie
+
+  // Every one of the 450 ids reached the writer across the three passes (the overlap re-reads are upserts, not skips).
+  expect(new Set(seenIds)).toEqual(new Set(all.map(String)));
+});
+
+it("a full id page that begins above ids the index has not published is no checkpoint: the tie re-reads from its first id and the hidden ids land", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const TOTAL = 450;
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  // The index counts all 450 ids at TIE from the first query, but publishes ids 1-200 only after the first pass. The first
+  // id page served is 201-400 — full and equal to what it started from — but the query above id 400 reports 50 ids it did
+  // not serve below that boundary, so #400 is no checkpoint. Saving it would make every later pass query only ids above 400.
+  let lower = false; // ids 1-200 published
+  const all = Array.from({ length: TOTAL }, (_, i) => i + 1);
+  const visible = () => (lower ? all : all.filter((id) => id >= 201));
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    const eq = mod.operator === "EQ";
+    const after = eq ? Number(idf.value) : -1;
+    const at = Date.parse(TIE) >= Number(mod.value);
+    const total = at ? TOTAL - (eq ? after : 0) : 0; // counts the ids it has not served yet, hidden ones included
+    const hit = visible().filter((id) => id > after && at).sort((a, b) => a - b);
+    return answer(hit.slice(0, args.limit).map((id) => contact(id, TIE)), args.limit, total);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  const pass = {} as any;
+  await withRetries(() => syncObject(store, call, "contacts", opts({ pass })));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(250); // the published ids 201-450 land
+  expect(pass.complete).toBeDefined(); // the shortfall stays visible to the detector
+  // The counts (450 above the tie's start, 50 above id 400) prove rows below 400 were counted but not served: the cursor
+  // holds the tie's own time, not `${TIE}#400`, so the ids below 400 are reachable on the next pass.
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE });
+
+  lower = true; // ids 1-200 are published; a read from the tie's first id reaches every id
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  const ids = new Set(writes.map((w) => w.row.contact_id));
+  expect(ids.has("1")).toBe(true);
+  expect(ids.has("200")).toBe(true); // the ids the full page had skipped are written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(TIE) + 1).toISOString() }); // read whole, past the tie
+});
+
+it("a budget spent straight after a full id page, before the query above it confirms it, does not save that page's id", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The first id answer counts 500 above the tie's start but serves 201-400 (full). The query above 400 is the one that would
+  // prove whether 1-200 were published; the budget runs out before it answers. The page's ids are written, but #400 is
+  // unconfirmed, so the cursor must not save `T#400`: it stays at the tie's own time and the next pass reads from its first id.
+  let idCalls = 0;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return Number(mod.value) <= Date.parse(TIE) ? answer(range(201, 400), 200, 500) : answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return answer(range(201, 400), 200, 500);
+    if (idCalls++ === 0) {
+      await new Promise((r) => setTimeout(r, 40)); // the confirming query runs past the budget
+      return answer([], 0, 0);
+    }
+    return answer([], 0, 0);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  await syncObject(store, call, "contacts", opts({ deadline: Date.now() + 20 }));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200); // 201-400 were served and written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not `${TIE}#400`: the boundary was never confirmed
+});
+
+it("a gap proven at a boundary keeps the tie's time instead of advancing past the tie", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The time window agrees with itself (200 served, total 200), so the whole-pass check is not what holds the cursor. Id paging
+  // then over-reports once: the first id answer is short (50 of a claimed 1000) and its retry serves a full page (801-1000,
+  // total 200, read whole). The query above 1000 counts 0, and 1000 - 0 > 200 shows ~800 ids below the boundary were counted
+  // but never served: a gap below the ids read. `tieRead` (200) now reaches `tieTotal` (200), so the old code cleared the gap,
+  // marked the tie whole and moved the cursor to TIE+1ms — past the ~800 unread ids. The cursor must stay at the tie's time.
+  let idCalls = 0;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return Number(mod.value) <= Date.parse(TIE) ? answer(range(801, 1000), 200, 200) : answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return idCalls++ === 0 ? answer(range(951, 1000), 50, 1000) : answer(range(801, 1000), 200, 200);
+    if (after === 1000) return answer([], 0, 0); // 1000 - 0 > 200 proves the gap; the tie ends here
+    throw new Error(`unexpected id query above ${after}`);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200); // 801-1000 were served and written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not TIE+1ms: ids below 801 were counted, not read
+});
+
+it("an id published below a checkpoint, inside the resume overlap, is re-read by the next pass instead of skipped", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const ids = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // Pass 1 reads two full id pages (1-200, then 201-400) and gives up on the third, so #400 is a confirmed checkpoint. Id 350
+  // is published only afterwards, below that checkpoint but within the resume overlap (100 ids): the next pass starts at
+  // GT 300 and reads it again instead of skipping it.
+  let pass = 1;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return Number(mod.value) <= Date.parse(TIE) ? answer(ids(1, 200), 200, 450) : answer([], 0, 0); // 1-200 at the tie; nothing after it
+    const after = Number(idf.value);
+    if (pass === 1) {
+      if (after === 0) return answer(ids(1, 200), 200, 450); // the switch into id paging, 1-200 again
+      if (after === 200) return answer(ids(201, 400), 200, 250); // a full page above 200
+      if (after === 400) return answer([], 0, 50); // 401-450 not published: short, retried, given up
+    } else if (after === 300) {
+      return answer(ids(301, 450), 150, 150); // the overlap reads back from 301, id 350 now present, and the tie completes
+    }
+    throw new Error(`unexpected query above ${after} in pass ${pass}`);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#400` }); // two confirmed pages advanced the checkpoint
+
+  pass = 2;
+  writes.length = 0;
+  await withRetries(() => syncObject(store, call, "contacts", opts()));
+  const written = new Set(writes.map((w) => w.row.contact_id));
+  expect(written.has("350")).toBe(true); // the late id below the checkpoint was read again
+  expect(written.has("450")).toBe(true); // and the pass advanced to the tie's end
 });
 
 it("deals: pipelines and their stages land with names, win probability and closed/won flags (won = closed at probability 1)", async () => {

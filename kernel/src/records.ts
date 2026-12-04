@@ -7,13 +7,15 @@
 // The reviewer's approve, reject (stale for a moved head) or escalation (to the owner) moves a record in review. Open records expire after 7 days: decided within a week or not at all.
 // Each move of a record with tier ≥ 1 writes its flow fact (facts.ts: record.filed, record.decided, record.held, record.claimed,
 // record.landed, record.failed) in the move's own transaction, only when the move won; a fact error never fails the move.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import type { Cap } from "./tier.ts";
 import { decider, openFacts, type Fact } from "./facts.ts";
 import { inTx } from "./factlog.ts";
+import { sha256 } from "./http.ts";
+import { ensureColumns } from "./schema.ts";
 import { addObjects, objectOf, objectsSince } from "./objects.ts";
 import type { ReviewContext } from "../sdk/src/executor.ts";
 
@@ -95,7 +97,7 @@ export function canonical(v: unknown): string {
   return JSON.stringify(v ?? null);
 }
 export const digestOf = (r: Pick<Rec, "kind" | "args" | "targets" | "executor" | "policy">) =>
-  createHash("sha256").update(canonical({ kind: r.kind, args: r.args, targets: r.targets, executor: r.executor, policy: r.policy })).digest("hex");
+  sha256(canonical({ kind: r.kind, args: r.args, targets: r.targets, executor: r.executor, policy: r.policy }));
 
 /** What filing takes: the content, its tier, and the optional requester fields (tier.ts, the runner's plan). */
 export type Filing = Omit<Rec, "id" | "digest" | "review" | "owner_reason" | "decided_by" | "via" | "outcome" | "created_at" | "updated_at" | "replaced" | "decided_at" | "review_code">;
@@ -116,8 +118,7 @@ export function openRecords(file: string, now = () => new Date()) {
       created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS records_task ON records (task, kind);`);
   // Columns added since 2d, each additive (older code ignores them, so a rollback keeps working).
-  const have = new Set((db.prepare("PRAGMA table_info(records)").all() as { name: string }[]).map((c) => c.name));
-  for (const [c, t] of [["merit", "INTEGER"], ["review_first", "TEXT"], ["rule", "TEXT"], ["review_code", "TEXT"], ["decided_at", "TEXT"], ["owner_reason", "TEXT"], ["identifier", "TEXT"], ["replaced", "INTEGER NOT NULL DEFAULT 0"], ["chain", "TEXT"], ["target", "TEXT"], ["content", "TEXT"], ["cap", "TEXT"], ["context", "TEXT"], ["wait", "TEXT"], ["waits", "INTEGER"], ["paths", "TEXT"], ["expired", "INTEGER"], ["identifier_checked", "INTEGER"], ["next", "TEXT"]] as const) if (!have.has(c)) db.exec(`ALTER TABLE records ADD COLUMN ${c} ${t}`);
+  ensureColumns(db, "records", { merit: "INTEGER", review_first: "TEXT", rule: "TEXT", review_code: "TEXT", decided_at: "TEXT", owner_reason: "TEXT", identifier: "TEXT", replaced: "INTEGER NOT NULL DEFAULT 0", chain: "TEXT", target: "TEXT", content: "TEXT", cap: "TEXT", context: "TEXT", wait: "TEXT", waits: "INTEGER", paths: "TEXT", expired: "INTEGER", identifier_checked: "INTEGER", next: "TEXT" });
   // The lists read one state newest first, `since` and `stats` read by filing and decision time (stats' counts are answered from these two indexes alone). A state alone is the prefix of the first.
   db.exec(`DROP INDEX IF EXISTS records_state;
     CREATE INDEX IF NOT EXISTS records_state_created ON records (state, created_at DESC);

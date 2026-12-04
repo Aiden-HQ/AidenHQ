@@ -20,6 +20,7 @@ import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { createGunzip } from "node:zlib";
 import { verifyToken } from "../gateway/token.ts";
 import type { Whoami } from "../identity.ts";
+import { sendJson } from "../http.ts";
 import { insideNoLinks } from "../jobs.ts";
 import { copyBoxBundle } from "../../sdk/src/box-bundle.ts";
 import { createReadStream, createWriteStream, mkdtempSync } from "node:fs";
@@ -117,7 +118,6 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
   tasksDir: string; whoami: Whoami; max?: number;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 }) {
-  const send = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
   const bearer = (req: IncomingMessage) => String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
   /** The attempt the files token names, and its registry. */
   function attempt(req: IncomingMessage): { name: string; reg: Registry } {
@@ -211,27 +211,27 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
       if (b) {
         if (req.method !== "PUT" || !SHA.test(b[1]!)) throw fail(405, "PUT a bundle");
         await bundle(req, b[1]!);
-        send(res, 200, { ok: true });
+        sendJson(res, 200, { ok: true });
         return true;
       }
       const { name, reg } = attempt(req);
       const which = m![1];
       if (!which && req.method === "GET") {
-        send(res, 200, { roots: reg.roots.map(({ name: n, at, out }) => ({ name: n, at, out })), env: reg.envFile ? readFileSync(reg.envFile, "utf8") : "" });
+        sendJson(res, 200, { roots: reg.roots.map(({ name: n, at, out }) => ({ name: n, at, out })), env: reg.envFile ? readFileSync(reg.envFile, "utf8") : "" });
       } else if (which === "commit" && req.method === "POST") {
         await serial(name, () => commit(name, reg));
-        send(res, 200, { committed: true });
+        sendJson(res, 200, { committed: true });
       } else {
         const r = reg.roots.find((x) => x.name === which);
         if (!r || !ROOT.test(which!)) throw fail(404, `no root ${which}`);
         if (req.method === "GET") tarOut(res, r);
-        else if (req.method === "POST" && r.out) { await stage(req, name, r); send(res, 200, { staged: r.name }); }
+        else if (req.method === "POST" && r.out) { await stage(req, name, r); sendJson(res, 200, { staged: r.name }); }
         else throw fail(405, `${r.name} is not taken back`);
       }
     } catch (e) {
       const status = (e as { status?: number }).status ?? 500;
       if (status >= 500) log("job files route failed", { path, err: (e as Error).message.slice(0, 300) });
-      if (!res.headersSent) send(res, status, { error: (e as Error).message.slice(0, 300) });
+      if (!res.headersSent) sendJson(res, status, { error: (e as Error).message.slice(0, 300) });
       else res.destroy();
     }
     return true;
@@ -241,14 +241,14 @@ export function createFiles({ secret, runsDir, tasksDir, whoami, mayReadBundles 
     const m = /^\/v1\/bundles\/([A-Za-z][A-Za-z0-9]*-\d+)\/([0-9a-f]{40})$/.exec(String(req.url ?? "").split("?")[0]!);
     if (!m || req.method !== "GET") return false;
     const who = await whoami(bearer(req)).catch(() => undefined);
-    if (who?.kind !== "module" || (who as { own?: boolean }).own !== true || !mayReadBundles(String(who.module))) { send(res, 403, { error: "only a code host reads job bundles" }); return true; }
+    if (who?.kind !== "module" || (who as { own?: boolean }).own !== true || !mayReadBundles(String(who.module))) { sendJson(res, 403, { error: "only a code host reads job bundles" }); return true; }
     const scratch = mkdtempSync(join(runsDir, ".bundle-"));
     try {
       const copy = copyBoxBundle(tasksDir, scratch, m[1]!, m[2]!, `${m[1]} at ${m[2]!.slice(0, 12)}`);
       res.writeHead(200, { "content-type": "application/octet-stream" });
       await new Promise<void>((ok, no) => createReadStream(copy).on("error", no).on("end", () => ok()).pipe(res));
     } catch (e) {
-      if (!res.headersSent) send(res, (e as { status?: number }).status ?? 500, { error: (e as Error).message.slice(0, 300) });
+      if (!res.headersSent) sendJson(res, (e as { status?: number }).status ?? 500, { error: (e as Error).message.slice(0, 300) });
     } finally {
       rmSync(scratch, { recursive: true, force: true });
     }

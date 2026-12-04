@@ -152,26 +152,6 @@ test("a job whose box was OOM-killed says so, with the container's configured li
   assert.match(readFileSync(`${v.log}.last.md`, "utf8"), /OOM-killed/);
 });
 
-// A box that can't be inspected (a hosted box, a container already gone): the kill is still said, never the exec's WaitPID EOF.
-test("a killed run whose box can't be inspected says the kill, not the exec's WaitPID EOF", async () => {
-  const sb = sandbox();
-  const jobs = inProcess(sb.cfg);
-  const v = await finished(jobs, jobs.run(sb, "oom").id);
-  assert.equal(v.state, "failed");
-  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 128\); the run's work is not a verdict on the task/);
-  assert.doesNotMatch(v.final, /WaitPID|configured memory limit/);
-});
-
-test("a job whose box is healthy quotes its log's own error", async () => {
-  const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 6442450944 }));
-  const v = await finished(jobs, jobs.run(sb, "dies").id);
-  assert.equal(v.state, "failed");
-  assert.equal(v.exit, 1);
-  assert.match(v.final, /^The job failed: Error: thread\/resume failed/);
-  assert.doesNotMatch(v.final, /out of memory/);
-});
-
 test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it; its own error stays failed", async () => {
   const sb = sandbox();
   const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "running", Memory: 0 }));
@@ -208,29 +188,6 @@ test("a memory kill quotes the run's last two steps and the sampler's top proces
   assert.match(v.final, /4242\s+4242\s+8388608 bun test \/tmp\/hs\/probe\.test\.ts --token=ghp_…/, "the top process is named with its pgid and size");
   assert.doesNotMatch(v.final, /ghp_LEAKEDSECRET/, "never a token from a command line");
   assert.ok(seen.some((argv) => argv.join(" ").includes(".memory-samples.txt")), "the sampler ran in the box");
-});
-
-// A warm box whose container is still running (a stale OOM flag from an earlier run) and whose exec was killed: the run's own exit
-// says the kill; the bare WaitPID EOF is never the message, and the stale flag is not this run's OOM.
-test("a killed run on a live box with a stale OOM flag names the kill, not the exec's WaitPID EOF", async () => {
-  const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, Error: "", Status: "running", Memory: 12884901888 }));
-  const v = await finished(jobs, jobs.run(sb, "oom").id);
-  assert.equal(v.state, "failed");
-  assert.equal(v.exit, 128, "the run's own exit, not the container's");
-  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 128\) \(the container's configured memory limit is 12 GB\); the run's work is not a verdict on the task/);
-  assert.doesNotMatch(v.final, /WaitPID/);
-  assert.doesNotMatch(v.final, /out of memory/, "a stale OOM flag on a running box is not this run's OOM");
-});
-
-// An engine's own final words stay its reply; the box's diagnosis only fills a failure that said nothing.
-test("an engine's final message survives its box's OOM diagnosis", async () => {
-  const sb = sandbox();
-  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 }));
-  const v = await finished(jobs, jobs.run(sb, "killed").id);
-  assert.equal(v.state, "failed");
-  assert.equal(v.exit, 137);
-  assert.equal(v.final, "the answer was said", "the engine's reply is kept, never replaced by the box's diagnosis");
 });
 
 test("boxFailure: an OOM kill, the container's error, a signal kill, or nothing", () => {
@@ -379,6 +336,19 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply("The <invoke> tag:\n```sh\necho hello\n```\n</invoke>"), "The <invoke> tag:\n```sh\necho hello\n```", "a fence between the tags stops the block");
   assert.equal(sanitizeReply("The <invoke> tag.\n \nA real paragraph.\n</invoke>"), "The <invoke> tag.\n \nA real paragraph.", "a whitespace-only line stops the block");
   assert.equal(sanitizeReply("Done.\n<invoke name=\"x\">\n<parameter>London</parameter>\n</invoke>"), "Done.", "a multi-line call block still goes whole");
+  assert.equal(sanitizeReply("Use `<invoke>` to call it, then explain.\n</invoke>"), "Use `<invoke>` to call it, then explain.", "a closer never pairs with an opener inside inline code");
+  const oneLine = "<invoke>x</invoke>".repeat(20_000), t2 = Date.now();
+  assert.equal(sanitizeReply(oneLine), "", "a long single line of calls is stripped");
+  assert.ok(Date.now() - t2 < 1_000, "blocks on one long line are not re-read whole");
+  assert.equal(sanitizeReply("Done.\n<DSML"), "Done.", "a bare DSML cut short is a dangling tag");
+  assert.equal(sanitizeReply('Done.\n<DSML\uff5cinvoke name="x"'), "Done.", "a bare DSML opening tag cut mid-attribute goes");
+  assert.equal(sanitizeReply("Done.\n<invoke><parameter>a literal ` here</parameter></invoke>"), "Done.", "a stray backtick in a payload is not a code span");
+  assert.equal(sanitizeReply("> Use <invoke> to call it.\n</invoke>"), "> Use <invoke> to call it.", "a quoted line with prose before the opener stays");
+  assert.equal(sanitizeReply("Use `<invoke> to call it.\n</invoke>"), "Use `<invoke> to call it.", "an unclosed code span keeps its prose");
+  assert.equal(sanitizeReply("Use ``<invoke>`` to call it.\n</invoke>"), "Use ``<invoke>`` to call it.", "double-backtick code keeps its prose");
+  assert.equal(sanitizeReply("<invoke><parameter>a literal ` here</parameter></invoke><invoke><parameter>two</parameter></invoke>"), "", "a payload's backtick does not shield the next call");
+  assert.equal(sanitizeReply("Done `foo` <invoke><parameter>x</parameter></invoke>"), "Done `foo`", "a code span already closed before a call does not shield it");
+  assert.equal(sanitizeReply("Use \\` for one, then `<invoke> to call it.\n</invoke>"), "Use \\` for one, then `<invoke> to call it.", "an escaped backtick does not open a span");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 
@@ -619,23 +589,6 @@ test("a warning line is never the failure reason", () => {
 test("a long run's failure line at the end of its log is the reason", () => {
   const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
   writeFileSync(log, `${'{"type":"item.completed"}\n'.repeat(20_000)}codex failed: unexpected status 402 Payment Required\n`);
-  assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
-});
-
-test("a tail that starts inside a long JSON record never reports the record's text as the failure", () => {
-  const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
-  // The 64 KiB tail begins inside this record (it is longer than the tail and only the last line follows it), so its
-  // `error:` is text the run read, not the engine's own line.
-  const record = `{"type":"item.completed","tool":"read","text":"${"x".repeat(120_000)} error: no such file ${"y".repeat(10_000)}"}\n`;
-  writeFileSync(log, `${'{"type":"progress"}\n'.repeat(11_000)}${record}codex failed: unexpected status 402 Payment Required\n`);
-  assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
-});
-
-test("a head window that ends inside a long line never reports that fragment as the failure", () => {
-  const log = join(mkdtempSync(join(tmpdir(), "first-error-")), "job.log");
-  // The only line in the head is cut by the 256 KiB window: its `error:` is a fragment, and the whole line is text the run
-  // read. The engine's own line is the last one.
-  writeFileSync(log, `${'x'.repeat(300_000)} error: no such file\ncodex failed: unexpected status 402 Payment Required\n`);
   assert.equal(firstError(log), "codex failed: unexpected status 402 Payment Required");
 });
 

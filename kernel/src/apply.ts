@@ -18,7 +18,7 @@
 // containing the commit it failed and is not run again.
 // A restart is the normal path (the apply restarts the kernel): writes.ts resumes a claimed kernel.apply here.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import { existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import { join } from "node:path";
@@ -91,7 +91,7 @@ export type Read = { files: string[]; texts: { base: Record<string, string>; hea
  */
 export function readDigest(c: Read): string {
   const sorted = (t: Record<string, string>) => Object.entries(t).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
-  return createHash("sha256").update(JSON.stringify({ files: [...c.files].sort(), base: sorted(c.texts.base), head: sorted(c.texts.head), diff: c.diff })).digest("hex");
+  return sha256(JSON.stringify({ files: [...c.files].sort(), base: sorted(c.texts.base), head: sorted(c.texts.head), diff: c.diff }));
 }
 /** A unit as `systemctl --user show` reads it. */
 export type Unit = { loaded: boolean; active: string; sub: string; result: string };

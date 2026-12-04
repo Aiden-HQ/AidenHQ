@@ -68,7 +68,7 @@ async function main() {
   };
 
   const jobs = sel.suites.map((s: Suite) => ({ name: s.name, cwd: join(root, s.dir ?? s.name), cmd: s.run ?? "bun run test" }));
-  jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node scripts/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node scripts/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
+  jobs.push({ name: "supply-chain", cwd: root, cmd: `s=0; node modules/ci/template/.github/supply-chain/npm-age.ts ${mergeBase} HEAD || s=1; node modules/ci/template/.github/supply-chain/pins.ts ${mergeBase} HEAD || s=1; exit $s` });
   const run = (j: { name: string; cwd: string; cmd: string }) => new Promise<boolean>((done) => {
     const log = join(tmp, `${j.name.replace(/\W/g, "_")}.log`);
     const t0 = Date.now();

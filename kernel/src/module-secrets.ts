@@ -8,7 +8,7 @@ import { randomBytes } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, renameSync, statSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import type { SetupField } from "./admin.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 
 /** A whole map pasted through save_secret is at most this much (the brief's 64 KB). */
 export const MAP_MAX = 64 * 1024;

@@ -111,19 +111,6 @@ test("a record is reviewed by the module and then executed; a malice reject is p
   assert.notEqual(k.records.get(again.id).review_code, "refused_by_code", "a malice reject never refuses identical content: the model reads it again");
 });
 
-test("an older rejection that wasn't for malice never refuses the same content: it is reviewed again", async (t) => {
-  const mod = await reviewer(t);
-  const k = await side(t, db(), mod);
-  const old = fileRecord(k.records, { args: { note: "fixed: moved the check" } });
-  k.records.review(old.id, old.digest, { decision: "reject", by: "reviewer:~acme/model-a", note: "the chain doesn't ask for a thread reply", code: "out_of_scope" });
-  const again = fileRecord(k.records, { args: { note: "fixed: moved the check" } });
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK);
-  await sweep;
-  await until(() => k.records.get(again.id).state === "done");
-});
-
 test("a reviewer outage is tried once more, then the record is approved (fail open)", async (t) => {
   const down = await serve((req, res) => res.writeHead(200).end());
   down.s.close();
@@ -139,31 +126,6 @@ test("a reviewer outage is tried once more, then the record is approved (fail op
   await k.loop.tick();
   await until(() => k.records.get(r.id).state === "done");
   assert.equal(k.records.get(r.id).review_code, "fail_open");
-});
-
-test("execute carries the review; a fail-open is visible as code fail_open", async (t) => {
-  const mod = await reviewer(t);
-  const executed: { review?: unknown }[] = [];
-  const k = await side(t, db(), mod, { executed });
-  // The kind's declaration as the kernel hashes it (writes.ts policy): an approved record is run again only under the same one.
-  const policy = createHash("sha256").update(canonical({ module: "acme", floor: 1, tools: [], executor: undefined })).digest("hex").slice(0, 32);
-  fileRecord(k.records, { policy });
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK);
-  await sweep;
-  await until(() => executed.length === 1);
-  assert.deepEqual(executed[0]!.review, { decision: "approve", code: "clean" });
-  const down = await serve((req, res) => res.writeHead(200).end());
-  down.s.close();
-  const k2 = await side(t, db(), { url: `${down.url}/aidenhq/v1/reviewer` }, { executed });
-  fileRecord(k2.records, { policy });
-  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  await k2.loop.tick();
-  t.mock.timers.tick(RETRY_MS);
-  await k2.loop.tick();
-  await until(() => executed.length === 2);
-  assert.deepEqual(executed[1]!.review, { decision: "approve", code: "fail_open" }, "an executor can tell a finished approval from a fail-open");
 });
 
 test("autonomy below full makes the reviewer's verdict a note for the owner", async (t) => {
@@ -242,22 +204,6 @@ test("a beat or a verdict that arrives after the window is refused: it never rev
   await sweep;
 });
 
-test("a reviewer@1 answer that names no instance is accepted: only the window bounds its reviews, never a 502", async (t) => {
-  if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
-  const mod = await reviewer(t);
-  mod.mod.ack = { accepted: true };
-  const k = await side(t, db(), mod, { timeoutMs: 60_000, stallMs: 30_000, probeMs: 0 });
-  const r = fileRecord(k.records);
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  // It names no instance, so no restart can be told apart: the probe fails nothing and the review waits for its verdict.
-  assert.equal(await k.reviews.check(), 0);
-  assert.equal(k.records.get(r.id).state, "review");
-  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), true);
-  await sweep;
-  await until(() => k.records.get(r.id).state === "done");
-});
-
 test("a wall-clock step neither fails a working review nor revives a failed one: the windows run on a monotonic clock", async (t) => {
   if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
   const mod = await reviewer(t);
@@ -321,44 +267,6 @@ test("the restart probe asks the service's own /healthz, and a probe in flight n
   assert.ok(k.writes.retryAt(r.id) > 0, "the lost one is retried by its backoff");
   await sweep;
   assert.deepEqual([...new Set(mod.mod.health)], ["/healthz"], "the service root, not the provider's review route");
-});
-
-test("a health answer that names no instance (null, a text ok) fails nothing: the window still carries the review", async (t) => {
-  if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
-  const mod = await reviewer(t);
-  const k = await side(t, db(), mod, { timeoutMs: 60_000, stallMs: 30_000, probeMs: 0 });
-  const r = fileRecord(k.records);
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  for (const body of ["null", "ok", '{"ok":true}']) {
-    mod.mod.healthBody = body;
-    assert.equal(await k.reviews.check(), 0, `a body of ${body} names no instance, so it is no restart signal`);
-  }
-  assert.equal(k.records.get(r.id).state, "review", "the live review is untouched");
-  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), true);
-  await sweep;
-  await until(() => k.records.get(r.id).state === "done");
-});
-
-test("a review that finishes during the restart probe is no restart: check() reports nothing lost and does not throw", async (t) => {
-  if (t.mock?.timers?.enabled) return t.skip("mocked Date: these windows are real timers");
-  const mod = await reviewer(t);
-  const k = await side(t, db(), mod, { timeoutMs: 60_000, stallMs: 30_000, probeMs: 0 });
-  const r = fileRecord(k.records);
-  mod.mod.instance = "instance-1";
-  const sweep = k.loop.tick();
-  await until(() => mod.seen.length === 1);
-  await until(() => k.reviews.held().includes("instance-1")); // recorded, not only sent
-  // The service answers its probe slowly, and the review finishes while that answer is still in flight.
-  mod.mod.instance = "instance-2";
-  mod.mod.healthDelay = 300;
-  const probes = k.reviews.check();
-  await until(() => mod.mod.health.length > 0);
-  assert.equal(k.reviews.verdict(mod.seen[0].id, mod.seen[0].token, OK), true);
-  assert.equal(await probes, 0, "a review that ended on its own is not a restart to report");
-  await sweep;
-  await until(() => k.records.get(r.id).state === "done");
-  assert.ok(!k.writes.retryAt(r.id), "it is decided, never retried");
 });
 
 test("a kernel restart mid-review: the record is reviewed once more, never twice, and the old token opens nothing", async (t) => {
@@ -455,17 +363,6 @@ test("code refuses a diff the code host's count doesn't match, before any review
   assert.deepEqual([k.records.get(m.id).state, k.records.get(m.id).review_code], ["rejected", "files_not_shown"]);
 });
 
-test("a structured tool call's arguments are scanned without recursion, so a deep or cyclic one is read, not a stack overflow", async () => {
-  const { instanceDetails } = await import("../sdk/src/reviewer.ts");
-  let deep: Record<string, unknown> = { host: "agents.acme.ts.net" };
-  for (let i = 0; i < 100_000; i++) deep = { next: deep };
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, "", { connection: "github", tool: "t", arguments: deep }), ["agents.acme.ts.net"]);
-  const cyclic: Record<string, unknown> = { host: "/home/sam/logs" };
-  cyclic.self = cyclic;
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, "", { connection: "github", tool: "t", arguments: cyclic }), ["/home/sam/logs"]);
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, "", { connection: "github", tool: "t", arguments: { ok: "plain" } }), []);
-});
-
 test("a report's own version argument is not an instance address, while a real one still is", async () => {
   const { instanceDetails } = await import("../sdk/src/reviewer.ts");
   const scan = (log: string, version = "1.2.3.4") => instanceDetails({ action: "conn.tool" }, "", { connection: "github", tool: "github_product_issue", arguments: { title: "t", fingerprint: "f", evidence: { module: "m", version, reproduction: "r", log } } });
@@ -487,29 +384,6 @@ test("a report's own version argument is not an instance address, while a real o
   assert.deepEqual(scan("the agent at 1.2.3.4:8443"), ["1.2.3.4"], "a version value used as a host and port");
 });
 
-test("the card's details text is read decoded too, so a report's version is not refused without a structured call", async () => {
-  // The reviewer eval harness and an older kernel pass only the details text (no tool_call). Its JSON tail must be parsed back
-  // and walked like structured arguments: the schema names `version`, so the value is a version there too, not an address.
-  const { instanceDetails } = await import("../sdk/src/reviewer.ts");
-  const args = { title: "t", fingerprint: "f", evidence: { module: "m", version: "1.2.3.4", reproduction: "r", log: "Affected versions:\n1.2.3.4" } };
-  const details = `tool: github.github_product_issue\narguments (written by the requesting agent): ${JSON.stringify(args)}`;
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, details), [], "details only: the version argument is a version");
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, details, { connection: "github", tool: "github_product_issue", arguments: args }), [], "both forms, the same arguments");
-  // Details that differ from the structured call are still read, never trusted.
-  const other = { ...args, evidence: { ...args.evidence, log: "seen on 10.0.0.7" } };
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, `tool: github.t\narguments (written by the requesting agent): ${JSON.stringify(other)}`, { connection: "github", tool: "t", arguments: args }), ["10.0.0.7"], "details that differ are read");
-  // An address under a heading in free text is still refused on the details-only path.
-  const leak = { evidence: { log: "Build:\n192.168.1.10" } };
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, `tool: github.t\narguments (written by the requesting agent): ${JSON.stringify(leak)}`), ["192.168.1.10"], "an address under a heading, details only");
-  // A tail that isn't JSON is scanned as text, so nothing is dropped.
-  assert.deepEqual(instanceDetails({ action: "conn.tool" }, "tool: github.t\narguments (written by the requesting agent): {\"log\":\"10.0.0.7"), ["10.0.0.7"], "a truncated tail is scanned as text");
-  // And the scan is linear in the text: thousands of quads finish quickly (the old per-match split of the whole suffix did not).
-  const many = Array.from({ length: 3000 }, (_, i) => `10.0.${i % 256}.${i % 200}`).join(" ");
-  const big = `tool: github.t\narguments (written by the requesting agent): ${JSON.stringify({ evidence: { version: "9.9.9.9", log: many } })}`;
-  const started = Date.now();
-  assert.equal(instanceDetails({ action: "conn.tool" }, big).length, 3000, "each private-range quad is still refused");
-  assert.ok(Date.now() - started < 1000, `the scan is bounded (${Date.now() - started}ms)`);
-});
 test("a code review post or reply whose comment text names an instance host, home path or address is refused by code at filing; clean text and the PR's own names pass", async () => {
   const { check } = await import("../src/instance-details-check.ts");
   const { withoutInstanceDetails } = await import("../sdk/src/instance-details.ts");

@@ -1,7 +1,7 @@
 # Upstream postgres 17.12 on a trixie base that predates fixes for zlib1g, libc and krb5 (CVE-2026-85091, CVE-2026-19499 and others, DSA-6650-1): the installs below pull the trixie-security versions over it.
 # Installs stay unpinned (an apt pin without a release arm is dated against noble, which lists no Debian revision); the krb5 install asserts its version floor so a stale mirror fails the build. CVE-2026-107778 is wont-fix upstream.
 # PostgreSQL stays 17.12 with the upstream entrypoint, locale and uid, so the existing app-warehouse_pgdata volume needs no upgrade.
-FROM postgres:17.12@sha256:b60e90042aa6b8dbecd58e224b3e36114dbf8ad754465264c2476ad58a86e45c
+FROM postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g
 RUN apt-get update && apt-get install -y --no-install-recommends libc6 libc-bin libc-l10n locales
 # krb5 must reach trixie-security's +deb13u2: the installed version is asserted so a stale mirror fails the build.
@@ -12,6 +12,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-
         || { echo "$p is ${v:-not installed}, below 1.21.3-5+deb13u2" >&2; exit 1; }; \
     done
 # pgvector for task search (docs/design/task-search.md), from the base's PGDG trixie repo; apps-mcp's sql/sources.sql creates the extension.
+# apt-source: https://apt.postgresql.org/pub/repos/apt trixie-pgdg main
 RUN apt-get update && apt-get install -y --no-install-recommends postgresql-17-pgvector=0.8.7-1.pgdg13+2
 RUN rm -rf /var/lib/apt/lists/*
 # gosu 1.20's prebuilt binary carries go1.24.6 stdlib advisories: rebuilt from source with Go 1.26.11, sha256-verified per architecture (amd64, arm64), in the final stage because a golang stage would join image-scan's registry scan. Toolchain and sources are deleted before the layer ends; .github/image-scan-exceptions.yaml ignores this path while the final `RUN gosu --version` is present.

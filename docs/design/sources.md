@@ -63,7 +63,9 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   pass is only an outage 30 minutes after the last good one (slack's is an hour).
   The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
   `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
-  pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
+  pass is retired, so its detector key recovers within one tick instead of after the 8-day window. A scope left behind by a
+  rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
+  last good pass, so one failure with nothing after it is not "every pass has failed".
   A writer whose API gives a reliable total for a scope it read to its end records `total` and `fetched` on that pass
   (`SourceStore.run`'s `pass.complete`; HubSpot first); the Fleet Steward flags a scope whose last two such passes both fetched fewer.
 

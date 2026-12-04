@@ -41,7 +41,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
 
   async function firstWeekPublished(env: ReturnType<typeof makeEnv>) {
     const [week1, week2] = occurrences();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:05:00+01:00",
@@ -53,7 +53,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: CONTENT,
     })) as { status: string; event_id?: string };
     expect(m1.status).toBe("matched");
     expect(m1.event_id).toBe("evt_week1");
@@ -66,7 +65,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     await firstWeekPublished(env);
     const [week1, week2] = occurrences();
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -79,7 +78,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
     expect(m2.event_id).not.toBe("evt_week1");
@@ -100,7 +98,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     await firstWeekPublished(env);
     const [, week2] = occurrences();
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -115,7 +113,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
     expect(m2.status).toBe("matched");
@@ -128,7 +125,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const [week1, week2] = occurrences();
 
     // A running doc's title can keep the series' original date while this week's edit moves the mtime.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -141,7 +138,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
     // The title still names week 1 while the edit belongs to week 2: nothing may be published to
@@ -160,7 +156,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
   it("folds a later week's shifted event id onto that week's row, not the series' first row", async () => {
     const env = weeklyEnv();
     const [week1, week2] = occurrences();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:05:00+01:00",
@@ -172,11 +168,10 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: CONTENT,
     });
     await env.app.meetings.publish(v1.source_id, EXTRACTION);
 
-    const w2 = env.app.meetings.registerDriveDocument({
+    const w2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -188,7 +183,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
     expect(m2.status).toBe("matched");
     expect(m2.event_id).toBe("evt_week2");
@@ -203,7 +197,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
       end: "2026-12-08T14:30:00+01:00",
       attendees: people("Alice", "Bob", "Alex"),
     });
-    const v4 = env.app.meetings.registerDriveDocument({
+    const v4 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:30:00+01:00",
@@ -215,7 +209,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [w2Shifted],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two, one more edit.`,
     })) as { status: string; event_id?: string };
     expect(m4.status).toBe("matched");
     expect(m4.event_id).toBe("evt_week2");
@@ -225,7 +218,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const [week1] = occurrences();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:05:00+01:00",
@@ -237,11 +230,10 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: CONTENT,
     });
     await env.app.meetings.publish(v1.source_id, EXTRACTION);
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:20:00+01:00",
@@ -254,7 +246,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nA trivial re-save.`,
     })) as { status: string; event_id?: string };
 
     expect(m2.status).toBe("matched");
@@ -278,7 +269,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     // The workflow centres its calendar window on the title's still-stale date, so this week's
     // occurrence is not among the offered events. The edit time (this week) contradicts the title
     // (last week), so no offered event may auto-match: last week's note would be overwritten.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -291,7 +282,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
     expect(m2.event_id).not.toBe("evt_week1");
@@ -304,7 +294,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const [, week2] = occurrences();
 
     // Revision 2's own title and edit time place it in this week's occurrence.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -326,7 +316,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [occurrences()[0]!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
 
     // The stale week-1 user decision must not be returned without scoring, and scoring another
@@ -352,7 +341,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const week1Source = await firstWeekPublished(env);
     await env.app.meetings.resolve(week1Source, "evt_week1");
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -377,7 +366,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const [week1] = occurrences();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:05:00+01:00",
@@ -389,13 +378,12 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: CONTENT,
     });
     await env.app.meetings.publish(v1.source_id, EXTRACTION);
     await env.app.meetings.resolve(v1.source_id, "evt_week1");
 
     // A trivial re-save within the chosen occurrence's window: the owner's decision still applies.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:20:00+01:00",
@@ -414,7 +402,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nA trivial re-save.`,
     })) as { status: string; event_id?: string };
     expect(m2).toMatchObject({ status: "matched", event_id: "evt_week1" });
   });
@@ -424,7 +411,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const week1Source = await firstWeekPublished(env);
     const [week1] = occurrences();
     // A later revision goes to review, so the owner's reply names a candidate number.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -436,7 +423,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { review_task?: { issue_id: string } };
     expect(review.review_task).toBeDefined();
     const issueId = review.review_task!.issue_id;
@@ -456,7 +442,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const [week1, week2] = occurrences();
 
     // Revision 2 belongs to week 2's occurrence, but a stale user decision already linked it to week 1.
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -478,7 +464,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [week1!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; event_id?: string };
     // A stale user link is dropped; the re-scored occurrence waits for the owner's pick, not auto-matched.
     expect(m2).toMatchObject({ status: "needs_review" });
@@ -498,7 +483,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     await env.app.meetings.resolve(week1Source, "evt_week1");
     const [, week2] = occurrences();
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -535,7 +520,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [occurrences()[0]!, week2!],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string };
     expect(m2.status).toBe("needs_review");
   });
@@ -544,7 +528,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const env = weeklyEnv();
     await firstWeekPublished(env);
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -557,7 +541,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { review_task?: { issue_id: string } };
     const issueId = review.review_task!.issue_id;
     env.paperclip.userComment(issueId, "pick 1");
@@ -587,7 +570,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [occurrences()[1]!, twin],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { status: string; review_task?: { issue_id: string; state: string } };
     expect(m2.status).toBe("needs_review");
     expect(m2.review_task?.issue_id).toBe(issueId);
@@ -597,7 +579,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
 
   it("leaves a review reply unapplied when it fails for a reason that is not the user's", async () => {
     const env = makeEnv();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_broken_1",
       title: "Unrelated - 2026-12-08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -609,7 +591,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: CONTENT,
     })) as { review_task?: { issue_id: string } };
     const issueId = review.review_task!.issue_id;
     env.paperclip.userComment(issueId, "pick 1");
@@ -632,7 +613,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const env = makeEnv();
     env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
     const [week1] = occurrences();
-    const v1 = env.app.meetings.registerDriveDocument({
+    const v1 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T20:30:00+01:00",
@@ -651,14 +632,14 @@ describe("a recurring series document's revision resolves to its own occurrence"
     await env.app.meetings.resolve(v1.source_id, "evt_week1");
     const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
     expect(() => gate.assertPublishable(v1.source_id)).not.toThrow();
-    const m1 = (await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] }, source_text: CONTENT })) as { status: string; event_id?: string };
+    const m1 = (await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
     expect(m1).toMatchObject({ status: "matched", event_id: "evt_week1" });
   });
 
   it("ignores a reply that predates the review's reopen", async () => {
     const env = weeklyEnv();
     await firstWeekPublished(env);
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -670,7 +651,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { review_task?: { issue_id: string } };
     const issueId = review.review_task!.issue_id;
     // A historical "pick 1" from before the reopen must not authorize the new candidate 1.
@@ -683,7 +663,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
       .run(v2.source_id, issueId, "2026-12-08T15:12:00.000Z");
     env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
     const twin = event({ id: "evt_week2_twin", title: "Product Weekly", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
-    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] } });
     expect(await env.app.meetings.syncReviews()).toBe(0);
     const decision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v2.source_id) as { decided_by: string };
     expect(decision.decided_by).toBe("matcher");
@@ -692,7 +672,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
   it("retries a reopen Paperclip refused on the next scan", async () => {
     const env = weeklyEnv();
     await firstWeekPublished(env);
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -704,7 +684,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { review_task?: { issue_id: string } };
     const issueId = review.review_task!.issue_id;
     env.paperclip.userComment(issueId, "pick 1");
@@ -719,7 +698,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const twin = event({ id: "evt_week2_twin", title: "Product Weekly", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
 
     env.paperclip.refuseUpdates = true;
-    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] } });
     expect(env.paperclip.issues.get(issueId)!.status).toBe("done");
 
     // The next scan retries the reopen instead of waking an agent on a closed task.
@@ -732,7 +711,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const env = weeklyEnv();
     await firstWeekPublished(env);
     const [week1] = occurrences();
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -748,12 +727,12 @@ describe("a recurring series document's revision resolves to its own occurrence"
     env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
 
     // First attempt with only last week offered: no confident match, still a review to make.
-    const first = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] }, source_text: `${CONTENT}\nWeek two notes.` })) as { status: string };
+    const first = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] } })) as { status: string };
     expect(first.status).toBe("needs_review");
 
     // The reply to the first call was lost, and this time scoring would confidently pick week 2:
     // the owner's re-pick is still required, so nothing auto-matches.
-    const retry = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!], hints: { title_guesses: [], people: [] }, source_text: `${CONTENT}\nWeek two notes.` })) as { status: string; event_id?: string };
+    const retry = (await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
     expect(retry.status).toBe("needs_review");
     expect(retry.event_id).toBeUndefined();
 
@@ -766,7 +745,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
   it("updates the reopened review's visible candidate list", async () => {
     const env = weeklyEnv();
     await firstWeekPublished(env);
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-08T15:05:00+01:00",
@@ -778,7 +757,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
       calendar_status: "ok",
       events: [event({ id: "evt_other", title: "Facilities Review", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Zoe") })],
       hints: { title_guesses: [], people: [] },
-      source_text: `${CONTENT}\nWeek two notes.`,
     })) as { review_task?: { issue_id: string } };
     const issueId = review.review_task!.issue_id;
     env.paperclip.userComment(issueId, "pick 1");
@@ -791,7 +769,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
       .run(v2.source_id, issueId, "2026-12-08T15:12:00.000Z");
     env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v2.source_id);
     const twin = event({ id: "evt_week2_twin", title: "Product Weekly", start: "2026-12-08T14:00:00+01:00", end: "2026-12-08T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
-    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+    await env.app.meetings.match({ source_id: v2.source_id, calendar_status: "ok", events: [occurrences()[1]!, twin], hints: { title_guesses: [], people: [] } });
 
     const description = env.paperclip.issues.get(issueId)!.input.description;
     expect(description).toContain("Likely matches");
@@ -814,7 +792,7 @@ describe("a recurring series document's revision resolves to its own occurrence"
       .run(JSON.stringify(listed), week1Source);
     await env.app.meetings.resolve(week1Source, "evt_week1");
 
-    const v2 = env.app.meetings.registerDriveDocument({
+    const v2 = env.app.meetings.storeDriveDocument({
       file_id: "drive_series_1",
       title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
       modified_time: "2026-12-01T15:20:00+01:00",

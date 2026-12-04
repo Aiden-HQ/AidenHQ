@@ -15,6 +15,7 @@ import { canonicalNotePath } from "./render/notes.js";
 import { resolveVaultPath } from "./util/paths.js";
 import { Vault } from "./vault/vault.js";
 import { VoiceGuide } from "./voice/voice.js";
+import { type DriveRead, kernelDriveRead } from "./drive.js";
 
 export interface App {
   cfg: Config;
@@ -45,7 +46,7 @@ export function paperclipFromConfig(cfg: Config, log: Logger): PaperclipApi | un
   return new HttpPaperclipApi(base_url, company_id, key);
 }
 
-export function createApp(cfg: Config, log: Logger, overrides: { db?: Db; paperclip?: PaperclipApi | null; now?: () => number } = {}): App {
+export function createApp(cfg: Config, log: Logger, overrides: { db?: Db; paperclip?: PaperclipApi | null; now?: () => number; drive?: DriveRead } = {}): App {
   const db = overrides.db ?? openDb(cfg.data.db_path);
   const paperclip = overrides.paperclip === null ? undefined : (overrides.paperclip ?? paperclipFromConfig(cfg, log));
   const store = new SourceStore(db);
@@ -53,7 +54,9 @@ export function createApp(cfg: Config, log: Logger, overrides: { db?: Db; paperc
   const vault = new Vault(cfg.vault);
   const router = new Router(cfg, db, vault);
   const tasks = new TaskService(db, paperclip, log);
-  const meetings = new MeetingService(cfg, db, store, scanner, vault, router, tasks, log);
+  const tokenFile = process.env.MEETINGS_TOKEN_FILE;
+  const drive = overrides.drive ?? (tokenFile ? kernelDriveRead(process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", tokenFile) : undefined);
+  const meetings = new MeetingService(cfg, db, store, scanner, vault, router, tasks, log, drive);
   return { cfg, db, vault, knowledge: new KnowledgeBases(cfg.knowledge), meetings, voice: new VoiceGuide(cfg, vault, log, overrides.now), paperclip, log };
 }
 

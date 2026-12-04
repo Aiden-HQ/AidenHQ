@@ -11,19 +11,20 @@
 // - parked waits: the pinned sweep blocks any `todo`/`in_progress`/`in_review` issue whose assignee is not invokable, so a settled wait is
 //   parked in `backlog` and restored once when the wait ends (`in_progress`, or `in_review` for a review task). A restore into a scanned
 //   status is re-parked at once from the task's own event; the settle tick is a backstop.
-// - early ends: a wait is made due now when what it waits for is recorded after it: a task `on` names closes; a PR or issue it names
-//   reaches a terminal state; or a deploy wait's merge is deployed (`pr.deployed`, `deploy.applied`). Also when the owner moves its task
-//   to todo on the board. `on` refs end only an agent's own wait; an unresolved ref or an event recorded before the wait changes nothing.
+// - early ends: a wait is made due now when what its typed `on` names is recorded after it: the task closes; the PR or issue reaches a
+//   terminal state; or, `until: "deployed"`, the merge is deployed (`pr.deployed`, `deploy.applied`). Also when the owner moves its task
+//   to todo on the board. `on` ends only an agent's own wait; an unresolved ref or an event recorded before the wait changes nothing.
 import type { Api } from "./channels.ts";
 import type { DatabaseSync } from "node:sqlite";
 import { inTx, iso, type Log } from "./factlog.ts";
 import type { Facts } from "./facts.ts";
 import type { TaskStateRead } from "./task-state-read.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
 import type { Wakes } from "./wakes.ts";
 import type { AskTo, Escalate } from "./escalate.ts";
 import { CODEHOSTS } from "./codehost.ts";
 import { TTL_MS } from "./records.ts";
+import type { WaitOn } from "../sdk/src/task-state-types.ts";
 
 export const IDLE_AFTER_MS = 15 * 60_000;
 export const IDLE_CAP = 3;
@@ -41,21 +42,11 @@ const INVOKABLE = new Set(["active", "idle", "running"]);
 /** The status an ended wait goes back to. Never `todo`: that move files a status wake, a second job beside the wait's. */
 const RESUMED = "in_progress";
 const CLOSED = new Set(["done", "cancelled"]);
-const TASK_REF = /\b[A-Z][A-Z0-9]{1,9}-\d{1,7}\b/g;
-const PR_REF = /([\w.-]+)\/([\w.-]+)(?:#|\/(?:pull|issues)\/)(\d{1,7})\b/g;
-const BARE_PR = /(?<![\w/#])#(\d{1,7})\b/g;
-const REPO_REF = /(?<![\w.-])([\w.-]{1,100})\/([\w.-]{1,100})(?![\w#/-])/g;
-const SHA_REF = /\b[0-9a-f]{7,40}\b/g;
-const DEPLOY_WORD = /\b(deploy(?:s|ed|ing|ment|ments)?|live|generation|generations|production|prod)\b/i;
-const TERMINAL_WORD = /\b(merg(?:e|es|ed|ing)|clos(?:e|es|ed|ing)|land(?:s|ed)?)\b/i;
-const DEPLOY_CONDITION = /\b(?:is|be|gets?|goes?|once|when|until|after)\s+(?:deployed|live)\b|\b(?:to|in|into|on)\s+(?:production|prod)\b|\bdeploy(?:ed|ment|s)?\b|\bgenerations?\b/i;
-/** The agent's own next step after the merge ("so I can deploy it"), not a condition on a deployment. Only a clause with the agent as subject; "then is deployed" stays. */
-const DEPLOY_FOLLOWUP = /\b(?:so|then|before|afterwards?)\b[\s\S]{0,40}?\b(?:I|we)\b[\s\S]*\bdeploy/i;
-/** "merges, then deploy it": an imperative is the agent's own next step too, read only where `deploy` takes an object or ends the words; "then deploy is required" is a condition that stays. */
-const DEPLOY_FOLLOWUP_IMPERATIVE = /\b(?:so|then|before|afterwards?)\b[\s,]{0,3}deploy(?:\s+(?:it|them|this|that|the|a|an)\b[^.;]*|\s*[.!]?\s*$)/gi;
-const DEPLOY_PLACE = /\b(?:to|in|into|on)\s+(?:production|prod)\b|\b(?:live|generations?|deployed)\b/i;
-/** Whether the wait's own words make the deploy a condition (follow-up clauses are cut first). */
-const conditionDeploy = (x: string) => DEPLOY_CONDITION.test(x.replace(DEPLOY_FOLLOWUP, "").replace(DEPLOY_FOLLOWUP_IMPERATIVE, (m) => (DEPLOY_PLACE.test(m) ? m : "")));
+/** `on`, the one thing an agent's wait ends on (WaitOn): a PR or issue, a commit, or a task. Anything else is a timed wait (`until`). */
+const REF = /^[\w.-]{1,100}\/[\w.-]{1,100}#\d{1,7}$/;
+const SHA = /^[0-9a-f]{7,40}$/;
+const TASK = /^[A-Za-z0-9][\w-]{0,99}$/;
+const ON_FORMS = 'on is {ref: "owner/repo#N", until: "merged" | "closed" | "deployed"}, {sha: "<7 to 40 hex>", until: "merged" | "deployed"} or {task: "<identifier>"}; wait on anything else (a card, a person) with until';
 
 const MERGE_WINDOW = 30 * DAY;
 
@@ -73,7 +64,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   owner: Api;
   escalate?: Pick<Escalate, "ask" | "record" | "delegator">;
   team?: (agent: string) => boolean;
-  /** The product repository (owner/name): the only repo a deploy wait can mean (generations.ts writes pr.deployed for it alone). */
+  /** The product repository (owner/name): the only repo a deploy wait can name (generations.ts writes pr.deployed for it alone). */
   product?: string;
   now?: () => number; log?: Log;
 }) {
@@ -262,9 +253,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const w = q("SELECT key, task, agent, cause FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL ORDER BY at DESC LIMIT 1").get(task) as OpenWait | undefined;
     const f = w && (q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined);
     if (!w || !f) return undefined;
-    let data: { reason?: unknown; note?: unknown; on?: unknown } = {};
+    let data: { reason?: unknown; on?: unknown } = {};
     try { data = JSON.parse(f.data) as typeof data; } catch { /* a wait with no readable words: its time still stands */ }
-    return { w, seq: f.seq, at: f.at, reason: String(data.reason ?? ""), note: String(data.note ?? ""), on: typeof data.on === "string" ? data.on : "" };
+    return { w, seq: f.seq, at: f.at, reason: String(data.reason ?? ""), on: data.on };
   };
   /** Whether a recorded wait (`work.waiting` on `wait:<task>`) has no `work.resumed` yet, whether or not its wake is still open. */
   const waitingRecorded = (task: string) => {
@@ -277,91 +268,54 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     wakes.open({ key: `wait:${w.task}:${t}:due`, task: w.task, agent: w.agent, cause: `wait: ${why}. You waited: ${w.cause.replace(/^wait:\s*/, "")}`.slice(0, 300), at: t, replaces: `wait:${w.task}:`, author: "kernel" });
     log("task wait due", { task: w.task, why });
   };
-  /** What happened to something `on` names, recorded after fact `since` (the wait's own: what the kernel learnt after it, whatever time the event carries), as one line, else undefined. A terminal state ends the wait; `on` naming the deploy keeps requiring `pr.deployed`. */
-  function happened(task: string, on: string, since: number, reason = "", armed = ""): string | undefined {
-    for (const ident of new Set(on.match(TASK_REF) ?? [])) {
-      const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(ident) as { task: string } | undefined)?.task;
-      if (!id || id === task) continue;
+  /** What happened to what `on` names, recorded after fact `since` (the wait's own: what the kernel learnt after it, whatever time the event carries), as one line, else undefined. A terminal state ends the wait; `until: "deployed"` keeps requiring the deploy after a merge. */
+  function happened(task: string, on: WaitOn, since: number, armed: string): string | undefined {
+    if ("task" in on) {
+      const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ? COLLATE NOCASE").get(on.task) as { task: string } | undefined)?.task ?? on.task;
+      if (id === task) return undefined;
       // Any closure after the wait counts, not only the latest status: a task closed and reopened between settle passes still closed.
-      const s = q("SELECT json_extract(data, '$.to') AS to_, seq FROM facts WHERE subject = ? AND type = 'task.status_changed' AND json_extract(data, '$.to') IN ('done', 'cancelled') AND seq > ? ORDER BY seq DESC LIMIT 1").get(`task:${id}`, since) as { to_?: string; seq: number } | undefined;
-      if (s) return `${ident} closed (${s.to_})`;
+      const s = q("SELECT json_extract(data, '$.to') AS to_ FROM facts WHERE subject = ? AND type = 'task.status_changed' AND json_extract(data, '$.to') IN ('done', 'cancelled') AND seq > ? ORDER BY seq DESC LIMIT 1").get(`task:${id}`, since) as { to_?: string } | undefined;
+      return s ? `${on.task} closed (${s.to_})` : undefined;
     }
-    // Deploy words are read with the refs taken out (a repo named `deploy` is where the thing lives). An `on` naming a deploy condition ("merges and is deployed") requires it; an `on` naming only its terminal event treats deploy words as follow-up context (the merge ends it, else a non-deploying repo sleeps to its timer). Only then, or with no event in `on`, does the reason decide.
-    const bare = on.replace(PR_REF, " ").replace(REPO_REF, " ");
-    const deploying = conditionDeploy(bare) || (!TERMINAL_WORD.test(bare) && DEPLOY_WORD.test(reason.replace(PR_REF, " ").replace(REPO_REF, " ")));
-    // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike. The newest occurrence wins (a PR closed, reopened and merged ends at the merge); a close after an already-recorded merge is the merge's own, not an unmerged close.
-    type Ended = { subject: string; type: string; reason?: unknown };
+    const deploying = on.until === "deployed";
     // Only a code host's own fact counts: any module may declare these types, so the kernel stamps the producer into the version.
     const host = `(${CODEHOSTS.map((m) => `substr(version, 1, ${m.length + 1}) = '${m}/'`).join(" OR ")})`;
-    // `seq > since` and `at > armed` bound it to what the kernel learnt after the wait (a delayed historical close must not end a later wait); `at DESC, seq DESC` makes the newest occurrence win.
-    const ending = (where: string, ...args: (string | number)[]) => q(`SELECT subject, type, json_extract(data, '$.state_reason') AS reason FROM facts
-      WHERE seq > ? AND at > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${host} AND ${where} ORDER BY at DESC, seq DESC LIMIT 1`).get(since, armed, ...args) as Ended | undefined;
-    const say = (r: Ended) => {
-      const ref = r.subject.slice(r.subject.indexOf(":") + 1);
-      if (r.subject.startsWith("issue:")) return `${ref} closed (${typeof r.reason === "string" && r.reason ? r.reason : "closed"})`;
-      return r.type === "pr.closed" ? `${ref} closed without merging` : `${ref} merged`;
-    };
-    // A bare deploy wait (`PR #12 goes live`) can only mean the product repo, the only one that deploys. With no product repo known, any repo.
-    const slug = product.toLowerCase();
-    const prs = [...new Set([...on.matchAll(PR_REF)].map((m) => `${m[1]}/${m[2]}#${m[3]}`.toLowerCase()))];
-    for (const ref of prs) {
-      // A close without a merge is a dead end whatever the wording; a merge only ends a deploy-worded wait once it is deployed.
-      const r = ending("lower(subject) IN (?, ?)", `pr:${ref}`, `issue:${ref}`);
-      if (r && !(deploying && r.type === "pr.merged")) return say(r);
-    }
-    // A bare `#N` names a number in every repo. A repo the wait's own words name scopes it alone; with none, the newest PR close or merge of that number. A number only an issue has is no bare PR wait.
-    // A sentence-ending period is not part of a repo name ("in acme/widgets."), while "acme/widgets.sh" keeps its inner dot.
-    const trim = (x: string) => x.replace(/\.+$/, "");
-    // A repo named only in the reason also scopes the `#N`; one `on` names wins. A qualified ref (`acme/widgets#12`, or its `/pull/` URL) names its repo too, which REPO_REF excludes at the `#`.
-    const repos = (x: string) => [...x.matchAll(PR_REF), ...x.matchAll(REPO_REF)].map((m) => `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase()).filter((r) => !r.startsWith("/") && !r.endsWith("/"));
-    const onRepos = repos(on);
-    const reasonRefs = [...reason.matchAll(PR_REF)].map((m) => ({ repo: `${trim(m[1]!)}/${trim(m[2]!)}`.toLowerCase(), n: m[3]! }));
-    const named = new Set(onRepos.length ? onRepos : on.match(BARE_PR) ? repos(reason) : []);
-    for (const m of [...on.matchAll(BARE_PR)]) {
-      // A repo `on` names wins; else a qualified ref in the reason with this number names its repo; only without one is every repo the reason names looked in.
-      const bound = reasonRefs.filter((r) => r.n === m[1]).map((r) => r.repo);
-      const scope = onRepos.length ? [...named] : bound.length ? [...new Set(bound)] : named.size ? [...named] : [];
-      if (scope.length) {
-        for (const repo of scope) {
-          const r = ending("lower(subject) IN (?, ?)", `pr:${repo}#${m[1]}`, `issue:${repo}#${m[1]}`);
-          if (r && !(deploying && r.type === "pr.merged")) return say(r);
-        }
-        continue;
-      }
-      // A bare deploy wait is the product repo's alone (the only repo that deploys); another repo's close is not it.
-      const r = slug && deploying
-        ? ending("lower(subject) = ?", `pr:${slug}#${m[1]}`)
-        : ending("type <> 'issue.closed' AND subject LIKE ?", `pr:%#${m[1]}`);
-      if (r && !(deploying && r.type === "pr.merged")) return say(r);
-    }
     // Deploy facts are the product repo's alone, written by the kernel (generations.ts); no module may claim a deploy.
-    const deployed = (where: string, arg: string) => q(`SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND actor = 'kernel' AND seq > ? AND ${where} ORDER BY seq LIMIT 1`).get(since, arg) as { subject: string; g: unknown } | undefined;
-    const deployNamed = named.size ? [...named] : slug ? [slug] : [];
-    const bareDeploys = [...on.matchAll(BARE_PR)].flatMap((m) => deployNamed.length ? deployNamed.map((repo) => deployed("lower(subject) = ?", `pr:${repo}#${m[1]}`)) : [deployed("subject LIKE ?", `pr:%#${m[1]}`)]);
-    const deploys = [...prs.map((ref) => deployed("lower(subject) = ?", `pr:${ref}`)), ...bareDeploys];
-    const d = deploys.find(Boolean);
-    if (d) return `${d.subject.slice(3)} is deployed (generation ${String(d.g)})`;
-    for (const sha of new Set(on.match(SHA_REF) ?? [])) {
-      // The merge is looked for over the deploy window, not `since` (it may predate the wait), but must itself come after it (`seq > since`): an older one only links the sha to a later deploy.
-      const after = new Date(now() - MERGE_WINDOW).toISOString();
-      const merges = q(`SELECT subject, seq, at FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${sha}%`) as { subject: string; seq: number; at: string }[];
-      for (const m of merges) {
-        const d2 = deployed("lower(subject) = ?", m.subject.toLowerCase());
-        if (d2) return `${sha} (${d2.subject.slice(3)}) is deployed (generation ${String(d2.g)})`;
-        // Its occurrence must be after the wait too: a merge at 10:00 learnt at 10:02 (wait armed 10:01) is not the outcome.
-        if (!deploying && m.seq > since && m.at > armed) return `${sha} (${m.subject.slice(3)}) merged`;
+    const deployed = (subject: string) => q("SELECT subject, json_extract(data, '$.generation') AS g FROM facts WHERE type = 'pr.deployed' AND actor = 'kernel' AND seq > ? AND lower(subject) = ? ORDER BY seq LIMIT 1").get(since, subject) as { subject: string; g: unknown } | undefined;
+    if ("ref" in on) {
+      // GitHub shares one number space: `owner/repo#N` is a PR and an issue alike. `seq > since` and `at > armed` bound it to what the kernel
+      // learnt after the wait, and to what happened after it (a delayed close from before a reopen must not end a wait armed after it);
+      // the newest occurrence wins (a PR closed, reopened and merged ends at the merge).
+      const r = q(`SELECT subject, type, json_extract(data, '$.state_reason') AS reason FROM facts
+        WHERE seq > ? AND at > ? AND type IN ('pr.merged', 'pr.closed', 'issue.closed') AND ${host} AND lower(subject) IN (?, ?) ORDER BY at DESC, seq DESC LIMIT 1`).get(since, armed, `pr:${on.ref}`, `issue:${on.ref}`) as { subject: string; type: string; reason?: unknown } | undefined;
+      // A close without a merge is a dead end whatever the wait; a merge ends a deploy wait only once it is deployed.
+      if (r && !(deploying && r.type === "pr.merged")) {
+        const ref = r.subject.slice(r.subject.indexOf(":") + 1);
+        if (r.subject.startsWith("issue:")) return `${ref} closed (${typeof r.reason === "string" && r.reason ? r.reason : "closed"})`;
+        return r.type === "pr.closed" ? `${ref} closed without merging` : `${ref} merged`;
       }
-      const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${sha}%`) as { g: unknown } | undefined;
-      if (g) return `generation ${String(g.g)} is deployed at ${sha}`;
+      const d = deploying ? deployed(`pr:${on.ref}`) : undefined;
+      return d ? `${d.subject.slice(3)} is deployed (generation ${String(d.g)})` : undefined;
     }
-    return undefined;
+    // The merge is looked for over the deploy window, not `since` (it may predate the wait), but must itself come after it (`seq > since`): an older one only links the sha to a later deploy.
+    const after = new Date(now() - MERGE_WINDOW).toISOString();
+    const merges = q(`SELECT subject, seq, at FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${on.sha}%`) as { subject: string; seq: number; at: string }[];
+    for (const m of merges) {
+      const d = deploying ? deployed(m.subject.toLowerCase()) : undefined;
+      if (d) return `${on.sha} (${d.subject.slice(3)}) is deployed (generation ${String(d.g)})`;
+      // Its occurrence must be after the wait too: a merge at 10:00 learnt at 10:02 (wait armed 10:01) is not the outcome.
+      if (!deploying && m.seq > since && m.at > armed) return `${on.sha} (${m.subject.slice(3)}) merged`;
+    }
+    if (!deploying) return undefined;
+    const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${on.sha}%`) as { g: unknown } | undefined;
+    return g ? `generation ${String(g.g)} is deployed at ${on.sha}` : undefined;
   }
   /** Each wait still to come whose `on` names something that has happened since it was recorded is made due (happened). */
   function early() {
     for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
       try {
         const x = waitOf(task);
-        const why = x?.reason === "agent_wait" && x.on ? happened(task, x.on, x.seq, x.note, x.at) : undefined;
+        const why = x?.reason === "agent_wait" && x.on && typeof x.on === "object" ? happened(task, x.on as WaitOn, x.seq, x.at) : undefined;
         if (x && why) due(x.w, why);
       } catch (e) { log("task wait early end failed", { task, err: (e as Error).message }); }
     }
@@ -394,11 +348,38 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     if (out.parked.length || out.resumed.length || out.resolved.length) log("task wait settle", { parked: out.parked.length, resumed: out.resumed.length, resolved: out.resolved.length });
     return out;
   }
+  /** `on` as sent, checked: one of the WaitOn forms, else a 400 naming them. A deploy wait names the product repo, the only one that deploys. */
+  const waitOn = (v: unknown): WaitOn | undefined => {
+    if (v === undefined) return undefined;
+    const o = (v && typeof v === "object" && !Array.isArray(v) ? v : {}) as Record<string, unknown>;
+    const keys = Object.keys(o).sort().join(",");
+    const text = (k: string) => (typeof o[k] === "string" ? (o[k] as string).trim() : "");
+    if (keys === "ref,until" && REF.test(text("ref")) && ["merged", "closed", "deployed"].includes(o.until as string)) {
+      const ref = text("ref").toLowerCase();
+      if (o.until === "deployed" && product && !ref.startsWith(`${product.toLowerCase()}#`)) throw fail(400, "bad_request", `only ${product} deploys: wait on ${ref} with until: merged`);
+      return { ref, until: o.until as "merged" | "closed" | "deployed" };
+    }
+    if (keys === "sha,until" && SHA.test(text("sha").toLowerCase()) && ["merged", "deployed"].includes(o.until as string)) return { sha: text("sha").toLowerCase(), until: o.until as "merged" | "deployed" };
+    if (keys === "task" && TASK.test(text("task"))) return { task: text("task") };
+    throw fail(400, "bad_request", ON_FORMS);
+  };
+  // Waits armed before `on` was typed carry it as words nothing reads now: each is made due once, so its agent wakes and waits again typed.
+  // A due wake has no future `until`, so a second start finds nothing. A wait on a connection keeps its time: Connect wakes it (connection-state.ts).
+  // Only the wait connection-state.ts recorded (its `on` was "<module> connection"), not a later one on the same task.
+  const connectionWait = (task: string, on: string) => { try { return Boolean(q("SELECT 1 FROM connection_waits WHERE task = ? AND module || ' connection' = ?").get(task, on)); } catch { return false; } };
+  let untyped = 0;
+  for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
+    const x = waitOf(task);
+    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task, x.on)) { due(x.w, `you waited on "${x.on.slice(0, 120)}"; task_wait \`on\` now names a ref, a sha or a task, so wait again with it`); untyped++; }
+  }
+  if (untyped) log("task wait untyped made due", { n: untyped });
   const api = {
-    /** The job's own task waits (or, with `task`, another open task its agent holds): `reason`, `until` (ISO) and/or `on` (the event it waits for); `for` owner or delegator with the `question` they answer. `asked: true` (with `for: owner`): the question already went, so it is recorded, not sent; `handoff: true` marks a wait on the owner's reply to a handoff. */
+    /** The job's own task waits (or, with `task`, another open task its agent holds): `reason`, `until` (ISO) and/or `on` (what it waits for: WaitOn); `for` owner or delegator with the `question` they answer. `asked: true` (with `for: owner`): the question already went, so it is recorded, not sent; `handoff: true` marks a wait on the owner's reply to a handoff. */
     async wait(job: { agent: string; key: string; task: string }, b: { reason?: unknown; until?: unknown; on?: unknown; task?: unknown; for?: unknown; question?: unknown; detail?: unknown; asked?: unknown; handoff?: unknown }) {
       const reason = typeof b.reason === "string" ? b.reason.trim().slice(0, 300) : "";
-      const on = typeof b.on === "string" ? b.on.trim().slice(0, 200) : "";
+      // A caller still on the old schema (a module not yet recreated during an apply) sends words: a plain timer, as words always were unless parsed.
+      const words = typeof b.on === "string" && b.on.trim() !== "";
+      const on = words ? undefined : waitOn(b.on);
       const who = b.for === undefined ? undefined : b.for === "owner" || b.for === "delegator" ? b.for : null;
       const question = typeof b.question === "string" ? b.question.trim().slice(0, 1500) : "";
       if (!reason) throw fail(400, "bad_request", "send {reason, until?, on?, for?, question?}: why the task waits");
@@ -432,7 +413,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (!Number.isFinite(until) || until < t + MIN_WAIT) throw fail(400, "bad_request", "until is an ISO time with Z or an offset (2026-11-28T09:00Z), at least 15 minutes ahead");
           if (until > t + MAX_WAIT) throw fail(400, "bad_request", "until is at most 7 days ahead: wait again then if it still waits");
         } else if (who) until = t + MAX_WAIT;
-        else if (on) until = t + DAY;
+        else if (on || words) until = t + DAY;
         else throw fail(400, "bad_request", "send until (an ISO time, at most 7 days ahead) or on (the event it waits for)");
         return until;
       };

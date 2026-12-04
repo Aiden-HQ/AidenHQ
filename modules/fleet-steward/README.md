@@ -46,9 +46,12 @@ The service (`modules/fleet-steward/service/src`) runs the detector every
 10 minutes: from the kernel's job ledger (`/v1/work`) a run stuck past twice its timeout, an agent's last 3
 runs failed, or 3 runs in a day with no steps and no output; a task held for grading over a day; from apps-mcp (a module token
 holding `apps.read`) an app incident open over 15 minutes (or apps-mcp not answering for 15 minutes), a source with no good
-pass in an hour or failing 30 minutes past its last good pass (an hour for slack), an app's failing quality check and an agents-org pull request open over an hour
-without merging; and Alertmanager's alerts (one incident per firing alert, posted to `POST /alerts` and reconciled against its
-list each tick). It files one "Fleet Ops: check" task for the Steward (`POST /v1/tasks`, kernel.tasks; fixed text, never an
+pass in an hour or failing 30 minutes past its last good pass (an hour for slack), a scope whose every pass for a day has failed
+(at least two, since its last good pass: one failure with nothing after it is a scope quietly renamed away, not an outage), an
+app's failing quality check and an agents-org pull request open over an hour without merging; and Alertmanager's alerts (one
+incident per firing alert, posted to `POST /alerts` and reconciled against its list each tick). A `stuck:` or `judgement:`
+incident whose subject task is gone (the kernel's open state no longer lists it, or its own read answers 404) retires by itself.
+It files one "Fleet Ops: check" task for the Steward (`POST /v1/tasks`, kernel.tasks; fixed text, never an
 incident's words) once per new incident and once on recovery, at most every 30 minutes unless one is critical. State is in
 `data/modules/fleet-steward/state.json`; the Steward reads it with `fleet_detector` (the proxy fences the answer, an alert's
 label text carries a second fence) and logs on the "Fleet issues" task (`log ·` lines). The same service serves the Coach's

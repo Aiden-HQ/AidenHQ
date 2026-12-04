@@ -4,9 +4,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge, parse } from "./helpers.ts";
 
-function world({ me: meExtra = {}, race = undefined, readFails = false } = {}) {
+function world({ me: meExtra = {}, race = undefined } = {}) {
   const writes = [];
-  const readsFail = new Set();
   const tasks = {
     cur: { id: "cur", identifier: "WOR-1", title: "Current", status: "in_progress", assigneeAgentId: "me", createdByAgentId: "boss" },
     w2: { id: "w2", identifier: "WOR-2", title: "Other", status: "in_progress", assigneeAgentId: "eng" },
@@ -43,10 +42,8 @@ function world({ me: meExtra = {}, race = undefined, readFails = false } = {}) {
         const answer = { ...t, ...patch };
         Object.assign(t, patch);
         if (race && patch.status === "todo") t.status = race;
-        if (readFails && patch.status === "todo") { readsFail.add(t.id); readsFail.add(m[1]); }
         return send(answer);
       }
-      if (readFails && readsFail.has(m[1])) return send({ error: "unavailable" }, 500);
       if (m) return byRef(m[1]) ? send(byRef(m[1])) : send({ error: "not found" }, 404);
       send([]);
     });
@@ -96,7 +93,7 @@ test("task_cancel on a duplicate carries its source markers onto the survivor fi
   ], "the survivor records the duplicate's source before the duplicate is cancelled");
 });
 
-test("task_comment reopen reports reopened:true only once the task reads todo", async () => {
+test("task_comment reopen posts the comment, then moves the task back to todo", async () => {
   const { call, writes } = world();
   const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
   assert.equal(r.out.reopened, true);
@@ -114,39 +111,13 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
     const body = "please rerun this work\n\n".repeat(2000);
     const r = parse(await call("task_comment", { issue: "WOR-5", body, reopen: true }));
     assert.equal(r.out, undefined, "no success payload");
-    assert.match(r.error, new RegExp(`the comment is posted, but WOR-5 reads ${status}, not todo`));
-    assert.match(r.error, /the reopen did not land, so the task stayed closed/);
+    assert.match(r.error, new RegExp(`the comment is posted, but WOR-5 is still ${status}: the reopen did not land`));
     assert.equal(writes.filter(([k]) => k === "POST comment").length, 3, "both leading parts and the last are posted");
     assert.deepEqual(writes.at(-1), ["PATCH", "old", { status: "todo" }], "the move was sent and answered todo; only the read shows the close");
   }
 });
 
-test("task_comment reopen does not call an open task a lost reopen when it has moved past todo", async () => {
-  // The move lands and the assignee picks the task up (or it is blocked) before the read-back. It is open work, so the
-  // reopen landed: reporting a failed move would make the caller retry and read a successful reopen as a lost one.
-  for (const status of ["in_progress", "blocked", "backlog"]) {
-    const { call } = world({ race: status });
-    const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
-    assert.equal(r.error, undefined, `${status} is open, not a lost reopen`);
-    assert.equal(r.out.reopened, true);
-    assert.equal(r.out.status, status);
-  }
-});
-
-test("task_comment reopen says the comment is posted when the read-back fails", async () => {
-  // The write happened; only the verification read is unavailable. A bare read error would hide that and invite a retry that posts again.
-  const { call, writes } = world({ readFails: true });
-  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
-  assert.equal(r.out, undefined);
-  assert.match(r.error, /the comment is posted, but the reopen could not be verified/);
-  assert.match(r.error, /retrying posts the comment again/);
-  assert.deepEqual(writes, [
-    ["POST comment", "WOR-5", { body: "Please pick this up again." }],
-    ["PATCH", "old", { status: "todo" }],
-  ], "the comment and the move were sent before the read failed");
-});
-
-test("task_comment reopen keeps the comment posted when the move itself fails", async () => {
+test("task_comment reopen reads the task back when the move fails, and says the comment is posted", async () => {
   const failMove = (req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -167,8 +138,34 @@ test("task_comment reopen keeps the comment posted when the move itself fails", 
   const { call } = bridge({ handler: failMove, agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur" });
   const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
   assert.equal(r.out, undefined);
-  assert.match(r.error, /the comment is posted, but WOR-5 reads done, not todo/);
-  assert.match(r.error, /the todo move failed \(.*upstream/);
+  assert.match(r.error, /the comment is posted, but WOR-5 is still done: the reopen did not land \(.*upstream/);
+});
+
+test("task_comment reopen says the comment is posted when the read-back fails", async () => {
+  // The write may have landed; only the verification read is unavailable, so a blind retry would post the comment again.
+  const reads = { moved: false };
+  const { call } = bridge({
+    handler: (req, res) => {
+      req.resume();
+      req.on("end", () => {
+        const url = req.url ?? "";
+        const send = (x, status = 200) => (res.writeHead(status, { "content-type": "application/json" }), res.end(JSON.stringify(x)));
+        if (url === "/api/agents/me") return send({ id: "me", name: "Aiden" });
+        if (url.endsWith("/agents")) return send([{ id: "eng", name: "Kai", metadata: { setupKey: "aidenhq:engineer-openrouter" }, status: "idle", reportsTo: "me" }]);
+        const m = /^\/api\/issues\/([^/?]+)(\/comments)?$/.exec(url);
+        if (m && m[2]) return send(req.method === "POST" ? { id: "c1" } : []);
+        if (m && req.method === "PATCH") return (reads.moved = true, send({ id: "old", identifier: "WOR-5", status: "todo" }));
+        if (m && reads.moved) return send({ error: "unavailable" }, 500);
+        if (m) return send({ id: "old", identifier: "WOR-5", title: "My done child", status: "done", assigneeAgentId: "eng", parentId: "cur", createdByAgentId: "me" });
+        send([]);
+      });
+    },
+    agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur",
+  });
+  const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
+  assert.equal(r.out, undefined);
+  assert.match(r.error, /the comment is posted, but the reopen could not be confirmed/);
+  assert.match(r.error, /a retry posts the comment again/);
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {

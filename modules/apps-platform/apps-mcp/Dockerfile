@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS build
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
 COPY package.json bun.lock bunfig.toml ./
@@ -8,13 +8,13 @@ COPY tsconfig.json tsconfig.build.json ./
 COPY src ./src
 RUN bun run build && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production
 
-FROM docker:29.10.0-cli@sha256:34507eb5069d8be82c95dd3b6987d4250fd5fee49b82e2509b7d7a7030740d6d AS docker
+FROM docker:29.10.1-cli@sha256:4e60c31615e83523afbb59773b25d055c0da9edcd5f80a4c6a6eebad49de1a25 AS docker
 
 # The compose plugin docker:29.10.0-cli ships is compose v5.7.1, whose x/net v0.60.0 fixes the HTTP/2 advisories older
 # tags carried (GO-2026-6612/6603/6611/6617) but still carries GO-2026-6860, and whose klauspost/compress v1.20.0 carries
 # GO-2026-6865. It is built here from compose v5.7.1 with two pins above its own (go.mod, go.sum next to this file), so
 # the binary carries x/net v0.62.0 and compress v1.20.2.
-FROM golang:1.27.4-bookworm@sha256:4fa7c968ba93f1635670522dbb01a2c78150443e1385746924566079f36570ea AS compose
+FROM golang:1.27.4-bookworm@sha256:ce59b41415e2524ae99926fe1f37ce48ba8c194dcbd2a56a65436cdcefa2bd34 AS compose
 WORKDIR /src
 COPY compose-plugin/go.mod compose-plugin/go.sum ./
 RUN CGO_ENABLED=0 go mod download
@@ -22,12 +22,12 @@ RUN CGO_ENABLED=0 go build -trimpath -tags e2e \
       -ldflags "-w -X github.com/docker/compose/v5/internal.Version=v5.7.1" \
       -o /usr/local/bin/docker-compose github.com/docker/compose/v5/cmd
 
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 # Node 24.22.3 ships npm 11.19.1, whose bundled undici 6.28.0 and brace-expansion 5.0.9 carry published
 # advisories; npm 11.21.2 bundles undici 6.29.1 and brace-expansion 5.0.12 at the paths the scanner reads.
 RUN npm install -g npm@11.21.2 && npm cache clean --force
 
-FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05dc77af75767b
+FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Debian sid, not bookworm: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image
 # still carries zlib CVE-2026-85091 (fixed in 13, not yet in the image: image-scan fails it). Node and npm come from the node
 # stage above, as services/computer/images/browser does; this base has no `node` account, so it is re-created.
@@ -36,6 +36,7 @@ FROM debian:sid-slim@sha256:07a3205e8583fdff12d2b05bd030f50437e9fd340ee616df0c05
 # 2.43-8 is a floor, not an exact pin: once sid drops 2.43-8 from its pool the exact install fails, so a failed exact
 # install falls back to upgrading both packages, and the check then still fails the build below 2.43-8 (a stale or
 # partial mirror) rather than ship 2.43-7.
+# apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
       || apt-get upgrade -y libc6 libc-bin; } \
  && for p in libc6 libc-bin libc-gconv-modules-extra; do \

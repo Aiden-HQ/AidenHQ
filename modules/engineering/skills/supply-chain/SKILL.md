@@ -8,7 +8,7 @@ description: "Picks and pins a dependency, package, Docker image, GitHub Action 
 Add a dependency only when the change needs it. Every version you adopt was published at least 7 days ago, unless it is a
 security fix (step 4).
 
-1. Pick with `best-version.ts` (Node 22+): the repository's copy when it has one (`scripts/supply-chain/best-version.ts` in
+1. Pick with `best-version.ts` (Node 22+): the repository's copy when it has one (`modules/ci/template/.github/supply-chain/best-version.ts` in
    the product, `.github/supply-chain/best-version.ts` in an app repo), else the copy next to this file (`$BV`):
 
    ```sh

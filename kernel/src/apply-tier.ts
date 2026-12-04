@@ -5,7 +5,7 @@
 // only code's hard refusals (a file that doesn't parse, a pin off product main, module changes it can't read, a routing commit
 // that moves more than routing) and the authority lines the card and the reviewer read. Pure, except createApplyPlanner.
 import { execFile } from "node:child_process";
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
@@ -494,7 +494,7 @@ export function createApplyPlanner(h: {
     const raise = foreign && identity.raise ? { ...foreign, reason: `${foreign.reason}; ${identity.raise.reason}` } : foreign ?? identity.raise;
     const card = applyCard(full, details, identity.line);
     return {
-      args: full, targets: { diff: createHash("sha256").update(details).digest("hex"), content: readDigest(c) }, card: card as unknown as Record<string, string>,
+      args: full, targets: { diff: sha256(details), content: readDigest(c) }, card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change (issue #1639).
       ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),

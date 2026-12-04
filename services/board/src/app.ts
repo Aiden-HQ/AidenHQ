@@ -2108,6 +2108,22 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return { ok: true };
       },
     },
+    // Make a connected Google account the one Calendar and meeting documents use.
+    {
+      method: "POST",
+      path: /^\/api\/google\/primary$/,
+      handle: async (_m, body) => {
+        if (!opts.google) throw new HttpError(404, "Google sign-in isn't set up on the board");
+        const { account } = parse(z.object({ account: z.string().email().max(320) }).strict(), body);
+        try {
+          await opts.google.setPrimary(account);
+        } catch (err) {
+          throw err instanceof GoogleAuthFailed ? new HttpError(400, err.message) : new HttpError(502, "google-workspace-mcp isn't answering");
+        }
+        store.events.emit("connections");
+        return { ok: true };
+      },
+    },
     // Dismissing a suggestion on a sign-in's card (a row's `dismiss` key, e.g. GitHub's "code review can post as its own App" for
     // one org): kept for good; the row stays, without its suggestion.
     {

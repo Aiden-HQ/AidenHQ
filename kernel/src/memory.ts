@@ -3,7 +3,7 @@
 // memory_forget and memory_rewrite reach it through POST /v1/memory/:op (backplane.ts), and a job's handbook and the chat
 // lane read its view, fenced as data, in their `{{memory}}` (fillMemory). Every fact passes one check (checkLine): its
 // length, secrets redacted, and nothing instruction-shaped. Memory is runtime state: no git, no apply, no grant.
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ownerDay } from "../sdk/src/owner-day.ts";
@@ -32,7 +32,7 @@ export const redact = (t: string) => t.replace(/-----BEGIN [A-Z ]*PRIVATE KEY---
 /** A fact as compared for duplicates and tombstones: lower case, single spaces, no trailing punctuation. */
 export const norm = (fact: string) => fact.toLowerCase().replace(/\s+/g, " ").trim().replace(/[.!;,\s]+$/, "");
 /** A forgotten fact's marker: a short hash of its normal form, kept for good (never expired, so a forget always holds). */
-const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("hex").slice(0, 16);
+const mark = (fact: string) => sha256(norm(fact)).slice(0, 16);
 
 const REFUSE: [RegExp, string][] = [
   [/<untrusted-data|untrusted content|<!--|aidenhq:|```|~~~/i, "it carries markup or a fence"],
@@ -78,7 +78,7 @@ export function createMemory(o: { dir: string; now?: () => number; /** The owner
     const f = fileOf(key);
     return existsSync(f) ? (JSON.parse(readFileSync(f, "utf8")) as Doc) : { facts: [], forgotten: [] };
   };
-  const digestOf = (d: Doc) => createHash("sha256").update(JSON.stringify(d)).digest("hex");
+  const digestOf = (d: Doc) => sha256(JSON.stringify(d));
   const save = (key: string, d: Doc) => {
     if (bytes(d) > MEMORY_MAX) throw new MemoryError(413, `memory is full (${MEMORY_MAX} bytes): compact it with memory_rewrite (merge or drop lines), then note again`);
     mkdirSync(root, { recursive: true });

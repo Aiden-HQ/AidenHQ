@@ -3,7 +3,8 @@
 // payload: { k: kind (job | reviewer | grader | check | files), a: agent id | null, i: task id | null, c: component, x: expiry ms, id?: the job }.
 // Kind job: a kernel-admitted job's only credential (boxes.ts), id: the job; what it may do is its job row's frozen authority.
 // A fast chat lane signs its own turn tokens in this format, kind agent, with gateway_lane_secret (chat-lane model.ts).
-import { createHmac, timingSafeEqual } from "node:crypto";
+import { createHmac } from "node:crypto";
+import { safeEqual } from "../http.ts";
 
 type Brand<T, B extends string> = T & { readonly __brand: B };
 /** A token's payload (kind, agent, task, component, expiry). */
@@ -34,8 +35,7 @@ export function verifyToken(secret: string, token: unknown, now = Date.now()): V
   if (!secret || typeof token !== "string" || !token.startsWith(JOB_TOKEN_PREFIX)) return undefined;
   const [body, mac] = token.slice(JOB_TOKEN_PREFIX.length).split(".");
   if (!body || !mac) return undefined;
-  const want = Buffer.from(sign(secret, body)), got = Buffer.from(mac);
-  if (want.length !== got.length || !timingSafeEqual(want, got)) return undefined;
+  if (!safeEqual(mac, sign(secret, body))) return undefined;
   let p: TokenPayload | null;
   try { p = JSON.parse(Buffer.from(body, "base64url").toString("utf8")) as TokenPayload | null; } catch { return undefined; }
   if (!p || !KINDS.has(p.k) || !(p.x > now)) return undefined;

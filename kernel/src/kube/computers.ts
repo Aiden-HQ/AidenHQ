@@ -154,7 +154,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
           // A judged run's snapshot is read-only while it runs (the self-hosted check box's `:ro`).
           { name: "workspace", dir: run.workspace, at: "/workspace", out: false, ...(run.readOnly ? { ro: true } : {}) },
           { name: "aidenhq-out", dir: run.out, at: "/aidenhq-out", out: true },
-          { name: "supply-chain", dir: join(product, "scripts/supply-chain"), at: "/opt/aidenhq/supply-chain", out: false, ro: true, exclude: ["node_modules"] },
+          { name: "supply-chain", dir: join(product, "modules/ci/template/.github/supply-chain"), at: "/opt/aidenhq/supply-chain", out: false, ro: true, exclude: ["node_modules"] },
         ],
         resources: { cpu: "250m", memory: "1Gi", memoryLimit: "6Gi" },
       });

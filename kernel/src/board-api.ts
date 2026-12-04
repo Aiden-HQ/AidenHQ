@@ -15,7 +15,7 @@ export type BoardApiDecl = { url: string; auth_secret: string };
 export type SigninDecl = { auth?: BoardApiDecl; pair?: BoardApiDecl };
 const MAX = 4_000_000;
 /** What the board's sign-ins call on a sign-in service (services/board/src/mcpauth.ts, google.ts). */
-export const SIGNIN_PATH = /^\/auth\/(status|check|scopes|start|finish|device|device\/cancel|device\/secret|phone|disconnect)$/;
+export const SIGNIN_PATH = /^\/auth\/(status|check|scopes|start|finish|device|device\/cancel|device\/secret|phone|disconnect|primary)$/;
 /** What a setup flow calls on its pairing service (services/board/src/setup-flows.ts). */
 export const PAIR_PATH = /^\/(pair|setup\/app)$/;
 

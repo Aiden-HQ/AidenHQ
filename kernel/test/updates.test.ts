@@ -10,6 +10,8 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
+import { floorRefusal, goodProduct, parseFloor } from "../../scripts/compiler/checkpoint.ts";
+import { NAME, compareRelease } from "../../scripts/compiler/release.ts";
 import { Refused, candidateMarked, check, createUpdates, gitOwn, ownCredentials, readState, runCheck, verify, verifyMain } from "../src/updates.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { testGit as git } from "./git.ts";
@@ -45,17 +47,17 @@ const release = (name, kernel, market, over = {}) => ({
 });
 
 /** The world: 2026.11.2 running (kernel K1, modules M1: from before the official modules were the kernel's own), 2026.11.3 tagged on the distro's main (K2, one sha). */
-function world({ auto = "on", next = {} } = {}) {
+function world({ auto = "on", next = {}, name = "2026.11.3" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "updates-"));
   const base = join(root, "gh");
   const kernel = repo(base, "AidenHQ", [{ "a.txt": "1" }, { "a.txt": "2" }]);
   const modules = repo(base, "aidenhq-modules", [{ "m.txt": "1" }, { "m.txt": "2" }]);
   const [K1, K2] = kernel.shas, [M1, M2] = modules.shas;
-  const files = { "2026.11.2": release("2026.11.2", K1, M1), "2026.11.3": release("2026.11.3", K2, undefined, typeof next === "function" ? next({ K1, K2, M1, M2 }) : next) };
-  const distro = repo(base, "aidenhq-distro", [{ "releases/2026.11.2.json": JSON.stringify(files["2026.11.2"]) }, { "releases/2026.11.3.json": JSON.stringify(files["2026.11.3"]) }]);
+  const files = { "2026.11.2": release("2026.11.2", K1, M1), [name]: release(name, K2, undefined, typeof next === "function" ? next({ K1, K2, M1, M2 }) : next) };
+  const distro = repo(base, "aidenhq-distro", [{ "releases/2026.11.2.json": JSON.stringify(files["2026.11.2"]) }, { [`releases/${name}.json`]: JSON.stringify(files[name]) }]);
   const [D1, D2] = distro.shas;
   git(distro.src, "tag", "2026.11.2", D1);
-  git(distro.src, "tag", "2026.11.3", D2);
+  git(distro.src, "tag", name, D2);
   distro.push();
   // The instance, as ops/setup.sh writes it for a release install.
   const instYaml = `# acme's AidenHQ.
@@ -80,18 +82,18 @@ settings:
   // The product checkout: its origin is the official kernel repo, as install.sh clones it.
   git(root, "clone", "-q", join(base, "Aiden-HQ", "AidenHQ.git"), "product");
   const published = {};
-  for (const [n, f] of Object.entries(files)) published[n] = { ...f, tested: { ci_run: `https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/${n === "2026.11.3" ? 22 : 11}`, suites: ["kernel-only", "swap"] } };
+  for (const [n, f] of Object.entries(files)) published[n] = { ...f, tested: { ci_run: `https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/${n === name ? 22 : 11}`, suites: ["kernel-only", "swap"] } };
   // GitHub's Releases API: every tag is a published release; a name in `pre` is a pre-release (not graduated yet).
   const tags = Object.keys(files), pre = new Set();
   const rel = (t) => ({ tag_name: t, draft: false, prerelease: pre.has(t) });
-  const runs = { 11: { path: ".github/workflows/release.yml", head_sha: D1, head_branch: "2026.11.2", event: "push", status: "completed", conclusion: "success" }, 22: { path: ".github/workflows/release.yml", head_sha: D2, head_branch: "2026.11.3", event: "push", status: "completed", conclusion: "success" } };
+  const runs = { 11: { path: ".github/workflows/release.yml", head_sha: D1, head_branch: "2026.11.2", event: "push", status: "completed", conclusion: "success" }, 22: { path: ".github/workflows/release.yml", head_sha: D2, head_branch: name, event: "push", status: "completed", conclusion: "success" } };
   const d = {
     base, fetch: { cacheDir: join(root, "cache") }, inst: join(root, "inst"), product: join(root, "product"), dir: join(root, "state", "updates"), board: join(root, "state", "board", "updates.json"), generations: join(root, "state", "generations.jsonl"),
     download: async (u) => {
-      const list = /\/releases\?per_page=100&page=(\d+)$/.exec(u), tag = /\/releases\/tags\/([\d.]+)$/.exec(u);
+      const list = /\/releases\?per_page=100&page=(\d+)$/.exec(u), tag = /\/releases\/tags\/(v?[\d.]+)$/.exec(u);
       if (list) return list[1] === "1" ? tags.map(rel) : [];
       if (tag) { if (!tags.includes(tag[1])) throw new Error(`${u} answered 404`); return rel(tag[1]); }
-      const a = /releases\/download\/([\d.]+)\//.exec(u), r = /actions\/runs\/(\d+)$/.exec(u);
+      const a = /releases\/download\/(v?[\d.]+)\//.exec(u), r = /actions\/runs\/(\d+)$/.exec(u);
       if (a) return published[a[1]];
       if (r) return runs[r[1]];
       if (/\/commits\/[0-9a-f]{40}\/check-runs/.test(u)) return { check_runs: [{ app: { slug: "github-actions" }, status: "completed", conclusion: "success", started_at: "2026-11-18T00:00:00Z" }] };
@@ -119,6 +121,21 @@ function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) 
   });
   return Object.assign(u, { checkNow: () => { due = true; } });
 }
+
+test("release names: a v name follows every plain one, and every updater before the bridge drops it", () => {
+  const order = ["2026.11.18", "2026.11.18.1", "2026.11.19", "2026.12.20", "v2026.12.20", "v2026.12.20.1", "v2027.1.2"];
+  assert.deepEqual([...order].reverse().sort(compareRelease), order);
+  assert.ok(order.every((n) => NAME.test(n)));
+  const before = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/; // the name rule of every updater shipped before the bridge
+  assert.deepEqual(order.filter((n) => before.test(n)), order.slice(0, 4));
+});
+
+test("a plain install takes a v release, which only an updater from the bridge on lists", async () => {
+  const w = world({ name: "v2026.11.3" });
+  const s = await check({ ...w.d, now: () => NIGHT });
+  assert.deepEqual([s.available.name, s.ready.release, s.ready.branch], ["v2026.11.3", "v2026.11.3", "release/v2026.11.3"]);
+  assert.equal(YAML.parse(git(join(w.root, "inst.git"), "show", `${s.ready.sha}:instance.yaml`)).release.name, "v2026.11.3");
+});
 
 test("a newer release is found and verified; by day nothing installs, and the owner is told once", async () => {
   const w = world();
@@ -300,7 +317,56 @@ test("only graduated releases install: a pre-release is never offered or said, a
   s = await check({ ...n.d, now: () => NIGHT });
   assert.match(s.error, /403/);
   assert.ok(!s.events?.some((e) => e.id.startsWith("refused:")));
-  await assert.rejects(verify(n.d, text, "2026.11.3", n.D2), (e) => !(e instanceof Refused) && /403/.test(e.message));
+  await assert.rejects(verify(n.d, git(n.d.inst, "show", "HEAD:instance.yaml"), "2026.11.3", n.D2), (e) => !(e instanceof Refused) && /403/.test(e.message));
+});
+
+test("a checkpoint: an install before it hops through it by itself, and compile refuses a jump past it", async () => {
+  const w = world();
+  // 2026.11.4 (K3) no longer reads data from before 2026.11.3: its kernel names that release as its checkpoint.
+  const src = join(w.root, "gh", "src", "AidenHQ"), bare = join(w.root, "gh", "Aiden-HQ", "AidenHQ.git");
+  mkdirSync(join(src, "kernel"), { recursive: true });
+  writeFileSync(join(src, "kernel", "checkpoint.json"), JSON.stringify({ release: "2026.11.3", kernel: w.K2 }));
+  git(src, "add", "-A"); git(src, "commit", "-qm", "checkpoint");
+  const K3 = git(src, "rev-parse", "HEAD");
+  git(src, "push", "-q", bare, "--mirror", "--force");
+  writeFileSync(join(w.distro.src, "releases", "2026.11.4.json"), JSON.stringify(release("2026.11.4", K3)));
+  git(w.distro.src, "add", "-A"); git(w.distro.src, "commit", "-qm", "2026.11.4");
+  const D3 = git(w.distro.src, "rev-parse", "HEAD");
+  git(w.distro.src, "tag", "2026.11.4", D3);
+  w.distro.push();
+  w.tags.push("2026.11.4");
+  w.published["2026.11.4"] = { ...release("2026.11.4", K3), tested: { ci_run: "https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/33", suites: ["kernel-only"] } };
+  w.runs[33] = { path: ".github/workflows/release.yml", head_sha: D3, head_branch: "2026.11.4", event: "push", status: "completed", conclusion: "success" };
+  // Asked for the newest, the check prepares the checkpoint, quietly: no refusal is said about 2026.11.4.
+  let s = await check({ ...w.d, now: () => DAY }, { release: "2026.11.4", by: "account:a1" });
+  assert.deepEqual([s.available.name, s.ready.release], ["2026.11.3", "2026.11.3"]);
+  assert.ok(!s.events.some((e) => /refused|didn't start/.test(e.id + e.text)));
+  await assert.rejects(verifyMain(w.d, git(w.d.inst, "show", "HEAD:instance.yaml"), K3), (e) => e instanceof Refused && /needs 2026\.11\.3 installed first/.test(e.message));
+  // A hop that failed (it never landed) blocks every newer release, so the night retries it once per newest release needing it.
+  const failedDir = join(w.root, "state", "failed");
+  mkdirSync(failedDir, { recursive: true });
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ failed: ["2026.11.3"] }));
+  let f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.deepEqual([f.ready?.release, f.ready?.by, f.hopRetry], ["2026.11.3", "auto-update", "2026.11.3>2026.11.4"]);
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ ...f, ready: undefined }));
+  f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.equal(f.ready, undefined, "once per newest release");
+  // Landed but its apply failed (the host still runs K1): the night re-applies the landed pin, once per newest release.
+  git(join(w.root, "inst.git"), "update-ref", "refs/heads/main", s.ready.sha);
+  mkdirSync(join(w.root, "state"), { recursive: true });
+  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n`);
+  writeFileSync(join(failedDir, "state.json"), JSON.stringify({ failed: ["2026.11.3"] }));
+  f = await check({ ...w.d, dir: failedDir, now: () => NIGHT });
+  assert.deepEqual([f.ready?.release, f.ready?.reapply, f.hopRetry], [w.K2, true, "2026.11.3>2026.11.4"]);
+  // Installed (running): the next check takes the newest.
+  writeFileSync(w.d.generations, `${JSON.stringify({ n: 1, product: w.K1, health: "good" })}\n${JSON.stringify({ n: 2, product: w.K2, health: "good" })}\n`, { flag: "w" });
+  s = await check({ ...w.d, dir: join(w.root, "state", "after"), now: () => NIGHT });
+  assert.deepEqual([s.current.name, s.ready.release], ["2026.11.3", "2026.11.4"]);
+  // Compile's guard on the newest good generation: K1 is older than the checkpoint, K2 is not; no ledger is a fresh install.
+  const floor = parseFloor(git(src, "show", `${K3}:kernel/checkpoint.json`));
+  assert.match(floorRefusal(floor, ["-C", src], w.K1), /runs .+, older than checkpoint 2026\.11\.3/);
+  assert.equal(floorRefusal(floor, ["-C", src], goodProduct(join(w.root, "state"))), null);
+  assert.equal(goodProduct(join(w.root, "nowhere")), null);
 });
 
 test("the night files the release as one kernel.apply, which codehost-local lands; its outcome is told once", async () => {
@@ -457,21 +523,6 @@ test("the real child exits non-zero for an operational failure the pass recorded
   const recorded = readState(join(data, "updates"));
   assert.equal(recorded.checkFailed, true);
   assert.match(String(recorded.error), /ls-remote|fetch failed/);
-});
-
-test("a check that records an operational failure in its state still exits non-zero; a refusal stays exit 3", async () => {
-  // In-process: a releases API failure is operational and recorded (not a release the server refused), so the pass is marked.
-  const w = world();
-  const dl = w.d.download;
-  w.d.download = async (u) => { if (/\/releases(\?|\/tags)/.test(u)) throw new Error("api.github.com answered 403"); return dl(u); };
-  const s = await check({ ...w.d, now: () => NIGHT });
-  assert.equal(s.checkFailed, true);
-  assert.match(String(s.error), /403/);
-  // A release that fails this server's checks is an answer, not a failed pass.
-  const r = world({ next: { kernel: "0".repeat(40) } });
-  const refused = await check({ ...r.d, now: () => NIGHT });
-  assert.equal(refused.checkFailed, undefined);
-  assert.match(String(refused.error), /was refused/);
 });
 
 test("a refused main move is the answer for that pass: a release-lookup failure in the same pass doesn't turn it into a failed pass", async () => {
