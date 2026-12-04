@@ -525,6 +525,13 @@ const settingsChange = createSettingsChanges({
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
+  // An agent's open card for this change's own content: one card per unchanged change, however its branch or commit was minted.
+  // Its base rides along: a card written on an older main can no longer land, and the change is filed on the main just read.
+  open: (task, content) => {
+    const r = records.openContent(task, "kernel.apply", content).find((x) => x.requester?.kind !== SETTINGS.kind || x.requester?.name !== SETTINGS.name);
+    return r ? { record: r.id, tier: r.tier, state: r.state, sha: String((r.args as { sha?: unknown }).sha ?? ""), base: String((r.targets as { base?: unknown }).base ?? "") || undefined } : undefined;
+  },
+  supersede: (id, text) => records.close(id, "cancelled", text),
   // An app's own repo through the code host's read ops, under apps-platform's `codehost:` grant (codehost is built below).
   appRepo: { head: (r) => appRepoOf().head(r), files: (r) => appRepoOf().files(r), file: (r, p) => appRepoOf().file(r, p) },
   publishApp: async (args, task) => { const r = await writes.fileKernel("github.publish_app", { args, task, requester: SETTINGS }); return { id: r.id, tier: r.tier, state: r.state }; },

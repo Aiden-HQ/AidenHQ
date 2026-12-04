@@ -17,6 +17,15 @@ import { UPDATER, canonical, type Requester } from "./records.ts";
 import { DEFAULT_WEIGHTS, teamProblems } from "./team-routing.ts";
 import type { Raise } from "./tier.ts";
 
+/**
+ * The change's own content key: a sha256 over the planned files' sorted `path\0newText` (null for a delete), never the commit.
+ * The record's `content` column binds the owner's veto and the owner notice across a refile on a new branch or commit.
+ */
+export function changeContent(files: Iterable<[string, string | null]>): string {
+  const sorted = [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return sha256(sorted.map(([p, t]) => `${p}\0${t === null ? "\0" : t}`).join("\n"));
+}
+
 export const parse = (text: any) => {
   try {
     return text == null ? undefined : (YAML.parse(String(text)) ?? {});
@@ -311,6 +320,8 @@ type ApplyPlan = {
   /** A raise above the kind's floor (writes.ts): the owner's own card for the identity an agent signs in as. */
   raise?: Raise;
   targets: { diff: string; content: string }; card: Record<string, string>;
+  /** The change's own content key (changeContent over the planned files): the record's `content`, never the commit. */
+  content: string;
   /**
    * The reviewer's own input (executor.ts ReviewContext): a pin move's product-commit roll-up, and `diff` when the card
    * summarises a lockfile: the reviewer reads every lockfile change whole (a swapped package or resolved URL is what it catches).
@@ -504,7 +515,9 @@ export function createApplyPlanner(h: {
     const raise = raises.length ? { ...raises[0]!, reason: raises.map((r) => r.reason).join("; ") } : undefined;
     const card = applyCard(full, details, identity.line);
     return {
-      args: full, targets: { diff: sha256(details), content: readDigest(c) }, card: card as unknown as Record<string, string>,
+      // `targets.base`: the main this plan read, so an in-flight guard can tell a card that can still land from one whose main
+      // moved on; `targets.content` stays the exact `readDigest` the land compares, and is never touched by the content key.
+      args: full, targets: { diff: sha256(details), content: readDigest(c), ...(c.base ? { base: c.base } : {}) }, content: changeContent(c.files.map((f) => [f, c.texts.head[f] ?? null])), card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change.
       ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),

@@ -304,6 +304,8 @@ export function openRecords(file: string, now = () => new Date()) {
     /** The same request that is running (however long ago it was filed) or finished (done or failed) since `since`: a repeat of it is not a new write. */
     ran: (task: string, kind: string, digest: string, since: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND digest = ? AND (state = 'claimed' OR (state IN ('done','failed') AND updated_at > ?)) ORDER BY created_at DESC").all(task, kind, digest, since)),
     open: (task: string, kind: string, digest: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND digest = ? AND state IN ('review','owner','approved') AND COALESCE(decided_at, created_at) > ?").all(task, kind, digest, cutoff())),
+    /** The open record of this change's own content key on this task (`claimed` too: already running, never filed again). */
+    openContent: (task: string, kind: string, content: string): Rec[] => rows(db.prepare("SELECT * FROM records WHERE task = ? AND kind = ? AND content = ? AND state IN ('review','owner','approved','claimed') AND COALESCE(decided_at, created_at) > ?").all(task, kind, content, cutoff())),
     /** A claimed record of a module its successor absorbed (`replaces`) moves to the successor's kind, so the successor reports its outcome. */
     carry(id: string, kind: string, module: string, executor: Rec["executor"]): boolean {
       return db.prepare("UPDATE records SET kind = ?, module = ?, executor = ? WHERE id = ? AND state = 'claimed'").run(kind, module, JSON.stringify(executor), id).changes === 1;
@@ -355,15 +357,30 @@ export function openRecords(file: string, now = () => new Date()) {
       if (!ok) return "it changed meanwhile";
       return get(id)!;
     },
-    /** The owner's decision on a record waiting for them, bound to its digest. */
-    decide(id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason = ""): Rec | string {
+    /**
+     * The owner's decision on a record waiting for them, bound to its digest. `stale` is an explicit close of a dead or duplicate
+     * card, never inferred from the decider string: it lands `stale` only when a later record stands for the same content. A stale
+     * close of the card that is still the live request for its content is the owner's own reject, and lands `rejected`.
+     */
+    decide(id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason = "", stale = false): Rec | string {
       const r = get(id);
       if (!r) return "no such record";
       if (shownState(r) !== "owner") return `this record is ${r.state === "review" ? "with the AI reviewer" : shownState(r)}`;
       if (r.digest !== digest) return "the digest doesn't match this record";
-      const to: State = decision === "approve" ? "approved" : by.startsWith("stale:") ? "stale" : "rejected";
-      const who = decider(by);
-      if (!moved(() => move(id, ["owner"], to, { decided_by: by, via, decided_at: iso(), ...(decision === "reject" && reason ? { owner_reason: reason } : {}) }, true),
+      // A successor is a later card of the same content that still stands: only then is this one genuinely dead, and only then
+      // does a stale close keep its "not a no on the change" meaning. A card that is still the live request for its content is
+      // the owner's ask, and a stale close of it is the reject it looks like — never "not a no on the change".
+      // Only a card with a real content key names a successor. Without one (a card filed before content keys existed, or a kind
+      // that has none) a stale close can't tell a duplicate from the live card, so it stays the historical non-veto close: never
+      // a veto the owner didn't mean. It is stale, not rejected, and the plain reject is what records a no.
+      const keyed = Boolean(r.content) && r.content !== "?";
+      const superseded = keyed && Boolean(db.prepare("SELECT 1 FROM records WHERE rowid > (SELECT rowid FROM records WHERE id = ?) AND task = ? AND kind = ? AND content = ? AND state != 'cancelled' LIMIT 1").get(id, r.task, r.kind, String(r.content)));
+      const to: State = decision === "approve" ? "approved" : !stale ? "rejected" : keyed && !superseded ? "rejected" : "stale";
+      // A genuine stale close keeps the `stale:` stamp (a close is never a veto or a tap); a coerced one is the owner's reject and
+      // is stamped as him, so the veto binds and he is told it was a no.
+      const stamp = to === "stale" ? (by.startsWith("stale:") ? by : `stale:${by}`) : by.replace(/^stale:/, "");
+      const who = decider(stamp);
+      if (!moved(() => move(id, ["owner"], to, { decided_by: stamp, via, decided_at: iso(), ...(decision === "reject" && reason ? { owner_reason: reason } : {}) }, true),
         () => fact(id, "record.decided", `${who.decider}:${to}`, who.actor, () => ({ decision: to, decider: who.decider, via })))) return "it changed meanwhile";
       return get(id)!;
     },

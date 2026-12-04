@@ -56,7 +56,8 @@ async function kernel(t) {
   const records = openRecords(join(dir, "kernel.db"));
   const writes = createWrites({ records, registry: () => ({ "acme.deploy": { module: "acme", floor: 2, tools: [] } }), connections: () => ({}), secret: () => "", resolver: {}, onTask: { open: async () => true, notify: async () => {} }, replay: async () => ({ ok: false, text: "" }) });
   const channels = createChannels({ db: records.db, records, writes, once: createOnce(records.db), board: async () => ({ status: 404, json: {} }), owner: async () => ({ status: 200, json: {} }), modules: () => ({}) });
-  const card = (n) => records.file({ kind: "acme.deploy", module: "acme", args: { n }, targets: {}, executor: { module: "acme" }, policy: "p", tier: 2, card: { sentence: `Deploy ${n}.`, changes: "c", reads: "r", cost: "0", details: "" }, requester: { agent: "", key: "ada", name: "ada", roles: [], kind: "run" }, task: "t-7", identifier: "WOR-7", state: "owner" });
+  // Every card carries the content key its change is bound by (the fixture's cards stand for apply cards, which do).
+  const card = (n, over = {}) => records.file({ kind: "acme.deploy", module: "acme", args: { n }, targets: {}, executor: { module: "acme" }, policy: "p", tier: 2, content: String(n), card: { sentence: `Deploy ${n}.`, changes: "c", reads: "r", cost: "0", details: "" }, requester: { agent: "", key: "ada", name: "ada", roles: [], kind: "run" }, task: "t-7", identifier: "WOR-7", state: "owner", ...over });
   const { s, url } = await serve(createAdmin({ accounts, cards: channels, ownerMessage: async () => ({ task: { identifier: "WOR-1" } }), owner: async () => ({ status: 200, json: {} }), hosts: () => [FRONT, "admin.example.com", "localhost:3120"], origins: () => [ISSUER], frameOrigins: () => [] }));
   // The backplane's routes, as the board calls them.
   const boardKey = "b".repeat(40);
@@ -229,13 +230,38 @@ test("owner decide over MCP: each card against its digest, as the bearer's accou
   assert.match(r.json.outcomes[1].error, /changed since you read it: call approvals again/);
   assert.deepEqual([k.records.get(one.id).decided_by, k.records.get(one.id).via], [`account:${account}`, "mcp"]);
 
-  // Stale only closes (a reject); then it is stamped stale:account:<id> and counts as stale, never a veto.
+  // Stale only closes (a reject). An apply card carries the change's content key; a stale close of the card that is still the
+  // live request for that content is the owner's own reject, so it lands `rejected` (never `stale`), stamped as his account and
+  // binding as a veto.
+  assert.equal(k.records.get(two.id).content, "2", "the fixture's apply cards carry the change's own content key");
   const approveStale = await decide([{ id: two.id, digest: two.digest, decision: "approve", stale: true }]);
   assert.equal(approveStale.json.outcomes[0].ok, false);
   assert.equal(k.records.get(two.id).state, "owner");
   const closed = await decide([{ id: two.id, digest: two.digest, decision: "reject", stale: true }]);
-  assert.deepEqual(closed.json.outcomes.map((o) => [o.ok, o.state]), [[true, "stale"]]);
-  assert.equal(k.records.get(two.id).decided_by, `stale:account:${account}`);
+  assert.deepEqual(closed.json.outcomes.map((o) => [o.ok, o.state]), [[true, "rejected"]]);
+  assert.equal(k.records.get(two.id).decided_by, `account:${account}`);
+  // A card a successor stands for (same task, kind and content, filed later) is genuinely dead: closing it stale stays `stale`,
+  // and the `stale:` stamp keeps it out of the owner's vetoes.
+  const dead = k.card(4, { content: "same-change" });
+  const successor = k.card(5, { content: "same-change" });
+  const staleClose = await decide([{ id: dead.id, digest: dead.digest, decision: "reject", stale: true }]);
+  assert.deepEqual(staleClose.json.outcomes.map((o) => [o.ok, o.state]), [[true, "stale"]]);
+  assert.equal(dead.id && k.records.get(dead.id).decided_by, `stale:account:${account}`);
+  assert.equal(k.records.get(successor.id).state, "owner");
+  // A card filed before content keys existed has none, so a stale close can't tell whether a successor stands for it. It is the
+  // historical non-veto close (`stale`, never a veto), never a `rejected` recorded on the owner's behalf: the owner meant to
+  // drop a duplicate, and the veto would make a later pass of the task his card for nothing.
+  const legacy = k.card(6);
+  k.records.db.prepare("UPDATE records SET content = NULL WHERE id = ?").run(legacy.id);
+  const unkeyed = await decide([{ id: legacy.id, digest: legacy.digest, decision: "reject", stale: true }]);
+  assert.deepEqual(unkeyed.json.outcomes.map((o) => [o.ok, o.state]), [[true, "stale"]]);
+  assert.equal(k.records.get(legacy.id).decided_by, `stale:account:${account}`);
+  // A later request of the same change is not his card: the non-veto close never binds.
+  assert.equal(k.records.db.prepare("SELECT 1 FROM records WHERE task = ? AND kind = ? AND state = 'rejected' AND content IS NULL").get(legacy.task, legacy.kind), undefined);
+  // The plain reject is the no that binds.
+  const byReject = await decide([{ id: successor.id, digest: successor.digest, decision: "reject", reason: "changed my mind" }]);
+  assert.deepEqual(byReject.json.outcomes.map((o) => [o.ok, o.state]), [[true, "rejected"]]);
+  assert.equal(k.records.get(successor.id).decided_by, `account:${account}`);
 
   // A revoked grant gets 401 before any card is touched.
   const session = await k.boardSession(jar);

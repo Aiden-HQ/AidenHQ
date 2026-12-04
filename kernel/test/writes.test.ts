@@ -371,6 +371,31 @@ test("a changed target on revalidate gives stale and a refile; the owner's decis
   assert.equal(k.records.get(again.approval).state, "owner", "the veto's card is his, no reviewer first");
 });
 
+test("a rejected apply's content key binds across a refile with a new sha", async (t) => {
+  // A planner that files kernel.apply the way the kernel's own does: the change's content key rides the plan, never the commit.
+  const KEYS = { one: "1".repeat(64), two: "2".repeat(64) };
+  let sha = "a".repeat(40), content = KEYS.one;
+  const plan = () => ({ args: { repo: "acme/aidenhq-instance", branch: `settings/X-1-${sha.slice(0, 4)}`, sha, files: ["instance.yaml"] }, targets: { diff: "d", content: "land" }, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" } });
+  const k = await kernel(t, { planners: { "kernel.apply": async () => plan() }, repos: { product: "acme/aidenhq", instance: "acme/aidenhq-instance" } });
+  const requester = { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run" };
+  const owner = async (id) => { await k.writes.review(id, { verdict: { decision: "escalate", code: "owner_veto", reason: "yours", model: "~acme/model-a" }, request: {} }); };
+  // Change one goes to the owner and is rejected; then change two is filed and approved, so the task's latest owner decision is a yes.
+  const one = await k.writes.fileKernel("kernel.apply", { args: {}, task: "t-9", requester });
+  await owner(one.id);
+  assert.equal(k.writes.decide(one.id, { digest: one.digest, decision: "reject", by: "account:o1", via: "board" }).state, "rejected");
+  // Change two, after that no, is the owner's card too; his yes on it is the task's latest decision.
+  sha = "b".repeat(40), content = KEYS.two;
+  const two = await k.writes.fileKernel("kernel.apply", { args: {}, task: "t-9", requester });
+  assert.equal(two.state, "owner");
+  assert.equal(k.writes.decide(two.id, { digest: two.digest, decision: "approve", by: "account:o1", via: "board" }).state, "approved");
+  // Change one refiled on a new branch and commit: the owner's no binds on the content key, so it is his card again, never new work.
+  sha = "c".repeat(40), content = KEYS.one;
+  const again = await k.writes.fileKernel("kernel.apply", { args: {}, task: "t-9", requester });
+  assert.notEqual(again.id, one.id);
+  assert.equal(again.tier, 2);
+  assert.ok(["owner", "rejected"].includes(again.state), again.state);
+});
+
 test("a head-bound kind stays valid when its executor revision or base moves; every other kind still goes stale", async (t) => {
   const { k, fx, tool, pending, review, redeploy } = await twin(t, { binds: ["repo", "ref", "commit"] });
   const verdict = { decision: "approve", reason: "ok", model: "~acme/model-a" };

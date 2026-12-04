@@ -27,7 +27,7 @@ const SECRET = (v: unknown) => typeof v === "string" && /^[a-z][a-z0-9_]{1,63}$/
 
 /** One card an MCP client decides: approve or reject, against the digest it read; `stale` closes a dead or duplicate card (a reject, never a veto). */
 type McpCard = { id: string; digest: string; decision: "approve" | "reject"; reason?: string; stale?: boolean };
-type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string) => Promise<{ identifier: string; state: string }>;
+type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string, stale?: boolean) => Promise<{ identifier: string; state: string }>;
 type Update = (to: string, by: string) => Promise<string>;
 
 export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
@@ -109,8 +109,9 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
             : c.reason !== undefined && (typeof c.reason !== "string" || c.reason.length > 500) ? "reason is text, at most 500 characters" : c.stale !== undefined && typeof c.stale !== "boolean" ? "stale is true or false"
             : c.stale && c.decision !== "reject" ? "stale closes a dead or duplicate card: only with decision reject" : "";
           if (bad) { outcomes.push({ id, ok: false, error: bad }); continue; }
-          const by = `${c.stale ? "stale:" : ""}account:${g.account.id}`;
-          outcomes.push(await decide(id, c.digest!, c.decision!, by, via, c.reason ?? "").then(
+          // `stale` is its own flag, never a decider stamp: records.decide coerces a stale close of the live card to a reject.
+          const by = `account:${g.account.id}`;
+          outcomes.push(await decide(id, c.digest!, c.decision!, by, via, c.reason ?? "", c.stale === true).then(
             (r) => ({ id, ok: true, state: r.state, identifier: r.identifier }),
             (e: Error) => ({ id, ok: false, error: /digest|changed meanwhile/.test(e.message) ? `card ${id} changed since you read it: call approvals again` : e.message }),
           ));

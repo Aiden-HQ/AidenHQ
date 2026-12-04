@@ -47,3 +47,57 @@ test("Aiden files the owner's kinds on his own task, tiered on their merits; an 
   assert.match(JSON.stringify(chaser.body), /change_settings is the chief of staff's/);
   assert.equal(applies().length, 3);
 });
+
+test("the same unchanged change_settings twice on one task is one open card, not two, and writes no second commit branch", async (t) => {
+  const { dir, call, applies, branches } = await rig(t);
+  writeFileSync(join(dir, "config", "paperclip.yaml"), YAML.stringify({ agents: { "chief-of-staff": { module: "chief-of-staff" } }, skills: {} }));
+  writeFileSync(join(dir, "config", "modules.json"), JSON.stringify([
+    { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100000, exclusiveMin: true, writers: ["owner"] } } },
+  ]));
+  const changes = [{ kind: "setting", key: "spend_day_usd", value: 500 }];
+  const first = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  // Not a refusal: the open card comes back, so the caller sees the one it already has.
+  assert.equal(second.body.state, first.body.state);
+  assert.equal(second.body.sha, first.body.sha);
+  // The same card, returned: one record carrying the change's content key, and only one settings branch on the code host.
+  assert.equal(second.body.record, first.body.record);
+  assert.deepEqual(applies().map((r: any) => r.id), [first.body.record]);
+  assert.ok(applies()[0].content, "the record carries the change's own content key");
+  assert.equal(branches().length, 1);
+  // A different content on the same task is its own card (the guard is on the change's own content, not the task).
+  const other = await call("aiden", "change_settings", { changes: [{ kind: "setting", key: "spend_day_usd", value: 600 }], why: "the owner asked on WOR-1" });
+  assert.notEqual(other.body.record, first.body.record);
+  assert.equal(branches().length, 2);
+});
+
+test("a card whose base moved on is superseded and the unchanged change is filed again on the new main, so the retry can land", async (t) => {
+  const { dir, bare, k, call, applies, branches } = await rig(t);
+  writeFileSync(join(dir, "config", "paperclip.yaml"), YAML.stringify({ agents: { "chief-of-staff": { module: "chief-of-staff" } }, skills: {} }));
+  writeFileSync(join(dir, "config", "modules.json"), JSON.stringify([
+    { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100000, exclusiveMin: true, writers: ["owner"] } } },
+  ]));
+  const changes = [{ kind: "setting", key: "spend_day_usd", value: 500 }];
+  const first = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const base = (applies()[0] as any).targets.base;
+  assert.match(String(base), /^[0-9a-f]{40}$/, "the card records the main it was written on");
+  // An unrelated commit lands on main while the card waits: the card's base is no longer main, so approving it could not land.
+  const w = join(dir, "owner-edit");
+  git(dir, "clone", "-q", bare, w);
+  writeFileSync(join(w, "notes.md"), "owner notes\n");
+  git(w, "add", "-A");
+  git(w, "commit", "-qm", "an owner's edit");
+  git(w, "push", "-q", "origin", "HEAD:main");
+  const second = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  // Not the unlandable card: a new one on the main this call read, and the old one closed, never left waiting.
+  assert.notEqual(second.body.record, first.body.record);
+  assert.notEqual(second.body.sha, first.body.sha);
+  assert.equal(k.records.get(first.body.record).state, "cancelled");
+  const filed = applies().find((r: any) => r.id === second.body.record);
+  assert.equal((filed as any).targets.base, git(bare, "rev-parse", "main"));
+  assert.notEqual(branches().length, 0);
+});
