@@ -112,10 +112,11 @@ export function settle(ev: Ev, ctx: Ctx): Settled {
 
 function decide(ev: Ev, ctx: Ctx): Settled {
   const c = conv(ev);
+  // A summoned conversation's held item is never a candidate for the owner's rules.
+  if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   const byOrigin = (o: Rule["origin"]) => ctx.rules.filter((r) => r.origin === o);
   for (const r of byOrigin("owner")) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
 
-  if (ev.held) return { action: "leave", why: "a summoned teammate handles it" };
   // Signals: what the owner did (a label, a reaction), and conversations Intake already tracks.
   if (ev.connection === "google_workspace" && ev.kind === "label_change") {
     const thread = c.slice("gmail:".length);
