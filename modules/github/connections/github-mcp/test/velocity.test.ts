@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { pageErrors, PR_SUBPAGE, syncVelocity } from "../src/velocity.js";
+import { pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The velocity pass against an in-memory store (keyed upserts that answer new / changed / same, like the real one) and a fake GitHub that
@@ -35,6 +35,14 @@ function fake() {
             && (checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha && c.status !== "completed")
               || (s.state === "open" && !checks.some((c) => c.repo === s.repo && c.pr_number === s.pr_number && c.head_sha === s.head_sha)))).map((s) => ({ repo: s.repo, number: s.pr_number, source_updated_at: s.source_updated_at })) };
         }
+        if (sql.startsWith("DELETE FROM src_github.pr_file")) {
+          const files = tables.get("pr_file");
+          for (const [k, f] of files ?? []) if (f.repo === params[0] && f.pr_number === params[1] && f.head_sha !== params[2]) files!.delete(k);
+          return { rows: [] };
+        }
+        const runs = [...(tables.get("wf_run")?.values() ?? [])].filter((r) => r.repo.toLowerCase() === params[0]);
+        if (sql.includes("status <> 'completed'")) return { rows: runs.filter((r) => r.status !== "completed" && r.created_at_src >= params[1] && r.created_at_src < params[2]) };
+        if (sql.includes("jobs_attempt IS NULL")) return { rows: runs.filter((r) => r.status === "completed" && !(r.jobs_attempt >= r.run_attempt) && r.created_at_src >= params[1]) };
         return { rows: [] };
       },
     },
@@ -54,7 +62,7 @@ const pr = (number: number, updatedAt: string, extra: Record<string, any> = {}):
     { __typename: "MergedEvent", id: `M${number}`, createdAt: "2026-11-21T09:00:00Z", actor: { login: "bob" } }] },
   ...extra,
 });
-const commitNode = (oid: string, committedDate: string, message: string) => ({ oid, message, messageHeadline: message.split("\n")[0], authoredDate: committedDate, committedDate, author: { email: oid === "c1" ? "ann@example.com" : "1+bob@users.noreply.github.com", user: { login: "ann" } }, associatedPullRequests: { nodes: oid === "c1" ? [{ number: 1 }] : [] } });
+const commitNode = (oid: string, committedDate: string, message: string) => ({ oid, message, messageHeadline: message.split("\n")[0], authoredDate: committedDate, committedDate, additions: 5, deletions: 1, changedFilesIfAvailable: 2, author: { email: oid === "c1" ? "ann@example.com" : "1+bob@users.noreply.github.com", user: { login: "ann" } }, associatedPullRequests: { nodes: oid === "c1" ? [{ number: 1 }] : [] } });
 
 /** What GitHub's parser would refuse outright: unbalanced braces, anything but fragment definitions after the operation (a stray `rateLimit` there is invalid), a spread of a fragment never defined. */
 function wellFormed(q: string) {
@@ -73,7 +81,7 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string } = {}) {
+function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string; details?: (after: string | null) => any; rest?: (path: string) => any; cost?: number } = {}) {
   const queries: string[] = [];
   const repos = [
     { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
@@ -84,6 +92,7 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
     account: async () => ({ user: false, projects: true }),
     request: async (_org: string, _m: string, path: string, body?: any) => {
       if (path.startsWith("/orgs/o/repos")) return repos;
+      if (o.rest && path.startsWith("/repos/o/a/")) return o.rest(path);
       if (path.startsWith("/repos/")) return repos.find((r) => `/repos/${r.full_name}` === path);
       const q: string = body.query;
       wellFormed(q);
@@ -91,6 +100,7 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
       if (o.limitOn?.(q)) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
       if (o.errorOn?.(q)) return { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"] }] };
       if (q.includes("contexts(first:100, after:")) return o.more!(q);
+      if (q.includes("...PRX")) return { data: { repository: { pullRequests: o.details?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } }, rateLimit: { cost: o.cost ?? 1 } } };
       if (q.includes("pullRequests(first:")) return { data: { repository: { pullRequests: o.walk?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } } }, ...(o.walkErrors?.length ? { errors: o.walkErrors } : {}) };
       if (q.includes("pullRequest(number:")) {
         // A retry reads `repository{ p<i>: pullRequest(number:<n>) }`; a batched read wraps each repo as `r<k>: repository{ p<n>: … }`.
@@ -641,7 +651,7 @@ it("velocity: a named archived repo is covered, a recent push is read again, and
   const hist = github({ pushed: "2026-11-21T23:50:00Z" });
   await syncVelocity(store, hist.gh, "o", { now: NOW });
   await syncVelocity(store, hist.gh, "o", { now: NOW + 600_000 }); // pushed 20 minutes ago: GraphQL may not have shown it yet
-  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(2);
+  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(3); // two live reads and the one stats read of the baseline window
 
   const live = fake();
   let updated = "2026-11-21T00:00:00Z";
@@ -1089,4 +1099,108 @@ it("velocity: a live page's unread record clears once its reread lands", async (
   nulled = false;
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 7_200_000 });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread?.["page:start#0"]).toBeUndefined();
+});
+
+const reviewDetails = {
+  comments: { pageInfo: { hasNextPage: false }, nodes: [{ id: "IC1", createdAt: "2026-11-20T10:00:00Z", author: { login: "carol", __typename: "User" } }, { id: "IC2", createdAt: "2026-11-20T10:05:00Z", author: { login: "dependabot[bot]", __typename: "Bot" } }] },
+  reviewThreads: { pageInfo: { hasNextPage: false }, nodes: [{ id: "TH1", isResolved: true, isOutdated: false, path: "src/a.ts", resolvedBy: { login: "ann" }, comments: { totalCount: 12, nodes: [
+    { id: "RC1", createdAt: "2026-11-20T11:00:00Z", path: "src/a.ts", author: { login: "bob", __typename: "User" }, replyTo: null, pullRequestReview: { id: "RV1" } },
+    { id: "RC2", createdAt: "2026-11-20T11:30:00Z", path: "src/a.ts", author: { login: "ann", __typename: "User" }, replyTo: { id: "RC1" }, pullRequestReview: { id: "RV1" } }] } }] },
+  files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", additions: 8, deletions: 1, changeType: "MODIFIED" }, { path: "src/new.ts", additions: 2, deletions: 1, changeType: "RENAMED" }, { path: "gone.ts", additions: 0, deletions: 4, changeType: "DELETED" }] },
+};
+const laterTimeline = [
+  { __typename: "LabeledEvent", id: "LB1", createdAt: "2026-11-20T09:31:00Z", actor: { login: "ann" }, label: { name: "bug" } },
+  { __typename: "HeadRefForcePushedEvent", id: "FP1", createdAt: "2026-11-20T09:40:00Z", actor: { login: "ann" }, afterCommit: { oid: "abc" } },
+  { __typename: "BaseRefChangedEvent", id: "BR1", createdAt: "2026-11-20T09:41:00Z", actor: { login: "ann" }, previousRefName: "main", currentRefName: "release" },
+  { __typename: "AssignedEvent", id: "AS1", createdAt: "2026-11-20T09:42:00Z", actor: { login: "ann" }, assignee: { login: "bob" } },
+];
+const rename = (path: string) => (path.includes("/pulls/1/files") ? [{ filename: "src/new.ts", previous_filename: "src/old.ts" }] : undefined);
+
+it("velocity: comments (no bodies), threads, files with old paths and later timeline kinds land with a PR read, and a push drops its removed files", async () => {
+  resetBackfillAllowance();
+  const { store, tables, issues } = fake();
+  const base = pr(1, "2026-11-21T09:00:00Z");
+  base.timelineItems.nodes.push(...laterTimeline);
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [{ ...base, ...reviewDetails }] }), rest: rename,
+    queue: { 1: { ...pr(1, "2026-11-22T09:00:00Z", { headRefOid: "head1b" }), ...reviewDetails, files: { pageInfo: { hasNextPage: false }, nodes: [{ path: "src/a.ts", additions: 9, deletions: 1, changeType: "MODIFIED" }] } } } });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
+
+  expect(tables.get("pr_comment")!.get("o/a/IC2")).toMatchObject({ kind: "issue", author: "dependabot[bot]", author_type: "Bot", review_id: null, thread_id: null, pr_number: 1 });
+  expect(tables.get("pr_comment")!.get("o/a/RC2")).toMatchObject({ kind: "review", review_id: "RV1", in_reply_to: "RC1", thread_id: "TH1", path: "src/a.ts", author: "ann", baseline: true });
+  expect(JSON.stringify([...tables.get("pr_comment")!.values()])).not.toContain("body");
+  expect(tables.get("pr_thread")!.get("o/a/TH1")).toMatchObject({ is_resolved: true, resolved_by: "ann", comment_count: 12 });
+  expect(tables.get("pr_file")!.get("o/a/1/src/new.ts")).toMatchObject({ status: "renamed", previous_path: "src/old.ts", head_sha: "head1", additions: 2 });
+  expect(tables.get("pr_file")!.get("o/a/1/gone.ts")).toMatchObject({ status: "removed" });
+  const kinds = Object.fromEntries([...tables.get("pr_event")!.values()].map((e) => [e.kind, e.subject]));
+  expect(kinds).toMatchObject({ labeled: "bug", head_ref_force_pushed: "abc", base_ref_changed: "main->release", assigned: "bob" });
+
+  // A push: the PR is read again and the files it no longer has go.
+  issues.push({ repo: "o/a", number: 1, kind: "pr", source_updated_at: "2026-11-22T09:00:00Z" });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000 });
+  expect([...tables.get("pr_file")!.keys()]).toEqual(["o/a/1/src/a.ts"]);
+  expect(tables.get("pr_file")!.get("o/a/1/src/a.ts")).toMatchObject({ additions: 9, head_sha: "head1b" });
+});
+
+it("velocity: PRs read before the details existed get them from the details walk, under the hourly allowance", async () => {
+  resetBackfillAllowance();
+  const { store, tables, scopes } = fake();
+  const old = { number: 1, updatedAt: "2026-11-21T09:00:00Z", headRefOid: "head1", timelineItems: { pageInfo: { hasNextPage: false }, nodes: laterTimeline }, ...reviewDetails };
+  const page = (after: string | null) => (after ? { pageInfo: { hasNextPage: false }, nodes: [{ ...old, number: 2 }] } : { pageInfo: { hasNextPage: true, endCursor: "P2" }, nodes: [old] });
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }), details: page, rest: rename, cost: 600 });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
+  expect(tables.get("pr_comment")).toBeUndefined(); // a new repo's baseline carries the details in its own reads; nothing to walk back over
+
+  // The saved place of a repo read before this existed: no details place.
+  const place = (done?: boolean) => { const sc = scopes.get("velocity:o/a")!; const c = JSON.parse(sc.cursor!); if (done === undefined) delete c.x; else c.x.done = done; scopes.set("velocity:o/a", { ...sc, cursor: JSON.stringify(c) }); return c; };
+  place();
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000, pass });
+  // The first page's cost (600) used the whole allowance: the walk stops where it is, and the next hour finishes it.
+  expect(tables.get("pr_comment")!.get("o/a/RC1")).toMatchObject({ baseline: true });
+  expect(tables.get("pr_file")!.has("o/a/2/src/a.ts")).toBe(false);
+  expect(place(false).x).toMatchObject({ after: "P2" });
+  expect(pass.finished).toBe(false);
+  resetBackfillAllowance();
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 7_200_000 });
+  expect(tables.get("pr_file")!.has("o/a/2/src/a.ts")).toBe(true);
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).x.done).toBe(true);
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
+  expect(tables.get("pr_event")!.get("o/a/LB1")).toMatchObject({ kind: "labeled", subject: "bug", baseline: true });
+});
+
+it("velocity: workflow runs and their jobs, once per attempt; commit stats; and a repo GitHub won't give runs for doesn't fail the pass", async () => {
+  resetBackfillAllowance();
+  const { store, tables } = fake();
+  const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "feat", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:00Z", run_started_at: "2026-11-21T09:00:05Z", updated_at: "2026-11-21T09:10:00Z" });
+  let attempt = 1;
+  const asked: string[] = [];
+  const rest = (path: string) => {
+    asked.push(path);
+    if (path.includes("/actions/runs?")) return { workflow_runs: [run(attempt)] };
+    if (path.includes("/actions/runs/501/jobs")) return { jobs: [{ id: 9001, run_attempt: attempt, name: "build", status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:02Z", started_at: "2026-11-21T09:00:30Z", completed_at: "2026-11-21T09:08:00Z", runner_name: "GitHub Actions 7" }] };
+    return undefined;
+  };
+  const { gh } = github({ rest });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
+  expect(tables.get("wf_run")!.get("o/a/501")).toMatchObject({ workflow: "CI", event: "pull_request", pr_numbers: [1], run_attempt: 1, conclusion: "success", run_started_at: "2026-11-21T09:00:05Z", jobs_attempt: 1, baseline: true });
+  expect(tables.get("wf_job")!.get("o/a/9001")).toMatchObject({ run_id: "501", run_attempt: 1, name: "build", runner_name: "GitHub Actions 7", started_at: "2026-11-21T09:00:30Z" });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ additions: 5, deletions: 1, changed_files: 2 });
+
+  // Within the hour the list isn't read again; a rerun (attempt 2) after it gets its jobs read once more.
+  asked.length = 0;
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 600_000 });
+  expect(asked).toEqual([]);
+  attempt = 2;
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 2 * 3_600_000 });
+  expect(tables.get("wf_job")!.get("o/a/9001")).toMatchObject({ run_attempt: 2 });
+  expect(tables.get("wf_run")!.get("o/a/501")).toMatchObject({ run_attempt: 2, jobs_attempt: 2 });
+
+  // No Actions access: logged, the PR data still lands, the repo is tried again in 6 hours.
+  const denied = fake();
+  const warnings: string[] = [];
+  const pass: any = {};
+  await syncVelocity(denied.store, github({ rest: () => { throw new Error("GitHub GET failed (403)"); } }).gh, "o", { coverage: [], now: NOW, pass, log: { info: () => undefined, warn: ((_f: object, m: string) => void warnings.push(m)) as any } });
+  expect(warnings.some((w) => w.includes("workflow runs"))).toBe(true);
+  expect(denied.tables.get("repo_commit")!.size).toBe(2);
+  expect(pass.finished).toBe(true);
 });
