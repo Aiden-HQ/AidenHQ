@@ -70,6 +70,10 @@ export async function rig(t) {
     product, configDir: join(dir, "config"), instanceRepo: () => REPO, main, tree: checkoutTree(checkout),
     task: async (id) => ({ id, identifier: `WOR-${Object.values(TASKS).indexOf(id) + 1}` }), owner: async () => "owner-user", filed: () => false,
     write: (w) => host.write(w), file: (args, task, requester) => k.writes.fileKernel("kernel.apply", { args, task, requester }), credentialAccount: async () => undefined,
+    open: (task, content) => {
+      const r = k.records.openContent(task, "kernel.apply", content).find((x: any) => !(x.requester?.kind === "kernel" && x.requester?.name === "the owner's settings change"));
+      return r ? { record: r.id, tier: r.tier, state: r.state, sha: String((r.args as any).sha ?? "") } : undefined;
+    },
   });
   const tasks = await moduleServer(t, { key: "tasks-key", tools: ["self_change", "change_settings", "memory_note", "task_get"], answer: async (msg, req) => {
     const headers = { authorization: "Bearer tasks-key", "x-aidenhq-caller": String(req.headers["x-aidenhq-caller"]), "content-type": "application/json" };

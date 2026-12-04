@@ -47,3 +47,28 @@ test("Aiden files the owner's kinds on his own task, tiered on their merits; an 
   assert.match(JSON.stringify(chaser.body), /change_settings is the chief of staff's/);
   assert.equal(applies().length, 3);
 });
+
+test("the same unchanged change_settings twice on one task is one open card, not two, and writes no second commit branch", async (t) => {
+  const { dir, call, applies, branches } = await rig(t);
+  writeFileSync(join(dir, "config", "paperclip.yaml"), YAML.stringify({ agents: { "chief-of-staff": { module: "chief-of-staff" } }, skills: {} }));
+  writeFileSync(join(dir, "config", "modules.json"), JSON.stringify([
+    { name: "kernel", enabled: true, settings: { spend_day_usd: { default: 50, min: 0, max: 100000, exclusiveMin: true, writers: ["owner"] } } },
+  ]));
+  const changes = [{ kind: "setting", key: "spend_day_usd", value: 500 }];
+  const first = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(first.status, 200, JSON.stringify(first.body));
+  const second = await call("aiden", "change_settings", { changes, why: "the owner asked on WOR-1" });
+  assert.equal(second.status, 200, JSON.stringify(second.body));
+  // Not a refusal: the open card comes back, so the caller sees the one it already has.
+  assert.equal(second.body.state, first.body.state);
+  assert.equal(second.body.sha, first.body.sha);
+  // The same card, returned: one record carrying the change's content key, and only one settings branch on the code host.
+  assert.equal(second.body.record, first.body.record);
+  assert.deepEqual(applies().map((r: any) => r.id), [first.body.record]);
+  assert.ok(applies()[0].content, "the record carries the change's own content key");
+  assert.equal(branches().length, 1);
+  // A different content on the same task is its own card (the guard is on the change's own content, not the task).
+  const other = await call("aiden", "change_settings", { changes: [{ kind: "setting", key: "spend_day_usd", value: 600 }], why: "the owner asked on WOR-1" });
+  assert.notEqual(other.body.record, first.body.record);
+  assert.equal(branches().length, 2);
+});

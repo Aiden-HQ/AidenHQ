@@ -428,6 +428,23 @@ test("a card newly waiting for the owner is queued once for the owner's router, 
   assert.deepEqual((await k.v1("POST", "/v1/notify/send", { to: "channel-telegram", message: { kind: "decision", text: "x", card: { id: card.id } } }, "router-key")).json, { sent: true, reason: "the card no longer waits: not sent" });
 });
 
+test("a refile of the same task, kind and content sends no second 'Approval needed'", async (t) => {
+  const { k } = await setup(t);
+  const take = async () => {
+    const r = (await k.v1("GET", "/v1/notify/take", undefined, "router-key")).json;
+    if (r.messages.length) await k.v1("POST", "/v1/notify/ack", { ids: r.messages.map((m) => m.id) }, "router-key");
+    return r.messages;
+  };
+  await take(); // the setup's two cards announced once
+  const content = "change:local/acme-instance:instance.yaml";
+  const one = k.records.file({ kind: "kernel.apply", module: "kernel", args: { sha: "a".repeat(40), files: ["instance.yaml"] }, targets: {}, executor: { module: "kernel" }, policy: "p", tier: 2, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: [], kind: "run" }, task: "t-9", identifier: "WOR-9", state: "owner" });
+  assert.equal((await take()).length, 1);
+  // A refile on a new commit + branch is a new card with the same task+kind+content: no second notice.
+  const two = k.records.file({ kind: "kernel.apply", module: "kernel", args: { sha: "b".repeat(40), files: ["instance.yaml"] }, targets: {}, executor: { module: "kernel" }, policy: "p", tier: 2, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: [], kind: "run" }, task: "t-9", identifier: "WOR-9", state: "owner" });
+  assert.notEqual(two.id, one.id);
+  assert.deepEqual(await take(), []);
+});
+
 test("a card waiting on the owner names its task, what was asked and why it is his; an unreadable task leaves them empty", async (t) => {
   const { k, cards } = await setup(t, { issues: { "t-1": { id: "t-1", title: "Ship the login fix", description: "<!-- x -->Please fix login.", createdByUserId: "u1" } } });
   const all = (await cards(TG)).json.cards;

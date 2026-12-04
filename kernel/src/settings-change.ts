@@ -26,6 +26,7 @@ import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
 import { branchNameOf, branchOf, checkProposal, ProposalRefused, proposalHash } from "./module-proposal.ts";
 import { APPS_MOVE, type Requester } from "./records.ts";
+import { changeContent } from "./apply-tier.ts";
 import { APPS_FILE, appsOf, convertFeedback, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
 import type { Validation } from "./module-validate.ts";
 
@@ -547,6 +548,8 @@ type SettingsDeps = {
   filed: (task: string) => boolean;
   write: (w: Write) => Promise<{ sha: string }>;
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
+  /** An agent's open kernel.apply on this task with this change's own content key (the in-flight guard): its card, never a second one. */
+  open?: (task: string, content: string) => { record: string; tier: number; state: string; sha: string } | undefined;
   /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
   proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
   /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
@@ -699,7 +702,21 @@ export function createSettingsChanges(d: SettingsDeps) {
     if (!files.size) refuse("it changes nothing: the instance is already like this");
     return commit(repo, base, taskId, issue, typed, files, requester, owner, why);
   }
-  async function commit(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
+  /** One commit per task+content at a time, so an overlapping retry of the same change finds the first call's card, not a second one. */
+  const committing = new Map<string, Promise<unknown>>();
+  function commit(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
+    if (!requester || !d.open) return commitOne(repo, base, taskId, issue, typed, files, requester, owner, why);
+    const turn = (committing.get(`${taskId}:${changeContent(files)}`) ?? Promise.resolve()).catch(() => undefined).then(() => commitOne(repo, base, taskId, issue, typed, files, requester, owner, why));
+    committing.set(`${taskId}:${changeContent(files)}`, turn);
+    return turn.finally(() => { if (committing.get(`${taskId}:${changeContent(files)}`) === turn) committing.delete(`${taskId}:${changeContent(files)}`); });
+  }
+  async function commitOne(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
+    // One open card per unchanged change: the same content key already waiting (review, owner, approved or claimed) is that
+    // card, returned before a branch is written. A card whose own land failed is not open, so a refile after a real failure works.
+    if (requester && d.open) {
+      const prior = d.open(taskId, changeContent(files));
+      if (prior) return { record: prior.record, tier: prior.tier, state: prior.state, sha: prior.sha };
+    }
     const ident = String(issue.identifier ?? taskId).toLowerCase();
     // An agent may change settings more than once on its task: each change its own branch.
     const branch = requester ? `settings/${ident}-${Date.now().toString(36)}` : `settings/${ident}`;
