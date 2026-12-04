@@ -227,12 +227,15 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
       });
       if (status >= 300) return { ok: false, text: `${connection} answered ${status}: ${text.slice(0, 2000)}` };
       let ok = true, objects: unknown, need: Need | undefined, success = false, account: string | undefined, replied = false;
-      const answer = mapMessages(text, sse, (m) => {
-        if (m.id === 1 && !("method" in m)) replied = true;
+      const read = () => mapMessages(text, sse, (m) => {
+        if (m.id === 1 && !("method" in m) && ("result" in m || "error" in m)) replied = true;
         if (m.error || m.result?.isError) ok = false;
         objects ??= m.result?.structuredContent?._aidenhq?.objects;
         if (m.id === 1 && !("method" in m)) { need = readNeed(m.result); success = !need && !m.error && servedSignedIn(m.result); account = success ? servedAccount(m.result) : undefined; }
       });
+      let answer: string;
+      // An app's write whose answer can't be read may have run: unknown, like a lost one (below).
+      try { answer = read(); } catch (e) { if (q.kind !== "app") throw e; return { ok: false, text: `${UNKNOWN_OUTCOME} ${connection}'s answer isn't well-formed JSON-RPC (it may have run; it is not sent again)` }; }
       // The health probe's and a replayed record's call reach connection state like a live call.
       const state = needs();
       try {
