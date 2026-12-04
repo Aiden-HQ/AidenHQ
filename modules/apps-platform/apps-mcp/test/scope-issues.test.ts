@@ -115,12 +115,16 @@ it("a gap is never the scope's last good pass: failures after a good pass still 
   // A scope with only gap rows has no pass at all: in neither list.
   await run("org:marker", 30, { status: "gap", detail: "feed gap" });
   await run("org:marker", 2, { status: "gap", detail: "feed gap" });
+  // Two short finished passes with a later gap: the gap is not a pass, so they are still its last two finished passes.
+  await run("org:short", 30, { total: 10, fetched: 8 });
+  await run("org:short", 20, { total: 10, fetched: 8 });
+  await run("org:short", 1, { status: "gap", detail: "feed gap" });
 
   const out = await scopeIssues(deps);
   expect(out.failing.map((r) => r.scope)).toEqual(["org:after"]);
   // `since` is the good pass at 40 hours ago, not the gap at one hour: the gap neither resets the streak nor becomes one.
   expect(new Date(out.failing[0]!.since as Date).getTime()).toBeLessThan(Date.now() - 39 * H);
-  expect(out.short.map((r) => r.scope)).toEqual([]);
+  expect(out.short.map((r) => r.scope)).toEqual(["org:short"]);
 
   // The gap then a good pass is the recovery: the scope reports normally again.
   await run("org:after", 0.5, { total: 5, fetched: 5 });
