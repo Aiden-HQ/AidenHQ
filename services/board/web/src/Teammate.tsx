@@ -24,6 +24,7 @@ const settingsQuery = { key: "settings", fetch: api.settings, persist: false as 
 
 export function TeammateView({ agentKey, chat, text, crew, faces, prefix, go, onSignIn, toast, mobile }: { agentKey: string; chat?: string; text?: string; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: Toast; mobile: boolean }) {
   const rosterQ = useQuery(QUERIES.roster, onSignIn);
+  useLive(["fleet"], rosterQ.reload, 30_000);
   const roster = rosterQ.data?.roster;
   const a = roster?.find((r) => r.key === agentKey);
   // An agent that isn't a teammate has its own page under All agents.
