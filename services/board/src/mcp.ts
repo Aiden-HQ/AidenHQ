@@ -694,9 +694,10 @@ export function createMcp(d: McpDeps) {
 
     tool(
       "app_build_update",
-      "Report an app you are building in Claude Code to the board's Apps page and Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
+      "Report an app (or, with kind teammate, a teammate) you are building in Claude Code to the board's Apps page and Studio: create or update its build record (send only what changed; the first call needs name, title and task: create_task makes one). Stages: plan (set plan_url once the plan is published in Primer), design, build (pr, checks), live.",
       {
-        name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("the app's name (kebab), the same on every call"), title: z.string().min(1).max(80).optional(), does: z.string().max(200).optional(), task: z.string().max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
+        kind: z.enum(["app", "teammate"]).optional().describe("app (the default) or teammate"),
+        name: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).describe("the app's or teammate's name (kebab), the same on every call"), title: z.string().min(1).max(80).optional(), does: z.string().max(200).optional(), task: z.string().max(64).optional().describe("the task that tracks this build (identifier, e.g. WOR-123)"),
         stage: z.enum(["plan", "design", "build", "live"]).optional(), plan_url: z.string().max(500).optional(), pr: z.string().max(500).optional(), picked: z.string().max(60).optional(),
         designs: z.array(z.object({ name: z.string().max(60), does: z.string().max(200), image: z.string().max(500) })).max(6).optional(),
         checks: z.object({ code: z.boolean(), review: z.boolean(), setup: z.boolean(), live: z.boolean() }).partial().optional(),

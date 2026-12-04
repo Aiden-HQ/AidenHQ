@@ -60,4 +60,17 @@ describe("app_build_update", () => {
     const idle = store.build("velocity")!;
     expect(mergeBuild(idle, { ...start, task: "WOR-10" }, idle.updated_at + 8 * 24 * 3600_000)).toMatchObject({ task: "WOR-10", stage: "plan" });
   });
+
+  it("records a new teammate from plan to live beside an app of the same name", async () => {
+    const start = { kind: "teammate", name: "velocity", title: "Velocity coach", task: "WOR-20", builder: "fleet" };
+    expect((await as("architect", "app_build_update", start)).json).toMatchObject({ kind: "teammate", stage: "plan" });
+    await as("architect", "app_build_update", { kind: "teammate", name: "velocity", plan_url: "https://primer.example/d/9" });
+    await as("architect", "app_build_update", { kind: "teammate", name: "velocity", stage: "live" });
+    const listed = (await as("someone", "app_list", {})).json;
+    expect(listed.builds.find((b: { kind: string; name: string }) => b.kind === "teammate" && b.name === "velocity")).toMatchObject({ title: "Velocity coach", stage: "live", plan_url: "https://primer.example/d/9" });
+    // The app build of the same name is a separate record, and only the Architect writes a teammate's.
+    expect(store.build("velocity")!.title).toBe("Velocity tracker");
+    expect(store.build("velocity", "teammate")!.stage).toBe("live");
+    expect((await as("app-maintainer", "app_build_update", { kind: "teammate", name: "velocity", stage: "plan" })).error).toBe(true);
+  });
 });

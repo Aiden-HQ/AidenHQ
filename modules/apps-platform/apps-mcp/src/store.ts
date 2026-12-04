@@ -1,6 +1,6 @@
 // Observations only (deploys, incidents). Desired state is the compiled registry (config/apps.modules.yaml).
 import { openDb, tx } from "@aidenhq/sdk/sqlite";
-import { LIVE_KEPT_MS, type BuildRow } from "./builds.js";
+import { LIVE_KEPT_MS, type BuildKind, type BuildRow } from "./builds.js";
 
 export interface Deploy {
   id: number; app: string; sha: string; images_json: string; by: string; at: number; status: string; detail: string; disqualified?: number;
@@ -8,6 +8,10 @@ export interface Deploy {
 /** A pull request's preview (previews.ts): its parent app, PR, host port, the head it runs and the PR comment it keeps. */
 export interface PreviewRow { name: string; app: string; pr: number; port: number; sha: string; status: string; at: number; comment_id: number | null; reason: string | null }
 export interface Incident { id: number; app: string; opened_at: number; closed_at: number | null; kind: string; detail: string }
+
+// One table for both kinds: an app's row key is its name (as before), a teammate's is `teammate:<name>`, so the two never collide.
+const buildKey = (name: string, kind: BuildKind) => (kind === "teammate" ? `teammate:${name}` : name);
+const parseBuild = (body: string) => ({ kind: "app", ...JSON.parse(body) }) as BuildRow;
 
 export function openStore(path: string) {
   const db = openDb(path);
@@ -108,13 +112,13 @@ export function openStore(path: string) {
      * provable as deployed once the bounded list has moved past it, which is not the same as never having deployed.
      */
     deploysOf: (app: string, sha: string) => deploysOf.all(app, sha) as unknown as Deploy[],
-    build: (name: string) => { const r = getBuild.get(name) as { body: string } | undefined; return r ? (JSON.parse(r.body) as BuildRow) : undefined; },
+    build: (name: string, kind: BuildKind = "app") => { const r = getBuild.get(buildKey(name, kind)) as { body: string } | undefined; return r ? parseBuild(r.body) : undefined; },
     putBuild: (b: BuildRow) => {
-      void putBuild.run({ name: b.name, body: JSON.stringify(b), stage: b.stage, updated_at: b.updated_at });
+      void putBuild.run({ name: buildKey(b.name, b.kind), body: JSON.stringify(b), stage: b.stage, updated_at: b.updated_at });
       void dropOldBuilds.run(b.updated_at - LIVE_KEPT_MS);
     },
     /** Newest first; a live build drops out 7 days after its last update. */
-    builds: (now = Date.now()) => (allBuilds.all(now - LIVE_KEPT_MS) as { body: string }[]).map((r) => JSON.parse(r.body) as BuildRow),
+    builds: (now = Date.now()) => (allBuilds.all(now - LIVE_KEPT_MS) as { body: string }[]).map((r) => parseBuild(r.body)),
     /** The newest app_view screenshot of an app (PNG bytes), for the board's Live stage. */
     putShot: (app: string, png: Buffer, at = Date.now()) => void putShot.run(app, png, at),
     shot: (app: string) => getShot.get(app) as { png: Uint8Array; at: number } | undefined,

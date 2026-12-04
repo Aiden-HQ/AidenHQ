@@ -156,11 +156,11 @@ const http = createServer(async (req, res) => {
     // The Studio's build records, and the owner's Claude writing one (the owner MCP's app_build_update): the board's internal token only.
     if (url.pathname === "/internal/builds") {
       if (!internalAuthorized(req)) return send(res, 401, { error: "unauthorized" });
-      if (req.method === "GET") return send(res, 200, p.store.builds());
+      if (req.method === "GET") return send(res, 200, p.store.builds().filter((b) => !url.searchParams.get("kind") || b.kind === url.searchParams.get("kind")));
       if (req.method === "POST") {
         try {
           const body = await readBody(req);
-          const b = mergeBuild(p.store.build(String(body?.name)), body);
+          const b = mergeBuild(p.store.build(String(body?.name), body?.kind === "teammate" ? "teammate" : "app"), body);
           p.store.putBuild(b);
           return send(res, 200, b);
         } catch (e) { return send(res, 422, { error: String((e as Error).message).slice(0, 500) }); }

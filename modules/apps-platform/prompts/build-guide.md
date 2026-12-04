@@ -34,4 +34,6 @@ Without a local build (claude.ai), do phases 1 to 4 with the owner and send the 
 
 A teammate is an agent module: handbook, skills, routines, grants and a `teammate:` block, from the templates in the kit. After it lands, the hiring flow's normal setup runs.
 
+When you build it yourself, report to the Apps page's Studio the same way as an app, with `kind: "teammate"` on `app_build_update`: once the plan's outline exists, create the record (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: build while you build (`pr` once opened), live once the module lands and the agent exists.
+
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the agent that builds teammates (`teammates` names it as `builder`) with `ask`.
