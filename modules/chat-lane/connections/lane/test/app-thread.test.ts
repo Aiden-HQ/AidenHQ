@@ -25,9 +25,9 @@ describe("app threads", () => {
   it("answers one viewer's ask, fenced as theirs, from that viewer's lines only, and answers it without Telegram", async () => {
     const at = (n: number) => new Date(Date.now() - 60_000 + n * 1000).toISOString();
     const comments = [
-      { id: "c1", body: `bob@example.com (member) in tracker\nWhat did ann ask?\n\n<!-- aidenhq:job=lane-v${BOB}-000000000002 kind=viewer -->`, authorAgentId: AGENT, createdAt: at(1) },
+      { id: "c1", body: `bob@example.com (member) in tracker, asking\nWhat did ann ask?\n\n<!-- aidenhq:job=lane-v${BOB}-000000000002 kind=viewer -->`, authorAgentId: AGENT, createdAt: at(1) },
       { id: "c2", body: "Owner's note: ship the weekly digest on Fridays.", authorUserId: "u-owner", createdAt: at(2) },
-      { id: "c3", body: `ann@example.com (member) in tracker\nAction nudge_reviewer: Ping the requested reviewer about this PR\nInputs: {"pr":"7"}\n\n<!-- aidenhq:job=lane-v${ANN}-000000000003 kind=viewer -->`, authorAgentId: AGENT, createdAt: at(3) },
+      { id: "c3", body: `ann@example.com (member) in tracker, pressed the action nudge_reviewer\nPing the requested reviewer about this PR\nInputs: {"pr":"7"}\n\n<!-- aidenhq:job=lane-v${ANN}-000000000003 kind=viewer -->`, authorAgentId: AGENT, createdAt: at(3) },
     ];
     const exchanges: Record<string, unknown>[] = [];
     const kernel = async (method: string, _path: string, body?: unknown) => {
@@ -51,8 +51,8 @@ describe("app threads", () => {
     await lane.poke(key!);
 
     const input = JSON.stringify(prompts[0]);
-    expect(input).toContain("ann@example.com (member) in tracker, asking in the app; not Sam");
-    expect(input).toContain('Action nudge_reviewer: Ping the requested reviewer about this PR\\nInputs: {\\"pr\\":\\"7\\"}');
+    expect(input).toContain("ann@example.com (member) in tracker, pressed the action nudge_reviewer in the app; not Sam");
+    expect(input).toContain('Ping the requested reviewer about this PR\\nInputs: {\\"pr\\":\\"7\\"}');
     expect(input).toContain("answering one person in your app tracker");
     expect(input).not.toContain("What did ann ask?");
     expect(input).not.toContain("Owner's note");

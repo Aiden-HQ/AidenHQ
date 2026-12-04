@@ -347,6 +347,15 @@ export function createAppAccess(d: AppAccessDeps) {
       const who = asEmail(email);
       const role = effectiveRole(app, who);
       if (role === "blocked") throw new AccessError(403, "this app isn't shared with you");
+      // Every new item counts against the sender's hourly rate and the app's open-item cap (feedback joining an open item doesn't).
+      const admit = () => {
+        const key = `${app}|${who}`;
+        const t = Date.now();
+        const times = (recent.get(key) ?? []).filter((x) => t - x < 3_600_000);
+        if (times.length >= RATE.perHour) throw new AccessError(429, "too many requests: try again later");
+        if (openCount(app) >= RATE.openCap) throw new AccessError(429, "the app's agent has a backlog: try again later");
+        recent.set(key, [...times, t]);
+      };
       if (r.kind === "feedback") {
         log.info({ app, email: who }, "app feedback notice"); // who sent it, for abuse
         // An item its agent has already listed (context `read`) takes no more: what comes after its read opens a new one, with a new wake.
@@ -356,18 +365,14 @@ export function createAppAccess(d: AppAccessDeps) {
           d.requested?.(app, cur.id, "feedback"); // the same event id: the log keeps one, and one that never got there is sent now
           return { id: cur.id, status: "open" };
         }
+        admit();
         const id = insertRequest(app, who, role, "feedback", "1", null);
         d.requested?.(app, id, "feedback");
         return { id, status: "open" };
       }
       if ((r.kind === "ask" || r.kind === "action") && !d.askable?.(app)) throw new AccessError(409, "this app has no agent to answer in it");
       const act = r.kind === "action" ? await actionInputs(app, String(r.action ?? ""), r.inputs) : undefined;
-      const key = `${app}|${who}`;
-      const t = Date.now();
-      const times = (recent.get(key) ?? []).filter((x) => t - x < 3_600_000);
-      if (times.length >= RATE.perHour) throw new AccessError(429, "too many requests: try again later");
-      if (openCount(app) >= RATE.openCap) throw new AccessError(429, "the app's agent has a backlog: try again later");
-      recent.set(key, [...times, t]);
+      admit();
       const text = act ? String(r.action) : String(r.text ?? "");
       const id = insertRequest(app, who, role, r.kind, text, act ? JSON.stringify(act.inputs) : (r.context ?? null));
       if (r.kind === "access") d.requested?.(app, id, "access");
@@ -461,5 +466,6 @@ export function createAppAccess(d: AppAccessDeps) {
  */
 export function assertNamesApp(words: string, app: string, host: string): void {
   const named = (s: string) => new RegExp(`(^|[^a-z0-9.-])${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9-])`, "i").test(words);
-  if (!named(app) && !named(host)) throw new AccessError(403, `refused: the owner's words don't name ${app}; ask them to say which app (e.g. "${app}: make ann@example.com an editor")`);
+  // A door app has no host (""), so only its name counts.
+  if (!named(app) && !(host && named(host))) throw new AccessError(403, `refused: the owner's words don't name ${app}; ask them to say which app (e.g. "${app}: make ann@example.com an editor")`);
 }

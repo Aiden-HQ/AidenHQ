@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
-import { AccessError, createAppAccess, type Asked } from "../../modules/apps-platform/src/app-access.ts";
+import { AccessError, assertNamesApp, createAppAccess, type Asked } from "../../modules/apps-platform/src/app-access.ts";
 
 const APP = "roadmap-keeper";
 const ADMIN = "admin@example.com";
@@ -114,4 +114,10 @@ test("refreshManifests never asks apps-mcp about a shared module service", async
   });
   await a.refreshManifests();
   assert.deepEqual(asked, [APP]);
+});
+
+// A door app has no host: the owner's words must name the app itself, and an empty host never matches.
+test("a door app's owner request needs its name", () => {
+  assert.throws(() => assertNamesApp("Please make Pat an editor.", "tracker", ""), /don't name tracker/);
+  assertNamesApp("tracker: make Pat an editor.", "tracker", "");
 });

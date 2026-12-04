@@ -74,9 +74,11 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
     async ask(a: Asked): Promise<void> {
       const t = appTaskOf(grantsFile(), a.app);
       if (!t) throw fail(409, "conflict", `${a.app} has no agent with a fast lane to answer it`);
-      // The first line is the kernel's: who asked and where. The rest is the viewer's, neutralised like every lane text.
-      const said = a.action ? `Action ${a.action.name}: ${a.action.does}\nInputs: ${JSON.stringify(a.action.inputs)}` : a.text;
-      await postAsAgent(t.owner, t.task, `lane-v${a.viewer}-${a.id.replace(/^req_/, "")}`, neutral(`${a.email} (${a.role}) in ${a.app}\n${said.slice(0, 8000)}`), "viewer");
+      // The first line is the kernel's: who, where, and whether they asked or pressed a declared action (checked against the
+      // registry), so text a viewer types can never pass for a press. The rest is theirs (bounded at intake), neutralised.
+      const head = `${a.email} (${a.role}) in ${a.app}, ${a.action ? `pressed the action ${a.action.name}` : "asking"}`;
+      const said = a.action ? `${a.action.does}\nInputs: ${JSON.stringify(a.action.inputs)}` : a.text;
+      await postAsAgent(t.owner, t.task, `lane-v${a.viewer}-${a.id.replace(/^req_/, "")}`, neutral(`${head}\n${said}`), "viewer");
     },
 
     /** Every viewer thread with an open ask, for the lane's scan: the owning agent, the app, its app task and the viewer. */
