@@ -101,7 +101,7 @@ export function reach(d: Def, g: Access | undefined): string[] {
 }
 
 /** A module's grant (module.yaml `connections: { name?: read | write | [tools] }`) as an access: a list names writes and destructive tools by name. */
-export function moduleAccess(d: Def, g: "read" | "write" | string[] | undefined): Access | undefined {
+function moduleAccess(d: Def, g: "read" | "write" | string[] | undefined): Access | undefined {
   if (g === undefined) return undefined;
   if (g === "read" || g === "write") return { access: g };
   const named = d.tools.filter((t) => g.includes(t.name));

@@ -13,6 +13,8 @@ const BRANCH = "main";
 const MODULE = "apps-platform";
 /** One file's bound in a proposal (module-proposal.ts PROPOSAL_LIMITS.file). */
 const FILE_MAX = 400_000;
+/** A file whose name says it holds a secret (an env file, a key, a credentials file), whatever its text looks like. */
+const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$/i;
 
 /** `product`: the kernel's product checkout (the applied product), whose app starter a new app starts from and is seeded with. */
 export function createAppRepo(ask: Ask, product: string) {
@@ -43,12 +45,12 @@ export function createAppRepo(ask: Ask, product: string) {
     });
   /**
    * The files the owner's Claude gets of a tree (its download) and so may change or remove: text up to the proposal's file
-   * bound, and nothing that looks like it holds a credential. A file outside this is never served and never deleted for its absence.
+   * bound, and nothing named or written like a credential. A file outside this is never served and never deleted for its absence.
    */
   const served = (dir: string): Map<string, string> => {
     const out = new Map<string, string>();
     for (const path of walk(dir)) {
-      if (lstatSync(join(dir, path)).size > FILE_MAX) continue;
+      if (SECRET_FILE.test(path) || lstatSync(join(dir, path)).size > FILE_MAX) continue;
       const text = readFileSync(join(dir, path), "utf8");
       if (!text.includes("\0") && !text.includes("\uFFFD") && maskSecrets(text) === text) out.set(path, text);
     }
@@ -59,7 +61,8 @@ export function createAppRepo(ask: Ask, product: string) {
    * app never carries, exactly as the code host seeds a new repository at `seed`.
    */
   const starter = () => {
-    const seed = execFileSync("git", ["-C", product, "rev-parse", "HEAD"], { encoding: "utf8" }).trim();
+    let seed: string;
+    try { seed = execFileSync("git", ["-C", product, "rev-parse", "HEAD"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { throw Object.assign(new Error("the app starter is read from the product's git checkout, and this kernel has none"), { status: 503 }); }
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-starter-"));
     try {
       execFileSync("tar", ["-x", "-C", dir], { input: execFileSync("git", ["-C", product, "archive", "--format=tar", `${seed}:modules/apps-platform/starter`], { maxBuffer: 64 << 20 }), maxBuffer: 64 << 20 });

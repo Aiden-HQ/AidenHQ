@@ -41,6 +41,11 @@ export function createTransfers(now: () => number = Date.now) {
       tickets.delete(t);
       return x.archive;
     },
+    /** A live upload address: checked before its body is read, so nothing without one buffers anything. */
+    canPut(t: string): boolean {
+      sweep();
+      return tickets.get(t)?.kind === "put";
+    },
     /** An upload, once: the archive unpacked and held; its id for propose_module. Undefined: no such address (used, expired or never made). */
     put(t: string, gz: Buffer): { upload: string; files: number } | undefined {
       sweep();
@@ -62,4 +67,3 @@ export function createTransfers(now: () => number = Date.now) {
     },
   };
 }
-export type Transfers = ReturnType<typeof createTransfers>;

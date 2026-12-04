@@ -771,7 +771,11 @@ export function createSettingsChanges(d: SettingsDeps) {
         const appRepo = d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
         // The tree as a change set: against the head the proposer downloaded, or a new app's against the starter its repo is seeded with.
         const set = await appRepo.changes(String(repo), p.appBase, p.appFiles).catch((e: Error) => refuse(`app/: ${e.message}`));
-        const r = set.files.length || set.delete.length ? await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: set.files.map(([path, text]) => ({ path, text })), ...(set.delete.length ? { delete: set.delete } : {}), ...(set.seed ? { seed: set.seed } : { base: p.appBase }) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`)) : undefined;
+        const args = { repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: set.files.map(([path, text]) => ({ path, text })), ...(set.delete.length ? { delete: set.delete } : {}), ...(set.seed ? { seed: set.seed } : { base: p.appBase }) };
+        // The code host takes one write's args in a 1 MB request (the SDK's executor): a bigger change is refused here, by name.
+        if (Buffer.byteLength(JSON.stringify(args)) > APP_CHANGE_MAX) refuse(`app/: the change to ${repo} is over ${APP_CHANGE_MAX / 1000} KB; propose it in smaller steps (change fewer files at a time)`);
+        // A new app is created and seeded even with nothing of its own yet; an existing one with no change files nothing.
+        const r = set.seed || set.files.length || set.delete.length ? await publish(args, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`)) : undefined;
         if (r) app = { record: r.id, tier: r.tier, state: r.state };
       }
       const ident = String(issue.identifier ?? taskId).toLowerCase();
@@ -989,6 +993,9 @@ export function applySides({ product, fetch, tree, listed = () => ({}) }: { prod
     }
   };
 }
+
+/** The most of an app's change one proposal files: under the code host's 1 MB request, with room for the rest of the args. */
+const APP_CHANGE_MAX = 900_000;
 
 /** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
 const CONFIG_MAX_BYTES = 2 * 1024 * 1024;

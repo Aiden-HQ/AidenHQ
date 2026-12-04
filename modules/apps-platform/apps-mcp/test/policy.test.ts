@@ -113,6 +113,7 @@ describe("sandbox refuses", () => {
     // health.url names the container's port: the host port there is refused with the one it should be.
     expect(() => run({ ...build, ports: ports() }, { port: 8785, health: { url: "http://web:8785/api/health" } })).toThrow(/web listens on 8080 inside its container/);
     expect(() => run({ ...build, ports: ports() }, { port: 8785, health: { url: "http://web:8080/api/health" } })).not.toThrow();
+    expect(() => run({ ...build, ports: ports() }, { port: 8785, health: { url: "http://web:9090/healthz" } }), "a health listener of its own").not.toThrow();
   });
 
   it("allows an ordinary web service", () => {

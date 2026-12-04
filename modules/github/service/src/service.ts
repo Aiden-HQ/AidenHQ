@@ -2033,9 +2033,9 @@ export function createService(o: Options) {
    * A new app repository's first commit after GitHub's README: the app starter and, while the ci module is on, the CI template
    * (its self-hosted runners exist only then), each `git archive`d from the product at `pin`, so each folder's `.gitattributes`
    * leaves out what an app never carries. The owner's, with the AidenHQ trailer: an app's first PR then holds only the app's own
-   * work, and the reviewer never reads the starter as the agent's additions.
+   * work, and the reviewer never reads the starter as the agent's additions. Its default branch's head once seeded.
    */
-  async function seedApp(s: ReturnType<typeof slugOf>, pin: string) {
+  async function seedApp(s: ReturnType<typeof slugOf>, pin: string): Promise<string> {
     if (!o.productRepo) throw new Error("no product repo is set, so there is no app starter to copy");
     const source = await fetchRemote(slugOf(o.productRepo), pin);
     const def = await defaultBranch(s.slug);
@@ -2051,13 +2051,21 @@ export function createService(o: Options) {
       const env = { ...ENV, ...identityEnv(await access.identity()), GIT_INDEX_FILE: join(tmp, "index") };
       const g = async (args: string[]) => (await run("git", [...SAFE_GIT_ARGS, "--git-dir", dir, "--work-tree", files, ...args], { env, maxBuffer: 64 * 1024 * 1024 })).stdout.trim();
       await g(["add", "--all", "--force", "."]);
-      const sha = await g(["commit-tree", await g(["write-tree"]), "-p", parent, "-m", withTrailer(`chore: start from the app starter${o.ci ? " and CI" : ""}\n\nWritten by the code host when it created this repository; no agent wrote it.`, "code host")]);
+      const tree = await g(["write-tree"]);
+      // Only a repo that is GitHub's README alone takes the seed; one already holding exactly this seed (a retry) is as good.
+      const commits = Number(await git(dir, ["rev-list", "--count", parent]));
+      if (commits === 2 && (await git(dir, ["rev-parse", `${parent}^{tree}`])) === tree) return parent;
+      if (commits !== 1 || (await git(dir, ["ls-tree", "--name-only", parent])) !== "README.md") throw fail(409, `${s.slug} already has work on ${def}: read it with build_kit (module) and propose against its head (app_base)`);
+      const sha = await g(["commit-tree", tree, "-p", parent, "-m", withTrailer(`chore: start from the app starter${o.ci ? " and CI" : ""}\n\nWritten by the code host when it created this repository; no agent wrote it.`, "code host")]);
       // A default branch whose rules require signed commits takes the starter as GitHub's own commit on the README.
       const pusher = await actorOn(s.slug, "push");
       if (await signedOnly(s.slug, def)) {
         const made = await commitSigned({ s, url: `${s.slug} \`${def}\` (its rules require signed commits)`, into: s.slug, ref: def, dir, publish: true, actor: pusher }, parent, await git(dir, ["rev-parse", `${parent}^{tree}`]), sha, await git(dir, ["log", "-1", "--format=%B", sha]));
         if (!("sha" in made)) throw new Error(made.text);
-      } else await push(pusher, dir, ["push", "--quiet", "--no-verify", remote(s.slug), `${sha}:refs/heads/${def}`]);
+        return made.sha;
+      }
+      await push(pusher, dir, ["push", "--quiet", "--no-verify", remote(s.slug), `${sha}:refs/heads/${def}`]);
+      return sha;
     } finally {
       rmSync(tmp, { recursive: true, force: true });
     }
@@ -2103,28 +2111,22 @@ export function createService(o: Options) {
     log("module published", { repo: s.slug, ref: a.ref, module: a.module, sha });
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
-  /** A new app's repo, ready for its change set: created when absent and seeded at `pin` while it holds only GitHub's first commit; its default branch. */
-  async function newApp(s: ReturnType<typeof slugOf>, pin: string) {
-    await createRepo(s);
-    const def = await defaultBranch(s.slug);
-    const { dir, sha } = await fetchRemote(s, def, "ws");
-    const commits = Number(await git(dir, ["rev-list", "--count", sha]));
-    if (commits === 1) await seedApp(s, pin);
-    else if (commits > 2) throw fail(409, `${s.slug} already has work on ${def}: read it with build_kit (module) and propose against its head (app_base)`);
-    return def;
-  }
   /**
    * An app's code from the owner's own Claude (publish_app): a change set as one commit on a new branch and a pull request with the
    * ship label, so CI, code review and ship take it; earlier build/ pull requests of the repo are closed as superseded. With `base`,
-   * on the head the proposer read (a moved one fails it); with `seed`, a new app's, on its repo's seed (newApp).
+   * on the head the proposer read; with `seed`, a new app's, on its repo's seed (seedApp). A moved head fails it.
    */
   async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string; seed?: string }) {
     const s = slugOf(a.repo);
     if (!a.base === !a.seed) throw fail(400, "publish_app names either base (an existing app) or seed (a new one)");
-    const def = a.seed ? await newApp(s, a.seed) : await defaultBranch(s.slug);
+    // A new app's repo: created when absent and seeded; the change set lands on exactly that seed.
+    if (a.seed) await createRepo(s);
+    const base = a.seed ? await seedApp(s, a.seed) : a.base!;
+    const def = await defaultBranch(s.slug);
+    if (!a.files.length && !a.delete?.length) return { ok: true, text: `${s.slug} holds the app starter on ${def}; nothing of the app's own was proposed yet.` };
     const files = Object.fromEntries(a.files.map((f) => [f.path, f.text]));
     const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (_dir, head) => {
-      if (a.base && head !== a.base) throw fail(409, `${s.slug}'s ${def} moved since the proposal read it (${head.slice(0, 12)}, not ${a.base.slice(0, 12)}): read it again and propose against the new head`);
+      if (head !== base) throw fail(409, `${s.slug}'s ${def} moved since the proposal read it (${head.slice(0, 12)}, not ${base.slice(0, 12)}): read it again and propose against the new head`);
       return { ...Object.fromEntries((a.delete ?? []).filter((p) => !Object.hasOwn(files, p)).map((p) => [p, null])), ...files };
     });
     const dir = await cache(s, "ws");

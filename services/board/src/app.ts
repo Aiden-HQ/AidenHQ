@@ -4046,6 +4046,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return;
     }
     if (req.method !== "PUT") throw new HttpError(405, "GET or PUT");
+    if (!transfers.canPut(t)) throw gone();
+    if (Number(req.headers["content-length"] ?? 0) > UPLOAD_LIMITS.gz) throw new HttpError(413, `over ${UPLOAD_LIMITS.gz >> 20} MB: leave out node_modules, dist and .git`);
     const chunks: Buffer[] = [];
     let size = 0;
     for await (const c of req) {

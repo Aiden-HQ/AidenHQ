@@ -197,6 +197,11 @@ test("connected: a new app's repository is created in the fleet org with the app
   assert.equal(outcomes[1]?.ok, true, JSON.stringify(outcomes));
   assert.deepEqual(sh(origin2, "ls-tree", "-r", "--name-only", "main").split("\n"), [".github/workflows/ci.yml", "README.md", "server.mjs"]);
   assert.deepEqual(sh(origin2, "ls-tree", "-r", "--name-only", "refs/heads/build/0123456789ab").split("\n"), [".github/workflows/ci.yml", "README.md", "src/main.ts"]);
+  // Again on a seeded repo (a retry): the same seed stands; with nothing of its own, nothing more is written.
+  const again = { kind: "github.publish_app", args: { ...pub.args, branch: "build/aaaaaaaaaaaa", files: [], delete: [] } };
+  assert.equal((await call("/aidenhq/v1/executor/execute", { id: "k-00000000000000c4", ...again, digest: "d", idempotency_key: "t" })).json.accepted, true);
+  for (let i = 0; i < 300 && outcomes.length < 3; i++) await new Promise((r) => setTimeout(r, 10));
+  assert.match(outcomes[2]?.text ?? "", /holds the app starter/, JSON.stringify(outcomes));
   outcomes.splice(1);
   // The Engineer's branch of it lands.
   const ws = join(root, "tasks", "TASK-2", "new-app");
