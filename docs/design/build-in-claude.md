@@ -11,7 +11,7 @@ keeps afterwards.
 - **Build in Claude** (same two pages; an app's page has **Improve in Claude**) copies a short prompt the owner pastes into Claude Code
   or Codex. The template is `modules/apps-platform/prompts/build-in-claude.md`; the board fills the owner's words (fenced, their
   closing fence neutralised), the connect commands Settings › Connect your Claude shows (`web/src/build-in-claude.tsx`) and the kind.
-  claude.ai can design with the owner but not build: the guide tells it to hand the plan to the App builder with `ask`.
+  claude.ai can design with the owner but not build: the served guide tells it to hand the plan to the agent that builds that kind (the App builder for an app, the teammate builder `teammates` names) with `ask`.
 
 ## The owner MCP's build tools
 

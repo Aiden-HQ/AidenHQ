@@ -100,7 +100,7 @@ function kitEntries(kind: Kind): { path: string; abs: string; bytes: number }[] 
       ? [["template/app", "agent-builder/templates/app"], ["starter", "apps-platform/starter"]]
       : existsSync(templates) ? readdirSync(templates, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith("app")).map((e): [string, string] => [`template/${e.name}`, `agent-builder/templates/${e.name}`]) : [];
   const out = roots.flatMap(([as, dir]) => {
-    if (!existsSync(join(modulesDir(), dir))) throw new Error(`this product has no ${dir}: the ${kind} kit can't be served`);
+    if (!existsSync(join(modulesDir(), dir))) return [];
     return walk(join(modulesDir(), dir)).map((f) => ({ path: `${as}/${f}`, abs: join(modulesDir(), dir, f), bytes: statSync(join(modulesDir(), dir, f)).size }));
   });
   if (!out.length) throw new Error(`this product has no ${kind} kit (agent-builder/templates)`);
@@ -110,7 +110,8 @@ function kitEntries(kind: Kind): { path: string; abs: string; bytes: number }[] 
 /** One kit file's text, or the index (every path with its size) when no path is given: the kit's pages. */
 export function kitPages(kind: Kind, path?: string): string[] {
   const files = kitEntries(kind);
-  if (!path) return paged(`${files.length} files. Fetch one with its path (template/… is the module's shape, starter/… the app's code); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
+  const missing = kind === "app" && !files.some((f) => f.path.startsWith("template/app/")) ? "\n\nThis product version has no app template: write module.yaml from the guide's material.\n" : "";
+  if (!path) return paged(`${files.length} files.${missing} Fetch one with its path (template/… is the module's shape, starter/… the app's code); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
   const f = files.find((x) => x.path === path) ?? (() => { throw new Error(`no kit file ${path.slice(0, 120)}: read the index first (no path)`); })();
   return paged(readFileSync(f.abs, "utf8"));
 }

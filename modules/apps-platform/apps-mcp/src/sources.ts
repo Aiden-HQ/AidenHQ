@@ -382,13 +382,19 @@ export async function sourceSample(d: WarehouseDeps, source: string, view: strin
   const n = Math.max(1, Math.min(SAMPLE.rows, Math.trunc(limit) || 5));
   const r = await warehouseQuery(d, `SELECT * FROM ${key}${v.skip ? ` WHERE ${v.skip}` : ""} ORDER BY ${v.time} DESC LIMIT ${n}`);
   let truncated = r.truncated;
-  const clip = (x: unknown) => (typeof x === "string" && x.length > SAMPLE.field ? ((truncated = true), `${x.slice(0, SAMPLE.field)}…`) : x);
+  // A structured value (a JSON column) is clipped as its text, so no field outgrows the budget.
+  const clip = (x: unknown) => {
+    const t = x !== null && typeof x === "object" ? JSON.stringify(x) : x;
+    return typeof t === "string" && t.length > SAMPLE.field ? ((truncated = true), `${t.slice(0, SAMPLE.field)}…`) : t;
+  };
   const rows: Record<string, unknown>[] = [];
   let bytes = 0;
   for (const row of r.rows.slice(0, n)) {
     const out = Object.fromEntries(Object.entries(row).map(([k, x]) => [k, clip(x)]));
-    bytes += JSON.stringify(out).length;
-    if (bytes > SAMPLE.bytes) { truncated = true; break; }
+    const size = JSON.stringify(out).length;
+    // A row that doesn't fit is left out (a later, smaller one may).
+    if (bytes + size > SAMPLE.bytes) { truncated = true; continue; }
+    bytes += size;
     rows.push(out);
   }
   return { view: key, rows, truncated };
