@@ -47,17 +47,17 @@ const release = (name, kernel, market, over = {}) => ({
 });
 
 /** The world: 2026.11.2 running (kernel K1, modules M1: from before the official modules were the kernel's own), 2026.11.3 tagged on the distro's main (K2, one sha). */
-function world({ auto = "on", next = {} } = {}) {
+function world({ auto = "on", next = {}, name = "2026.11.3" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "updates-"));
   const base = join(root, "gh");
   const kernel = repo(base, "AidenHQ", [{ "a.txt": "1" }, { "a.txt": "2" }]);
   const modules = repo(base, "aidenhq-modules", [{ "m.txt": "1" }, { "m.txt": "2" }]);
   const [K1, K2] = kernel.shas, [M1, M2] = modules.shas;
-  const files = { "2026.11.2": release("2026.11.2", K1, M1), "2026.11.3": release("2026.11.3", K2, undefined, typeof next === "function" ? next({ K1, K2, M1, M2 }) : next) };
-  const distro = repo(base, "aidenhq-distro", [{ "releases/2026.11.2.json": JSON.stringify(files["2026.11.2"]) }, { "releases/2026.11.3.json": JSON.stringify(files["2026.11.3"]) }]);
+  const files = { "2026.11.2": release("2026.11.2", K1, M1), [name]: release(name, K2, undefined, typeof next === "function" ? next({ K1, K2, M1, M2 }) : next) };
+  const distro = repo(base, "aidenhq-distro", [{ "releases/2026.11.2.json": JSON.stringify(files["2026.11.2"]) }, { [`releases/${name}.json`]: JSON.stringify(files[name]) }]);
   const [D1, D2] = distro.shas;
   git(distro.src, "tag", "2026.11.2", D1);
-  git(distro.src, "tag", "2026.11.3", D2);
+  git(distro.src, "tag", name, D2);
   distro.push();
   // The instance, as ops/setup.sh writes it for a release install.
   const instYaml = `# acme's AidenHQ.
@@ -82,18 +82,18 @@ settings:
   // The product checkout: its origin is the official kernel repo, as install.sh clones it.
   git(root, "clone", "-q", join(base, "Aiden-HQ", "AidenHQ.git"), "product");
   const published = {};
-  for (const [n, f] of Object.entries(files)) published[n] = { ...f, tested: { ci_run: `https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/${n === "2026.11.3" ? 22 : 11}`, suites: ["kernel-only", "swap"] } };
+  for (const [n, f] of Object.entries(files)) published[n] = { ...f, tested: { ci_run: `https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/${n === name ? 22 : 11}`, suites: ["kernel-only", "swap"] } };
   // GitHub's Releases API: every tag is a published release; a name in `pre` is a pre-release (not graduated yet).
   const tags = Object.keys(files), pre = new Set();
   const rel = (t) => ({ tag_name: t, draft: false, prerelease: pre.has(t) });
-  const runs = { 11: { path: ".github/workflows/release.yml", head_sha: D1, head_branch: "2026.11.2", event: "push", status: "completed", conclusion: "success" }, 22: { path: ".github/workflows/release.yml", head_sha: D2, head_branch: "2026.11.3", event: "push", status: "completed", conclusion: "success" } };
+  const runs = { 11: { path: ".github/workflows/release.yml", head_sha: D1, head_branch: "2026.11.2", event: "push", status: "completed", conclusion: "success" }, 22: { path: ".github/workflows/release.yml", head_sha: D2, head_branch: name, event: "push", status: "completed", conclusion: "success" } };
   const d = {
     base, fetch: { cacheDir: join(root, "cache") }, inst: join(root, "inst"), product: join(root, "product"), dir: join(root, "state", "updates"), board: join(root, "state", "board", "updates.json"), generations: join(root, "state", "generations.jsonl"),
     download: async (u) => {
-      const list = /\/releases\?per_page=100&page=(\d+)$/.exec(u), tag = /\/releases\/tags\/([\d.]+)$/.exec(u);
+      const list = /\/releases\?per_page=100&page=(\d+)$/.exec(u), tag = /\/releases\/tags\/(v?[\d.]+)$/.exec(u);
       if (list) return list[1] === "1" ? tags.map(rel) : [];
       if (tag) { if (!tags.includes(tag[1])) throw new Error(`${u} answered 404`); return rel(tag[1]); }
-      const a = /releases\/download\/([\d.]+)\//.exec(u), r = /actions\/runs\/(\d+)$/.exec(u);
+      const a = /releases\/download\/(v?[\d.]+)\//.exec(u), r = /actions\/runs\/(\d+)$/.exec(u);
       if (a) return published[a[1]];
       if (r) return runs[r[1]];
       if (/\/commits\/[0-9a-f]{40}\/check-runs/.test(u)) return { check_runs: [{ app: { slug: "github-actions" }, status: "completed", conclusion: "success", started_at: "2026-11-18T00:00:00Z" }] };
@@ -128,6 +128,13 @@ test("release names: a v name follows every plain one, and every updater before 
   assert.ok(order.every((n) => NAME.test(n)));
   const before = /^\d{4}\.\d{1,2}(\.\d+){0,2}$/; // the name rule of every updater shipped before the bridge
   assert.deepEqual(order.filter((n) => before.test(n)), order.slice(0, 4));
+});
+
+test("a plain install takes a v release, which only an updater from the bridge on lists", async () => {
+  const w = world({ name: "v2026.11.3" });
+  const s = await check({ ...w.d, now: () => NIGHT });
+  assert.deepEqual([s.available.name, s.ready.release, s.ready.branch], ["v2026.11.3", "v2026.11.3", "release/v2026.11.3"]);
+  assert.equal(YAML.parse(git(join(w.root, "inst.git"), "show", `${s.ready.sha}:instance.yaml`)).release.name, "v2026.11.3");
 });
 
 test("a newer release is found and verified; by day nothing installs, and the owner is told once", async () => {
