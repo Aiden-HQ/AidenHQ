@@ -769,8 +769,10 @@ export function createSettingsChanges(d: SettingsDeps) {
     const t = await task({ title: "Move apps.yaml into modules", source: `kernel:apps-move:${key}`, role: "kernel.platform-engineer", quiet: true, description: "Moves each app in the instance's apps.yaml into a local module (modules/<name>/module.yaml), with its share and panel in instance.yaml `apps.<name>`, and removes apps.yaml: the upgrade to apps in modules, written by the kernel. No agent works on this task; it closes once the apply lands." });
     const branch = `settings/apps-move-${key}-${base.slice(0, 12)}`;
     if (filed(t.id).some((r) => !["failed", "stale", "cancelled", "unknown"].includes(r.state) || r.branch === branch)) return undefined;
-    const taken = new Set(sources().catalog.filter((m) => m.tier !== "local").map((m) => String(m.name)));
-    const moved = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), taken });
+    // Local modules as main has them (the manifests just read), every other module from the catalog: what compile sees on that main.
+    const locals = [...texts].flatMap(([p, t]) => { const n = /^modules\/([^/]+)\/module\.yaml$/.exec(p)?.[1]; return n ? [{ name: n, tier: "local", kind: (YAML.parse(t) ?? {}).kind }] : []; });
+    const modules = [...sources().catalog.filter((m) => m.tier !== "local").map((m) => ({ name: String(m.name), tier: m.tier, kind: m.kind })), ...locals];
+    const moved = moveFiles({ apps, instance: texts.get("instance.yaml") ?? "", module: (n) => texts.get(`modules/${n}/module.yaml`), modules });
     // instance.yaml's untouched lines keep their own spacing (its writer for every settings change), so the card's diff is the move.
     const files = new Map([...moved].map(([p, t]) => [p, p === "instance.yaml" && t !== null && texts.has(p) ? yamlText(YAML.parseDocument(t), texts.get(p)!) : t]));
     const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `apps: move apps.yaml into modules\n\nWritten by the kernel (the upgrade to apps in modules); no agent wrote it.` });

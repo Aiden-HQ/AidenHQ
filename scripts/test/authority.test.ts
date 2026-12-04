@@ -134,6 +134,15 @@ test("an app's card lines: the sources it reads, the tools it calls, its actions
   assert.deepEqual(authorityDiff("metrics", was, now, false).changes.filter((c) => c.what.startsWith("app ")).map((c) => `${c.what} ${c.owner ? "owner" : "review"}`), [
     "app dash: reads source slack owner", "app dash: calls github.pull_request_read as the app owner", "app dash: action nudge for its agent review", "app dash: agents read /api/agent review",
   ]);
+  // Where its code reaches is marked like an agent's write grant (the owner's label; a local module's still goes to the AI reviewer).
+  const reach = { name: "metrics", apps: [{ name: "dash", sources: ["github"], database: "warehouse", connects: ["paperclip"], caps: ["NET_ADMIN"] }] };
+  const appLines = (b, h) => authorityDiff("metrics", b, h, false).changes.filter((c) => c.what.startsWith("app ")).map((c) => `${c.what} ${c.owner ? "owner" : "review"}`);
+  assert.deepEqual(appLines(was, reach), ["app dash: database warehouse owner", "app dash: connects to paperclip owner", "app dash: capability NET_ADMIN owner"]);
+  // Access: a new role on a restricted app widens it; dropping the roles opens it to every agent; restricting an open app is no gain.
+  const roles = (r) => ({ name: "metrics", apps: [{ name: "dash", sources: ["github"], ...(r ? { access: { roles: r } } : {}) }] });
+  assert.deepEqual(appLines(roles(["a"]), roles(["a", "b"])), ["app dash: access role b review"]);
+  assert.deepEqual(appLines(roles(["a"]), roles(undefined)), ["app dash: visible to every agent review"]);
+  assert.deepEqual(appLines(roles(undefined), roles(["a"])), []);
   const share = { host: "dash.example.com", aud: "aud-dash-0001" };
   // Both sides' compiled registries: a module turned on with its share already saved shows it, as a new share does.
   assert.deepEqual(appSharingChanges([], [{ name: "dash", share, panel: "Dash" }])[0]!.changes.map((c) => c.what), ["app dash: shared with people at dash.example.com", "app dash: pinned in the board's nav"]);

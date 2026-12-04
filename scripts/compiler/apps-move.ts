@@ -22,11 +22,16 @@ export function splitApp(entry: Obj): { app: Obj; settings?: Obj } {
   return { app, ...(Object.keys(settings).length ? { settings } : {}) };
 }
 
-/** The local module an app moves into: the local module of its name, else a new one of its name, or `<name>-app` when another module (a recipe too: it holds no apps) has that name. */
-export function moduleFor(app: string, locals: Set<string>, taken: Set<string>): string {
-  if (locals.has(app) || !taken.has(app)) return app;
-  if (!taken.has(`${app}-app`) && !locals.has(`${app}-app`)) return `${app}-app`;
-  throw new Error(`app ${app}: modules ${app} and ${app}-app both exist: rename the app in apps.yaml`);
+/** Where apps can move, from every module the instance knows (compile's modules, or the kernel's catalog of them): `homes`, its local modules that can hold apps (a recipe holds none), and `taken`, every other name. */
+export function homesOf(modules: { name: string; tier?: string; kind?: string }[]): { homes: Set<string>; taken: Set<string> } {
+  const home = (m: { tier?: string; kind?: string }) => m.tier === "local" && m.kind !== "recipe";
+  return { homes: new Set(modules.filter(home).map((m) => m.name)), taken: new Set(modules.filter((m) => !home(m)).map((m) => m.name)) };
+}
+
+/** The local module an app moves into (compile and the kernel's move both ask this): the local module of its name, else a new one of its name; when another module has that name, `<name>-app` the same way. */
+export function moduleFor(app: string, { homes, taken }: { homes: Set<string>; taken: Set<string> }): string {
+  for (const n of [app, `${app}-app`]) if (homes.has(n) || !taken.has(n)) return n;
+  throw new Error(`app ${app}: modules ${app} and ${app}-app both exist and can't hold it: rename the app in apps.yaml`);
 }
 
 /** apps.yaml's entries (none when it is absent or empty). */
@@ -38,21 +43,18 @@ export const appsOf = (text: string | undefined): Obj[] => {
 
 /**
  * The files the move writes, from the instance as it is: path → new text, or null to delete. `module(name)` reads a local
- * module's module.yaml (undefined when there is none); `taken` names every other module (official, marketplace). Comments
- * in instance.yaml and module.yaml are kept.
+ * module's module.yaml (undefined when there is none); `modules`: every module the instance knows (homesOf). Comments in
+ * instance.yaml and module.yaml are kept.
  */
-export function moveApps({ apps, instance, module, taken }: { apps: string; instance: string; module: (name: string) => string | undefined; taken: Set<string> }): Map<string, string | null> {
+export function moveApps({ apps, instance, module, modules }: { apps: string; instance: string; module: (name: string) => string | undefined; modules: { name: string; tier?: string; kind?: string }[] }): Map<string, string | null> {
   const files = new Map<string, string | null>([[APPS_FILE, null]]);
   const entries = appsOf(apps);
   const inst = YAML.parseDocument(instance);
   const docs = new Map<string, YAML.Document>();
-  const recipe = (n: string) => YAML.parse(module(n)!)?.kind === "recipe";
-  const existing = entries.map((e) => e.name as string).filter((n) => module(n) !== undefined);
-  const locals = new Set(existing.filter((n) => !recipe(n)));
-  taken = new Set([...taken, ...existing.filter(recipe)]);
+  const where = homesOf(modules);
   for (const e of entries) {
     const { app, settings } = splitApp(e);
-    const name = moduleFor(e.name, locals, taken);
+    const name = moduleFor(e.name, where);
     const path = `modules/${name}/module.yaml`;
     let doc = docs.get(path);
     if (!doc) {

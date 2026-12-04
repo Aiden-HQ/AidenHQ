@@ -27,7 +27,7 @@ import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplace
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
 import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
-import { APPS_FILE, appsOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
+import { APPS_FILE, appsOf, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -1174,14 +1174,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 
   // Shared access: the gate and cloudflared when `edge` is set, else the gate's door (scripts/edge.ts, docs/design/app-doors.md); a shared module service is a shared app to the gate.
   // A leftover apps.yaml (an install not yet moved to apps in modules): its apps exactly as the move writes them (compiler/apps-move.ts).
-  // A recipe holds no apps: its name counts as another module's.
-  const recipe = (m: Obj) => m.def?.kind === "recipe";
-  const others = new Set([...all.values()].filter((m) => m.tier !== "local" || recipe(m)).map((m) => m.name));
-  const appHomes = new Set([...all.values()].filter((m) => m.tier === "local" && !recipe(m)).map((m) => m.name));
+  const where = homesOf([...all.values()].map((m) => ({ name: m.name, tier: m.tier, kind: m.def.kind })));
   const ownerSettings: Obj = { ...(instance.apps ?? {}) };
   for (const e of appsOf(existsSync(join(instanceDir, APPS_FILE)) ? readFileSync(join(instanceDir, APPS_FILE), "utf8") : undefined)) {
     const { app, settings: owned } = splitApp(e);
-    addApp(app, moduleFor(e.name, appHomes, others), { local: true });
+    addApp(app, moduleFor(e.name, where), { local: true });
     if (owned) ownerSettings[e.name] = Object.hasOwn(ownerSettings, e.name) ? fail(`app ${e.name}: instance.yaml apps.${e.name} and apps.yaml both set it`) : owned;
   }
   ownerAppSettings(ownerSettings, apps, [...all.values()].flatMap((m) => (m.def.apps ?? []).map((a: Obj) => a.name)));

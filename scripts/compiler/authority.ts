@@ -383,6 +383,14 @@ export function authorityDiff(name: string, base: ModuleDef | undefined, head: M
     for (const x of added(calls(w), calls(a))) owner(`${at}: calls ${id(x)} as the app`);
     for (const x of added(w.actions, a.actions)) review(`${at}: action ${id(x)} for its agent`);
     for (const x of added(map(w.api).reads, map(a.api).reads)) review(`${at}: agents read ${id(x)}`);
+    // Where its code reaches, marked like an agent's write grant: a database, another network, a container capability; its people's roles like an agent's reads.
+    if (a.database != null && a.database !== w.database) owner(`${at}: database ${id(a.database)}`);
+    for (const x of added(w.connects, a.connects)) owner(`${at}: connects to ${id(x)}`);
+    for (const x of added(w.caps, a.caps)) owner(`${at}: capability ${id(x)}`);
+    // Without access.roles every agent sees the app: dropping them opens it; added roles widen it only while it stays restricted.
+    const [wr, nr] = [map(w.access).roles, map(a.access).roles];
+    if (was && wr != null && nr == null) review(`${at}: visible to every agent`);
+    else if (was && wr != null) for (const x of added(wr, nr)) review(`${at}: access role ${id(x)}`);
   }
 
   const engines = (x: Dict) => new Map(list(map(x.providers).engine).map((e) => [String(map(e).kind), map(e)]));

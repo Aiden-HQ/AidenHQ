@@ -201,11 +201,15 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
     share: { host: "roadmap.example.com", aud: "aud-roadmap-0001", default_role: "member" },
   };
   const notes = { name: "notes", repo: "acme-agents/notes", owner: "app-maintainer", description: "Notes.", port: 8081, panel: "Notes", untrusted: true };
-  write("apps.yaml", YAML.stringify({ apps: [roadmap, notes] }));
+  // An app named like an official recipe, with a local `<name>-app` module already there: compile and the move both pick that module.
+  write("modules/end-of-day-wrap-app/module.yaml", YAML.stringify({ name: "end-of-day-wrap-app", description: "The wrap's page." }));
+  const wrap = { name: "end-of-day-wrap", repo: "acme-agents/wrap", owner: "app-maintainer", description: "The wrap.", port: 8082 };
+  write("apps.yaml", YAML.stringify({ apps: [roadmap, notes, wrap] }));
   const before = compile(product, dir);
   const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
-  const taken = new Set(before.catalog.filter((m) => m.tier !== "local").map((m) => m.name));
-  const files = moveApps({ apps: read("apps.yaml")!, instance: read("instance.yaml")!, module: (n) => read(`modules/${n}/module.yaml`), taken });
+  // The kernel's move reads the same catalog compile made (kernel/src/settings-change.ts moveApps).
+  const files = moveApps({ apps: read("apps.yaml")!, instance: read("instance.yaml")!, module: (n) => read(`modules/${n}/module.yaml`), modules: before.catalog });
+  assert.deepEqual(YAML.parse(files.get("modules/end-of-day-wrap-app/module.yaml")!).apps.map((a: any) => a.name), ["end-of-day-wrap"]);
   for (const [p, t] of files) t === null ? rmSync(join(dir, p)) : write(p, t);
   const after = compile(product, dir);
   const byName = (l: { name: string }[]) => [...l].sort((a, b) => a.name.localeCompare(b.name));
@@ -217,6 +221,6 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
   assert.match(read("modules/roadmap/module.yaml")!, /# its agent/); // the module the app joined keeps its comments
   assert.deepEqual(YAML.parse(read("modules/notes/module.yaml")!).apps.map((a: any) => [a.name, a.isolation]), [["notes", "untrusted"]]); // a new local module of its own, its isolation its own
   // A recipe of the app's name holds no apps: the app gets a module of its own beside it.
-  const moved = moveApps({ apps: YAML.stringify({ apps: [{ name: "digest", repo: "acme-agents/digest" }] }), instance: "{}\n", module: (n) => (n === "digest" ? "name: digest\nkind: recipe\n" : undefined), taken: new Set() });
+  const moved = moveApps({ apps: YAML.stringify({ apps: [{ name: "digest", repo: "acme-agents/digest" }] }), instance: "{}\n", module: (n) => (n === "digest" ? "name: digest\nkind: recipe\n" : undefined), modules: [{ name: "digest", tier: "local", kind: "recipe" }] });
   assert.deepEqual([...moved.keys()], ["apps.yaml", "modules/digest-app/module.yaml"]);
 });
