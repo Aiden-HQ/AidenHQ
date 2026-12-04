@@ -1,7 +1,7 @@
 // The Google setup step, before Connect: the consent tab ends on a loopback page that can't load, and its full address is
 // pasted back here. Shown in the open on both surfaces (the one-press organisation path and the ordinary Connect step), never
-// only inside "Having trouble?"; where the board itself is the loopback the tab returns to it, so the text says there is
-// nothing to paste.
+// only inside "Having trouble?"; where the browser is at the board's loopback the tab returns to it, so the text says
+// there is nothing to paste.
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
