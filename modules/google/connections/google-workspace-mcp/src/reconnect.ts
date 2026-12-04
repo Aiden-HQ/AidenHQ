@@ -106,18 +106,23 @@ export class Reconnect {
     return !Object.keys(creds.accounts ?? {}).length && Boolean(creds.refresh_token);
   }
 
-  /** The mailbox the legacy token belongs to, or null once Google says it is revoked; a failure that may pass fails the sign-in, so the token is never dropped on a hiccup. */
+  /** The mailbox the legacy token belongs to, or null when Google refuses the token for good (any 4xx answer: revoked, or its client changed): that token is dropped. Only a failure that may pass (network, timeout, 5xx, 429) fails the sign-in, so a good token is never dropped on a hiccup. */
   private async legacyEmail(creds: CredentialsFile): Promise<string | null> {
-    const raw = readCredentials(this.credsPath, true);
+    const again = () => new ReconnectError("couldn't check the saved Google sign-in just now; try again; nothing changed");
+    const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: creds.refresh_token!, client_id: creds.client_id!, ...(creds.client_secret ? { client_secret: creds.client_secret } : {}) });
+    let res: Response;
     try {
-      const body = new URLSearchParams({ grant_type: "refresh_token", refresh_token: creds.refresh_token!, client_id: raw.client_id!, ...(raw.client_secret ? { client_secret: raw.client_secret } : {}) });
-      const res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
-      const t = (await res.json()) as { access_token?: string; error?: string };
-      if (t.error === "invalid_grant") return null;
-      if (!t.access_token) throw new Error(t.error ?? String(res.status));
+      res = await this.fetchImpl("https://oauth2.googleapis.com/token", { method: "POST", body, signal: AbortSignal.timeout(15_000) });
+    } catch {
+      throw again();
+    }
+    if (res.status >= 500 || res.status === 429) throw again();
+    const t = (await res.json().catch(() => ({}))) as { access_token?: string };
+    if (!t.access_token) return null;
+    try {
       return await this.emailFor(t.access_token);
     } catch {
-      throw new ReconnectError("couldn't check the saved Google sign-in just now; try again; nothing changed");
+      throw again();
     }
   }
 

@@ -94,6 +94,26 @@ describe("reconnect from the board", () => {
     expect(loadAccounts(path).accounts.size).toBe(2);
   });
 
+  it("drops a legacy token Google refuses for good and signs the new account in; a passing failure refuses instead", async () => {
+    const make = (refresh: () => Response) => {
+      const path = join(mkdtempSync(join(tmpdir(), "grec-")), "creds.json");
+      writeFileSync(path, JSON.stringify({ client_id: "cid", client_secret: "sec", refresh_token: "old" }));
+      const impl = (async (url: string | URL, init?: RequestInit) => {
+        if (String(url).startsWith("https://oauth2.googleapis.com/token")) return String(init?.body).includes("grant_type=refresh_token") ? refresh() : json({ refresh_token: "new", access_token: "at", scope: SCOPES.join(" ") });
+        return json({ emailAddress: "other@x.com" });
+      }) as typeof fetch;
+      return { path, r: new Reconnect(path, impl) };
+    };
+    const dead = make(() => json({ error: "invalid_client" }, 401));
+    expect(await dead.r.finish(stateOf(dead.r.start(undefined, redirect).url), "c")).toEqual({ email: "other@x.com" });
+    const saved = JSON.parse(readFileSync(dead.path, "utf8"));
+    expect(Object.keys(saved.accounts)).toEqual(["other@x.com"]);
+    expect(saved.refresh_token).toBeUndefined();
+    const hiccup = make(() => json({ error: "backend_error" }, 503));
+    await expect(hiccup.r.finish(stateOf(hiccup.r.start(undefined, redirect).url), "c")).rejects.toThrow(/try again/);
+    expect(JSON.parse(readFileSync(hiccup.path, "utf8")).refresh_token).toBe("old");
+  });
+
   it("makes any connected account the primary, and refuses one that isn't connected", async () => {
     const path = credsFile();
     const r = new Reconnect(path);
