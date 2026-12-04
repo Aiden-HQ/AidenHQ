@@ -4,7 +4,8 @@ import { useBuildInClaude } from "./build-in-claude";
 import { api, type AppAdmins } from "./api";
 import { QUERIES, useQuery } from "./queries";
 import { LaunchBar, type LaunchSection } from "./LaunchBar";
-import { STAGES, STAGE_WORD, appStatus, buildWords, lately, matching, needsYou, openBuilds, titleOf, whoOpens } from "./apps-model";
+import { appStatus, lately, matching, needsYou, openBuilds, titleOf, whoOpens } from "./apps-model";
+import { BuildCard } from "./BuildCard";
 import { Studio, type ThreadProps } from "./Studio";
 import type { AppRow, BuildRow } from "./types";
 import { Banner, EmptyState, Monogram, Page, Tile } from "./ui";
@@ -100,7 +101,7 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
             <EmptyState>No apps yet. Describe one in the bar above, or start from an idea below.</EmptyState>
           ) : filtered.builds.length + filtered.apps.length ? (
             <div className="apps-cards">
-              {filtered.builds.map((b) => <BuildCard key={`b-${b.name}`} b={b} />)}
+              {filtered.builds.map((b) => <BuildCard key={`b-${b.name}`} b={b} href={`#/apps/${b.name}`} />)}
               {filtered.apps.map((a) => <AppCard key={a.name} a={a} who={whoOpens(admins(a.name))} />)}
             </div>
           ) : null}
@@ -136,29 +137,6 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
         )}
       </div>
     </Page>
-  );
-}
-
-/** A build under way: its stage as four steps, and what it needs from the owner when it does. */
-function BuildCard({ b }: { b: BuildRow }) {
-  const at = STAGES.indexOf(b.stage);
-  const needs = needsYou(b);
-  return (
-    <div className="apps-card apps-card-build">
-      <Tile
-        href={`#/apps/${b.name}`}
-        name={b.name}
-        title={b.title}
-        face={<Monogram name={b.name} size={40} />}
-        status={<span className={`apps-sub${needs ? " needs" : ""}`}>{needs ?? buildWords(b)}</span>}
-        facts={
-          <div className="apps-stages" role="img" aria-label={`Stage ${at + 1} of 4: ${STAGE_WORD[b.stage]}`}>
-            {STAGES.map((s, i) => <i key={s} className={i <= at ? "on" : undefined} />)}
-            {STAGES.map((s, i) => <span key={s} className={i === at ? "now" : undefined}>{STAGE_WORD[s]}</span>)}
-          </div>
-        }
-      />
-    </div>
   );
 }
 

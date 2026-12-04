@@ -4,12 +4,6 @@
 .hire-link:hover { text-decoration: underline; }
 .hire-bone { display: block; width: 100%; border-radius: var(--radius); }
 
-/* Describe who you need. */
-.ui-card.hire-band { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; padding: 16px 18px; border-color: color-mix(in srgb, var(--accent) 30%, var(--border)); box-shadow: 0 0 0 3px var(--accent-soft), var(--shadow); }
-.hire-band-text { flex: 1; min-width: min(100%, 20rem); display: grid; gap: 2px; }
-.hire-band-text h2 { margin: 0; font-size: var(--text-lg); font-weight: 700; }
-.hire-band-text p { margin: 0; font-size: var(--text-md); color: var(--muted); }
-
 /* Search and the two filters; under the search on narrow screens. */
 .hire-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; min-width: 0; }
 .hire-search { position: relative; flex: 1 1 22rem; max-width: 30rem; min-width: min(100%, 16rem); color: var(--faint); }
@@ -49,26 +43,4 @@
 .hire-pane-who p { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--muted); }
 .hire-pane-note { margin: 0; font-size: var(--text-md); line-height: 1.5; color: var(--muted); }
 
-/* Describe → Look for existing → Set up. */
-.hire-describe { display: grid; gap: var(--stack); align-items: start; }
-@media (min-width: 1100px) { .hire-describe { grid-template-columns: minmax(0, 1fr) minmax(18rem, 24rem); } }
-.ui-card.hire-ask, .ui-card.hire-look, .ui-card.hire-setup { padding: clamp(16px, 1.4vw, 24px); gap: 16px; }
-.hire-ask-head { display: flex; align-items: center; gap: 14px; }
-.hire-ask-head h2 { margin: 0; font-size: var(--text-xl); font-weight: 700; letter-spacing: -0.015em; }
-.hire-ask-head p { margin: 2px 0 0; font-size: var(--text-md); color: var(--muted); }
-.hire-ask-form { display: grid; gap: 8px; }
-.hire-textarea { resize: vertical; min-height: 7rem; font: inherit; font-size: var(--text-body); line-height: 1.55; }
-.hire-examples { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px; font-size: var(--text-sm); color: var(--faint); }
-.hire-examples .btn { font-weight: 500; white-space: normal; text-align: left; }
-.hire-ask-foot { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: 12px; }
-.hire-step-note { font-size: var(--text-sm); color: var(--faint); }
-.ui-card.hire-where { gap: 12px; padding: 16px 18px; }
-.hire-where ol { display: grid; gap: 12px; margin: 0; padding: 0; list-style: none; counter-reset: where; }
-.hire-where li { display: grid; grid-template-columns: 24px minmax(0, 1fr); gap: 2px 10px; counter-increment: where; font-size: var(--text-md); }
-.hire-where li::before { content: counter(where); grid-row: span 2; display: grid; place-items: center; width: 22px; height: 22px; border-radius: var(--radius-sm); background: var(--accent-soft); color: var(--accent); font-size: var(--text-xs); font-weight: 700; }
-.hire-where li span { color: var(--muted); line-height: 1.45; }
-.hire-answer { display: grid; gap: 12px; }
-.hire-skel { display: grid; gap: 10px; }
-.hire-skel-row { display: flex; align-items: center; gap: 12px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); }
-.hire-skel-row > span { flex: 1; display: grid; gap: 6px; }
 .hire-pane > .btn { justify-self: start; }

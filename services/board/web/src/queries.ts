@@ -38,6 +38,8 @@ export const QUERIES = {
   // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.
   builders: q("build-builders", api.buildBuilders, false),
   // Who may open each app (emails): memory only.
+  // Teammates being hired (the Agent Architect's build records): Team's cards and the hire Studio. Memory only.
+  teammateBuilds: q("teammate-builds", api.teammateBuilds, false),
   appAccess: q("app-admins", accountsApi.appAdmins, false),
   modules: q("modules", api.modules),
   // Session titles stay off the device, like chats.
@@ -98,6 +100,7 @@ export const VIEW_CHUNKS = {
   team: () => import("./Team"),
   teammate: () => import("./Teammate"),
   hire: () => import("./Hire"),
+  hireStudio: () => import("./HireStudio"),
   decisions: () => import("./Decisions"),
 };
 
