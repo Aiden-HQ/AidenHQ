@@ -12,7 +12,8 @@ things to you. You rarely need to open anything else.
 | Paperclip (`http://localhost:3100` through an SSH port-forward; see [setup](setup.md)) | Inspecting the fleet: org chart, runs, costs, routines |
 
 **The door to the board** is chosen at install: HTTPS on the server's public IP (the default off a tailnet), Tailscale, a
-Cloudflare tunnel on your domain, or an SSH tunnel. Every door sits behind a board account (password and authenticator).
+Cloudflare tunnel on your domain, or an SSH tunnel. Every door sits behind board sign-in: a board account (password and authenticator), or your identity provider
+when the instance uses `login: oidc`.
 See [design/access.md](design/access.md#exposure-modes).
 
 ## A day
@@ -39,13 +40,13 @@ See [design/access.md](design/access.md#exposure-modes).
   words, never on something forwarded.
 - **Changing the fleet:** "make the brief shorter", "add a Friday check on X", "use a cheaper model for the scout". Aiden
   hands it to the Engineer, which edits your instance repo (`instance.yaml`, `apps.yaml`, `agents/`) and shows you the
-  diff. It applies once it has passed review and approval at your autonomy setting (see [concepts](concepts.md)).
+  diff. It applies once it has passed the review and approval your autonomy setting calls for (see [concepts](concepts.md)).
 - **"Install X"** means enable module X: the Engineer adds it to `modules:` in `instance.yaml` (and any settings it
   needs) and it goes through approval. Disabling pauses the module's agents and routines; nothing is deleted.
 - **Upgrading the product** is a `product:` bump in `instance.yaml`. The Engineer shows the product commits between the
   old and new pin; the new commit must be on product main.
 - **New agents:** ask the Agent Architect for one; it designs the agent (a local module of your instance repo) and hands
-  the change to the Engineer. A new agent starts with its designed grants once the AI reviewer passes the change.
+  the change to the Engineer. A new agent starts with its designed grants once its change has passed that review and approval.
 - **Product code or a module's handbook** is not instance config: a fix there is a product issue (Aiden or the Maintainer
   files it), never an edit to your instance.
 
@@ -57,7 +58,7 @@ See [design/access.md](design/access.md#exposure-modes).
 - Agents may create and deploy ordinary apps on their own. Sensitive ones need your approval: apps that declare
   restricted roles, keep data, are untrusted, or need extra host access.
 - Apps that keep data (for example the warehouse, the shared Postgres) are deployed only when you say "deploy <app>".
-- Each app has its own URL, on the door your install uses: `https://<app>.<ip-with-dashes>.sslip.io` (public),
+- Each app the owner can open in a browser has its own URL, on the door your install uses (a shared app uses its own host): `https://<app>.<ip-with-dashes>.sslip.io` (public),
   `https://<user>-apps.<tailnet>:<port>` on the apps' own tailnet node (Tailscale), `https://<app>.<domain>` (Cloudflare) or
   `http://<app>.localhost:3130` through the tunnel (SSH tunnel); see [design/app-doors.md](design/app-doors.md). The board
   lists them under Fleet, Apps.

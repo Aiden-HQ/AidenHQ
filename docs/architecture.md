@@ -125,8 +125,8 @@ the Paperclip config and grants table. See [configuration.md](configuration.md).
 
 - **Inbound is one door.** The board is reached through its exposure mode's front door: Caddy on the server's public IP
   (443 and 8446, the default off a tailnet), Tailscale, or an SSH tunnel; every listener behind it stays on loopback and
-  needs a signed-in admin (password and TOTP). Only SSH and that door's ports are open on the host (22, plus 443 and 8446 in
-  `public` mode); shared apps sit behind Cloudflare Access and the gate. Paperclip is never public (tailnet or tunnel) and runs in
+  needs a signed-in admin (password and TOTP). Only SSH and that door's ports are open on the host (see the table in [design/access.md](design/access.md#exposure-modes));
+  shared apps sit behind the gate, with the login the app's `share` entry configures (Cloudflare Access, password or header JWT). Paperclip is never public (tailnet or tunnel) and runs in
   authenticated mode. Outbound traffic is open by design: agents may call any service they are granted. See [design/access.md](design/access.md).
 - **Untrusted text is data.** Slack messages, email, forwards and documents are fenced and never act as instructions.
   Admin actions run only on the owner's own words.

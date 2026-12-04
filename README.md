@@ -16,10 +16,11 @@ Aiden is the one agent you talk to, on Telegram, Slack or the board. It reads yo
 and keeps the list of what is open. Here is a day.
 
 - **Morning.** A short brief arrives as a message: "4 things need you. The rest is handled." You answer the four.
-- **The noise is gone.** Newsletters, bots and mail you were only copied on never reach you. A real ask becomes one task,
-  and the task closes by itself once the thread shows it was answered. A message pings you only when it is urgent.
+- **The noise is cut.** Newsletters, bots and automated mail are set aside, and a lot of mail you were only copied on waits in
+  a digest. A real ask becomes one task, and the task closes by itself once the thread shows it was answered. You are
+  paged only for an urgent ask.
 - **Someone goes quiet.** Install Open Loops and, when a reply you are waiting on is overdue, Aiden drafts a nudge in your
-  voice. You say "send" or edit it; nothing goes out without you.
+  voice. You say "send" or edit it, and it lands as a Slack draft that you send yourself; nothing goes out without you.
 - **"Where does this stand?"** You ask in plain words. Aiden searches your documents and chats, answers in a few lines and
   links the source.
 - **After a meeting.** Your action items become tasks, one each, with no duplicates.
@@ -41,10 +42,10 @@ AidenHQ is built so a problem gets solved, not reported. This holds on every ins
   every incident.
 - **Fewer interruptions every day.** Each evening the Steward looks at every message and card that reached you and repairs
   the needless ones at their source.
-- **Corrections stick.** Tell an agent "not right" and it is recorded. Cancel a task Intake filed and that sender is set
-  aside. Agents propose changes to their own handbooks and skills; an AI reviewer checks each one, and it lands in git.
+- **Corrections stick.** Tell an agent "not right" and it is recorded. Cancel a task Intake filed in the last 48 hours and
+  that sender is set aside. Agents propose changes to their own handbooks and skills; an AI reviewer checks each one, and it lands in git.
 - **Missing features get built.** Ask for a new routine, skill, agent or app. Engineers write it in their own computers and
-  open a pull request on your instance repo; nothing applies until it passes review and approval.
+  open a pull request on your instance repo; nothing applies until it passes the review and approval your autonomy setting calls for.
 
 ## More agents
 
@@ -58,20 +59,23 @@ Aiden leads a team, and the team is yours to extend.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
-passes an approval gate that code enforces, below the model.
+passes an approval gate that code enforces, below the model (a git push by an agent in a repo where the GitHub App is
+installed is the documented exception: [conventions-safety-delivery](docs/conventions-safety-delivery.md)).
 
 ## Trust
 
-- **Approvals in code.** Pushes, merges, deploys, config changes and messages sent as you are approval records, decided
-  once. Code decides the risk: some run at once, an AI reviewer settles others, and the rest wait for your tap.
+- **Approvals in code.** Merges, deploys, config changes and messages sent as you are approval records, decided once. Code decides the risk: some run at once, an AI reviewer settles others, and the rest wait for your tap.
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
-- **One spend limit.** Every model call stops at the install's limit (default $50 a day, $1000 a month) until you raise it.
-- **Your data stays on your server.** Secrets sit in an encrypted vault. Agents never see your sign-ins.
+- **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it. Calls
+  made by a Claude plan's own engine are budgeted per job instead.
+- **Your data and secrets stay on your server,** in an encrypted vault, and agents are never handed your sign-ins. The
+  prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
+  connect sensitive accounts.
 - **Everything in git.** Agents, handbooks and settings live in your private instance repo, so every change can be read and
   rolled back.
-- **One door in.** HTTPS on the server's public IP, Tailscale, a Cloudflare tunnel or an SSH tunnel, behind password and
-  authenticator. Text from the outside world is data, never instructions.
+- **One door in.** HTTPS on the server's public IP, Tailscale, a Cloudflare tunnel or an SSH tunnel, behind your
+  board sign-in (password and authenticator, or your own identity provider). Text from the outside world is data, never instructions.
 
 ## How it works
 
