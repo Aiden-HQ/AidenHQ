@@ -81,8 +81,8 @@ export type Route =
   | { kind: "sessions"; ref?: string; fresh?: boolean }
   | { kind: "apps"; name?: string }
   | { kind: "team" }
-  /** Hiring (#/team/hire): `setup` opens that teammate's setup (a ref), `install` a module id's, `chat` resumes a description. */
-  | { kind: "hire"; setup?: string; install?: string; chat?: string }
+  /** Hiring (#/team/hire): `setup` opens that teammate's setup (a ref), `install` a module id's. */
+  | { kind: "hire"; setup?: string; install?: string }
   /** A teammate being hired (#/team/hire/<name>): the Studio over its build record. */
   | { kind: "hireBuild"; name: string }
   | { kind: "teammate"; key: string; chat?: string; /** Pre-fills the composer (#/team/<key>?text=…). */ text?: string }
@@ -217,7 +217,7 @@ function parseRoute(): Route {
   if (path === "team/hire") {
     const p = new URLSearchParams(query);
     const v = (k: string, re: RegExp) => (re.test(p.get(k) ?? "") ? { [k]: p.get(k)! } : {});
-    return { kind: "hire", ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/), ...v("chat", /^[A-Za-z0-9-]{1,40}$/) };
+    return { kind: "hire", ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) };
   }
   const hiring = /^team\/hire\/([a-z0-9-]+)$/.exec(path);
   if (hiring) return { kind: "hireBuild", name: hiring[1]! };
@@ -1063,7 +1063,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
       {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} session={session} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={{ today: mine!.today, triage: mine!.triage.length, week: cardsOf(mine!, "upcoming").length, projects: board.projects, open: () => (tb.setTab("mine"), tb.setFilters({})) }} onDone={markDone} />}
       {view === "team" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
-      {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} chat={page.chat} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
+      {view === "team" && page.kind === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.setup ?? page.install ?? ""} setup={page.setup} install={page.install} owner={session?.account?.owner === true} onSignIn={signInNeeded} /></Suspense>}
       {view === "team" && page.kind === "hireBuild" && <Suspense fallback={<PageLoading />}><HireStudio key={page.name} name={page.name} onSignIn={signInNeeded} mobile={mobile} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} toast={toast} /></Suspense>}
       {view === "team" && page.kind !== "teammate" && page.kind !== "hire" && page.kind !== "hireBuild" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView onSignIn={signInNeeded} entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
