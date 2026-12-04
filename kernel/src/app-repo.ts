@@ -28,8 +28,9 @@ export function createAppRepo(ask: Ask, product: string) {
     const sha = (res.statusCode ?? 200) < 300 ? String((JSON.parse(text || "{}") as { sha?: unknown }).sha ?? "") : "";
     return /^[0-9a-f]{40}$/.test(sha) ? sha : undefined;
   }
-  async function tree<T>(repo: string, fn: (dir: string, sha: string) => T): Promise<T> {
-    const sha = await head(repo);
+  /** The repository's files at `at` (default: its head now), so a check and its diff read the same commit. */
+  async function tree<T>(repo: string, fn: (dir: string, sha: string) => T, at?: string): Promise<T> {
+    const sha = at ?? (await head(repo));
     if (!sha) throw Object.assign(new Error(`${repo} isn't on GitHub (or has no commits)`), { status: 404 });
     const dir = mkdtempSync(join(tmpdir(), "aidenhq-app-repo-"));
     try {
@@ -89,7 +90,7 @@ export function createAppRepo(ask: Ask, product: string) {
      */
     changes: async (repo: string, base: string, files: Record<string, string>): Promise<{ files: [string, string][]; delete: string[]; seed?: string }> => {
       const at = await head(repo);
-      if (at === base) return tree(repo, (dir) => diff(served(dir), files));
+      if (at === base) return tree(repo, (dir) => diff(served(dir), files), base);
       const s = starter();
       if (s.seed === base) return { ...diff(s.files, files), seed: s.seed };
       throw Object.assign(new Error(`${repo} is at ${at ?? "nothing yet"} and the app starter at ${s.seed}, not ${base}: download it again with build_kit and propose against that`), { status: 409 });
