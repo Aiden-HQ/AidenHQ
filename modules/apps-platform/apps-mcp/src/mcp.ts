@@ -64,23 +64,25 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
   };
   const name = z.string().describe("app name");
 
-  tool("app_list", "List the apps you can read (owner, url, status) and the builds in progress or finished in the last 7 days (stage, plan, designs, pr).", {}, false, async () => {
+  tool("app_list", "List the apps you can read (owner, url, status) and the builds in progress or finished in the last 7 days (kind app or teammate, stage, plan, designs, pr).", {}, false, async () => {
     const registry = new Map(p.apps().map((a) => [a.name, a]));
-    return { apps: (await p.listing()).filter((l) => canRead(registry.get(l.name)!, caller)), builds: p.store.builds().filter((b) => { const a = registry.get(b.name); return !a || canRead(a, caller); }) };
+    return { apps: (await p.listing()).filter((l) => canRead(registry.get(l.name)!, caller)), builds: p.store.builds().filter((b) => { const a = b.kind === "app" ? registry.get(b.name) : undefined; return !a || canRead(a, caller); }) };
   });
   // The build record (builds.ts): the App builder and the UI designer write it as they work, an app's owner for its changes.
   tool(
     "app_build_update",
-    "Create or update an app's build record, which the board's Apps page and Studio show: send only the fields that changed (the first update needs title, task and builder). Stages: plan (set plan_url once the plan is published), design (designs with an image each, and design_task), build (picked, pr, checks), live (after app_check passes).",
+    "Create or update an app's build record (kind teammate: a new agent's, written by the Agent Architect), which the board's Apps page and Studio show: send only the fields that changed (the first update needs title, task and builder). Stages: plan (set plan_url once the plan is published), design (designs with an image each, and design_task), build (picked, pr, checks), live (after app_check passes).",
     BuildUpdate.shape,
     true,
     async (args) => {
-      const owned = p.apps().find((a) => a.name === args.name)?.owner === caller.key;
-      if (!owned && !["app-maintainer", "ui-designer"].includes(caller.key)) throw new Error(`${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
-      const b = mergeBuild(p.store.build(args.name), args);
+      const teammate = args.kind === "teammate";
+      const owned = !teammate && p.apps().find((a) => a.name === args.name)?.owner === caller.key;
+      const allowed = teammate ? caller.roles.includes("kernel.architect") : ["app-maintainer", "ui-designer"].includes(caller.key);
+      if (!owned && !allowed) throw new Error(teammate ? `${caller.name} can't change ${args.name}'s build record: the Agent Architect writes a teammate's` : `${caller.name} can't change ${args.name}'s build record: the app builder, the UI designer and the app's owner write it`);
+      const b = mergeBuild(p.store.build(args.name, args.kind), args);
       p.store.putBuild(b);
       // A writer who may not read the app (access.roles) gets an acknowledgement, not the merged record.
-      const a = p.apps().find((x) => x.name === b.name);
+      const a = b.kind === "app" ? p.apps().find((x) => x.name === b.name) : undefined;
       return !a || canRead(a, caller) ? b : { name: b.name, stage: b.stage };
     },
   );

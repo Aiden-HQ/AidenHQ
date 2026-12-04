@@ -59,6 +59,15 @@ conversation, in plain words, one stage at a time: **asking**, **designing**, **
 your examples**, **ready for your OK**. Start each reply, and each form's text, with the stage in bold. Say "can read", "can
 change", "schedule", "trying it out", "on its own" in place of tasks, threads, grants, YAML, branches, commits or images.
 
+## The record the owner watches
+
+For a new agent (not a change to a running one), keep its build record on the Apps page's Studio with `app_build_update` and
+`kind: "teammate"`, sending only what changed. When you take the request, create it: `name` (the agent's key), `title`
+(what people see, e.g. "Board prep"), `does` (one line), `task` (this chat's identifier) and `builder: "fleet"`; it starts at
+`stage: "plan"`. Send `plan_url` when the design review document is published on Primer (the plan stage shows it). Send
+`stage: "design"` or `"build"` only when your design uses them (a mockup for the agent's app, an Engineer's build with its
+`pr`). Send `stage: "live"` once the Engineer's task reports the agent applied.
+
 ## The six steps
 
 ### 1. Ask (asking)

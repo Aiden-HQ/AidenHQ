@@ -13,8 +13,8 @@ import { openStore } from "../src/store.js";
 const store = openStore(join(mkdtempSync(join(tmpdir(), "apps-builds-")), "apps.sqlite"));
 const p = { store, gateTestUser: () => false, apps: () => [], find: () => { throw new Error("no such app"); }, listing: async () => [] };
 
-async function as(key: string, name: string, args: Record<string, unknown>) {
-  const server = buildServer(p as never, { id: `id-${key}`, key, name: key, roles: [] });
+async function as(key: string, name: string, args: Record<string, unknown>, roles: string[] = []) {
+  const server = buildServer(p as never, { id: `id-${key}`, key, name: key, roles });
   const [ct, st] = InMemoryTransport.createLinkedPair();
   const client = new Client({ name: "test", version: "1" });
   await Promise.all([server.connect(st), client.connect(ct)]);
@@ -59,5 +59,24 @@ describe("app_build_update", () => {
     // An abandoned build (a week without an update) no longer holds the app against another task.
     const idle = store.build("velocity")!;
     expect(mergeBuild(idle, { ...start, task: "WOR-10" }, idle.updated_at + 8 * 24 * 3600_000)).toMatchObject({ task: "WOR-10", stage: "plan" });
+  });
+
+  it("records a new teammate from plan to live beside an app of the same name", async () => {
+    await as("app-maintainer", "app_build_update", { name: "velocity", title: "Velocity tracker", task: "WOR-30", builder: "fleet" });
+    const start = { kind: "teammate", name: "velocity", title: "Velocity coach", task: "WOR-20", builder: "fleet" };
+    expect((await as("architect", "app_build_update", start, ["kernel.architect"])).json).toMatchObject({ kind: "teammate", stage: "plan" });
+    await as("architect", "app_build_update", { kind: "teammate", name: "velocity", plan_url: "https://primer.example/d/9" }, ["kernel.architect"]);
+    await as("architect", "app_build_update", { kind: "teammate", name: "velocity", stage: "live" }, ["kernel.architect"]);
+    const listed = (await as("someone", "app_list", {})).json;
+    expect(listed.builds.find((b: { kind: string; name: string }) => b.kind === "teammate" && b.name === "velocity")).toMatchObject({ title: "Velocity coach", stage: "live", plan_url: "https://primer.example/d/9" });
+    // The app build of the same name is a separate record, and only the Architect writes a teammate's.
+    expect(store.build("velocity")!.title).toBe("Velocity tracker");
+    // An agent key of 3pm-brief is a valid teammate name (not an app name); a review may outlast a week and the same task resumes.
+    expect((await as("architect", "app_build_update", { kind: "teammate", name: "3pm-brief", title: "3pm brief", task: "WOR-21", builder: "fleet" }, ["kernel.architect"])).json).toMatchObject({ stage: "plan" });
+    expect((await as("app-maintainer", "app_build_update", { name: "3pm-brief", title: "x", task: "WOR-1", builder: "fleet" })).json).toMatch(/not an app name/);
+    const idle = store.build("3pm-brief", "teammate")!;
+    expect(mergeBuild(idle, { kind: "teammate", name: "3pm-brief", stage: "build" }, idle.updated_at + 9 * 24 * 3600_000)).toMatchObject({ stage: "build", task: "WOR-21" });
+    expect(store.build("velocity", "teammate")!.stage).toBe("live");
+    expect((await as("app-maintainer", "app_build_update", { kind: "teammate", name: "velocity", stage: "plan" })).error).toBe(true);
   });
 });

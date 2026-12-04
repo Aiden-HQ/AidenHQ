@@ -3096,12 +3096,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           async (apps) => ({
             apps,
             // ignore: builds that can't be read show no build cards
-            builds: await appsApi<unknown[]>("/internal/builds", { auth: true, timeoutMs: 5000 }).catch(() => []),
+            builds: await appsApi<unknown[]>("/internal/builds?kind=app", { auth: true, timeoutMs: 5000 }).catch(() => []),
             // ignore: an apps node that can't be read shows no sign-in link
             node: await appsApi<{ up: boolean; login_url?: string }>("/internal/apps-node", { auth: true, timeoutMs: 5000 }).catch(() => undefined),
           }),
           (e: Error) => ({ apps: [], error: e.message }),
         ),
+    },
+    // New teammates being designed or just hired: the same record as an app's build (apps-mcp builds, kind teammate); plan = the design review document, live = the agent exists.
+    { method: "GET", path: /^\/api\/teammate-builds$/, handle: async () =>
+        // ignore: builds that can't be read show no hiring cards
+        ({ builds: await appsApi<unknown[]>("/internal/builds?kind=teammate", { auth: true, timeoutMs: 5000 }).catch(() => []) }),
     },
     {
       method: "PATCH",
