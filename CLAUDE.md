@@ -41,11 +41,11 @@ Each topic has one canonical doc; others link to it. **Keep docs current:** a ch
 setting, a command or a module's tools updates the doc that describes it in the same PR, and a new or moved doc gets its
 line here. Docs say how the product works now: no history notes; history goes to the instance repo's `docs/product-history/`.
 
-- Start: `README.md` (what AidenHQ is, models, cost), `SETUP.md` (one-prompt install), `CONTRIBUTING.md` (PR flow,
+- Start: `README.md` (what AidenHQ is: Aiden's day, it just works, more agents, trust), `SETUP.md` (one-prompt install), `CONTRIBUTING.md` (PR flow,
   test table, supply chain), `SECURITY.md` (reporting a vulnerability).
 - Concepts and shape: `docs/concepts.md` (the words), `docs/architecture.md` (components, trust boundaries, the owner
   MCP), `docs/core-components.md` (ours versus Paperclip's).
-- Configuring and running: `docs/configuration.md` (`module.yaml` fields, the instance repo, settings, teams, grants,
+- Configuring and running: `docs/configuration.md` (`module.yaml` fields, the instance repo, models and cost, settings, teams, grants,
   app access, host `.env`), `docs/setup.md` (manual install), `docs/USAGE.md` (day to day), `docs/operations.md` and
   `docs/operations/` (apply, backups, retention, moving hosts, hand-pinned releases), `ops/vault/README.md` (the vault).
 - Building modules: `modules/AGENTS.md` (how modules, connections, settings pages and tools are built; `modules/agent-anatomy.md` and `modules/teammates.md` cover agents, routines, teammates and local modules),

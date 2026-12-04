@@ -55,6 +55,9 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
   const q = JSON.parse(store.getKv("digest:queue") || "[]") as Item[];
   // Connections still broken are pulled from the kernel each time the digest is composed (a recovered one is absent); if the kernel can't be read, one line says so. Not queue items: nothing to replay or clear.
   const asked = needs ? await needs().then((l) => l, () => undefined) : [];
+  // A failed read is not "no connection needs": the day's slot is left unspent so the next tick asks again, rather than the owner
+  // missing a reconnect link (or a warning it couldn't be checked) until tomorrow because the kernel happened to be restarting.
+  const unchecked = needs !== undefined && asked === undefined;
   // Each need carries a state key: an unchanged one already in a recent digest is not listed again until it changes or a day passes.
   const needLines = ((asked ?? []) as ({ key?: string; line: string } | string)[]).map((n) => (typeof n === "string" ? { key: n, line: n } : n));
   const extra = (n: { key?: string; line: string }): Item => ({ id: `need:${n.key ?? n.line}`, agent: "AidenHQ", text: n.line, source: "kernel", kind: "fyi" });
@@ -66,7 +69,9 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
   const date = ownerDate(cfg, now);
   const toldNeeds = JSON.parse(store.getKv("digest:needs-told") || "{}") as Record<string, string>;
   const fresh = needLines.filter((n) => !delivered.has(extra(n).id!) && toldNeeds[n.key ?? n.line] !== date);
-  const failed = asked === undefined && q.length ? [{ key: "unreachable", line: "couldn't check connections" }] : [];
+  // The warning that the connections couldn't be checked goes once per slot, with whatever else is going out, and never alone:
+  // with nothing to say the slot stays open and the next tick asks again.
+  const failed = unchecked && (q.length || fresh.length) && !delivered.has("need:unreachable") ? [{ key: "unreachable", line: "couldn't check connections" }] : [];
   const items = [...q, ...fresh.map(extra), ...failed.map(extra)];
   const batches: Item[][] = [];
   for (const i of items) {
@@ -94,6 +99,7 @@ export async function flushDigest(store: Store, cfg: AttentionConfig, send: (tex
       store.setKv("digest:needs-told", JSON.stringify(Object.fromEntries(Object.entries(seen).filter(([, d]) => keep.has(d)))));
     }
   }
+  if (unchecked) return false; // the connection check failed: leave the slot open so the next tick retries it
   store.setKv("digest:slot", slot);
   return items.length > 0;
 }

@@ -133,6 +133,8 @@ export interface SkillRef { skill: string; args: string; also?: string[]; uncomm
 export interface Skill { invocations: string[]; uncommitted: boolean[]; skillDirs: string[]; pluginDirs: string[]; cwd?: string; head?: string; idle?: Set<number>; cut?: number; run?: string }
 /** A skill run's turns share this many turn allowances (`minutes`: 120 at the default 40, inside the check's 180): a skill's whole workflow with sub-agents took over 16 minutes on one module. A turn stopped at that limit still gets the restate, so what it found is kept (the review is incomplete). */
 const SKILL_TURNS = 3;
+/** The minutes a skill's next turn may run: what is left of the allowance, at least 6 s (or the whole allowance when that is shorter). */
+const skillTurnMinutes = (until: number, minutes: string | number | undefined) => Math.max((until - Date.now()) / 60_000, Math.min(0.1, Number(minutes ?? 40) * SKILL_TURNS));
 /** The restate after a skill run and its one re-ask each get this long, so the whole skill run (120 + 2 x 20) stays inside the check's 180. */
 const RESTATE_MINUTES = 20;
 /** Where the engineer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
@@ -160,6 +162,7 @@ export function resolveSkills(skills: SkillRef[], harness: string, at: { base: s
     }
     const from = p.owner ? join(root, "skills", `${p.owner}__${p.repo}`) : join(root, "skills");
     let found: string[] = [];
+    // ignore: a missing or unreadable folder reads as none
     try { found = readdirSync(from, { recursive: true }).map(String).filter((f) => basename(dirname(f)) === p.name && basename(f) === "SKILL.md" && !f.split("/").includes("node_modules")).sort().map((f) => join(from, dirname(f))); } catch {}
     if (!found.length && p.owner) throw new Error(`skill ${p.name} isn't installed from ${p.owner}/${p.repo}`);
     for (const d of found.slice(0, 1)) if (!all.skillDirs.includes(d)) all.skillDirs.push(d);
@@ -300,7 +303,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
     configure(`${instructions}\n\n${sk.run}`);
     for (const [n, inv] of sk.invocations.entries()) {
       stage(sk, n, base);
-      const t = await turn(inv, session, Math.max((until - Date.now()) / 60_000, 0.1));
+      const t = await turn(inv, session, skillTurnMinutes(until, minutes));
       if (t.r.timedOut && (t.thread ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session ??= t.thread; break; }
       if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : stopped(t.r, t.said) };
       if (!t.acted) sk.idle?.add(n);
@@ -312,6 +315,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   }
   let last = await turn(prompt, session, sk && own ? RESTATE_MINUTES : minutes);
   let message = "";
+  // ignore: a missing or unreadable file reads as none
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
@@ -395,7 +399,7 @@ async function claudeCode({ prompt, instructions, model, effort, root, base, min
     const until = Date.now() + Number(minutes ?? 40) * SKILL_TURNS * 60_000;
     for (const [n, task] of (sk ? sk.invocations : [`/code-review ${effort} ${base}..HEAD --max-findings all`]).entries()) {
       if (sk) stage(sk, n, base);
-      const t = await turn(task, session, sk ? Math.max((until - Date.now()) / 60_000, 0.1) : minutes, sk ? `${instructions}\n\n${sk.run}` : instructions);
+      const t = await turn(task, session, sk ? skillTurnMinutes(until, minutes) : minutes, sk ? `${instructions}\n\n${sk.run}` : instructions);
       if (sk && t.r.timedOut && (t.id ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session = t.id ?? session; break; }
       if (!t.ok) return { message: "", read: false, calls, cause: stopped(t.r, t.end?.result ?? "") };
       // A skill Claude Code doesn't list is no review: it would answer "unknown command" and still end well. One that called no
@@ -447,6 +451,7 @@ async function codegenie({ model, effort, root, base, minutes, scratch, own, tru
     env: { PATH: String(process.env.PATH), HOME: home, OPENROUTER_API_KEY: String(process.env.OPENROUTER_API_KEY ?? ""), CODEGENIE_GATEWAY: gateway(), NODE_OPTIONS: `--import=${join(HERE, "gateway-fetch.ts")}` },
   });
   let v: GenieReview | undefined;
+  // ignore: a body that isn't JSON reads as none
   try { v = JSON.parse(r.stdout); } catch {}
   if (r.code !== 0 || !v || !Array.isArray(v.findings)) return { message: "", read: false, cause: stopped(r) };
   const b = v.budgetSummary, cov = v.coverage;
@@ -461,6 +466,7 @@ export function nativeReview(rollouts: string[]): NativeReview | undefined {
   let found: NativeReview | undefined;
   for (const text of rollouts) for (const l of text.split("\n")) {
     if (!l.includes("ExitedReviewMode")) continue;
+    // ignore: a body that isn't JSON reads as none
     try { const e = JSON.parse(l); if (e?.payload?.item?.type === "ExitedReviewMode" && e.payload.item.review_output) found = e.payload.item.review_output; } catch {}
   }
   return found;
@@ -641,6 +647,7 @@ async function codexNative({ instructions, model, effort, root, files, head, lef
     const r = await run("codex", ["exec", "review", "-", "--skip-git-repo-check", "--ignore-rules", "--json", "-o", join(tmp, "answer.txt")], { cwd, minutes: remaining, env: codexEnv(home), input });
     const events: CodexEvent[] = r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter(Boolean);
     let rollouts: string[] = [];
+    // ignore: a missing or unreadable folder reads as none
     try { rollouts = readdirSync(join(home, "sessions"), { recursive: true }).map(String).filter((f) => f.endsWith(".jsonl")).map((f) => readFileSync(join(home, "sessions", f), "utf8")); } catch {}
     const v = nativeReview(rollouts);
     // A group is delivered when its turn completed and its verdict parsed (codex leaves overall_correctness empty when the model's answer didn't).

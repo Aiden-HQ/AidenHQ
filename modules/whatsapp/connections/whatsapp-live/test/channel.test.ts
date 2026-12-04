@@ -60,7 +60,7 @@ test("an answer's claim is held by its delivery: a retried row resumes it, not `
   const answer = "ok" as "ok" | "taken";
   s.kernel.claimAnswer = async (task, since, delivery) => (claimed.push({ task, since, ...(delivery ? { delivery } : {}) }), answer);
   s.kernel.releaseAnswer = async () => undefined;
-  s.kernel.ownerMessage = async (m) => void posted.push(m.text);
+  s.kernel.ownerMessage = async (m) => (posted.push(m.text), undefined);
   const since = "2026-11-24T10:00:00.000Z";
   // The outbox row keeps the owner's message id as its key; the same row redelivered after a restart is the same delivery.
   await s.channel.deliver({ t: "answer", task: "t-1", since, text: "Publish", key: "M-77" });

@@ -14,13 +14,11 @@
     "typecheck": "tsc -p tsconfig.json --noEmit"
   },
   "dependencies": {
-    "@aidenhq/sdk": "0.5.18",
-    "better-sqlite3": "13.2.0",
+    "@aidenhq/sdk": "0.5.27",
     "pino": "10.4.0",
     "web-push": "3.6.7"
   },
   "devDependencies": {
-    "@types/better-sqlite3": "9.6.0",
     "@types/node": "24.19.2",
     "@types/web-push": "3.6.4",
     "bun-types": "1.4.5",

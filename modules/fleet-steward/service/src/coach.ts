@@ -38,6 +38,7 @@ export function parseReviews(comments: Pick<Comment, "body" | "authorAgentId" | 
     try {
       const r = JSON.parse(m[1]!);
       if (typeof r.agent_id === "string" && (r.outcome === "reviewed" || r.outcome === "inconclusive")) out.push({ agentId: r.agent_id, at: c.createdAt, outcome: r.outcome });
+    // ignore: a comment that isn't JSON is not a review record
     } catch {}
   }
   return out;
@@ -168,12 +169,14 @@ export function coachReads(d: { kernel: KernelClient; kv: Pick<Kv, "get">; apps:
       const jobs = ((await part("runs", async () => (await d.kernel.call("GET", `/v1/work?agent=${encodeURIComponent(a.id)}`)).jobs)) ?? []) as { id: string; task: string; state: string; started_at: string | null; ended_at: string | null; timed_out?: boolean; exit?: number | null }[];
       const ids = new Map<string, string>();
       for (const id of [...new Set(jobs.slice(0, LIMITS.runs).map((j) => j.task))]) {
+        // ignore: a failed read reads as none
         const i = (await d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).catch(() => undefined)) as Issue | undefined;
         if (i) ids.set(id, i.identifier);
       }
       const runs = jobs.map((j) => ({ id: j.id, status: j.state, startedAt: j.started_at, finishedAt: j.ended_at, error: j.timed_out ? "timed out" : j.exit ? `exit ${j.exit}` : null, task: ids.get(j.task) ?? null }));
       const traces: NonNullable<EvidenceParts["traces"]> = [];
       for (const j of jobs.filter((x) => x.ended_at).slice(0, LIMITS.traces)) {
+        // ignore: a failed read reads as none
         const v = await d.kernel.call("GET", `/v1/work?job=${encodeURIComponent(j.id)}`).catch(() => undefined);
         if (!v) { unavailable.push(`trace of job ${j.id}: the kernel no longer has it`); continue; }
         const steps = (v.progress?.steps ?? []) as { at: string; text: string }[];

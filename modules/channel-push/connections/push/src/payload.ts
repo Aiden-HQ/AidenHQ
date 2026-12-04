@@ -1,6 +1,7 @@
 // One owner message as a web-push payload (the board's service worker shows it, /sw.js). Always visible to the person (Safari
 // drops a subscription that gets silent pushes): `silent` only mutes the sound. The encrypted payload may not pass 3,993
 // bytes of JSON: a card whose sentence doesn't fit intact goes link-only, with no buttons and no tokens, never truncated beside Approve.
+import { clip } from "@aidenhq/sdk/owner-chat";
 import { createHash } from "node:crypto";
 import type { Tokens } from "./store.js";
 
@@ -17,7 +18,6 @@ const TITLES: Record<string, string> = { alert: "Needs you now", decision: "Need
 const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 // A card's sentence is never run through this: it sits beside the buttons that act on exactly what it names.
 const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
-const clip = (s: string, n: number) => { const a = Array.from(s); return a.length > n ? `${a.slice(0, n - 1).join("")}…` : s; };
 
 // A generic write's sentence names only the tool, so its arguments must show beside Approve.
 export type Details = { requestedBy?: string; target?: string; changes?: string; reads?: string; cost?: string; details?: string };

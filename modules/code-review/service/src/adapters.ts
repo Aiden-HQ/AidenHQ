@@ -138,6 +138,7 @@ function settled(r: { id: string; state: string; outcome?: { ok: boolean; text: 
       return { state: "refused", why: `write ${r.id}: ${r.outcome.text.slice(0, 200)}`, retry: true, ...(need ? { need } : {}) };
     }
     let o: { review?: unknown; resolved?: unknown; identity?: unknown; comments?: unknown; ack_id?: unknown } = {};
+    // ignore: a body that isn't JSON reads as none
     try { o = JSON.parse(r.outcome?.text ?? "{}"); } catch {}
     return { state: "posted", ...(typeof o.review === "string" && /^https:\/\/github\.com\//.test(o.review) ? { url: o.review } : {}), ...(typeof o.resolved === "number" ? { resolved: o.resolved } : {}), ...(o.identity === "owner" || o.identity === "app" ? { identity: o.identity } : {}), ...(Number.isInteger(o.ack_id) && (o.ack_id as number) > 0 ? { ack: o.ack_id as number } : {}), ...(Array.isArray(o.comments) ? { comments: o.comments.filter((c): c is number => Number.isInteger(c) && (c as number) > 0).slice(0, 200) } : {}) };
   }

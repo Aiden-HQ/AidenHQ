@@ -195,6 +195,7 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     }
     // The task is an open one the calling agent holds (its job's, or another: a sweep's part of the owner's task): only then its
     // name heads the message, the reply lands there and goes where the owner wrote. (The kernel's, the board's and the runner's messages carry the task in their text.)
+    // ignore: a failed read reads as none
     const resolved = a.task && caller && d.resolveTask ? await d.resolveTask(a.task).catch(() => undefined) : undefined;
     const found: Found | undefined = a.relay ? { issueId: a.relay.issueId, agentId: "", agentName: a.relay.agentName, ownerVia: a.relay.via } : a.head && !caller ? { issueId: a.head.issueId, agentId: "", agentName: a.head.agentName } : resolved?.agentId === caller?.id ? resolved : undefined;
     // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A notice with no caller (kernel, board,
@@ -348,6 +349,8 @@ const PUSH_BODY_MAX = 300;
  * rather than cut off. Only the phone app needs this; the chat channels take a digest whole. */
 const digestParts = (text: string, to: string): string[] => {
   if (to !== PUSH) return [text];
+  // Work in code points throughout: Array.from splits an emoji's surrogate pair in two, and the phone app clips its body by code
+  // point too (payload.ts), so a UTF-16 offset here would let a part run past PUSH_BODY_MAX and lose its tail to that clip.
   const chars = Array.from(text);
   if (chars.length <= PUSH_BODY_MAX) return [text];
   const parts: string[] = [];
@@ -356,9 +359,11 @@ const digestParts = (text: string, to: string): string[] => {
     let end = start + PUSH_BODY_MAX;
     if (end >= chars.length) { parts.push(chars.slice(start).join("")); break; }
     // End at a newline or space when one is near, so a word or a line isn't cut in two (a URL without one is cut plainly).
-    const window = chars.slice(start, end).join("");
-    const at = Math.max(window.lastIndexOf("\n"), window.lastIndexOf(" "));
-    if (at > PUSH_BODY_MAX / 2) end = start + at + 1;
+    // The break is found in code points (`chars`), never with a UTF-16 `lastIndexOf`, so a two-unit character never shifts it.
+    let at = -1;
+    for (let n = end - 1; n > start; n--) if (chars[n] === "\n" || chars[n] === " ") { at = n; break; }
+    const offset = at - start;
+    if (offset > PUSH_BODY_MAX / 2) end = at + 1;
     parts.push(chars.slice(start, end).join(""));
     start = end;
   }

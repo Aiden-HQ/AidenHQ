@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Copies shared code into the services that use it. Each service is its own Docker build context, so it holds a
-// byte-identical copy; scripts/test/shared.test.ts fails when one drifts (the official modules' under modules/ included).
+// byte-identical copy; scripts/lint/cross-file.ts (`bun run lint`) fails when one drifts (the official modules' under modules/ included).
 // The caller check, the fence and the vendor kit (proxy, oauth, needs) are no longer copied: every service imports them from
 // @aidenhq/sdk at an exact pin (kernel/sdk/README.md), but for the AI reviewer's service, whose eval runs from a bare snapshot.
 // The files below are still copied: consumed outside a package that can install it, or not SDK code. Every other SDK module is

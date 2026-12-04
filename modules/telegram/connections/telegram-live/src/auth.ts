@@ -1,7 +1,7 @@
 // Sign-in: the board's QR device sign-in (services/board/src/device-signin.ts, mode qr) over TDLib's authorization states, plus session health. The 2FA password passes straight to TDLib and is never stored or logged. A session Telegram revoked tells the owner once and restarts the service idle; our own close (SIGTERM) and Disconnect are never a revoke.
 import { rmSync } from "node:fs";
 import type { Logger } from "pino";
-import type { Kernel } from "./kernel.js";
+import type { ChannelClient } from "@aidenhq/sdk/channel-client";
 import type { Store } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
@@ -44,7 +44,7 @@ export function createAuth(o: {
   open: () => TdClient;
   store: Store;
   dataDir: string;
-  kernel: Pick<Kernel, "notify" | "need">;
+  kernel: Pick<ChannelClient, "notify" | "need">;
   log: Pick<Logger, "info" | "warn" | "error">;
   now?: () => number;
   exit?: (code: number) => void;

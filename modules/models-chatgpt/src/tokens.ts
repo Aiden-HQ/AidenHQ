@@ -103,7 +103,9 @@ export function refresh(s: Store, o: Opts, stale: string): Promise<TokenSet> {
       for (let n = 0; dir && !held; n++) {
         try { closeSync(openSync(lock, "wx")); held = true; } catch (e) {
           if ((e as NodeJS.ErrnoException).code !== "EEXIST") throw e;
+          // ignore: a missing or unreadable file reads as none
           let age = 0; try { age = Date.now() - statSync(lock).mtimeMs; } catch {}
+          // ignore: only one racer's rename finds it; the others lose quietly
           if (age > LOCK_STALE_MS) { try { renameSync(lock, `${lock}.stale-${process.pid}`); rmSync(`${lock}.stale-${process.pid}`, { force: true }); } catch {} } // only one racer's rename finds it
           else if (n > 120) throw new RefreshError(false, "another refresh holds the lock");
           else await new Promise((r) => setTimeout(r, 500));

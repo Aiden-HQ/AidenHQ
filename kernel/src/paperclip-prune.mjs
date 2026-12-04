@@ -90,7 +90,7 @@ while (!out()) {
       const hasLog = bare(o.table) === "workspace_operations";
       const r = await c.query(`DELETE FROM ${o.table} WHERE ${q(o.col)} = ANY($1) ${OWNED.get(bare(o.table))}${hasLog ? " RETURNING log_store, log_ref" : ""}`, [ids]);
       stats.owned[o.table] = (stats.owned[o.table] ?? 0) + r.rowCount;
-      if (hasLog) opLogs.push(...r.rows);
+      if (hasLog) for (const row of r.rows) opLogs.push(row);
     }
     for (const n of nulls) stats.nulled[n.table] = (stats.nulled[n.table] ?? 0) + (await c.query(`UPDATE ${n.table} SET ${q(n.col)} = NULL WHERE ${q(n.col)} = ANY($1)`, [ids])).rowCount;
     stats.runs += (await c.query("DELETE FROM heartbeat_runs WHERE id = ANY($1)", [ids])).rowCount;

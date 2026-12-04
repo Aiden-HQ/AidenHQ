@@ -30,6 +30,7 @@ export async function readSiblings({ candidates, bases, pr, git, deadline = Date
     if (Date.now() > deadline) break;
     const b = bases.find((x) => x.base && x.tip && x.repo.toLowerCase() === c.repo);
     if (!b) continue;
+    // ignore: a failed read reads as none
     const p = await pr(c.repo, c.number).catch(() => undefined);
     const sha = typeof p?.merge_commit_sha === "string" ? p.merge_commit_sha : "";
     if (p?.merged !== true || !/^[0-9a-f]{40}$/.test(sha) || p.base?.ref !== b.base) continue;

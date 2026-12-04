@@ -28,9 +28,9 @@ test("the health wait is bounded by elapsed time, not by a probe count", async (
   writeFileSync(join(dir, "paperclip.yaml"), "company: { name: work }\n");
   writeFileSync(join(dir, ".env"), `AIDENHQ_SECRETS_DIR=${dir}\n`);
   const started = Date.now();
-  // A short budget for the test: the loop's shape (elapsed-time bound, ~2 s between probes) is what is measured, not the
+  // A short budget for the test (still more than two probe intervals): the loop's shape (elapsed-time bound, ~2 s between probes) is measured, not the
   // production three minutes.
-  const budget = 12_000;
+  const budget = 5_000;
   const child = spawn(process.execPath, [script], { stdio: ["pipe", "pipe", "pipe"], env: { PATH: process.env.PATH, HOME: dir, AIDENHQ_ENV_FILE: join(dir, ".env"), AIDENHQ_PAPERCLIP_CONFIG: join(dir, "paperclip.yaml"), PAPERCLIP_URL: `http://127.0.0.1:${server.address().port}`, AIDENHQ_HEALTH_TIMEOUT_MS: String(budget) } });
   let err = "";
   child.stderr.on("data", (d) => (err += d));

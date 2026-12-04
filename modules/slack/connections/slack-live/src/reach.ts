@@ -127,6 +127,7 @@ export function reach(o: ReachOptions) {
     if (appIdOf(p.app_token) === o.instance.app_id) throw new Error("that is the instance's own Slack app: an agent needs an app of its own");
     const { app_id, team_id, bot_user } = await proveApp(slack, p);
     // The workspace is the instance bot's: without it known there is nothing to match.
+    // ignore: the identity is loaded again on next use
     await o.instance.identity.load().catch(() => undefined);
     if (!o.instance.identity.team) throw new Error("the instance's own bot isn't connected yet, so the workspace can't be checked; it is tried again shortly");
     if (team_id !== o.instance.identity.team) throw new Error("that app is installed in another Slack workspace than the instance's bot");
@@ -145,6 +146,7 @@ export function reach(o: ReachOptions) {
       log: o.log as Logger,
       onState: (s) => void (w.state = s),
       onEvent: async (msg) => {
+        // ignore: the ack is best effort; Slack redelivers an unacked event
         const ack = () => msg.ack().catch(() => undefined);
         const body = msg.body as { event?: Record<string, unknown>; authorizations?: { is_bot?: boolean }[] } | null;
         // Only what this app's bot was sent: a user-token envelope of the same app is the instance's stream, never this agent's.

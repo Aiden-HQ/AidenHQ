@@ -1,9 +1,10 @@
 // One SQLite file, /data/whatsapp-live.sqlite (WAL), beside whatsmeow's own session store (/data/wa/session.db).
 // WhatsApp keeps no server-side history, so this store is also what the agent tools read.
-import Database from "better-sqlite3";
+import type { DatabaseSync } from "node:sqlite";
+import { kv, openDb, tx } from "@aidenhq/sdk/sqlite";
 
 export interface Store {
-  db: Database.Database;
+  db: DatabaseSync;
   tx<T>(fn: () => T): T;
   getKv(k: string): string | undefined;
   setKv(k: string, v: string): void;
@@ -13,11 +14,9 @@ export interface Store {
 export const ACCOUNT_TABLES = ["kv", "alias", "ingested", "message", "chat", "contact", "outbox", "agent_sent", "writes", "send_log", "summoned_chats", "card_msg", "msg_thread"] as const;
 
 export function openStore(path: string): Store {
-  const db = new Database(path);
-  db.pragma("journal_mode = WAL");
+  const db = openDb(path);
+  const settings = kv(db);
   db.exec(`
-    CREATE TABLE IF NOT EXISTS kv (k TEXT PRIMARY KEY, v TEXT);
-
     -- WhatsApp addresses one person by phone-number JID or by LID: lid -> phone, both without a device part
     CREATE TABLE IF NOT EXISTS alias (lid TEXT PRIMARY KEY, phone TEXT NOT NULL);
     CREATE INDEX IF NOT EXISTS alias_phone ON alias (phone);
@@ -68,12 +67,5 @@ export function openStore(path: string): Store {
     CREATE TABLE IF NOT EXISTS msg_thread (id TEXT PRIMARY KEY, issue_id TEXT NOT NULL);
   `);
 
-  const kvGet = db.prepare(`SELECT v FROM kv WHERE k = ?`);
-  const kvSet = db.prepare(`INSERT OR REPLACE INTO kv (k, v) VALUES (?, ?)`);
-  return {
-    db,
-    tx: <T>(fn: () => T): T => db.transaction(fn)(),
-    getKv: (k) => (kvGet.get(k) as { v: string } | undefined)?.v,
-    setKv: (k, v) => void kvSet.run(k, v),
-  };
+  return { db, tx: (fn) => tx(db, fn), getKv: settings.get, setKv: settings.set };
 }

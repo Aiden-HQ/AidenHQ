@@ -218,6 +218,7 @@ export function createSearch({ db, sql, migrate, embeddings, facts, cp, local, a
   /** An embedding call failed: record it as the model's failure only when the model fails the probe too. Never throws. */
   const noteEmbedFailure = (m: Models, e: Error) => void modelUp(m)
     .then((up) => { if (!up) embedError = String(e?.message ?? e).slice(0, 300); })
+    // ignore: a failed probe leaves the failure unrecorded; the next embed tries again
     .catch(() => undefined);
   async function embedRow(m: Models, text: string): Promise<number[]> {
     try { const v = (await m.embed([text], 30_000))[0]!; embedError = null; probeUp = true; probeAt = now(); return v; } catch (e) { await noteEmbedFailure(m, e as Error); throw e; }

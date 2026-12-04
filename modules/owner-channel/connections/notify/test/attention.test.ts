@@ -128,6 +128,35 @@ it("a digest appends the kernel's confirmed connection needs, and says so when i
   expect((await run(async () => { throw new Error("kernel down"); }, false)).out).toBe("");
 });
 
+// A failed connection read is not "no needs": the day's slot stays open, so a kernel restart at 9:00 doesn't cost the owner that
+// day's reconnect link until tomorrow (AidenHQ#2684 review).
+it("a failed connection read leaves the day's slot open, so the next tick retries it", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  const need = { key: "lightdash:not_connected:", line: "Lightdash isn't connected (not connected): http://board/connect/lightdash" };
+  const sent: string[] = [];
+  const send = async (t: string) => (sent.push(t), true);
+  // The queue is empty and the lookup fails: nothing to say alone, so nothing goes and the slot is not spent.
+  expect(await flushDigest(store, cfg, send, at, async () => { throw new Error("kernel restarting"); })).toBe(false);
+  expect(sent).toEqual([]);
+  expect(store.getKv("digest:slot")).not.toBe("2026-11-17T9");
+  // The kernel is back before the next five-minute tick: the real need still goes out that day.
+  expect(await flushDigest(store, cfg, send, at + 5 * 60_000, async () => [need])).toBe(true);
+  expect(sent.join("\n")).toContain("Lightdash isn't connected");
+  // With something else going out, the warning still rides along once, and is not repeated on the retry.
+  const store2 = openStore(":memory:");
+  queueDigest(store2, { agent: "Worker", text: "other" }, at - 1000);
+  const sent2: string[] = [];
+  const send2 = async (t: string) => (sent2.push(t), true);
+  expect(await flushDigest(store2, cfg, send2, at, async () => { throw new Error("kernel restarting"); })).toBe(false);
+  expect(sent2.join("\n")).toContain("couldn't check connections");
+  expect(sent2.join("\n")).toContain("other");
+  expect(await flushDigest(store2, cfg, send2, at + 5 * 60_000, async () => [need])).toBe(true);
+  expect(sent2.join("\n").split("couldn't check connections").length - 1).toBe(1);
+  expect(sent2.join("\n")).toContain("Lightdash isn't connected");
+});
+
 it("a digest that fails partway does not resend the connection lines already delivered (afdc1671)", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
@@ -296,6 +325,19 @@ it("a digest the phone app takes is split under its 300-character body", async (
   // The header ("Digest (1/3): 1 update") and the body each fit the phone app's cap; every notice is in one of the parts.
   expect(sent.every((s) => s.m.text.length <= 300)).toBe(true);
   for (const n of [1, 2, 3]) expect(sent.map((s) => s.m.text).join("\n")).toContain(`notice ${n}`);
+});
+
+// The splitter measures code points, like the phone app's clip: a two-unit emoji just before the break must not push a part past
+// 300 and have its tail clipped away while the batch is marked delivered (AidenHQ#2684 review).
+it("the phone-app split never runs a part past 300 code points when an emoji sits at the break", async () => {
+  const text = `${"a".repeat(298)}🚀 ${"c".repeat(300)} END`;
+  const sent: { to: string; m: { text: string } }[] = [];
+  const d: Deps = { store: openStore(":memory:"), transports: ["channel-push"], send: async (to, m) => (sent.push({ to, m }), { sent: true }) };
+  expect(await sendDigest(d, text)).toBe(true);
+  expect(sent.length).toBeGreaterThan(1);
+  expect(sent.every((s) => Array.from(s.m.text).length <= 300)).toBe(true);
+  expect(sent.at(-1)!.m.text).toContain("END");
+  expect(sent.map((s) => s.m.text).join("")).toContain("🚀");
 });
 
 // A single line longer than the phone app's body cap is split too, so a long release notice's "Every change" link survives.

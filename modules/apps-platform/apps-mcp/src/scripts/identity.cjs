@@ -105,6 +105,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
         const res = await fetch(base + p.path, { method: p.method, headers: p.headers, redirect: "manual", signal: AbortSignal.timeout(VARS.portProbeMs) });
         status = res.status;
         await res.body?.cancel();
+      // ignore: a failed probe leaves its status unset
       } catch {}
       statuses.push(status);
     }

@@ -200,7 +200,7 @@ export class Vault {
       try {
         unlinkSync(tmp);
       } catch {
-        /* already renamed or gone */
+        /* ignore: already renamed or gone */
       }
       throw err;
     }

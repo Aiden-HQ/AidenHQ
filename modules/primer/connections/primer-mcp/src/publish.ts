@@ -40,6 +40,7 @@ export function documentRef(text: string): { url?: string; documentId?: string }
   let json: any;
   try {
     json = JSON.parse(text);
+  // ignore: an answer that isn't JSON has no url; the text is searched
   } catch {}
   const url = json?.url ?? json?.documentUrl ?? /https?:\/\/[^\s"')]+\/d\/[A-Za-z0-9-]+/.exec(String(text))?.[0];
   const documentId = json?.documentId ?? json?.id ?? (url ? /\/d\/([A-Za-z0-9-]+)/.exec(url)?.[1] : undefined);
@@ -207,8 +208,10 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
   };
 
   function serial<T>(key: string, fn: () => Promise<T>): Promise<T> {
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     const run = (locks.get(key) ?? Promise.resolve()).catch(() => {}).then(fn);
     locks.set(key, run);
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     void run.finally(() => { if (locks.get(key) === run) locks.delete(key); }).catch(() => {});
     return run;
   }
@@ -222,6 +225,7 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
     if (a.documentId) {
       // A call that threw may have landed: read the versions back instead of publishing again.
       const r = await call("primer_add_version", { documentId: a.documentId, content: a.content, format: a.format, ...(a.versionNote ? { versionNote: a.versionNote } : {}), ...(a.baseVersionNumber ? { baseVersionNumber: a.baseVersionNumber } : {}) }).catch(async (e: Error) => {
+        // ignore: a failed read reads as none
         const seen = a.versionNote && (await call("primer_list_versions", { documentId: a.documentId! }).catch(() => undefined))?.text.includes(a.versionNote);
         return seen ? { text: "a version with this note is on Primer: read its versions for the number", isError: false } : { text: `outcome unknown (${e.message}): check the document's versions on Primer before publishing again`, isError: true };
       });

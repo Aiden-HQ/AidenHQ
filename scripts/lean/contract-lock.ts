@@ -102,7 +102,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   } else {
     const ref = args.includes("--base") ? args[args.indexOf("--base") + 1] : null;
     let base: Lock | null = null;
-    if (ref) try { base = JSON.parse(execFileSync("git", ["show", `${ref}:${LOCK}`], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); } catch { /* the base has no lock yet */ }
+    if (ref) try { base = JSON.parse(execFileSync("git", ["show", `${ref}:${LOCK}`], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] })); } catch { /* ignore: the base has no lock yet */ }
     const problems = contractLockProblems(base, head, generated, new Date().toISOString().slice(0, 10));
     for (const m of problems) console.error(`contract lock: ${m}`);
     if (problems.length) process.exit(1);

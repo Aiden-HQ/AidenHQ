@@ -37,6 +37,7 @@ import type { Resolver } from "./net.ts";
 import type { Rec } from "./records.ts";
 import type { Planner } from "./writes.ts";
 import { ensureColumns } from "./schema.ts";
+import { maxOf } from "./extent.ts";
 
 export const DEBOUNCE_MS = 5_000;
 /** The role a source module holds to say which of its connection's events the owner wrote. */
@@ -85,7 +86,7 @@ const authorOf = (ev: Pick<SourceEvent, "from_owner" | "author" | "author_name">
 export const conversationKey = (connection: string, resource: string, thread?: string | null, entry?: string) => `${connection}|${resource}|${thread ?? ""}${entry ? `|${entry}` : ""}`;
 /** External text on its way into a task or a model: secrets masked, HTML comments neutralised. */
 const neutral = (v: string) => neutralOnly(maskSecrets(v));
-const fenced = (text: string) => { const f = "`".repeat(Math.max(3, ...[...text.matchAll(/`+/g)].map((m) => m[0].length + 1))); return `${f}\n${text}\n${f}`; };
+const fenced = (text: string) => { const f = "`".repeat(maxOf([...text.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${text}\n${f}`; };
 
 /** A task its agent works now: one that is parked, closed or someone else's goes back to `todo` with that agent. */
 async function openFor(owner: Api, task: string, agent: string): Promise<void> {

@@ -121,6 +121,7 @@ export async function ownersPage(call: CallHubSpot, offset?: number): Promise<{ 
 
 const within = async <T>(p: Promise<T>, deadline: number): Promise<T> => {
   if (deadline === Infinity) return p;
+  // ignore: a late rejection of a request already given up on is not an unhandled one
   void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
   let timer: NodeJS.Timeout | undefined;
   const spent = new Promise<never>((_, reject) => (timer = setTimeout(() => reject(new Error("users scan did not answer within the reference budget")), Math.max(0, deadline - Date.now()))));

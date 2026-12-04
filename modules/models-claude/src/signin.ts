@@ -126,6 +126,7 @@ export function createSignin(deps: AdapterDeps & { probe?(): Promise<true | Prov
   async function verify(): Promise<SigninResult> {
     const st = await command(["claude", "auth", "status", "--json"]);
     let s: { loggedIn?: boolean; authMethod?: string; email?: string; subscriptionType?: string } = {};
+    // ignore: a body that isn't JSON reads as none
     try { s = JSON.parse(st.out.slice(st.out.indexOf("{"))); } catch {}
     if (!s.loggedIn) return { ok: false, why: "Claude isn't signed in on this server. Sign in with Connect Claude." };
     if (s.authMethod !== "claude.ai") return { ok: false, why: "Claude signed in, but not with a Claude plan. Start again and choose your Claude account." };

@@ -128,6 +128,7 @@ if (!fixturesDir && moduleToken()) {
     drain.kick();
   };
   // A gap is a failed ingest_run: the Fleet Steward reads those.
+  // ignore: run() records the gap it is given; its rethrow is the expected signal
   const gap = async (account: string, why: string) => { log.warn({ account, why }, "mail feed gap"); await sources?.run("gmail_feed", account, async () => { throw new Error(why); }).catch(() => undefined); };
   // The retired inbox feed's cursors ({ agent: { account: ms } }), read once: a mailbox's first poll lists from the latest.
   const retired = join(dirname(credsPath), "inbox-cursors.json");
@@ -455,6 +456,7 @@ const http = createServer(async (req, res) => {
     if (req.method !== "POST") return void res.writeHead(405).end();
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (!feed || !driveFeed) return json(503, { error: "the mail feed is off" });
+    // ignore: a failed read reads as none
     const b = ReconcileSchema.safeParse(await readJson(req).catch(() => undefined));
     if (!b.success) return json(400, { error: "since (an ISO time) and run are required" });
     try {

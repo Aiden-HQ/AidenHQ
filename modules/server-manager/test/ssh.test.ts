@@ -166,7 +166,13 @@ test("a connection that never answers is cut at the connect timeout", async () =
   const dir = mkdtempSync(join(tmpdir(), "sm-ssh-"));
   mkdirSync(join(dir, "tmp"));
   const { transport: t } = transport(dir, "timeout");
-  await assert.rejects(() => withConnection(t, machine, keys(), async () => "ran"), /timed out/);
+  const connect = TIMEOUTS.connect;
+  TIMEOUTS.connect = 1;
+  try {
+    await assert.rejects(() => withConnection(t, machine, keys(), async () => "ran"), /timed out/);
+  } finally {
+    TIMEOUTS.connect = connect;
+  }
 });
 
 test("a machine whose key is not in the map says so and opens nothing", async () => {

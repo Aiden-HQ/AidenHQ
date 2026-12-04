@@ -216,7 +216,9 @@ export function dispatchDecision(o: { stalled: boolean; paged: boolean; healthyS
   if (o.stalled) return { page: !o.paged, forget: false };
   if (!o.paged) return { page: false, forget: false };
   const since = o.healthySince ?? t;
-  if (t - since > DISPATCH_RECOVER_MS) return { page: false, forget: true };
+  // A polling interval lands on or just past the threshold: forgetting at exactly DISPATCH_RECOVER_MS (not only beyond it) keeps
+  // an interval that steps over the boundary from carrying the old page marker into a later outage, which would then never page.
+  if (t - since >= DISPATCH_RECOVER_MS) return { page: false, forget: true };
   return { page: false, healthySince: since, forget: false };
 }
 
@@ -239,6 +241,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
   const groups = Object.keys(checks);
   for (const key of Object.keys(s.open)) if (!groups.some((g) => key.startsWith(`${g}:`))) delete s.open[key];
   for (const [group, check] of Object.entries(checks)) {
+    // ignore: a failed read reads as none
     const found = await check().catch(() => undefined);
     if (!found) continue;
     const tripped = new Map(found.map((i) => [`${group}:${i.key}`, i]));
@@ -443,6 +446,7 @@ export async function unresumedWaits(rows: StateRow[], t: number, comments: (tas
   for (let n = 0; n < scan; n++) {
     const r = due[(start + n) % due.length]!;
     const since = r.wait_since ?? r.since;
+    // ignore: a failed read reads as none
     const mine = r.reason === "delegator_wait" ? await holder(r.task).catch(() => undefined) : undefined;
     const answer = (await comments(r.task).catch(() => [])).find((c) => !c.deletedAt && Date.parse(c.createdAt) > Date.parse(since) && age(c.createdAt, t) > UNRESUMED_MS && (r.reason === "owner_wait" ? ownerWords(c) : !internalNote(c) && c.authorAgentId !== (mine ?? r.holder)));
     if (answer) found.push({ key: r.task, reason: `task ${r.identifier ?? r.task} has not resumed ${mins(age(answer.createdAt, t))} after its ${r.reason === "owner_wait" ? "owner's" : "delegator's"} answer arrived (the wait began ${mins(age(since, t))} ago)` });
@@ -585,6 +589,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     const seen = new Map<string, IssueRow>();
     return async (id: string) => {
       let i = seen.get(id);
+      // ignore: a failed read reads as none
       if (!i) { i = (await (d.kernel.read(`/api/issues/${encodeURIComponent(id)}`) as Promise<IssueRow>).catch(() => undefined)) ?? undefined; if (i) seen.set(id, i); }
       return i;
     };
@@ -660,6 +665,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       for (const a of await agents()) {
         for (const j of await jobsOf(a.id)) {
           if (!j.task || j.state !== "failed" || age(j.ended_at, t) > SHARED_FAIL.windowMs || looked++ >= SHARED_FAIL.lookups) continue;
+          // ignore: a failed read reads as none
           const final = ((await d.kernel.call("GET", `/v1/work?job=${encodeURIComponent(j.id)}`).catch(() => undefined)) as { final?: string | null } | undefined)?.final ?? "";
           const error = /^The job failed: (.+)/s.exec(final)?.[1];
           const name = error ? await lookup()(j.task) : undefined;
@@ -852,6 +858,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
           // Past this pass's reads, a handback already open stays open (a later pass reads it); a failed read is unknown, so it is
           // raised, and not read again for an hour.
           if (looked++ >= MAX_LOOKUPS) { if (d.openKeys().includes(`judgement:${i.task}`)) out.push({ key: i.task, reason: "" }); continue; }
+          // ignore: a failed read reads as none
           const task = (await (d.kernel.read(`/api/issues/${encodeURIComponent(i.task)}`) as Promise<IssueRow>).catch(() => undefined)) ?? undefined;
           if (task) agentMade.set(i.task, Boolean(task.createdByAgentId && !task.createdByUserId));
           else unreadUntil.set(i.task, t + HOUR_MS);
@@ -869,6 +876,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         const todo = (await d.kernel.read(`/api/companies/${c.id}/issues?status=todo&limit=200&excludeRoutineExecutions=true`)) as IssueRow[];
         for (const i of todo.filter((x) => x.parentId && x.assigneeAgentId && !exempt(x) && age(x.createdAt, t) > UNSTARTED_MS && looked < MAX_LOOKUPS)) {
           looked++;
+          // ignore: a failed read reads as none
           const w = (await d.kernel.call("GET", `/v1/work?task=${encodeURIComponent(i.id)}`).catch(() => undefined)) as { busy?: boolean; jobs?: unknown[] } | undefined;
           if (w && !w.busy && !w.jobs?.length) out.push({ key: i.id, reason: `delegated task ${i.identifier ?? i.id} has had no run ${mins(age(i.createdAt, t))} after it was assigned` });
         }
@@ -1022,6 +1030,7 @@ const OUR_REVIEW_MARK = /<!-- aidenhq-review-run: /;
  * reply's budget: `self` is the owner's login the answer names, and a review by it that isn't one of ours is theirs. One per
  * state matters: a later comment must not hide an earlier approval an approve ask needs. */
 async function prState(kernel: KernelClient, repo: string, number: number) {
+  // ignore: a failed read reads as none
   const r = await kernel.call("POST", "/v1/codehost/read", { repo, kind: "pr", number }).catch(() => undefined);
   const pr = r?.repository?.pullRequest;
   if (!pr || typeof pr.state !== "string") return undefined;
@@ -1064,7 +1073,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
     }
   }
   let checked: Record<string, string> = {};
-  try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* a fresh record */ }
+  try { checked = JSON.parse(d.kv.get(RECHECKED) ?? "{}"); } catch { /* ignore: a fresh record */ }
   const unique = [...new Map(open.map((i) => [i.id, i])).values()];
   const picked = pickRecheck(unique, checked, t);
   // Closed tasks leave the record; the picked ones are stamped now, so the next run takes the next slice.
@@ -1072,6 +1081,7 @@ export async function ownerRecheck(d: { kernel: KernelClient; kv: Pick<Kv, "get"
   checked = Object.fromEntries([...Object.entries(checked).filter(([id]) => openIds.has(id)), ...picked.map((i) => [i.id, new Date(t).toISOString()])]);
   d.kv.set(RECHECKED, JSON.stringify(checked));
   // Each task's last reopen (task_get's `reopened_at`): without it no merge is decisive, as it may predate the owner's reopen.
+  // ignore: a failed read reads as none
   const states = picked.length ? ((await d.kernel.call("GET", `/v1/tasks/state?ids=${picked.map((i) => i.id).join(",")}`).catch(() => undefined))?.tasks as { task: string; reopened_at?: string }[] | undefined) : [];
   const tasks = [];
   // The slice's reads share one deadline: past it a row goes out without its PR detail, never with the pass overrun.

@@ -560,6 +560,7 @@ export function createFeed(o: FeedOptions) {
         if (w.loss) throw new Error(w.loss);
         if (!w.ok) throw new Error(w.err ?? (pausedUntil > now() ? `paused for GitHub's rate limit until ${new Date(pausedUntil).toISOString()}` : "no pass completed in this window"));
         return w.sent;
+      // ignore: the outcome is recorded by record() itself; a failed window is already told there
       }).catch(() => undefined);
     }
   }

@@ -26,12 +26,12 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     if (!r.ok) throw new Error(`opencode ${method} ${path}: ${r.status} ${text.slice(0, 200)}`);
     return text ? JSON.parse(text) : undefined;
   };
-  // Ready once /session/status answers; each try gets 10 s (the first one also builds opencode's instance), all of them 2 minutes.
+  // Ready once /session/status answers; each try gets 10 s (the first one also builds opencode's instance) or what is left of the 2 minutes, so a probe never outlives the deadline.
   const readyMs = o.readyMs ?? 120_000;
   const until = Date.now() + readyMs;
   for (;;) {
     if (dead) throw new Error("opencode serve exited before it answered");
-    try { await call("GET", "/session/status", undefined, 10_000); break; } catch (e) {
+    try { await call("GET", "/session/status", undefined, Math.max(1, Math.min(10_000, until - Date.now()))); break; } catch (e) {
       if (Date.now() > until) {
         child.kill("SIGKILL");   // a server that never came up is not left behind by the failed job
         throw new Error(`opencode serve never answered within ${Math.round(readyMs / 1000)} s (${dead ? "child exited" : "still running"}, last probe: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)})`);
@@ -63,9 +63,11 @@ export async function serve(o: { bin?: string; port: number; password: string; e
               const frame = buf.slice(0, i);
               buf = buf.slice(i + 2);
               const data = frame.split("\n").filter((l) => l.startsWith("data:")).map((l) => l.slice(5).trim()).join("");
+              // ignore: a body that isn't JSON reads as none
               if (data) try { onEvent(JSON.parse(data)); } catch {}
             }
           }
+        // ignore: the stream ended; the loop reconnects
         } catch {}
         if (!stopped) await sleep(1000);
       }

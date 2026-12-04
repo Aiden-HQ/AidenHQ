@@ -974,6 +974,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   const window = dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 10 * MIN);
   assert.deepEqual([window.page, window.forget, window.healthySince], [false, false, NOW], "still inside the recovery window");
   assert.deepEqual(dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 40 * MIN), { page: false, forget: true }, "recovered for good: the episode ends");
+  assert.deepEqual(dispatchDecision({ stalled: false, paged: true, healthySince: NOW }, NOW + 30 * MIN), { page: false, forget: true }, "a poll landing exactly on the 30-minute mark forgets the incident, so a later outage is not swallowed by its page marker");
   assert.equal(dispatchDecision({ stalled: true, paged: false }, NOW + 40 * MIN).page, true, "a fresh incident pages again");
 
   // End to end over the check: a 20-minute blip inside a longer stall pages once, and a new stall after a real recovery pages again.

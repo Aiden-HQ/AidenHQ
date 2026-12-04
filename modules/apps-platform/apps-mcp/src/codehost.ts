@@ -57,6 +57,7 @@ export async function localChanges(root: string, repo: string): Promise<LocalCha
     if (!r.head) continue;
     const meta = r.meta ? JSON.parse((await git(bare, ["cat-file", "blob", r.meta]).catch(() => "")) || "{}") : {};
     const state = r.merged ? "merged" : r.closed ? "closed" : "open";
+    // ignore: a commit time that can't be read stays unknown
     const closedAt = state === "open" ? null : await git(bare, ["log", "-1", "--format=%cI", r.merged ?? r.head]).catch(() => null);
     out.push({ repo, number, state, head: r.head, base: r.base ?? "", into: String(meta.base ?? ""), branch: String(meta.branch ?? ""), draft: meta.draft === true, opened_at: String(meta.opened_at ?? ""), closed_at: closedAt });
   }

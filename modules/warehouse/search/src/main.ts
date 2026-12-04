@@ -31,6 +31,7 @@ const sql = () => {
   const pw = file("WAREHOUSE_PASSWORD_FILE");
   if (!pw) return undefined;
   if (pw !== password) {
+    // ignore: already closed or gone
     void store?.pool.end().catch(() => undefined);
     password = pw;
     store = SourceStore.fromEnv("tasks");
@@ -66,6 +67,7 @@ const search = createSearch({
   db, sql, log, embeddings: () => embeddings,
   migrate: async (ddl) => { sql(); await store!.migrate(ddl); },
   // The worker's passes land in src_meta.ingest_run like any source writer's: a failing embedding model reaches the Fleet Steward's source detector.
+  // ignore: run() records the failure it is given; its rethrow is the expected signal
   record: async (p) => { sql(); await store!.run("tasks", "task_search", async () => { if (p.error) throw new Error(p.error); return p.rows; }).catch(() => undefined); },
   models: gatewayModels({ url: env("GATEWAY_URL", "http://10.231.0.1:8201"), token: () => file("GATEWAY_KEY_FILE"), model: SEARCH_MODEL, threshold: SEARCH_THRESHOLD, summaries: () => env("SEARCH_SUMMARIES") === "on" }),
   facts: (since) => kernel(`/v1/facts${since === undefined ? "" : `?since=${since}`}`),
