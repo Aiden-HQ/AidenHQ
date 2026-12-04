@@ -331,11 +331,59 @@ describe("Gmail writes", () => {
       pages.push(page);
       cursor = page.next_cursor;
     } while (cursor);
-    // Every message is on exactly one page, and every page repeats the whole set the guard compares.
+    // Every message is on exactly one page, and each page's `message_ids` are exactly the messages it showed; together they are
+    // the whole thread, which is the set a write guard needs.
     expect(pages.flatMap((p) => p.messages.map((m) => m.id))).toEqual(ids);
-    expect(pages.every((p) => p.message_ids.join() === ids.join())).toBe(true);
+    expect(pages.every((p) => p.message_ids.join() === p.messages.map((m) => m.id).join())).toBe(true);
+    expect(pages.flatMap((p) => p.message_ids)).toEqual(ids);
     expect(pages.length).toBeGreaterThan(1);
     expect(pages.at(-1)!.next_cursor).toBeUndefined();
+  });
+
+  it("keeps one message with huge headers under the page budget, with its next_cursor present", async () => {
+    // A first message whose Cc lists thousands of addresses: uncapped it would push the cursor past the engine's cut, and the
+    // caller would see a partial thread with no cursor. The row's headers are bounded, so the page fits and the cursor survives.
+    const cc = Array.from({ length: 2_000 }, (_, i) => `someone${i}@example.com`).join(", ");
+    const huge = { [`GET ${GM}/messages/m1`]: { id: "m1", threadId: "t1", internalDate: "1700000000000", payload: { mimeType: "text/plain", headers: [{ name: "Cc", value: cc }, { name: "Subject", value: "Big" }], body: { data: Buffer.from("y".repeat(3000)).toString("base64url") } } } };
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...huge, ...full("m2", "1700000001000", 3000), ...full("m3", "1700000002000", 3000) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: [{ id: "m1" }, { id: "m2" }, { id: "m3" }] });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    const first = (await ws.gmailThread("t1")) as unknown as { messages: { id: string; cc: string }[]; next_cursor?: string };
+    expect(first.next_cursor).toBeDefined();
+    expect(first.messages[0]!.cc.length).toBeLessThanOrEqual(500);
+    // As main.ts sends it: pretty-printed, with the reply envelope, this page stays under the engine's cut.
+    expect(600 + JSON.stringify(first, null, 2).length).toBeLessThan(8_000);
+  });
+
+  it("refuses to continue a page when the thread changed in a way the cursor's message does not show", async () => {
+    // A reply arrived after page 1: the cursor's own message still exists, but the id set (and so the fingerprint) changed, so
+    // the continuation is refused rather than resumed onto a set the caller never read.
+    const ids = ["m1", "m2", "m3", "m4"];
+    let grown = false;
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...ids.map((id, i) => full(id, String(1700000000000 + i * 1000), 6000)).reduce((a, b) => ({ ...a, ...b }), {}), ...full("m5", "1700000009000", 6000) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        const set = grown ? [...ids, "m5"] : ids;
+        return Response.json({ id: "t1", messages: set.map((id) => ({ id })) });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    const first = (await ws.gmailThread("t1")) as unknown as { next_cursor?: string };
+    expect(first.next_cursor).toBeDefined();
+    grown = true;
+    await expect(ws.gmailThread("t1", undefined, undefined, first.next_cursor)).rejects.toThrow(/thread t1 changed since that page/);
   });
 
   it("untrashes, archives, marks read and trashes a thread unchanged since the read, on the full id set", async () => {
@@ -356,6 +404,28 @@ describe("Gmail writes", () => {
     expect(await ws.gmailMarkRead("t1", ["m1", "m2", "m3"], true)).toMatchObject({ thread_id: "t1", read: true });
     expect(await ws.gmailTrash("t1", ["m1", "m2", "m3"])).toMatchObject({ thread_id: "t1", trashed: true });
     expect(g.calls.at(-1)!.url.pathname).toBe(`${GM}/threads/t1/trash`);
+  });
+
+  it("refuses a permanent delete from a caller that read only the first page of a long thread", async () => {
+    // The first page's `message_ids` cover only its own messages: the rest were never returned, so the guard must refuse rather
+    // than let a permanent delete reach a message whose body nobody read.
+    const ids = Array.from({ length: 6 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...ids.map((id, i) => full(id, String(1700000000000 + i * 1000), 6000)).reduce((a, b) => ({ ...a, ...b }), {}), ...Object.fromEntries(ids.map((id) => [`DELETE ${GM}/messages/${id}`, null])) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: ids.map((id) => ({ id })) });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    const first = (await ws.gmailThread("t1")) as unknown as { message_ids: string[]; next_cursor?: string };
+    expect(first.next_cursor).toBeDefined();
+    expect(first.message_ids.length).toBeLessThan(ids.length);
+    await expect(ws.gmailTrash("t1", first.message_ids, "permanent")).rejects.toThrow(/thread gained a message since you read it/);
+    expect(g.calls.some((c) => c.method === "DELETE")).toBe(false);
   });
 
   it("refuses when the thread already carries a reply the read did not see", async () => {

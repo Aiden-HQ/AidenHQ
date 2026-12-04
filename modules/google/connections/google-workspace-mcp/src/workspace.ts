@@ -614,38 +614,50 @@ export class Workspace {
   /**
    * A thread's messages, oldest first, one engine-sized page at a time. `cursor` is the previous page's `next_cursor`
    * (its first message id) and names the id set the page was cut from: a thread that gained or lost a message since
-   * refuses the continuation instead of mixing two sets, so the caller re-reads from the start. Every page carries the
-   * thread's complete id list as `message_ids`, so a caller that reads every page has the whole set the write guard needs.
+   * refuses the continuation instead of mixing two sets, so the caller re-reads from the start. A page's `message_ids` are
+   * exactly the messages its bodies cover, so a caller that read only some pages cannot pass the guard's whole-thread check.
    */
   async gmailThread(id: string, maxCharsPerMessage = 6000, cursor?: string): Promise<Record<string, unknown>> {
     const [ids, profile] = await Promise.all([
       this.threadMessageIds(id),
       this.g.get<{ emailAddress: string }>("https://gmail.googleapis.com/gmail/v1/users/me/profile"),
     ]);
-    if (cursor !== undefined && !ids.includes(cursor)) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
-    const start = cursor === undefined ? 0 : ids.indexOf(cursor);
-    // Page in the id list's own order (the thread's) until the serialized page reaches the reply budget, then show this page
-    // oldest first by the message's own date. A caller that reads every page collects the complete `message_ids` the guard needs.
-    const envelope = (page: unknown[]) => JSON.stringify({ thread_id: id, me: profile.emailAddress, message_ids: ids, messages: page, next_cursor: "x".repeat(64) }).length;
-    const cap = Math.min(maxCharsPerMessage, THREAD_MESSAGE_CHARS);
+    // The cursor names the exact id set its page was cut from: a reply that arrived (or a message removed) since then changes
+    // the fingerprint, and the continuation is refused rather than resumed onto a set the caller never saw.
+    const fingerprint = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16);
+    let start = 0;
+    if (cursor !== undefined) {
+      const [first, hash] = cursor.split(":", 2);
+      if (hash !== fingerprint || !first || !ids.includes(first)) throw new Error(`thread ${id} changed since that page: re-read it from the start`);
+      start = ids.indexOf(first);
+    }
+    // Size the page as main.ts sends it: pretty-printed JSON plus the reply's envelope (the untrusted notice, the account). A
+    // compact measurement undercounts and the engine then cuts ids the caller needs before its write.
+    const pageIds = (rows: GmailMessage[]) => rows.map((x) => x.id);
+    const replyChars = (page: unknown[], shown: string[], next?: string) => REPLY_ENVELOPE + JSON.stringify({ thread_id: id, me: profile.emailAddress, message_ids: shown, messages: page, ...(next ? { next_cursor: next } : {}) }, null, 2).length;
+    const cursorAt = (i: number) => `${ids[i]}:${fingerprint}`;
     const taken: GmailMessage[] = [];
     let nextId = start;
+    let next: { next_cursor: string } | undefined;
     while (nextId < ids.length) {
       const m = await this.gmailMessage(ids[nextId]!);
       nextId++;
       if (!m) continue;
-      const row = threadRow(m, cap);
-      if (taken.length && envelope([...taken.map((x) => threadRow(x, cap)), row]) > THREAD_REPLY_CHARS) {
+      const rows = [...taken, m].map((x) => threadRow(x, maxCharsPerMessage));
+      if (taken.length && replyChars(rows, pageIds([...taken, m]), cursorAt(nextId)) > THREAD_REPLY_CHARS) {
         nextId--;
+        next = { next_cursor: cursorAt(nextId) };
         break;
       }
-      // One message can still outgrow the page: keep it whole (its `truncated` names the cut) and continue at the next id rather
-      // than returning a page with no message and a cursor that never advances.
+      // One message whose own row outgrows the page is still returned whole (its `truncated` names the cut), and the page
+      // continues at the next id so the cursor always advances.
       taken.push(m);
+      next = nextId < ids.length ? { next_cursor: cursorAt(nextId) } : undefined;
     }
     taken.sort((a, b) => Number(a.internalDate ?? 0) - Number(b.internalDate ?? 0));
-    const next = nextId < ids.length ? { next_cursor: ids[nextId] } : {};
-    return { thread_id: id, me: profile.emailAddress, message_ids: ids, messages: taken.map((m) => threadRow(m, cap)), ...next };
+    // `message_ids` is exactly the messages this page's bodies were returned for, never the whole thread: a caller that read only
+    // one page lacks the others, and the write guard refuses it instead of letting a permanent delete reach an unread message.
+    return { thread_id: id, me: profile.emailAddress, message_ids: taken.map((m) => m.id), messages: taken.map((m) => threadRow(m, maxCharsPerMessage)), ...(next ?? {}) };
   }
 
   docsWrite(op: DocsOp) {
@@ -960,8 +972,9 @@ export class Workspace {
 const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 /** gmail_read_thread's whole reply (id list, message rows, cursor) stays under the engine's cut, so no id is lost before a cursor can continue it. */
 const THREAD_REPLY_CHARS = 7_000;
-/** A single gmail_read_thread message body is capped well under the page budget, so every page carries at least one row. */
-const THREAD_MESSAGE_CHARS = 4_000;
+/** A thread row's own header fields are bounded, so one row always fits a page beside the reply envelope and its cursor. */
+const THREAD_HEADER_CHARS = 500;
+const THREAD_ATTACHMENTS = 20;
 const FIND_MAX = 200;
 
 export interface FrozenMail { from: string; to: string[]; cc: string[]; subject: string; body: string; thread_id: string; in_reply_to: string; references: string }
@@ -1038,19 +1051,25 @@ const htmlQuote = new RegExp(`<blockquote\\b|<div\\b[^>]*\\b(?:class|id)\\s*=\\s
 /** Whether a part is a file, not the message's own body: a text/plain attachment's words are never the sender's message. */
 const attached = (p: GmailPart) => Boolean(p.filename) || (p.headers ?? []).some((h) => h.name.toLowerCase() === "content-disposition" && /^\s*attachment\b/i.test(h.value));
 
-/** A gmail_read_thread row: the fields the reply keeps, its body cut to `maxChars` and `truncated` naming the cut. */
+/**
+ * A gmail_read_thread row: the fields the reply keeps, its body cut to `maxChars` and `truncated` naming the cut. Headers and
+ * attachments are cut too (a Cc of thousands of addresses is not the message), so one row can never outgrow a whole page and
+ * push its `next_cursor` past the engine's cut.
+ */
 function threadRow(m: GmailMessage, maxChars: number) {
   const text = messageText(m.payload);
+  const field = (v: string | undefined) => (v ?? "").slice(0, THREAD_HEADER_CHARS);
+  const files = attachments(m.payload);
   return {
     id: m.id,
-    from: header(m, "From"),
-    to: header(m, "To"),
-    cc: header(m, "Cc"),
-    subject: header(m, "Subject"),
-    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : header(m, "Date"),
+    from: field(header(m, "From")),
+    to: field(header(m, "To")),
+    cc: field(header(m, "Cc")),
+    subject: field(header(m, "Subject")),
+    date: m.internalDate ? new Date(Number(m.internalDate)).toISOString() : field(header(m, "Date")),
     labels: m.labelIds ?? [],
     from_me: (m.labelIds ?? []).includes("SENT"),
-    attachments: attachments(m.payload),
+    attachments: files.slice(0, THREAD_ATTACHMENTS).map(field),
     text: text.slice(0, maxChars),
     truncated: text.length > maxChars,
   };
