@@ -344,3 +344,31 @@ test("digested_today counts each day's digested items on the owner's day", () =>
     else process.env.OWNER_TIMEZONE = prev;
   }
 });
+
+// An ask the owner already answered in the same Slack thread is never filed as an owner task: the queue carries the later
+// owner message in the same conversation, marks the root item answered, and files nothing when the routine says `owner`.
+test("a root ask the owner answered in its thread is marked answered and files no owner task", () => {
+  const s = fresh();
+  const root: Ev = { connection: "slack", resource: "C9", id: "C9:1790000000.000100", kind: "message", author: "U_DANA", author_name: "Dana",
+    text: "Can you approve the renewal by Thursday?", at: "2026-12-02T16:37:38Z" };
+  const reply: Ev = { connection: "slack", resource: "C9", id: "C9:1790500000.000200", kind: "message", author: "U_OWNER", author_name: "Mudit",
+    thread: "1790000000.000100", from_owner: true, text: "Approved, go ahead.", at: "2026-12-03T13:39:23Z" };
+  // A second thread with no reply after its ask, to show an unanswered ask still reaches a task.
+  const open: Ev = { connection: "slack", resource: "C9", id: "C9:1790100000.000300", kind: "message", author: "U_LEE", text: "Sign this off?", at: "2026-12-02T17:00:00Z" };
+  settlePage(s, [root, reply, open], 3, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const [batch] = j.cut(T0 + COALESCE_MS + 1);
+  const items = j.items(batch, 0).items;
+  const byItem = new Map(items.map((i) => [String(i.item), i]));
+  assert.equal(byItem.get(`slack:${root.id}`)!.answered, true, "the root ask is marked answered");
+  assert.equal(byItem.get(`slack:${root.id}`)!.answered_at, "2026-12-03T13:39:23.000Z", "the flag names when the owner replied");
+  assert.equal(byItem.get(`slack:${reply.id}`)!.answered, undefined, "the owner's own message is not answered by itself");
+  assert.equal(byItem.get(`slack:${open.id}`)!.answered, undefined, "an ask with no later owner message is not answered");
+  // The routine still decides as today; the answered item's `owner` outcome is recorded as nothing and files nothing.
+  const rootItem = String(byItem.get(`slack:${root.id}`)!.item);
+  assert.deepEqual(j.decide([{ item: rootItem, outcome: "owner", task: "00000000-0000-4000-8000-000000000001" }], T0 + COALESCE_MS + 2), { decided: 1, already: [], unknown: [] });
+  assert.equal(outbox(s).filter((o) => o.op === "file").length, 0, "no owner task from an answered ask");
+  assert.equal(s.marker("slack:C9:1790000000.000100"), undefined, "and no marker for a task never filed");
+  const decided = s.db.prepare("SELECT outcome FROM decisions WHERE item = ?").all(rootItem) as { outcome: string }[];
+  assert.deepEqual(decided.map((d) => d.outcome), ["nothing", "nothing"], "each narrow key records the settled outcome");
+});
