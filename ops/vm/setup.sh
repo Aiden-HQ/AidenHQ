@@ -248,7 +248,9 @@ if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "
   cp "$gl_src/go.mod" "$gl_src/go.sum" "$gl_tmp/"
   (
     cd "$gl_tmp"
-    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH="$gl_dir/cache" GOCACHE="$gl_dir/cache/build" PATH="$gl_dir/go/bin:$PATH"
+    # The caches live inside $gl_tmp (not $gl_dir) so a failed download or build leaves nothing under /opt: the EXIT trap
+    # removes $gl_tmp either way. A completed build removes them with it below.
+    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH="$gl_tmp/cache" GOCACHE="$gl_tmp/cache/build" PATH="$gl_dir/go/bin:$PATH"
     go mod download all
     go build -trimpath -ldflags "-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=$gl_version" -o "$gl_tmp/gitleaks" github.com/zricethezav/gitleaks/v8
   ) || die "the gitleaks $gl_version build failed"
@@ -258,8 +260,6 @@ if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "
   chown root:root "$gl_dir/gitleaks"
   echo "go$go_version $(gl_recipe)" >"$gl_stamp"
   chown root:root "$gl_stamp"
-  chmod -R u+w "$gl_dir/cache" 2>/dev/null || true
-  rm -rf "$gl_dir/cache"
   rm -rf "$gl_tmp"
   trap 'rm -rf "$keytmp"' EXIT
 fi

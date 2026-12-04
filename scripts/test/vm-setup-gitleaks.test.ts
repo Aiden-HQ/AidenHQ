@@ -58,6 +58,8 @@ if [ "$1" = version ]; then echo "go version go${GO} linux/\${FAKE_GO_ARCH:-amd6
 if [ "$1" = mod ]; then echo "mod $*" >>"$log"; exit 0; fi
 if [ "$1" = build ]; then
   echo "build GOTOOLCHAIN=$GOTOOLCHAIN CGO_ENABLED=$CGO_ENABLED GOFLAGS=$GOFLAGS GOPATH=$GOPATH GOCACHE=$GOCACHE" >>"$log"
+  # A failing build: leave a downloaded-module cache behind, as go mod download / go build would, then exit nonzero.
+  if [ -n "$FAKE_GO_FAIL_BUILD" ]; then mkdir -p "$GOPATH/mod" "$GOCACHE"; touch "$GOPATH/mod/partial" "$GOCACHE/obj"; exit 1; fi
   out=""
   while [ $# -gt 0 ]; do [ "$1" = -o ] && { out="$2"; shift 2; continue; }; shift; done
   [ -n "$out" ] || exit 1
@@ -83,7 +85,7 @@ interface Run { status: number | null; stderr: string; dir: string; curl: string
 
 // Runs the block with $arch, a pins copy, a stub curl serving `archive`, and a fake go on PATH. `digest` overrides the pin for
 // this arch (the bad-checksum case); `installed` seeds an existing binary with that embedded metadata.
-function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string } = {}): Run {
+function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string; failBuild?: boolean } = {}): Run {
   const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -136,6 +138,7 @@ ${block}
       FAKE_GO_LOG: goLog,
       FAKE_GO_BINARY: built,
       FAKE_GO_ARCH: arch,
+      ...(opts.failBuild ? { FAKE_GO_FAIL_BUILD: "1" } : {}),
     },
   });
   const read = (f: string) => (existsSync(f) ? readFileSync(f, "utf8") : "");
@@ -150,13 +153,23 @@ test("a clean install builds gitleaks from source and installs a 0755 binary", (
   assert.ok(existsSync(installed), "the binary is installed");
   assert.match(readFileSync(installed, "utf8"), /#META\n\/gitleaks: go1\.26\.11/, "the built binary is the installed one");
   assert.match(r.curl, /^https:\/\/go\.dev\/dl\/go1\.26\.11\.linux-amd64\.tar\.gz$/m, "the pinned go.dev archive for amd64");
-  assert.match(r.goLog, /build GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH=.*\/gitleaks\/cache GOCACHE=.*\/gitleaks\/cache\/build/);
+  assert.match(r.goLog, /build GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH=.*\/gitleaks\/\.build\.[^/]+\/cache GOCACHE=.*\/gitleaks\/\.build\.[^/]+\/cache\/build/);
   assert.match(r.goLog, /^mod mod download all$/m, "the recipe's go.sum is fetched through the module cache");
   assert.ok(existsSync(join(r.dir, "gitleaks/go/bin/go")), "the toolchain is kept so go version -m can read the binary next run");
   assert.match(r.chown, /gitleaks\/go$/m, "the toolchain is chowned to root");
   assert.match(r.chown, /gitleaks\/gitleaks$/m, "the binary is chowned to root");
   assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "GOPATH/GOCACHE are removed after the build");
   assert.ok(!existsSync(join(r.dir, "gitleaks/.build")), "no temp build dir is left behind");
+});
+
+test("a failed build leaves no Go cache under the install dir", () => {
+  const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-arch-"));
+  const r = run("amd64", { archive: goArchive(dir), failBuild: true });
+  assert.notEqual(r.status, 0, "a failed build fails the run");
+  assert.match(r.stderr, /the gitleaks 8\.30\.1 build failed/);
+  assert.ok(!existsSync(join(r.dir, "gitleaks/gitleaks")), "nothing is installed from a failed build");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "the module cache is not left under /opt");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/.build")), "the temp build dir (and the cache inside it) is removed on failure");
 });
 
 test("the v8.30.1 release binary (same version, old deps) is rebuilt", () => {
