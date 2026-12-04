@@ -40,14 +40,32 @@ case "$*" in
   *) exit 1 ;;
 esac
 `);
+  // /healthz serves HEALTHZ/<port>. /auth/sign-in serves SIGNIN's first line as its status and Location (`200`, or
+  // `303 <url>`), then the body; a `-w` format is appended after the body, as curl does, and `-f` exits 22 on a non-2xx.
+  writeFileSync(join(dir, "signin"), "200\n<html><h1>Sign in</h1></html>\n");
   writeFileSync(join(dir, "bin/curl"), `#!/usr/bin/env bash
-for arg in "$@"; do
-  case "$arg" in
-    http://*/healthz) port="\${arg#http://*:}"; port="\${port%%/*}" ;;
+url=""; fmt=""; devnull=""; failon=""; port=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) [ "$2" = /dev/null ] && devnull=1; shift 2 ;;
+    -w) fmt="$2"; shift 2 ;;
+    -f) failon=1; shift ;;
+    http://*) url="$1"; shift ;;
+    *) shift ;;
   esac
 done
-[ -n "\${port:-}" ] && [ -f "$HEALTHZ/$port" ] || exit 7
-cat "$HEALTHZ/$port"
+case "$url" in
+  */healthz) port="\${url#http://*:}"; port="\${port%%/*}"; [ -f "$HEALTHZ/$port" ] || exit 7; body="$(cat "$HEALTHZ/$port")"; code=200; loc="" ;;
+  */auth/sign-in)
+    [ -f "$SIGNIN" ] || exit 7
+    code="$(head -1 "$SIGNIN" | cut -d' ' -f1)"; loc="$(head -1 "$SIGNIN" | cut -s -d' ' -f2-)"; body="$(tail -n +2 "$SIGNIN")"
+    ;;
+  *) exit 7 ;;
+esac
+case "$code" in 2??) ;; *) [ -z "$failon" ] || exit 22 ;; esac
+[ -n "$devnull" ] || printf '%s\n' "$body"
+[ -n "$fmt" ] && printf '%b' "$(printf '%s' "$fmt" | sed "s|%{http_code}|$code|; s|%{redirect_url}|$loc|")"
+exit 0
 `);
   // `docker compose config` serves the module model in MODULES (absent: none), and `docker inspect` the state a service's
   // container reports in STATE (`<service>=<running> <health>`), so the module-service probe can be exercised without Docker.
@@ -98,7 +116,7 @@ function run(dir) {
   return new Promise((resolve) => {
     execFile("bash", [join(dir, "scripts/healthcheck.sh")], {
       cwd: dir,
-      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector") },
+      env: { ...process.env, PATH: `${join(dir, "bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: join(dir, "home"), EXECSTART: join(dir, "execstart"), AIDENHQ_SECRETS_DIR: join(dir, "secrets"), HEALTHZ: join(dir, "healthz"), MODULES: join(dir, "modules.json"), STATE: join(dir, "state"), CONNECTOR: join(dir, "connector"), SIGNIN: join(dir, "signin") },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
 }
@@ -246,4 +264,31 @@ test("a compose model that cannot be read skips the probe rather than failing ev
   const r = await run(dir);
   assert.match(r.out, /^  skip  module services \(the compiled compose could not be read\)$/m, r.out);
   assert.doesNotMatch(r.out, /^  FAIL  module service/m, r.out);
+});
+
+// The kernel admin check: the accounts page (a 200 body with "Sign in") or, under `login: oidc`, a 303 to this same
+// host's /auth/oidc/start. The check must not follow the redirect, and anything else is a failure apply would roll back.
+const kernelAdmin = (out) => out.split("\n").find((l) => /^  (ok    |FAIL  )kernel admin \(127\.0\.0\.1:3120\)/.test(l)) ?? "";
+
+test("the kernel admin check passes on the accounts sign-in page", async () => {
+  const dir = checkout({ healthz: { 3120: "ok" } });
+  writeFileSync(join(dir, "signin"), "200\n<!doctype html><h1>Sign in</h1>\n");
+  const r = await run(dir);
+  assert.match(kernelAdmin(r.out), /^  ok    kernel admin \(127\.0\.0\.1:3120\)$/, r.out);
+});
+
+test("the kernel admin check passes on an OIDC 303 to this host's /auth/oidc/start", async () => {
+  const dir = checkout({ healthz: { 3120: "ok" } });
+  writeFileSync(join(dir, "signin"), "303 http://127.0.0.1:3120/auth/oidc/start?next=%2F\n");
+  const r = await run(dir);
+  assert.match(kernelAdmin(r.out), /^  ok    kernel admin \(127\.0\.0\.1:3120\)$/, r.out);
+});
+
+test("the kernel admin check fails on a 200 without Sign in, or a 303 elsewhere", async () => {
+  for (const signin of ["200\n<p>Not the sign-in page</p>\n", "303 https://idp.example.com/auth/oidc/start?next=%2F\n", "303 http://127.0.0.1:3120/auth/totp\n", "500\n"]) {
+    const dir = checkout({ healthz: { 3120: "ok" } });
+    writeFileSync(join(dir, "signin"), signin);
+    const r = await run(dir);
+    assert.match(kernelAdmin(r.out), /^  FAIL  kernel admin \(127\.0\.0\.1:3120\)/, `${signin}: ${r.out}`);
+  }
 });
