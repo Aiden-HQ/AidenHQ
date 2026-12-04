@@ -116,14 +116,15 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   await syncObject(newest.store, searchOver(data, contact), "contacts", opts());
   expect(newest.scopes.get("contacts")?.cursor).toBe(new Date(Date.parse(TIE) + 1).toISOString());
 
-  // A budget that runs out inside the tie saves "<time>#<id>"; the next pass starts one overlap behind that id, so a record
-  // published late just below it is read again (the upsert is a no-op) rather than skipped.
+  // A budget that runs out inside the tie saves "<time>#<id>" for the last confirmed page; the next pass starts one overlap
+  // behind that id, so a record published late just below it is read again (the upsert is a no-op) rather than skipped.
   const part = fakeStore();
   part.scopes.set("contacts", { baselined: true, cursor: TIE });
-  // The first id page completes (so the checkpoint is a real id); the next id request runs past the deadline.
+  // The first id page completes and the query above it confirms #200; the request above #200 then runs past the deadline, so
+  // #200 is the last confirmed checkpoint.
   let ties = 0;
   const slowTie = async (tool: string, args: Record<string, any>) => {
-    if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 0) await new Promise((r) => setTimeout(r, 40));
+    if (args.filterGroups[0].filters[0].operator === "EQ" && ties++ > 1) await new Promise((r) => setTimeout(r, 40));
     return call(tool, args);
   };
   await syncObject(part.store, slowTie, "contacts", opts({ deadline: Date.now() + 20 }));
@@ -413,6 +414,32 @@ it("a full id page that begins above ids the index has not published is no check
   expect(ids.has("1")).toBe(true);
   expect(ids.has("200")).toBe(true); // the ids the full page had skipped are written
   expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: new Date(Date.parse(TIE) + 1).toISOString() }); // read whole, past the tie
+});
+
+it("a budget spent straight after a full id page, before the query above it confirms it, does not save that page's id", async () => {
+  const TIE = "2026-09-01T04:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const range = (from: number, to: number) => Array.from({ length: to - from + 1 }, (_, i) => contact(from + i, TIE));
+  // The first id answer counts 500 above the tie's start but serves 201-400 (full). The query above 400 is the one that would
+  // prove whether 1-200 were published; the budget runs out before it answers. The page's ids are written, but #400 is
+  // unconfirmed, so the cursor must not save `T#400`: it stays at the tie's own time and the next pass reads from its first id.
+  let idCalls = 0;
+  const call = async (_tool: string, args: Record<string, any>) => {
+    const [mod, idf] = args.filterGroups[0].filters;
+    if (mod.operator === "GTE") return Number(mod.value) <= Date.parse(TIE) ? answer(range(201, 400), 200, 500) : answer([], 0, 0);
+    const after = Number(idf.value);
+    if (after === 0) return answer(range(201, 400), 200, 500);
+    if (idCalls++ === 0) {
+      await new Promise((r) => setTimeout(r, 40)); // the confirming query runs past the budget
+      return answer([], 0, 0);
+    }
+    return answer([], 0, 0);
+  };
+  const { store, writes, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: TIE });
+  await syncObject(store, call, "contacts", opts({ deadline: Date.now() + 20 }));
+  expect(new Set(writes.map((w) => w.row.contact_id)).size).toBe(200); // 201-400 were served and written
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: TIE }); // not `${TIE}#400`: the boundary was never confirmed
 });
 
 it("a gap proven at a boundary keeps the tie's time instead of advancing past the tie", async () => {

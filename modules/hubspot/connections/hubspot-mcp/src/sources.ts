@@ -335,7 +335,9 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
             state.tieId = undefined;
             state.tieGap ??= new Date(since).toISOString();
           } else if (!state.tieGap) {
-            state.tieId = pending.lastId; // the index counted nothing at or below it that was not served
+            // Every id the index places at or below this page's last id was served, so it is a checkpoint. Set only here, on
+            // the answer that proves it: a page applied and then cut off by the budget is left unconfirmed and re-read.
+            state.tieId = pending.lastId;
           }
         }
         pending = undefined;
@@ -367,9 +369,6 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
       if (tieTotal === null) tieTotal = total;
       for (const r of page) {
         id = r.id;
-        // Progress through a tie larger than one pass: saved now, and the query above it confirms it on the next answer or
-        // proves rows below it went unserved (then `tieGap` keeps the tie's own time instead).
-        if (!state.tieGap) state.tieId = id;
         tieRead.add(r.id);
         state.windowRead?.add(r.id);
         state.seen.add(r.id);
