@@ -79,10 +79,12 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    cursor it returned (the page's highest `seq`), and repeat while `more` is true, since only the ack moves the cursor on.
    Then do the same for `src_security.changes`, reading each change through its finding. Ack only a `seq` up to which every
    row is triaged and judged: a row the run leaves unjudged — the task budget ran out, or the "Finish inside the run"
-   reservation withheld its verdict — blocks the ack at its `seq`, whether or not the budget ended mid-page, so ack the
+   reservation deferred its target — blocks the ack at its `seq`, whether or not the budget ended mid-page, so ack the
    `seq` of the last row of the longest fully triaged prefix, never higher (with no cursor yet, `source_new` reaches back
-   only a day); the next run starts after it, and the per-target markers keep a re-read from filing twice (a fixed
-   target's new finding files as step 5 says).
+   only a day). Work a page in `seq` order from its oldest row, so a prefix exists to ack even with no cursor yet and a
+   deferred row is never older than the cursor the next run resumes from. The next run starts after it, judges the next
+   targets, and passes a group once every row in it is judged. The per-target markers keep a re-read from filing twice (a
+   fixed target's new finding files as step 5 says).
 2. **Resolved rows** (`present = false`): find the fix task by marker (`task_search` for `security:finding:<finding_id>`,
    then `security:target:<target>` and `security:private:<target>`); if it is open, yours and lists this finding, comment
    "the scan no longer finds it on <date>". Set it done only when none of its listed findings is still present
@@ -106,18 +108,23 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    - **Verdict:** `confirmed` (worth fixing: reachable or unknown, not trivially mitigated), `not-affected` (with the
      reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
-     targets is one verdict naming the targets), with reason = the evidence, with links. Neither verdict is recorded for a
-     row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)
+     targets is one verdict naming the targets), with reason = the evidence, with links. Name the targets you verified
+     (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps
+     in an unverified row; use explicit `finding_ids` when the verified set isn't one clean target list. Neither verdict is
+     recorded for a row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)
      or 30 days pass. `owner` gets no verdict.
 
 **Finish inside the run.** Judge exploited and critical groups first; when most of the run's steps are used, stop recording
 verdicts, post the day's posture line (step 6) and close with counts and the rows left. Unjudged rows stay new for the next
 pass; closing the run never claims the backlog is clear. File the fix tasks and send the alerts for every group you already
 judged before you close, so a confirmed finding never ends a run without its handoff. Reserve that handoff before the
-verdict, per distinct target: record `confirmed` for a group only when every distinct target it covers that still needs a
-fix task fits step 5's ten-new-task budget, because one verdict cannot be split and each of those targets needs its own
-task; a group with any such target that doesn't fit stays unjudged, gets no task, and is new for the next pass — a verdict
-without its task also drops the row from the exploited sweep.
+verdict, per distinct target: do step 5's before-filing checks, file a target's fix task and send the alert its group
+needs (step 6) **before** the verdict that covers it, so a run cut short still hands off every row it confirmed — a
+verdict without its task or alert drops the row from the exploited sweep, and the open-task recheck only comments on a
+task, it doesn't recover a missed alert. Step 5's ten-new-task budget bounds one run, not one group: a group spanning more new tasks than this
+run's remaining budget is split by target — record `confirmed` scoped to the targets whose tasks fit (the call's
+`targets`), file those tasks, and leave the rest unjudged and new for the next pass, so an over-budget group is judged
+over several runs instead of never.
 5. **File a fix task** for each `confirmed` (or `owner`) finding: `task_create` with
    - marker `security:target:<target>`, `related_markers` `security:finding:<finding_id>` for each finding it covers (so
      step 2 finds it), and **no `dedupe_closed`**: that flag makes the finished task's `security:target:<target>` marker
