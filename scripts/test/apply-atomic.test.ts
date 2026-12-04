@@ -25,9 +25,9 @@ const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(na
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
-// One compile cache for every apply here: the fakes and scripts the applies run are TypeScript, and node strips their types
-// again on every start without it.
-const NODE_COMPILE_CACHE = mkdtempSync(join(tmpdir(), "apply-atomic-node-cache-"));
+// One compile cache for every apply here, kept between runs: the fakes and scripts the applies run are TypeScript, and node
+// strips their types again on every start without it. Node keys its entries by content and checks them, so runs share it.
+const NODE_COMPILE_CACHE = join(tmpdir(), "aidenhq-apply-atomic-node-cache");
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
 
