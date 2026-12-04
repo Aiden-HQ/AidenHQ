@@ -193,9 +193,9 @@ const BLOCK = 4_000;
  * when the tag is a closing one, the whole balanced call element (`<invoke><parameter>London</parameter></invoke>`) with its
  * payload. Prose never counts: only a tag, or a block whose opening tag is a bounded distance back with no blank line inside.
  */
-/** Whether `at` sits inside an inline code span: an odd number of backticks before it on its line (the nearest 300 characters). */
-const inCode = (text: string, starts: number[], at: number) =>
-  (text.slice(Math.max(starts[lineOf(starts, at)]!, at - 300), at).split("`").length - 1) % 2 === 1;
+/** Whether the block's opening tag at `p` sits in an inline code span that closes inside the block: an odd number of backticks before it on its line, and one more after it. */
+const inCode = (text: string, starts: number[], p: number, at: number) =>
+  (text.slice(Math.max(starts[lineOf(starts, p)]!, p - 300), p).split("`").length - 1) % 2 === 1 && text.slice(p, at).includes("`");
 const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
   const at = text.lastIndexOf("<", end - 1);
   if (at < from) return undefined;
@@ -222,13 +222,15 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     else if (open.pop() !== t.name) return at;
     if (open.length === 0) {
             // Only a block made of plain reply lines: a blank, fenced, quoted or escaped line in it means prose, and the closer alone goes.
-      for (let l = lineOf(starts, p); l <= lineOf(starts, at); l++) {
+      const first = lineOf(starts, p);
+      for (let l = first; l <= lineOf(starts, at); l++) {
         // Only the block's own part of each line: a long line is never re-read whole. The first line's quote mark is `keeps`' to check.
         const line = text.slice(Math.max(starts[l]!, p), Math.min(l + 1 < starts.length ? starts[l + 1]! : end, end));
-        if (fenced[l] || !/\S/.test(line) || /^\s*>|\\</.test(line)) return at;
+        const quote = l === first ? text.slice(starts[l], starts[l]! + 64) : line;
+        if (fenced[l] || !/\S/.test(line) || /^\s*>/.test(quote) || /\\</.test(line)) return at;
       }
-      // A block that opens or closes inside an inline code span is prose about the tag, not a call.
-      return inCode(text, starts, p) || inCode(text, starts, at) ? at : p;
+      // A block whose opening tag is inside an inline code span is prose about the tag, not a call.
+      return inCode(text, starts, p, at) ? at : p;
     }
   }
   return at;
