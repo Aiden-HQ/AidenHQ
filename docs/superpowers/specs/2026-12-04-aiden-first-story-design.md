@@ -12,7 +12,7 @@ architecture, licence).
 
 ## Decisions (owner)
 
-- Keep "open-source Agent OS" in the hero subline.
+- Keep "open-source Agent OS" in the hero's second paragraph (owner's final hero copy, 2026-12-04).
 - Keep the headline **"Powerful agents, made easy."**: it gives AidenHQ the bigger surface.
 - Follow it immediately with **Aiden as the lead example** (chief of staff running your day), then: add other agents
   from the catalog, or build your own from one sentence.
@@ -21,10 +21,7 @@ architecture, licence).
 
 ## Story order (README and site home)
 
-1. Hero (approved text): "Powerful agents, made easy." Then: "Start with Aiden, your chief of staff: it keeps track of
-   everything, cuts the noise and follows up, so you focus on what matters. Then add agents from the catalog, or build
-   your own from one sentence. AidenHQ is the open-source Agent OS that makes them all just work, on your own server,
-   with any model." Install. (Aiden is "it", as everywhere else in the product copy.)
+1. Hero (approved text): "Powerful agents, made easy." Then: "Build a team of AI agents that works for you 24/7. Start with Aiden, your AI chief of staff, who keeps track of everything, cuts the noise, and handles routine work so you can focus on what matters. Grow your team with agents from the pre-built catalog, or create one by describing what you need in a single sentence." and, as a second paragraph, "AidenHQ is an open-source Agent OS. Run it on your own server with any model." Install. (Aiden is "it", as everywhere else in the product copy.)
 2. Meet Aiden: a concrete day (morning brief "4 things need you, the rest is handled"; chases a quiet reply with a
    drafted nudge; "where does this stand?" answered with sources; meeting action items tracked to done).
 3. No standalone "It just works" section: it is one card in Meet Aiden (problems fixed without you by the Fleet Steward and

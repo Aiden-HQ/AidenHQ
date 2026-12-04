@@ -2,9 +2,9 @@
 
 **Powerful agents, made easy.** Website: **[aidenhq.ai](https://aidenhq.ai)**.
 
-Start with Aiden, your chief of staff: it keeps track of everything, cuts the noise and follows up, so you focus on what
-matters. Then add agents from the catalog, or build your own from one sentence. AidenHQ is the open-source Agent OS that
-makes them all just work, on your own server, with any model.
+Build a team of AI agents that works for you 24/7. Start with Aiden, your AI chief of staff, who keeps track of everything, cuts the noise, and handles routine work so you can focus on what matters. Grow your team with agents from the pre-built catalog, or create one by describing what you need in a single sentence.
+
+AidenHQ is an open-source Agent OS. Run it on your own server with any model.
 
 Install it on a fresh Ubuntu or Debian server or a Mac: see [aidenhq.ai/install](https://aidenhq.ai/install/) and
 [SETUP.md](SETUP.md). Releases and the installer live in
