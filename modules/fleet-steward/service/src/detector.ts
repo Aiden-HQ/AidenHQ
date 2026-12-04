@@ -532,6 +532,28 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i && exempt(i) ? undefined : i?.identifier ?? id;
     };
   };
+  /** Whether a task is definitively gone from the control plane: its own read answers 404 (or an empty body). Any other failure is
+   * unknown, never gone. A task is read at most once a pass, and only when its key is already open, so a healthy fleet adds no reads.
+   * This is what retires a key whose state row lingers after the task itself was deleted (the row outlives the task until the
+   * kernel's reconcile clears it); a failed state read still leaves the key open. */
+  const taskGone = () => {
+    const seen = new Map<string, Promise<boolean>>();
+    return (id: string) => {
+      let gone = seen.get(id);
+      if (!gone) seen.set(id, gone = d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404));
+      return gone;
+    };
+  };
+  /** The incidents a check still finds, minus an already-open one whose task is definitively gone: at most MAX_LOOKUPS reads a
+   * pass, and a key past that budget stays open (a later pass reaches it) rather than being dropped unread. */
+  const stillFound = (group: string, taskOf: (key: string) => string) => async (found: Incident[]) => {
+    const gone = taskGone();
+    const open = new Set(d.openKeys());
+    const due = found.filter((i) => open.has(`${group}:${i.key}`));
+    const checked = new Set(due.slice(0, MAX_LOOKUPS));
+    const verdicts = new Map(await Promise.all([...checked].map(async (i) => [i.key, await gone(taskOf(i.key))] as const)));
+    return found.filter((i) => !checked.has(i) || !verdicts.get(i.key));
+  };
   const routines = async () => everyCompany<RoutineRow>(d.kernel, "routines");
   // Whether a task an agent made (its creator never changes): kept across passes, so each pass reads at most MAX_LOOKUPS new
   // handbacks and every one is reached in turn. A failed read is not kept.
@@ -692,7 +714,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         else if (i.reason === "failed") out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task}: its last run failed ${mins(age(i.since, t))} ago and nothing has run, been filed or waited on it since` });
         else out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} idle for ${mins(age(i.since, t))} with nothing running, filed or waiting on it (${slug(i.reason)})` });
       }
-      return out;
+      return stillFound("stuck", (key) => key.split(":")[0]!)(out);
     },
     async gate() {
       return reviewGateStalls((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), now());
@@ -762,7 +784,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         if (why === "handback" && agentMade.get(i.task) === false) continue;
         out.push({ key: i.task, reason: `task ${i.identifier ?? i.task} has ${JUDGEMENTS[why]} for ${mins(age(since, t))} (${why})` });
       }
-      return out;
+      return stillFound("judgement", (key) => key)(out);
     },
     async unstarted() {
       const t = now();

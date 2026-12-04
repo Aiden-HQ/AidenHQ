@@ -101,3 +101,18 @@ it("a retired row is only the newest one that counts: an older retirement does n
   const out = await scopeIssues(deps);
   expect(out.failing.map((r) => r.scope)).toEqual(["org:acme"]);
 });
+
+it("a scope with one failure and no pass after it is not 'every pass has failed' (a rename leaves exactly that behind)", async () => {
+  const { run, deps } = await setup();
+  // The old scope of a renamed repo: one failed pass, then nothing syncs it, and no retired marker was written.
+  await run("repo:local/old-instance", 30, { error: "outbox stalled: kernel not accepting" });
+  // A live scope that has failed every pass for over a day: still reported.
+  await run("repo:acme/live", 30, { error: "boom" });
+  await run("repo:acme/live", 2, { error: "boom" });
+
+  const out = await scopeIssues(deps);
+  expect(out.failing.map((r) => r.scope)).toEqual(["repo:acme/live"]);
+  // Once a second pass fails on the old scope it is a real run of failures: it comes back by itself.
+  await run("repo:local/old-instance", 1, { error: "outbox stalled: kernel not accepting" });
+  expect((await scopeIssues(deps)).failing.map((r) => r.scope).sort()).toEqual(["repo:acme/live", "repo:local/old-instance"]);
+});

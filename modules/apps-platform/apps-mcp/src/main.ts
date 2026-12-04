@@ -185,7 +185,8 @@ const http = createServer(async (req, res) => {
       // found once per scope.
       const detail = who === "internal" || who.module === "fleet-steward";
       // The two scope lists (sources.ts scopeIssues), each dropping a scope whose newest pass is retired: a scope no longer
-      // configured stops being reported at once, not after the 8-day window.
+      // configured stops being reported at once, not after the 8-day window. A renamed scope with a failure and no pass after it
+      // is not reported either: one failed pass is not "every pass has failed".
       const { failing, short } = detail ? await scopeIssues(d) : { failing: [], short: [] };
       return send(res, 200, { sources, failing_scopes: failing, short_scopes: short });
     }

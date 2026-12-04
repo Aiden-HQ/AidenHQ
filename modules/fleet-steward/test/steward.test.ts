@@ -350,6 +350,39 @@ test("the judgement rule raises a delegator wait over an hour once, skips it onc
   assert.deepEqual(await run(kernelOf(() => [waiting({ question: "Which currency?", wait_since: minsAgo(20) })])), [], "not before the hour");
 });
 
+test("an open stuck: or judgement: key whose task is gone recovers; a live task, a lingering state row and an unknown read keep it as the evidence says", async () => {
+  const row = (id) => ({ task: id, identifier: `WOR-${id}`, since: ago(5), reason: "orphaned", holder: "eng", idle_wakes: 0, origin: null, attention: [{ who: "agent", why: "delegator_wait", ref: `wait:${id}` }], wait_since: ago(5) });
+  const kernelOf = (ids, read) => ({
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : p.endsWith("/agents") ? [] : read(decodeURIComponent(p.split("/")[3]))),
+    call: async (_m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: ids.map(row) } : {}),
+  });
+  const open = ["stuck:dead", "judgement:dead", "stuck:live", "judgement:live"];
+  const kv = () => kvFrom(JSON.stringify({ open: Object.fromEntries(open.map((k) => [k, { reason: "r", at: ago(1), fired: true }])), recovered: [] }));
+  const notFound = () => { const e = new Error("kernel GET /api/issues/dead → 404: Issue not found"); e.status = 404; throw e; };
+  const answer = (id) => (id === "live" ? { id: "live" } : notFound());
+  const run = async (ids, read) => {
+    const k = kv();
+    const c = checks({ kernel: kernelOf(ids, read), kv: k, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(k).open), now: () => NOW });
+    const stuck = async () => (await c.stuck()).map((i) => ({ key: i.key, reason: "r" }));
+    const judgement = async () => (await c.judgement()).map((i) => ({ key: i.key, reason: "r" }));
+    await tick(k, { stuck, judgement }, async () => true, async () => {}, new Date(NOW), 0);
+    return { open: Object.keys(detectorState(k).open).sort(), recovered: detectorState(k).recovered.map((r) => r.key).sort() };
+  };
+  // The state read no longer lists the deleted task's id at all: its keys drop and tick records their recovery.
+  let out = await run(["live"], answer);
+  assert.deepEqual(out.open, ["judgement:live", "stuck:live"]);
+  assert.deepEqual(out.recovered, ["judgement:dead", "stuck:dead"]);
+  // The state row lingers after the delete (the kernel clears it only on its next reconcile), but the task's own read is 404:
+  // the key still retires, never re-reported.
+  out = await run(["dead", "live"], answer);
+  assert.deepEqual(out.open, ["judgement:live", "stuck:live"]);
+  assert.deepEqual(out.recovered, ["judgement:dead", "stuck:dead"]);
+  // A read that fails for any other reason is unknown: nothing retires, and the live task's key stays.
+  out = await run(["dead", "live"], () => { const e = new Error("kernel 503"); e.status = 503; throw e; });
+  assert.deepEqual(out.open, open.sort());
+  assert.deepEqual(out.recovered, []);
+});
+
 test("a run that started and ended between two ticks is activity the comment and current state no longer show", async () => {
   // No comment, no running job: only the job history says the task was worked. Its end is the newest activity.
   const kernel = {
