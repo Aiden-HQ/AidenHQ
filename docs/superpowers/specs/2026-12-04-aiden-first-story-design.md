@@ -27,10 +27,12 @@ architecture, licence).
    with any model." Install. (Aiden is "it", as everywhere else in the product copy.)
 2. Meet Aiden: a concrete day (morning brief "4 things need you, the rest is handled"; chases a quiet reply with a
    drafted nudge; "where does this stand?" answered with sources; meeting action items tracked to done).
-3. It just works: problems fixed without you (Fleet Steward, DevOps), corrections become rules, missing features built
-   by its own Engineers through reviewed PRs; every message that reached you is reviewed so it doesn't need to again.
-4. More agents: catalog (Ship, Maintainer, EA, Security, ...) and build in one sentence (Agent Architect). The Agent OS
-   explained here, as the reason the agents are powerful.
+3. No standalone "It just works" section: it is one card in Meet Aiden (problems fixed without you by the Fleet Steward and
+   DevOps, corrections become rules, missing features built by its own Engineers through reviewed PRs; every message that
+   reached you is reviewed so it doesn't need to again). The hero animation is Aiden's morning.
+4. Add any agent in one sentence: catalog (Ship, Maintainer, EA, Security, ...) and build in one sentence (Agent
+   Architect); the agent-creation animation lives here. The Agent OS explained here in 2-3 lines, as the reason the agents
+   are powerful.
 5. Trust: approvals, own computer, grants, one spend limit, data on your server, git history.
 6. FAQ, install.
 

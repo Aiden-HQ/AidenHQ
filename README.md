@@ -26,28 +26,17 @@ and keeps the list of what is open. Here is a day.
 - **After a meeting.** Your action items become tasks, one each, with no duplicates.
 - **Anything else.** "Follow up with Sam on the audit by Thursday." "Research this vendor." Aiden hands it to the agent
   that owns it, checks the result and tells you when it is done.
+- **It just works.** It fixes its own problems, learns from every correction and builds what's missing. The Fleet Steward
+  unsticks stalled work, restarts or rolls back services and repairs the causes of needless interruptions; the DevOps
+  Engineer keeps your apps up; a "not right" becomes a rule, and agents propose changes to their own handbooks that an AI
+  reviewer checks; Engineers build a missing routine, skill, agent or app as a pull request on your instance repo, applied
+  once it passes the review and approval your autonomy setting calls for.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
 [docs/setup.md](docs/setup.md#slack) and [docs/design/featureful-start.md](docs/design/featureful-start.md)). Day to day:
 [docs/USAGE.md](docs/USAGE.md).
 
-## It just works
-
-AidenHQ is built so a problem gets solved, not reported. This holds on every install:
-
-- **Stuck work gets unstuck.** The Fleet Steward watches the fleet every 10 minutes. It settles stuck and failing work,
-  pauses a looping routine, restarts a service or rolls back a bad update, then fixes why it happened and checks the fix.
-  You hear from it only for what only you can give: a sign-in, a security signal, a real decision.
-- **Your apps stay up.** The DevOps Engineer deploys, restarts and rolls back the apps your agents build, and wakes on
-  every incident.
-- **Fewer interruptions every day.** Each evening the Steward looks at every message and card that reached you and repairs
-  the needless ones at their source.
-- **Corrections stick.** Tell an agent "not right" and it is recorded. Cancel a task Intake filed in the last 48 hours and
-  that sender is set aside. Agents propose changes to their own handbooks and skills; an AI reviewer checks each one, and it lands in git.
-- **Missing features get built.** Ask for a new routine, skill, agent or app. Engineers write it in their own computers and
-  open a pull request on your instance repo; nothing applies until it passes the review and approval your autonomy setting calls for.
-
-## More agents
+## Add any agent in one sentence
 
 Aiden leads a team, and the team is yours to extend.
 
