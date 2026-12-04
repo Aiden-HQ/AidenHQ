@@ -35,18 +35,25 @@ export function failingScopes(rows: FailingScope[]): { key: string; reason: stri
   return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, refresh: true, reason: `source src_${x.source}, scope ${x.scope}: ${x.passes ? `its last ${x.passes} passes have` : "every pass has"} failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
-interface RoutineRow { id: string; title: string; status: string; triggers?: { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null }[] }
+interface TriggerRow { kind?: string; enabled?: boolean; label?: string | null; nextRunAt?: string | null; lastFiredAt?: string | null }
+interface RoutineRow { id: string; title: string; status: string; triggers?: TriggerRow[] }
 type Reader = { reader: string; connection: string; routine?: string; routine_id?: string; live?: boolean; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
 const LAG_MS = 10 * MIN;
-/** When a routine's next scheduled fire is: `scheduled` false for an event-driven routine (no schedule trigger), which is always due. */
-const nextFire = (routine: RoutineRow | undefined): { scheduled: boolean; at: number | null } => {
+const iso = (ms: number) => new Date(ms).toISOString();
+/**
+ * A routine's enabled schedule: its next fire (the earliest) and the latest fire the schedule has already started (its triggers'
+ * `lastFiredAt`, bumped by Paperclip on a fire even when it coalesces one). `scheduled` is false for an event-driven routine
+ * (no schedule trigger), which is always due.
+ */
+const nextFire = (routine: RoutineRow | undefined): { scheduled: boolean; at: number | null; last: number | null } => {
   const fires = (routine?.triggers ?? []).filter((x) => x.kind === "schedule" && x.enabled !== false);
   const at = fires.map((x) => (x.nextRunAt ? Date.parse(x.nextRunAt) : NaN)).filter(Number.isFinite);
-  return { scheduled: fires.length > 0, at: at.length ? Math.min(...at) : null };
+  const last = fires.map((x) => (x.lastFiredAt ? Date.parse(x.lastFiredAt) : NaN)).filter(Number.isFinite);
+  return { scheduled: fires.length > 0, at: at.length ? Math.min(...at) : null, last: last.length ? Math.max(...last) : null };
 };
-/** A routine's acknowledged read position (its cursor and when it acked), and its next fire when it has a schedule. */
-const readPosition = (r: Reader, fire: { scheduled: boolean; at: number | null }): string =>
-  `read position ${r.after ?? 0} ${r.read_at ? `acknowledged at ${r.read_at}` : "never acknowledged"}${fire.scheduled ? `; next run ${fire.at !== null ? new Date(fire.at).toISOString() : "unknown"}` : "; event-driven, always due"}`;
+/** A routine's read position (its cursor and when it last acknowledged a page), the fire it survived when it did, and its next run. */
+const readPosition = (r: Reader, fire: { scheduled: boolean; at: number | null; last: number | null }, missed: boolean): string =>
+  `read position ${r.after ?? 0}, last acknowledged ${r.read_at ? `at ${r.read_at}` : "never"}${missed ? `; still waiting after the fire at ${iso(fire.last!)}` : ""}${fire.scheduled ? `; next run ${fire.at !== null ? iso(fire.at) : "unknown"}` : "; event-driven, always due"}`;
 /**
  * A reader of the kernel's event log that is behind (events waiting over 10 minutes), skipped a range after its tries, or met a gap in
  * the last day (events pruned before it read them). Two gaps lost nothing and are not findings: one on a connection that never
@@ -59,20 +66,23 @@ const readPosition = (r: Reader, fire: { scheduled: boolean; at: number | null }
 export function feedLag(readers: Reader[], t: number, routines: RoutineRow[] = []): { key: string; reason: string }[] {
   return readers.flatMap((r) => {
     // A routine waits for its next fire by design: an active, schedule-only routine whose next fire is still ahead holds any
-    // waiting event for its next run, so it is not behind. A module reader, an event-driven routine, a live routine (it is
-    // woken on each match) and a paused one (nothing will run) keep the flat window.
+    // waiting event for its next run, so it is not behind — unless a fire has already started since the oldest waiting event,
+    // which its run did not acknowledge (that fire advanced `nextRunAt` past the event, so trusting "next fire ahead" alone would
+    // hide the backlog until the next fire). A module reader, an event-driven routine, a live routine (it is woken on each match)
+    // and a paused one (nothing will run) keep the flat window.
     const routine = r.routine ? routines.find((x) => x.id === r.routine_id) : undefined;
     const fire = nextFire(routine);
-    const held = !r.live && routine?.status === "active" && fire.scheduled && fire.at !== null && fire.at > t;
+    const missed = fire.last !== null && r.oldest !== null && fire.last > Date.parse(r.oldest);
+    const held = !r.live && routine?.status === "active" && fire.scheduled && fire.at !== null && fire.at > t && !missed;
     return [
       ...(r.waiting > 0 && !held && age(r.oldest, t) > LAG_MS
         ? [{ key: r.reader, reason: r.routine
-          ? `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting; ${readPosition(r, fire)})`
+          ? `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting; ${readPosition(r, fire, missed)})`
           : `${r.reader} hasn't acknowledged ${r.connection} events for ${mins(age(r.oldest, t))} (${r.waiting} waiting${r.read_at ? `; last read ${mins(age(r.read_at, t))} ago` : ""})` }]
         : []),
       // Keyed by the count, so each further skipped range is its own finding (the count only grows).
       ...((r.skipped ?? 0) > 0 ? [{ key: `${r.reader}:skipped:${r.skipped}`, reason: `${r.reader} skipped ${r.skipped} ${r.connection} event range${r.skipped === 1 ? "" : "s"} after its tries: those events were never acknowledged` }] : []),
-      ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.unknown && !r.routine) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
+      ...(r.gap && r.seen_at && age(r.gap.at, t) < DAY_MS && !(r.gap.why === "retention" && r.read === false && !r.unknown && !r.routine && !(r.skipped ?? 0)) ? [{ key: `${r.reader}:gap`, reason: `${r.reader} missed ${r.connection} events: ${r.gap.why} (${r.gap.at})` }] : []),
     ];
   });
 }

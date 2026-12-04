@@ -226,11 +226,13 @@ export function createEvents(o: {
     // states (events-store.ts): NULL is a row this code created that never acknowledged a page (a module feed it never read, like the
     // design module's): nothing of its own to lose, the cursor moves past retention silently. 0 is a pre-upgrade row the migration
     // could not classify: its existing `retention` note, if any, is kept (a real legacy loss is not dropped) but no new one is
-    // recorded (a false one an earlier pass wrote clears with the 24-hour tidy instead of re-filing forever). >0 read. A routine's
-    // selector is declared work, not an optional feed: its first run consumes the backlog, so a routine that never read and fell past
-    // retention did lose it and its gap is recorded (its `read` stays false; the detector tells it from a quiet module by `routine`).
+    // recorded (a false one an earlier pass wrote clears with the 24-hour tidy instead of re-filing forever). >0 acknowledged a page. A
+    // skipped range is not an acknowledgement (it stamps no time): a reader that only skipped still proves it had work, so `skipped`
+    // keeps its retention loss from being excused. A routine's selector is declared work, not an optional feed: its first run consumes
+    // the backlog, so a routine that never read and fell past retention did lose it and its gap is recorded (its `read` stays false;
+    // the detector tells it from a quiet module by `routine`).
     if (cur.sel === r.hash && cur.acked < pruned) {
-      const lost = (cur.read_at !== null && cur.read_at !== 0) || r.routine !== undefined;
+      const lost = (cur.read_at !== null && cur.read_at !== 0) || cur.skipped > 0 || r.routine !== undefined;
       return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };

@@ -168,6 +168,23 @@ test("the readers listing reports a routine's acknowledgement time, not the row'
   } finally { await r.done(); }
 });
 
+test("a skipped range is not reported as an acknowledgement: its cursor moves, the skip counts, the read time stays null", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ...Array.from({ length: 4 }, (_, i) => ev(`s${i}`)));
+    for (let i = 0; i < 3; i++) {
+      await r.events.wake();
+      r.issues.set(`task-${r.runs.at(-1)!.key}`, "cancelled");
+      await r.events.sweep();
+    }
+    const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
+    const row = await r.store.call<{ acked: number; skipped: number; read_at: number | null }>("reader.get", { reader: "routine:slack-triage" });
+    assert.deepEqual([info.skipped, info.after, info.read_at], [1, row.acked, null], "the cursor moved past the skipped range, but the skip acknowledged nothing");
+    assert.equal(row.read_at, null, "range.skip stamps no acknowledgement time");
+  } finally { await r.done(); }
+});
+
 test("a routine that never read and fell past retention still records the gap: its first run consumes the backlog", async () => {
   const r = await rig();
   try {

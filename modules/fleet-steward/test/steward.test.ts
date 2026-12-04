@@ -538,20 +538,29 @@ test("feedLag flags a routine reader behind and a skipped range", () => {
 
 test("feedLag holds a scheduled routine until its next fire, flags an overdue one and an event-driven one, and names the read position", () => {
   const reader = (o = {}) => ({ reader: "routine:security-scan", routine: "security-scan", routine_id: "r-security", connection: "github", waiting: 1, oldest: minAgo(120), read_at: minAgo(120), read: true, after: 412, ...o });
-  const scheduled = (next) => [{ id: "r-security", title: "Security scan triage", status: "active", triggers: [{ kind: "schedule", enabled: true, label: "daily", nextRunAt: next }] }];
+  const scheduled = (next, last = null) => [{ id: "r-security", title: "Security scan triage", status: "active", triggers: [{ kind: "schedule", enabled: true, label: "daily", nextRunAt: next, lastFiredAt: last }] }];
   const ahead = new Date(NOW + 6 * 3_600_000).toISOString();
-  // (a) A daily routine with an event waiting but its next fire still ahead is not behind: it reads at that fire.
-  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead)), []);
+  // (a) A daily routine with an event waiting but its next fire still ahead, and no fire since the event, is not behind: it reads at
+  // that fire. Its last fire is a day back, before the 120-minute-old event.
+  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead, ago(26))), []);
   // (b) The same routine with its next fire overdue is behind.
   const overdue = feedLag([reader()], NOW, scheduled(minAgo(30)));
   assert.deepEqual(overdue.map((x) => x.key), ["routine:security-scan"]);
   // (e) The reason names the acknowledged cursor, its time and the next run, never the row's change time.
-  assert.ok(overdue[0]!.reason.includes(`read position 412 acknowledged at ${minAgo(120)}; next run ${minAgo(30)}`), overdue[0]!.reason);
+  assert.ok(overdue[0]!.reason.includes(`read position 412, last acknowledged at ${minAgo(120)}; next run ${minAgo(30)}`), overdue[0]!.reason);
   assert.doesNotMatch(overdue[0]!.reason, /last read/);
+  // A fire already started since the oldest waiting event without acknowledging it is a backlog to raise, even though the next fire
+  // is a day ahead (Paperclip advanced `nextRunAt` at that fire): "next fire ahead" alone would hide it until then.
+  const missed = feedLag([reader()], NOW, scheduled(ahead, minAgo(60)));
+  assert.deepEqual(missed.map((x) => x.key), ["routine:security-scan"]);
+  assert.match(missed[0]!.reason, new RegExp(`still waiting after the fire at ${minAgo(60).replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  assert.match(missed[0]!.reason, new RegExp(`next run ${ahead.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+  // A fire before the waiting event is not evidence against the reader: the event arrived after it.
+  assert.deepEqual(feedLag([reader()], NOW, scheduled(ahead, minAgo(180))), []);
   // (c) An event-driven routine has no schedule trigger, is always due and keeps the module window.
   const driven = feedLag([reader({ reader: "routine:intake-judgment", routine: "intake-judgment", routine_id: "r-intake" })], NOW, [{ id: "r-intake", title: "Intake judgment", status: "active", triggers: [] }]);
   assert.deepEqual(driven.map((x) => x.key), ["routine:intake-judgment"]);
-  assert.match(driven[0]!.reason, /read position 412 acknowledged at .*; event-driven, always due/);
+  assert.match(driven[0]!.reason, /read position 412, last acknowledged at .*; event-driven, always due/);
   // A live routine (woken on each match) and a paused one (nothing will run) are due now whatever the schedule says.
   assert.equal(feedLag([reader({ live: true })], NOW, scheduled(ahead)).length, 1);
   assert.equal(feedLag([reader({ live: false })], NOW, scheduled(ahead).map((r) => ({ ...r, status: "paused" }))).length, 1);
