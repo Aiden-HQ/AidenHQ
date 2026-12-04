@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { syncBoards, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
+import { syncBoards, syncChangelogs, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
@@ -23,21 +23,27 @@ it("src_jira: the first pass is a baseline over the last 30 days, later passes f
     key, fields: {
       summary: "Ship it", status: { name: "In Progress", statusCategory: { name: "In Progress" } }, project: { key: "PRJ" }, updated,
       assignee: { accountId: "a1", displayName: "Ann", emailAddress: "ann@x" }, description: { type: "doc", content: [{ type: "paragraph", content: [{ type: "text", text: "Details" }] }] },
-      customfield_10020: [{ id: 7, boardId: 3, name: "Sprint 7", state: "active", startDate: "2026-11-03T00:00:00Z", endDate: "2026-11-17T00:00:00Z" }],
+      parent: { key: "PRJ-0" }, resolution: { name: "Done" }, resolutiondate: "2026-11-10T09:00:00.000+0000",
+      customFields: { Sprint: { id: "customfield_10020", value: [{ id: 7, boardId: 3, name: "Sprint 7", state: "active" }] }, "Story point estimate": { id: "customfield_10016", value: 3 } },
     },
   });
   let issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000")];
   const jql: string[] = [];
   const call = async (tool: string, args: Record<string, any>) => {
     if (tool === "getJiraUser") return { content: [{ type: "text", text: JSON.stringify({ data: args.accountId === "a2" ? { accountId: "a2", emailAddress: "bo@x" } : { accountId: "a3" } }) }] };
+    if (args.view === "evidence") return { content: [{ type: "text", text: JSON.stringify({ issues: issues, isLast: true }) }] }; // field discovery sample
     jql.push(args.jql);
+    expect(args.view).toBe(args.fields[0] === "updated" ? "compact" : "full");
+    if (args.fields[0] !== "updated") expect(args.fields).toEqual(expect.arrayContaining(["resolution", "resolutiondate", "parent", "customfield_10020", "customfield_10016"]));
     return { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [{ key: "PRJ-1" }] : issues, isLast: true }) }] };
   };
   const now = Date.parse("2026-11-11T00:00:00Z");
   await syncJira(store, call, "https://acme.atlassian.net", now);
   expect(jql[0]).toBe(`updated >= -${30 * 24 * 60 + 120}m ORDER BY updated ASC`);
-  expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-1", project: "PRJ", sprint: "Sprint 7", sprint_ids: [7], description: "Details", url: "https://acme.atlassian.net/browse/PRJ-1" }, baseline: true });
-  expect(writes.find((w) => w.table === "sprint")).toMatchObject({ row: { sprint_id: 7, board_id: 3, state: "active" }, baseline: true });
+  expect(writes.find((w) => w.table === "issue")).toMatchObject({
+    row: { key: "PRJ-1", project: "PRJ", sprint: "Sprint 7", sprint_ids: [7], parent_key: "PRJ-0", resolution: "Done", resolved_at: "2026-11-10T09:00:00.000+0000", story_points: 3, description: "Details", url: "https://acme.atlassian.net/browse/PRJ-1" },
+    baseline: true,
+  });
   expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "a1", email: "ann@x" });
   expect(scopes.get("issues")).toEqual({ baselined: true, cursor: "2026-11-10T10:00:00.000Z" });
   // emails are enriched by their own pass, not the issue pass: a2's profile shows it (stored), a3's hides it (nothing written)
@@ -120,16 +126,47 @@ it("src_jira boards: a kanban board is stored without asking for its sprints, an
   const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
   const asked: number[] = [];
   const call = async (tool: string, args: Record<string, any>) => {
-    if (tool === "listJiraBoards") return json({ values: [{ id: 3, name: "K", type: "kanban" }, { id: 4, name: "S", type: "scrum" }, { id: 5, name: "S2", type: "scrum" }], isLast: true });
+    if (tool === "listJiraBoards") return json({ values: [{ id: 3, name: "K", type: "kanban" }, { id: 4, name: "S", type: "scrum" }, { id: 5, name: "S2", type: "simple" }], isLast: true });
     if (tool === "getJiraBoardConfig") return json({ id: args.boardId });
     asked.push(args.boardId);
     if (args.boardId === 4) return { isError: true, content: [{ type: "text", text: "400 The board does not support sprints" }] };
-    return json({ values: [{ id: 9, state: "active" }] });
+    return json({ values: [{ id: 9, state: "active", name: "S2 Sprint 9", goal: "Ship", originBoardId: 5 }] });
   };
   await syncBoards(store, call);
   expect(asked).toEqual([4, 5]);
   expect(writes.filter((w) => w.table === "board").length).toBe(3);
   expect(writes.find((w) => w.table === "board_sprint")).toMatchObject({ row: { board_id: 5, sprint_id: 9 } });
+  expect(writes.find((w) => w.table === "sprint")).toMatchObject({ row: { sprint_id: 9, board_id: 5, name: "S2 Sprint 9", state: "active", goal: "Ship" } }); // a team-managed ("simple") board's sprints too
+});
+
+it("src_jira changelog: the queue re-reads each issue in full, stores status and sprint changes with from, to, author and time, and marks the issue read at its updated time; a transient error skips, a gone issue is marked", async () => {
+  const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
+  const queue = [{ key: "PRJ-1", source_updated_at: new Date("2026-11-10T10:00:00Z") }, { key: "PRJ-2", source_updated_at: new Date("2026-11-09T10:00:00Z") }, { key: "PRJ-3", source_updated_at: null }];
+  const store = {
+    migrate: async () => undefined,
+    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    pool: { query: async (_sql: string, [skip]: [string[]]) => ({ rows: queue.filter((q) => !skip.includes(q.key) && !writes.some((w) => w.table === "issue_changelog_sync" && w.row.issue_key === q.key)) }) },
+  } as unknown as SourceStore;
+  const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
+  const author = { accountId: "a1", displayName: "Ann" };
+  const call = async (tool: string, args: Record<string, any>) => {
+    if (args.view === "evidence") return json({ issues: [{ key: "PRJ-1", fields: { customFields: { Sprint: { id: "customfield_10020", value: [{ id: 7, boardId: 3, state: "active", name: "S7" }] } } } }], isLast: true });
+    if (tool === "searchJiraIssuesUsingJql") return json({ issues: [{ key: "PRJ-1", fields: { summary: "s", project: { key: "PRJ" }, resolution: { name: "Done" } } }], isLast: true });
+    if (args.issueIdOrKey === "PRJ-2") return { isError: true, content: [{ type: "text", text: "Failed: 404 Issue does not exist" }] };
+    if (args.issueIdOrKey === "PRJ-3") return { isError: true, content: [{ type: "text", text: "503 unavailable" }] };
+    const page = args.startAt === 0
+      ? [{ created: "2026-11-01T10:00+0000", author, items: [{ field: "description", toString: "long text" }, { field: "status", from: "1", fromString: "To Do", to: "2", toString: "In Progress" }] }]
+      : [{ created: "2026-11-05T10:00+0000", author, items: [{ field: "Sprint", fieldId: "customfield_10020", from: "6", fromString: "S6", to: "6, 7", toString: "S6, S7" }, { field: "labels", toString: "x" }] }];
+    return json({ values: page, startAt: args.startAt, total: 2, isLast: args.startAt === 1 });
+  };
+  const failed = syncChangelogs(store, call, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0);
+  await expect(failed).rejects.toThrow(/1 issues/); // PRJ-3 will be retried
+  expect(writes.filter((w) => w.table === "issue_change").map((w) => w.row)).toMatchObject([
+    { issue_key: "PRJ-1", entry_no: 0, item_no: 1, field: "status", from_value: "To Do", to_value: "In Progress", author: "Ann", changed_at: "2026-11-01T10:00+0000" },
+    { issue_key: "PRJ-1", entry_no: 1, item_no: 0, field: "Sprint", field_id: "customfield_10020", from_id: "6", to_id: "6, 7", to_value: "S6, S7" },
+  ]);
+  expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-1", resolution: "Done" }, baseline: true });
+  expect(writes.filter((w) => w.table === "issue_changelog_sync").map((w) => w.row.issue_key)).toEqual(["PRJ-1", "PRJ-2"]); // read; gone (404); PRJ-3 left in the queue
 });
 
 it("src_jira history: each listed project is read once as baseline rows, resumes after a budget stop, one failing project doesn't stop the others, a new project is picked up", async () => {
@@ -138,6 +175,7 @@ it("src_jira history: each listed project is read once as baseline rows, resumes
   const jql: string[] = [];
   let boom = true;
   const call = async (_tool: string, args: Record<string, any>) => {
+    if (args.view === "evidence") return { content: [{ type: "text", text: JSON.stringify({ issues: [], isLast: true }) }] };
     jql.push(args.jql);
     if (args.jql.includes('"BAD"') && boom) return { isError: true, content: [{ type: "text", text: "nope" }] };
     const key = /project = "(\w+)"/.exec(args.jql)![1];
@@ -167,7 +205,7 @@ it("src_jira: an issue Jira lists late, older than the newest seen but inside th
   const issue = (key: string, updated: string) => ({ key, fields: { summary: "s", status: { name: "Open" }, project: { key: "PRJ" }, updated } });
   let issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000")];
   const jql: string[] = [];
-  const call = async (_tool: string, args: Record<string, any>) => (jql.push(args.jql), { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [] : issues, isLast: true }) }] });
+  const call = async (_tool: string, args: Record<string, any>) => (args.view === "evidence" ? undefined : jql.push(args.jql), { content: [{ type: "text", text: JSON.stringify({ issues: args.fields[0] === "updated" ? [] : issues, isLast: true }) }] });
   await syncJira(store, call, "https://acme.atlassian.net", Date.parse("2026-11-10T10:30:00Z"));
   expect(scopes.get("issues")?.cursor).toBe("2026-11-10T10:00:00.000Z");
   issues = [issue("PRJ-1", "2026-11-10T10:00:00.000+0000"), issue("PRJ-2", "2026-11-10T09:00:00.000+0000")];

@@ -3,7 +3,9 @@
 ## What it does
 
 Jira and Confluence for your agents: Atlassian's remote MCP server passed through whole, signed in as you with the
-scopes you pick. Issues, sprints, Confluence page metadata and changes also land in the warehouse (`src_jira`).
+scopes you pick. Issues (with resolution, parent, sprints and story points), boards, sprints, each issue's status and sprint
+history (`issue_changelog`), Confluence page metadata and changes also land in the warehouse (`src_jira`). Sprint and
+story-point fields are found per site; existing issues and their history fill in over the first hour or so.
 
 ## Connect
 
