@@ -212,6 +212,7 @@ export function createKernelAuth(o: KernelAuthOptions) {
       const token = cookie(req, COOKIE);
       if (token) {
         checked.delete(token);
+        // ignore: the cookie is already cleared; a kernel that missed the sign-out forgets the session when it expires
         await post("/v1/auth/sign_out", { token }).catch(() => {});
       }
       res.writeHead(200, { ...headers, "content-type": "application/json", "set-cookie": setCookie(req, COOKIE, "", 0) }).end('{"ok":true}');
