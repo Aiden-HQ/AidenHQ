@@ -5,7 +5,7 @@ import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const DIRECTORY = ["key", "roles", "description", "delegate_to", "review_log", "graded", "feedback_for", "profile"];
+const DIRECTORY = ["key", "roles", "description", "delegate_to", "delegates", "review_log", "graded", "feedback_for", "profile"];
 const SERVICE_KEY = "tasks-service-key";
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), kid: "k1" }] };
@@ -44,8 +44,17 @@ const kernel = await listen(async (req, res) => {
   const moduleKey = req.headers.authorization === `Bearer ${SERVICE_KEY}`;
   if (u === "/v1/agents") {
     if (!moduleKey) return send(401, {});
-    const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined).map((k) => [k, g[k]]))]));
+    const agents = Object.fromEntries(Object.entries(current.directory.agents).map(([id, g]) => [id, Object.fromEntries(DIRECTORY.filter((k) => g[k] !== undefined && k !== "delegates").map((k) => [k, g[k]]))]));
     return send(200, { agents, ...(current.repos ? { repos: current.repos } : {}), ...(current.boardOrigin ? { board_origin: current.boardOrigin } : {}) });
+  }
+  if (u === "/v1/delegates") {
+    // The kernel's one delegation rule: the caller's `delegates` row as a test sets it, else every agent the fake company has.
+    if (!moduleKey || !req.headers["x-aidenhq-caller"]) return send(401, {});
+    let agent = "";
+    // ignore: a malformed assertion names no agent, as the kernel's own check would refuse it
+    try { agent = String(JSON.parse(Buffer.from(String(req.headers["x-aidenhq-caller"]).split(".")[1] ?? "", "base64url").toString("utf8")).agent ?? ""); } catch {}
+    const row = current.directory.agents[agent];
+    return send(200, { delegates: Array.isArray(row?.delegates) ? row.delegates : Object.keys(current.directory.agents) });
   }
   if (u.startsWith("/v1/tasks/state?ids=")) {
     if (!moduleKey) return send(401, {});

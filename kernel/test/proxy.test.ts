@@ -4,6 +4,7 @@ import http from "node:http";
 import assert from "node:assert/strict";
 import { verifyCaller } from "../sdk/src/caller.ts";
 import { kernel, moduleServer } from "./helpers.ts";
+import { ROUTES } from "../src/backplane.ts";
 
 const conn = (url, module, tools, extra = {}) => ({ url: `${url}/mcp`, auth_secret: `${module}_service_key`, module, returns: "untrusted", tools: { read: [], write: [], destructive: [], ...tools }, ...extra });
 const secrets = { docs_service_key: "docs-key", other_service_key: "other-key" };
@@ -91,6 +92,35 @@ test("A4: an assertion opens /v1/cp/agent/* only while its call is in flight, an
   // A forged one, or none: refused.
   assert.equal((await cp(`${assertion.slice(0, -4)}AAAA`, "docs-key")).status, 401);
   assert.equal((await cp("", "docs-key")).status, 401);
+});
+
+test("A6: GET /v1/delegates answers the job's own delegation set while its call is in flight, and nothing else", async (t) => {
+  // Ada reports to no one and delegates to one agent by key; Bo is a lead whose reports it may hand work to.
+  const agents = { "run-jwt-ada": { id: "ag-ada", name: "Ada" }, "run-jwt-bo": { id: "ag-bo", name: "Bo" } };
+  const grants = {
+    "ag-ada": { key: "ada", delegate_to: ["bo"], tools: { docs: ["doc_read"] } },
+    "ag-bo": { key: "bo", tools: { docs: ["doc_read"] } },
+    "ag-rep": { key: "rep", reports_to: "bo" },
+  };
+  const docs = await moduleServer(t, { key: "docs-key", tools: ["doc_read"], answer: async (_msg, req) => {
+    const jwt = String(req.headers["x-aidenhq-caller"]);
+    const get = (p, key = "docs-key", token = jwt) => fetch(`${k.url}${p}`, { headers: { authorization: `Bearer ${key}`, "x-aidenhq-caller": token } });
+    return { content: [{ type: "text", text: JSON.stringify(await (await get("/v1/delegates")).json()) }] };
+  } });
+  // trusted, so the tool's answer is the JSON itself rather than a fenced text block
+  const k = await kernel(t, { agents, grants, secrets, connections: { docs: { ...conn(docs.url, "docs", { read: ["doc_read"] }), returns: "trusted" } } });
+  // Ada's set is the one delegate_to names, not the company's live list.
+  const ada = await k.call("docs", "run-jwt-ada", { method: "tools/call", params: { name: "doc_read" } });
+  assert.deepEqual(JSON.parse((await ada.json()).result.content[0].text), { delegates: ["ag-bo"] });
+  // Bo has no delegate_to: its own reports by the kernel's fallback, and no one else here (the human directories stay empty).
+  const bo = await k.call("docs", "run-jwt-bo", { method: "tools/call", params: { name: "doc_read" } });
+  assert.deepEqual(JSON.parse((await bo.json()).result.content[0].text), { delegates: ["ag-rep"] });
+  // Outside a call, with no assertion, or with another module's key: refused.
+  const off = await fetch(`${k.url}/v1/delegates`, { headers: { authorization: "Bearer docs-key" } });
+  assert.equal(off.status, 401);
+  const stray = await fetch(`${k.url}/v1/delegates`, { headers: { authorization: "Bearer docs-key", "x-aidenhq-caller": "forged" } });
+  assert.equal(stray.status, 401);
+  assert.ok(ROUTES.some((r) => r.path === "/v1/delegates" && r.auth === "module+assertion"));
 });
 
 test("A5: a module token without services.grants cannot call another connection; the directory never shows tools", async (t) => {

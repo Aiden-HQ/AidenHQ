@@ -705,6 +705,41 @@ async function openSiblings(parent: Json, target: Json) {
   return (await childrenOf(parent, OPEN_STATUSES, [...ids])).filter((k) => ids.has(k.assigneeAgentId));
 }
 const keyOf = (a: Json) => (a.metadata?.setupKey ?? "").replace(/^aidenhq:/, "") || a.name;
+const keysOf = (live: Json[]) => `${live.slice(0, 60).map((a: Json) => (keyOf(a) === a.name ? keyOf(a) : `${keyOf(a)} (${a.name})`)).join(", ")}${live.length > 60 ? ", … (the rest: fleet_catalog)" : ""}`;
+// The ids this agent may hand a task to, by the kernel's one delegation rule (outcomes.ts delegateIds), itself included: an
+// assignee list built any other way offers targets the write then refuses. The kernel resolves them for this job's agent;
+// `meId` is the caller when it already read itself.
+const delegatable = async (meId?: string) => {
+  const me = meId ?? (await api("GET", "/api/agents/me")).id;
+  const res = await fetch(`${KERNEL}/v1/delegates`, { headers: authHeaders(), signal: AbortSignal.timeout(10_000) });
+  const text = await res.text();
+  let j: Json = {};
+  // ignore: a body that isn't JSON reads as none
+  try { j = JSON.parse(text); } catch {}
+  if (!res.ok) throw new Error(`Refused: the kernel wouldn't say whom you may assign work to (${String(j?.error?.message ?? text).slice(0, 300)}).`);
+  if (!Array.isArray(j.delegates)) throw new Error("Refused: the kernel's delegation answer has no list.");
+  return new Set([String(me), ...j.delegates.map(String)]);
+};
+// One agent by key or name, from the ones the write may use. A miss lists those keys, so the caller picks right on its next
+// call instead of guessing; a name that exists but is outside the set is told so, not passed on to a refusal.
+const pickAgent = (all: Json[], wanted: unknown, { skip, allow }: { skip?: string; allow?: Set<string> } = {}) => {
+  const want = String(wanted ?? "").trim().toLowerCase();
+  const live = all.filter((a: Json) => a.status !== "terminated" && a.id !== skip);
+  const usable = allow ? live.filter((a: Json) => allow.has(String(a.id))) : live;
+  const keys = usable.length ? `: use one of these keys: ${keysOf(usable)}` : ": you can assign work to nobody here";
+  // An exact key wins over a display name, and a key that exists but is outside the set is refused rather than matched by
+  // another agent's name: a caller naming `fleet-steward` never silently hands the work to a hidden agent named that.
+  const keyed = live.find((a: Json) => String(keyOf(a)).toLowerCase() === want);
+  if (keyed) {
+    if (!allow || allow.has(String(keyed.id))) return keyed;
+    throw new Error(`"${wanted}" is not one you can assign work to${keys}`);
+  }
+  const named = usable.filter((a: Json) => String(a.name ?? "").toLowerCase() === want);
+  if (named.length === 1) return named[0];
+  if (named.length > 1) throw new Error(`"${wanted}" is ambiguous: use one of these keys: ${keysOf(usable)}`);
+  if (live.some((a: Json) => [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want))) throw new Error(`"${wanted}" is not one you can assign work to${keys}`);
+  throw new Error(`"${wanted}" is not an agent here${keys}`);
+};
 const isRunner = (a: Json) => a.metadata?.runnerEngine === true;
 
 /** The structured schedule both recurring tools take: a shape the board validates, never the owner's prose. */
@@ -1278,13 +1313,9 @@ const TOOLS: Record<string, Tool> = {
       let assigneeAgent, target, origin = "", warning;
       const g = grant();
       if (assignee) {
-        const want = String(assignee).trim().toLowerCase();
-        const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
-        const hits = all.filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-        if (hits.length !== 1) throw new Error(hits.length ? `"${assignee}" is ambiguous: use the key from fleet_catalog` : `"${assignee}" is not an agent here (see fleet_catalog)`);
-        [target] = hits;
-        assigneeAgent = target.id;
         const me = await api("GET", "/api/agents/me");
+        target = pickAgent(await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`), assignee, { allow: await delegatable(me.id) });
+        assigneeAgent = target.id;
         origin = `Filed by ${me.name} (agent). This is an agent request, not the owner's words.\n\n`;
       }
       const wanted = [...new Set([...(labels ?? []).map(String), ...(/^brief:/.test(m) ? ["daily-brief"] : [])])];
@@ -1345,9 +1376,9 @@ const TOOLS: Record<string, Tool> = {
   }),
   task_delegate: tool({
     description:
-      "Delegate work: create a todo task assigned to one of your reports (direct or indirect; see task_team), which wakes them. Give a clear title, a checkable done condition and all the context: the assignee cannot see your conversation. A child of the current task by default; idempotent per parent and `marker`. Work that waits for other tasks names them in `after`: it is filed blocked and starts by itself once each is done or cancelled. A brief the report already has open under the same parent is refused, naming that task: comment on it or cancel it first. Engineers take code jobs (one repo, a self-contained request).",
+      "Delegate work: create a todo task assigned to an agent you may hand work to (your reports, direct or indirect, see task_team; your handbook may name another key), which wakes them. Give a clear title, a checkable done condition and all the context: the assignee cannot see your conversation. A child of the current task by default; idempotent per parent and `marker`. Work that waits for other tasks names them in `after`: it is filed blocked and starts by itself once each is done or cancelled. A brief the report already has open under the same parent is refused, naming that task: comment on it or cancel it first. Engineers take code jobs (one repo, a self-contained request).",
     props: {
-      agent: { type: "string", description: "the report's name or key, from task_team" },
+      agent: { type: "string", description: "an agent's key or name it may assign work to (a report's, from task_team, or one your handbook names)" },
       title: { type: "string" },
       description: { type: "string", description: "markdown; the request, the context and how to tell it is done" },
       parent: { type: "string", description: "default: the current task" },
@@ -1366,10 +1397,7 @@ const TOOLS: Record<string, Tool> = {
       // Whom this agent may delegate to is the kernel's rule (outcomes.ts delegateIds); its refusal comes back as the error.
       const me = await api("GET", "/api/agents/me");
       const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
-      const want = String(agent ?? "").trim().toLowerCase();
-      const hits = all.filter((a: Json) => a.status !== "terminated" && a.id !== me.id && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-      if (hits.length !== 1) throw new Error(hits.length ? `"${agent}" is ambiguous: use the key from task_team` : `"${agent}" is not an agent here (see task_team, fleet_catalog)`);
-      const out = await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
+      const out = await assignTask(me, pickAgent(all, agent, { skip: me.id, allow: await delegatable(me.id) }), { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
       if (!wait) return out;
       // The current task waits on the new one: the kernel's unblock poll resumes it when the new one closes.
       const child = await api("GET", `/api/issues/${issueRef(out.identifier)}`);
@@ -1726,7 +1754,7 @@ const TOOLS: Record<string, Tool> = {
       "fleet-settle role: put a stuck open task back in work (a closed one, done or cancelled, stays closed). Sets it to todo with your `comment` (what is decided and what to do next), held by `to` (an agent's key or name) or, without `to`, by the agent that holds it now. The comment wakes that agent. Use it to hand a task the owner was handed back to the agent that does the work, or to restart an agent's own task.",
     props: {
       issue: { type: "string" },
-      to: { type: "string", description: "the agent that takes it, by key or name (task_team, fleet_catalog); default: its agent now" },
+      to: { type: "string", description: "the agent that takes it, by key or name (fleet_catalog lists them); default: its agent now" },
       unblock: { type: "boolean", description: "true: drop the task's blockers too (a cycle of tasks blocked on each other, broken at this one)" },
       comment: { type: "string" },
     },
@@ -1738,10 +1766,11 @@ const TOOLS: Record<string, Tool> = {
       if (["done", "cancelled"].includes(t.status)) throw new Error(`Refused: ${t.identifier ?? issue} is ${t.status}: task_route moves open work only. New work is a new task.`);
       let agent = t.assigneeAgentId;
       if (to) {
-        const want = String(to).trim().toLowerCase();
-        const hits = (await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`)).filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
-        if (hits.length !== 1) throw new Error(hits.length ? `"${to}" is ambiguous: use the key from task_team` : `"${to}" is not an agent here (see task_team, fleet_catalog)`);
-        agent = hits[0].id;
+        // A fleet settler hands a task to any agent in the grants table (cp.ts passes that one target), itself included (it
+        // takes over a triage task). The company may keep an agent of a module that is now off; the kernel directory is the
+        // grants table, so only its agents are offered or accepted.
+        const all = await api("GET", `/api/companies/${encodeURIComponent(COMPANY())}/agents`);
+        agent = pickAgent(all.filter((a: Json) => dirAgents()[a.id]), to).id;
       }
       if (!agent) throw new Error("this task is with the owner: name the agent it goes to (`to`)");
       // The move goes first with the comment's first part: a refused move wakes nobody.
