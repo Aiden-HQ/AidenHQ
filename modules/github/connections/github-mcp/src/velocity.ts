@@ -596,6 +596,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const unread = (s[kind] ??= {}).unread ?? {};
             // The connection answered, so an earlier refusal of it is done with.
             for (const x of Object.keys(unread)) if (!x.startsWith("page:")) delete unread[x];
+            s[kind] = { ...s[kind], unread };
             const pageKeys = Object.keys(unread).filter((x) => x.startsWith(`${key}#`));
             const tries = failed ? Math.max(0, ...pageKeys.map((x) => unread[x]!.tries ?? 1)) : 0;
             // The replay is the next pass's, not this one's: this repo's `after` stays where it was, so it resumes on the same page.
