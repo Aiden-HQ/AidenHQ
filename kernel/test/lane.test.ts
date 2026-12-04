@@ -46,3 +46,24 @@ test("only a module with kernel.lane, and only a lane agent's own chat task", as
   assert.equal((await exchange({ agent: "ag-aria", turn: "bad turn!", reply: "x" })).status, 400);
   assert.ok(k.control.filter((c) => c.method === "POST").every((c) => c.url === "/api/issues/i-chat/comments"));
 });
+
+test("a lane reply's tool-call markup is sanitised before it is posted: the prose stays, and markup alone posts a plain fallback", async (t) => {
+  const { k, exchange } = await setup(t);
+  const call = "Here you go\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>";
+  const r = await exchange({ agent: "ag-aria", turn: "tg-aria-8", owner_text: "find the HR directory", reply: call });
+  assert.deepEqual(r.json, { task: "i-chat", owner: "oc-1", agent: "ac-1" });
+  assert.equal(k.agentPosts[0].body, "Here you go");
+  // A reply that was only markup is posted as a plain line, never refused for an empty body nor shown as raw markup.
+  const only = await exchange({ agent: "ag-aria", turn: "tg-aria-9", reply: "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>" });
+  assert.deepEqual(only.json, { task: "i-chat", agent: "ac-2" });
+  assert.equal(k.agentPosts[1].body, "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?");
+  assert.ok(!k.agentPosts[1].body.includes("<tool_call>"));
+
+  // A call above the answer's own prose, or above a notice the lane appended, goes with its payload; the prose either side stays.
+  const above = await exchange({ agent: "ag-aria", turn: "tg-aria-10", reply: "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>\nI couldn't find the directory." });
+  assert.deepEqual(above.json, { task: "i-chat", agent: "ac-3" });
+  assert.equal(k.agentPosts[2].body, "I couldn't find the directory.");
+  const notice = await exchange({ agent: "ag-aria", turn: "tg-aria-11", reply: "Here's what I found <tool_call>glean\n\nInterrupted: the answer was cut off." });
+  assert.deepEqual(notice.json, { task: "i-chat", agent: "ac-4" });
+  assert.equal(k.agentPosts[3].body, "Here's what I found\n\nInterrupted: the answer was cut off.");
+});

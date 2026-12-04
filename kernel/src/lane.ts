@@ -10,6 +10,7 @@
 // there as the owning agent with a `kind=viewer` tag (never as the owner), and the lane's reply carries the thread's viewer in
 // its turn (`a<viewer>-…`), so every line of a thread is tagged with it and no viewer's turns reach another's.
 import { neutral, type Api } from "./channels.ts";
+import { sanitizeToolText } from "../sdk/src/model-text.ts";
 import type { Once } from "./once.ts";
 import type { Latency } from "./latency.ts";
 import type { Facts } from "./facts.ts";
@@ -35,6 +36,10 @@ const TURN = /^[A-Za-z0-9_-]{1,59}$/;
 /** A turn on an app thread names its viewer first: `a<viewer>-…`. */
 const THREAD_TURN = /^a([0-9a-f]{10})-[A-Za-z0-9_-]{1,40}$/;
 const ownerTag = (job: string) => `<!-- aidenhq:job=${job} kind=owner -->`;
+/** A lane reply's text as it is posted: neutralised, then stripped of the tool-call markup a model can write instead of calling a tool. */
+const replyText = (text: string) => neutral(sanitizeToolText(text)).trim();
+/** The line a lane posts when its model text was only tool markup: it never claims work the lane did not file. */
+const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
 
 export function createLane({ latency, once, owner, postAsAgent, grantsFile, intake = () => undefined, facts, log = () => {} }: {
   /** The fact log: the owner's words are a task.commented fact (actor `account:<via>`). */
@@ -95,14 +100,17 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
       const agent = typeof b.agent === "string" ? b.agent : "";
       const turn = typeof b.turn === "string" && TURN.test(b.turn) ? b.turn : "";
       const said = typeof b.owner_text === "string" ? neutral(b.owner_text.slice(0, 8000)).trim() : "";
-      const reply = typeof b.reply === "string" ? neutral(b.reply.slice(0, 30_000)).trim() : "";
+      const reply = typeof b.reply === "string" ? replyText(b.reply.slice(0, 30_000)) : "";
+      // A reply whose whole body was tool markup is posted as a plain line: an empty lane body is refused, and silence would
+      // leave the owner waiting on work the lane never filed.
+      const posted = reply || (typeof b.reply === "string" && b.reply.trim() ? NO_ANSWER : "");
       // The owner's comment this reply answers, carried in the reply's tag (job `lane-<turn>_<comment>`, which only the kernel writes):
       // the board's `ask` counts only a reply that answers its own message. The tag's job part is at most 64 characters.
       const answers = typeof b.answers === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.answers) ? b.answers : "";
       // An acknowledgement's `first_for`: the same comment id, for the first-reply timing only (no tag, so it never counts as the answer).
       const firstFor = typeof b.first_for === "string" && /^[A-Za-z0-9-]{1,40}$/.test(b.first_for) ? b.first_for : "";
       const via = typeof b.via === "string" && /^[a-z]{1,20}$/.test(b.via) ? b.via : "chat";
-      if (!agent || !turn || (!said && !reply)) throw fail(400, "bad_request", "send {agent, turn ([A-Za-z0-9_-]), owner_text?, reply?, via?, answers?} with at least one text");
+      if (!agent || !turn || (!said && !posted)) throw fail(400, "bad_request", "send {agent, turn ([A-Za-z0-9_-]), owner_text?, reply?, via?, answers?} with at least one text");
       // An app thread: the app's own task, only for its owning agent, a reply only, under a turn that names the thread's viewer.
       const app = typeof b.app === "string" ? b.app : "";
       const thread = app ? THREAD_TURN.exec(turn) : null;
@@ -119,19 +127,19 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
         latency?.said(out.owner, "lane", task);
         factWriter(facts, log)({ type: "task.commented", subject: `task:${task}`, version: out.owner, at: iso(Date.now()), actor: `account:${via}`, task, data: { kind: "comment" } });
       }
-      if (reply)
-        out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, reply).catch((e: Error & { status?: number; code?: string }) => {
+      if (posted)
+        out.agent = (await postAsAgent(agent, task, answers ? `${job}_${answers}` : job, posted).catch((e: Error & { status?: number; code?: string }) => {
           throw e.name === "OutcomeError" ? fail(e.status!, e.code!, e.message) : e;
         })).id;
       // The thread's asks this reply answers: the ones the turn read.
       const requests = Array.isArray(b.requests) ? b.requests.filter((r): r is string => typeof r === "string").slice(0, 50) : [];
-      if (thread && reply && requests.length) {
+      if (thread && posted && requests.length) {
         const i = intake();
         if (!i) throw fail(503, "unavailable", "the app intake isn't open yet");
-        i.answer(app, thread[1]!, requests, reply);
+        i.answer(app, thread[1]!, requests, posted);
       }
       const timed = answers || firstFor;
-      if (!app && reply && timed && latency) {
+      if (!app && posted && timed && latency) {
         // The reply's own time; a board chat message (posted by the board, not through `said`) is read back off the response path.
         const repliedAt = Date.now();
         void (async () => {
