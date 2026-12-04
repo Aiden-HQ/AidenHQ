@@ -35,7 +35,7 @@ export type RoutineReader = { key: string; agent: string; selector: Selector; li
 export type GrantsTable = { agents?: Record<string, AgentGrant>; routine_events?: Record<string, RoutineReader> };
 export type EventsConnection = Connection & { events?: { reads?: string[]; reconcile?: string } };
 export type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id: string; duplicate: true } | { index: number; refused: string })[] };
-export type ReaderInfo = { reader: string; module?: string; routine?: string; connection: string; seen_at?: string; connections: string[]; replays: string[]; paused?: boolean; after: number; read_at: string; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
+export type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; replays: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
 export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
@@ -226,11 +226,13 @@ export function createEvents(o: {
     // states (events-store.ts): NULL is a row this code created that never acknowledged a page (a module feed it never read, like the
     // design module's): nothing of its own to lose, the cursor moves past retention silently. 0 is a pre-upgrade row the migration
     // could not classify: its existing `retention` note, if any, is kept (a real legacy loss is not dropped) but no new one is
-    // recorded (a false one an earlier pass wrote clears with the 24-hour tidy instead of re-filing forever). >0 read. A routine's
-    // selector is declared work, not an optional feed: its first run consumes the backlog, so a routine that never read and fell past
-    // retention did lose it and its gap is recorded (its `read` stays false; the detector tells it from a quiet module by `routine`).
+    // recorded (a false one an earlier pass wrote clears with the 24-hour tidy instead of re-filing forever). >0 acknowledged a page. A
+    // skipped range is not an acknowledgement (it stamps no time): a reader that only skipped still proves it had work, so `skipped`
+    // keeps its retention loss from being excused. A routine's selector is declared work, not an optional feed: its first run consumes
+    // the backlog, so a routine that never read and fell past retention did lose it and its gap is recorded (its `read` stays false;
+    // the detector tells it from a quiet module by `routine`).
     if (cur.sel === r.hash && cur.acked < pruned) {
-      const lost = (cur.read_at !== null && cur.read_at !== 0) || r.routine !== undefined;
+      const lost = (cur.read_at !== null && cur.read_at !== 0) || cur.skipped > 0 || r.routine !== undefined;
       return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };
@@ -557,11 +559,11 @@ export function createEvents(o: {
         const st = r.routine ? await o.routine(r.routine.id).catch(() => null) : null;
         const conns = r.grants.map((g) => g.connection);
         out.push({
-          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key } : {}), connection: r.sel.connection,
+          reader: r.id, ...(r.module ? { module: r.module } : {}), ...(r.routine ? { routine: r.routine.key, routine_id: r.routine.id, live: r.routine.live } : {}), connection: r.sel.connection,
           ...(seen !== undefined || (cur.gap_at && cur.gap_why !== "retention") ? { seen_at: iso(seen ?? cur.gap_at!) } : {}),
           // What it reads now, and which of those can replay a gap (POST /v1/events/reconcile).
           connections: conns, replays: conns.filter((c) => o.connections()[c]?.events?.reconcile), ...(st !== null ? { paused: st?.status !== "active" } : {}),
-          after: cur.acked, read_at: iso(cur.at), read: cur.read_at !== null && cur.read_at !== 0, unknown: cur.read_at === 0, waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
+          after: cur.acked, read_at: cur.read_at ? iso(cur.read_at) : null, read: cur.read_at !== null && cur.read_at !== 0, unknown: cur.read_at === 0, waiting: w.n, waiting_scanned_to: w.scanned_to, oldest: w.oldest ? iso(w.oldest) : null,
           ...(cur.gap_at ? { gap: { at: iso(cur.gap_at), why: cur.gap_why ?? "" } } : {}), skipped: cur.skipped,
         });
       }
