@@ -125,8 +125,8 @@ interface SetupFlowDeps {
   flows: (SetupFlowPoint & { token?: string })[];
   accounts: KernelAuth;
   store: Store;
-  /** The sign-in state of a flow's `signin` id: true when connected. */
-  signedIn: (id: string) => Promise<boolean>;
+  /** The sign-in state of a flow's `signin` id: true when connected. `fresh` asks the proxy instead of the minute's cache. */
+  signedIn: (id: string, fresh?: boolean) => Promise<boolean>;
   /** Whether the sign-in `id` offers a choice of scopes: its Connect opens the picker, and its Reconnect reads "Change access". */
   scopeChoice: (id: string) => Promise<boolean>;
   /** How the sign-in `id` signs in: its Connect opens a device code dialog rather than the vendor's page. */
@@ -160,7 +160,7 @@ const stalledOf = (v: unknown): Stalled | undefined => {
   return s && typeof s === "object" ? { observed: lines(s.observed), check: lines(s.check) } : undefined;
 };
 
-export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
+export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string, fresh?: boolean) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
   const doFetch = d.fetchImpl ?? fetch;
   const changed = () => d.onSetupChange?.();
   /** A pairing read's answer: the module's `paired` and the time it reports, both from that one answer. */
@@ -335,9 +335,13 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
       return false;
     }
   };
-  const signedInOf = async (f: SetupFlowPoint, connected?: boolean) => (f.signin ? await d.signedIn(f.signin) : f.connect_url ? connected === true : true);
-  /** Each flow's done and dismissed state as the setup page counts it: the owner MCP's `status` lists the open ones, `connect` marks the done ones. */
-  const states = async (module?: string) => {
+  const signedInOf = async (f: SetupFlowPoint, connected?: boolean, fresh?: boolean) => (f.signin ? await d.signedIn(f.signin, fresh) : f.connect_url ? connected === true : true);
+  /**
+   * Each flow's done and dismissed state as the setup page counts it: the owner MCP's `status` lists the open ones, `connect`
+   * marks the done ones. `fresh` asks each sign-in's proxy (the page's own read after a connection); the Library and readiness
+   * reads keep the cache, which the connection itself cleared.
+   */
+  const states = async (module?: string, fresh = false) => {
     const gone = new Set(dismissed());
     return Promise.all(
       d.flows
@@ -348,7 +352,7 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
           const pairing = await pairedOf(f);
           const shown = pairing ?? confirmedPairing(f.module);
           const stored = storedDone(f.module, f.secrets ?? []);
-          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, f.connect_url ? await d.connected(f.connect_url) : undefined), shown?.paired, Object.fromEntries((f.secrets ?? []).map((x) => [x, stored]))), dismissed: gone.has(f.module) };
+          return { module: f.module, title: f.title, done: flowDone(f, await signedInOf(f, f.connect_url ? await d.connected(f.connect_url) : undefined, fresh), shown?.paired, Object.fromEntries((f.secrets ?? []).map((x) => [x, stored]))), dismissed: gone.has(f.module) };
         }),
     );
   };
@@ -365,7 +369,9 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
             const present = f.secrets?.length || advanced?.secrets?.length ? (await d.accounts.call<{ secrets: Record<string, boolean> }>("setup_status", who, { module: f.module })).secrets : {};
             // A connect path counts only if the board serves it; then its connection's state is the sign-in's.
             const connected = connect_url ? await d.connected(connect_url) : undefined;
-            const signedIn = await signedInOf(full, connected);
+            // Live: this is the read a setup page makes after a sign-in's event, and it must not answer from a cache that a read
+            // started before the sign-in landed wrote back.
+            const signedIn = await signedInOf(full, connected, true);
             // A pairing completed while no setup page was open is seen here, by whichever board reads the flows next; a read
             // that failed is no answer, so the last confirmed state stands rather than the flow reading as unpaired.
             const pairing = (await pairedOf(full)) ?? confirmedPairing(f.module);

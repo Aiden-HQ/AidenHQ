@@ -7,7 +7,7 @@ import { OrganisationPicker } from "./Organisation";
 import { ConnectButton, GoogleButton, QrCode, loopbackBrowser } from "./Connect";
 import { forgetFlows } from "./SetupButton";
 import { SetupPaths } from "./SetupPaths";
-import { useEvents } from "./events";
+import { subscribe, useEvents } from "./events";
 import { Markdown } from "./markdown";
 import { ChangeProgress, Page } from "./settings-ui";
 import type { FiledChange } from "./types";
@@ -18,6 +18,10 @@ import "./setup-flow.css";
 
 type Board = { url: string };
 
+/** How long a just-landed sign-in may show as pending before the page falls back to its Connect prompt: an expired or failed
+ * sign-in must still be retryable. */
+const PENDING_MS = 10_000;
+
 /**
  * `inline`: inside a host page (onboarding, hiring) that shows its own title: no overlay and no page header, and a module
  * with no flow calls onDone. `path`: the path a two-path flow opens on (onboarding's Slack DM needs the bot's).
@@ -26,6 +30,8 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   const [flow, setFlow] = useState<SetupFlowView | null | undefined>(undefined);
   const [board, setBoard] = useState<Board>({ url: location.origin });
   const [error, setError] = useState("");
+  // A sign-in just landed (its `connections` event): keep the Connect prompt away until a read shows it, or a bounded wait ends.
+  const [waiting, setWaiting] = useState(false);
   // A read older than one already shown is dropped: it would put back a step already done.
   const started = useRef(0);
   const shown = useRef(0);
@@ -45,8 +51,32 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
     [module, onSignIn],
   );
   useEffect(() => void load(), [load]);
-  // Its sign-in finished in the tab Connect opened, or its pairing did in another: re-read either way.
-  useEvents(["connections", "setup"], load);
+  // The read that shows the sign-in landed (or the flow was already connected): nothing left to wait for.
+  useEffect(() => {
+    if (flow?.signedIn) setWaiting(false);
+  }, [flow?.signedIn]);
+  // An expired or failed sign-in must still be retryable: the wait ends on its own, and today's Connect prompt is back.
+  useEffect(() => {
+    if (!waiting) return;
+    const t = setTimeout(() => setWaiting(false), PENDING_MS);
+    return () => clearTimeout(t);
+  }, [waiting]);
+  // A connection landed (its sign-in finished in the tab Connect opened): a flow that still has to sign in shows it is finishing
+  // rather than the Connect prompt it may have outgrown; the next read settles it, or the wait's end does. Its own listener, so
+  // the page can tell this event from a `setup` one (a save or a pairing, which never starts the wait).
+  const live = useRef({ load, flow });
+  live.current = { load, flow };
+  useEffect(
+    () =>
+      subscribe(["connections"], () => {
+        const f = live.current.flow;
+        if (f && !f.signedIn && (f.signin || f.connect_url)) setWaiting(true);
+        void live.current.load();
+      }),
+    [],
+  );
+  // Its pairing finished in another tab, or a secret was saved: re-read either way.
+  useEvents(["setup"], () => void load());
   // No flow: a module whose sign-in is one Connect (an old #/setup link), on Settings > Connections.
   const done = useRef(onDone);
   done.current = onDone;
@@ -58,7 +88,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
 
   if (inline)
     return flow ? (
-      <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} inline path={path} />
+      <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} inline path={path} />
     ) : (
       <p className="setup-hint" role="status">{error ? `Couldn't load setup: ${error}` : "Loading…"}</p>
     );
@@ -69,7 +99,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
           {flow === null && <button className="btn" onClick={onDone}>Back</button>}
         </Page>
       ) : (
-        <FlowBody flow={flow} change={change} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} path={path} />
+        <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} path={path} />
       )}
     </div>
   );
@@ -84,7 +114,7 @@ function valid(pattern: string, value: string): boolean {
   }
 }
 
-function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path }: { flow: SetupFlowView; change?: boolean; board: Board; reload: () => Promise<void>; onDone: () => void; onSignIn: () => void; inline?: boolean; path?: "basic" | "advanced" }) {
+function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inline, path }: { flow: SetupFlowView; change?: boolean; waiting?: boolean; board: Board; reload: () => Promise<void>; onDone: () => void; onSignIn: () => void; inline?: boolean; path?: "basic" | "advanced" }) {
   const [error, setError] = useState("");
   // A save that restarted the service, and the reloaded flow's own window: the longer of them is the wait.
   const [savedRestart, setSavedRestart] = useState(0);
@@ -270,13 +300,15 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
             </Step>
           )}
           {connect && (
-            <Step n={n++} title="Connect" state={flow.signedIn ? "done" : secretsDone ? "open" : "wait"}>
+            <Step n={n++} title="Connect" state={flow.signedIn ? "done" : waiting && !flow.signedIn ? "wait" : secretsDone ? "open" : "wait"}>
               {before?.next && !flow.signedIn && <Steps text={fill(before.next)} />}
               {flow.signedIn ? (
                 <div className="setup-actions setup-paired">
                   <p className="setup-ok-line">Connected.</p>
                   {flow.signin && <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "ok", offer: flow.scopes, mode: flow.signin_mode } }} />}
                 </div>
+              ) : waiting ? (
+                <p className="setup-hint" role="status">Finishing connection…</p>
               ) : secretsDone ? (
                 flow.signin ? (
                   <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />

@@ -77,6 +77,11 @@ export class McpAuth {
     return this.cached?.status;
   }
 
+  /** Drop the cached state: the next read asks the proxy. A sign-in that just finished calls it, so the reload it fires sees the new state. */
+  forget(): void {
+    this.cached = undefined;
+  }
+
   /**
    * The scopes the owner may grant on this sign-in, and the ones pre-selected. Undefined when the proxy offers no choice (it
    * asks for none, or predates the choice).
@@ -107,7 +112,7 @@ export class McpAuth {
 
   async finish(state: string, code: string): Promise<void> {
     await this.call<{ ok: true }>("POST", "/auth/finish", { state, code });
-    this.cached = undefined;
+    this.forget();
   }
 
   /** The sign-in tried live (the proxy's /auth/check: one read upstream): works, or what is wrong and the one thing to do. */
@@ -117,7 +122,7 @@ export class McpAuth {
     } catch (err) {
       return { ok: false, message: `${this.name.toLowerCase()}-mcp couldn't be asked: ${String((err as Error).message).slice(0, 150)}` };
     } finally {
-      this.cached = undefined;
+      this.forget();
     }
   }
 
@@ -128,7 +133,7 @@ export class McpAuth {
 
   async deviceState(): Promise<DeviceState> {
     const s = await this.call<DeviceState>("GET", "/auth/device");
-    if (s.state === "ok") this.cached = undefined;
+    if (s.state === "ok") this.forget();
     return s;
   }
 
@@ -149,7 +154,7 @@ export class McpAuth {
   /** Revokes the sign-in at the vendor (signins `disconnect`), or one of its accounts. */
   async disconnect(account?: string): Promise<void> {
     await this.call<{ ok: true }>("POST", "/auth/disconnect", account ? { account } : {});
-    this.cached = undefined;
+    this.forget();
   }
 }
 

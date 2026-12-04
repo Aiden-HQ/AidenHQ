@@ -390,6 +390,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * the tasks waiting on it. A kernel that doesn't answer is logged, not fatal: the next successful tool call clears the state too.
    */
   function connected(module: string) {
+    // The state read below the sign-in's card and the setup flow is cached for a minute: drop it first, so the reload the event
+    // fires asks the proxy instead of answering with the state from before the sign-in landed.
+    for (const s of allSignIns()) if (s.id === module) s.auth.forget();
+    if (module === "google") opts.google?.forget();
     store.events.emit("connections");
     void suggestRecipes(module);
     void records.connectionOk(module).catch((err) => log.warn({ err: String((err as Error).message ?? err).slice(0, 300), module }, "couldn't tell the kernel a connection is up"));
@@ -3503,7 +3507,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     orgSecrets: (module) => appliedOrganisation(module)?.clients.filter((c) => c.module === module).map((c) => c.secret) ?? [],
     // "none": the connection needs no sign-in (Grafana with grafana_source: local), so its flow is done.
     onSetupChange: () => store.events.emit("setup"),
-    signedIn: async (id) => ["ok", "none"].includes((await signInStates()).find((x) => x.id === id)?.status?.state ?? ""),
+    // `fresh`, as the setup page's own read asks: not a cache that an earlier read may have written back after the sign-in landed.
+    signedIn: async (id, fresh) => ["ok", "none"].includes((await allSignIns().find((x) => x.id === id)?.auth.status(fresh ? 0 : undefined))?.state ?? ""),
     scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
     signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,

@@ -188,6 +188,8 @@ export interface SetupFlowView {
   redirect_url?: string;
   present: Record<string, boolean>;
   signedIn: boolean;
+  /** A sign-in just landed here and the page is waiting for its next read to say so: a pending step, never the Connect prompt. */
+  pending?: boolean;
   /** Signed in, and its Reconnect may pick what to grant. */
   scopes?: boolean;
   paired: boolean;

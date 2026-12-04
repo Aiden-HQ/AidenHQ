@@ -89,4 +89,51 @@ describe("a setup page open while its flow changes", () => {
     expect(el.textContent).toContain("Telegram is set up.");
     expect(el.textContent).not.toContain("You can finish this later");
   });
+
+  it("a connections event on a not-yet-signed-in flow shows Finishing connection, not the Connect prompt, until a read says signed in", async () => {
+    // Any flow with a sign-in, not just Slack: a generic OAuth sign-in gives no Connect button on the page until its state is read.
+    const signin = (signedIn: boolean) => ({
+      module: "channel-hub", order: 20, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Connect with your account.",
+      secrets: ["hub_client_id"], fields: [], present: { hub_client_id: true }, signedIn, scopes: false, paired: false, done: signedIn, dismissed: false, signin: "hub",
+    });
+    const state = { signedIn: false };
+    const reads = { flows: 0 };
+    const fetchMock = vi.fn(async (path: string) => {
+      const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+      if (path === "/api/setup-flows") {
+        reads.flows++;
+        return json({ flows: [signin(state.signedIn)], board_url: "http://localhost:3121" });
+      }
+      if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
+    });
+    stubGlobal("fetch", fetchMock);
+    stubGlobal("EventSource", FakeEventSource);
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(SetupFlow, { module: "channel-hub", onDone: () => {}, onSignIn: () => {} })));
+    await settle();
+    // Not signed in yet: the Connect button is offered.
+    const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons()).toContain("Connect");
+
+    // The sign-in lands in the tab Connect opened. The read that follows still answers from before it settled: the page shows a
+    // pending step instead of the Connect prompt, so it doesn't read as a failed sign-in or invite a second Connect.
+    act(() => FakeEventSource.last!.emit("connections"));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 350)))); // the event's 250 ms debounce
+    await settle();
+    expect(reads.flows).toBe(2);
+    expect(el.textContent).toContain("Finishing connection…");
+    expect(buttons()).not.toContain("Connect");
+
+    // The next read shows the sign-in: the pending step becomes Connected.
+    state.signedIn = true;
+    act(() => FakeEventSource.last!.emit("connections"));
+    await act(async () => void (await new Promise((r) => setTimeout(r, 350))));
+    await settle();
+    expect(el.textContent).toContain("Connected.");
+    expect(el.textContent).not.toContain("Finishing connection…");
+  });
 });
