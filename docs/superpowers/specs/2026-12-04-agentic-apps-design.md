@@ -87,31 +87,44 @@ requests for app-to-agent, live tool reads as a complement; keep model calls out
 A module's `apps:` entry is the one definition of an app. "New app" creates a **local module** in the instance repo
 (`modules/<name>/`) holding:
 
+Illustrative (field names are the builder's; today's schema is `registry.ts`: `apps` is a list, `owner` is required,
+`api` needs callers and a health URL; tool names are each connection's real ones):
+
 ```yaml
 name: eng-metrics
 apps:
-  eng-metrics:
+  - name: eng-metrics
     path: app/                 # its code, Dockerfile, compose.yaml (built in a build box, as local module apps are today)
-    owner: eng-metrics         # the agent below; omit for an app with no agentic layer (App builder keeps its health)
+    owner: eng-metrics         # the agent below, or the App builder for an app with no agentic layer
     database: warehouse        # its own schema app_eng_metrics
     sources: [github]          # layer 1: read-only, curated views
     calls:                     # layer 2: connection tools it may call as the app
-      github: [pull_request_read, search_pull_requests]
-      slack: [slack_post]
-    actions:                   # layer 3: what a viewer can ask its agent to do
-      nudge_reviewer: { inputs: [pr], does: "Ping the requested reviewer about this PR" }
-    api: { paths: [/api/agent] }   # layer 4: its read API, a tool for agents
+      github_official: [pull_request_read]
+      slack_live: [slack_post]
+    actions:                   # layer 3: what a viewer can ask its agent to do, enforced in code
+      - name: nudge_reviewer
+        inputs: { pr: { type: string, pattern: "^[\\w.-]+/[\\w.-]+#\\d+$" } }
+        roles: [member]        # viewer roles that may trigger it
+        tools: { slack_live: [slack_post] }   # the only tools it may use
+        does: "Ping the requested reviewer about this PR"
+    api: { reads: [/api/agent] }   # layer 4: GET paths agents may query
 agents:
-  eng-metrics: { ... }         # the owning agent: handbook about this app's domain, its grants, a chat: block
+  eng-metrics: { ... }         # the owning agent: this app's domain handbook, its grants, a chat: block
 routines: { ... }              # its background jobs, on schedules or its sources' events
 ```
 
-- **The instance keeps the owner's settings per app** in `instance.yaml` `apps.<name>:` (`share`, `access` defaults,
-  `panel`): what is the owner's to set stays out of any module. Module apps can then be shared, which `scripts/edge.ts`
-  refuses today.
-- **The instance `apps.yaml` and `app_create` go.** Roadmap Keeper moves into its local module in the same change set.
-  The App builder delegates the module to the Engineer (as it already does for sensitive apps); it lands through the
-  local-module approval card, which the AI reviewer decides.
+- **The instance keeps the owner's settings per app** in `instance.yaml` `apps.<name>:` (`share`, the human `access`
+  default, `panel`), strictly validated and merged into the one compiled registry before the edge, port and connection
+  checks. Module apps can then be shared, which `scripts/edge.ts` refuses today. `access.roles` stays agent policy in the
+  module.
+- **Authority diffs cover apps.** The compile's authority diff (`scripts/compiler/authority.ts`, today app isolation only)
+  adds each app's sources, calls, actions, read paths and effective sharing, so the card shows exactly what an app gains.
+  Who decides follows the conventions unchanged: a local module lands through `kernel.apply`, decided by the AI reviewer;
+  foreign authority and the owner's own settings stay the owner's.
+- **The instance `apps.yaml`, `app_create` and `app_remove` go**, with the registry commit permission, bootstrap and
+  scanner pieces that only serve them. An upgrade step converts every install's `apps.yaml` entries into local modules
+  (names, volumes, schemas, vault paths, URLs and access rows kept), through a checkpoint release. The App builder
+  delegates new modules to the Engineer, as it already does for sensitive apps.
 - **An owning agent per agentic app.** It holds the app's domain handbook and only the grants the app needs; idle agents
   cost nothing. An app with no Ask, actions or routines has no agent of its own.
 - `agent-builder/templates/` gains an `app` template (app folder from the starter, owning agent with a `chat:` block,
@@ -120,58 +133,68 @@ routines: { ... }              # its background jobs, on schedules or its source
 ### 2. Its own database
 
 Unchanged in kind: `database: warehouse` gives role and schema `app_<name>` with full rights, `DATABASE_URL` in the vault;
-previews get their own schema, dropped with the preview. New: the starter gets the helpers every data app rewrites today
+repo-app previews keep their own schema; module apps have no previews (`previews.ts` excludes them) and this design adds
+none: a first version is tested locally on fixtures (7b) and iterated after it lands. New: the starter gets the helpers every data app rewrites today
 (see 8): a pooled client reading `/run/secrets/DATABASE_URL`, a migrations folder run at startup, and a typed `sql` tag.
 
 ### 3. Layer 1: declared sources
 
-`sources: [github]` grants the app's login `USAGE` on that source schema and `SELECT` on its views (the curated views
-agents read), nothing else; removing it revokes. apps-mcp's provisioner reconciles grants from the compiled declaration
-on every deploy, the same loop that provisions the schema. Previews get the same read grants (agents-org PRs only).
-Declaring a source is part of the module change the AI reviewer reads; no owner card. The docs claim gets fixed in the
-same PR.
+- `sources: [github]` grants the app's login `USAGE` on that source schema and `SELECT` on its catalog views (the curated
+  views agents read), nothing else. apps-mcp's loop reconciles the exact grants from the compiled declarations on every
+  tick, not only on deploy: added views, recreated views and removals (revoke) included.
+- **Which sources a shared app may declare: OWNER DECISION PENDING** (see "Open for the owner"). Recommended: a source
+  carries a `shareable` flag in its module (github, jira, the tasks catalog: yes; slack, gmail, telegram, whatsapp: no);
+  an app shared beyond the owner may declare only shareable sources, checked at compile.
+- Declaring a source is an authority line on the module card (section 1). The `docs/concepts.md` claim gets fixed in the
+  same PR.
 
 ### 4. Layer 2: connections as the app
 
-- **An app principal.** The kernel's `whoami` gains `kind: "app"`: a per-app token the platform writes to the app's vault
-  dir (`/run/secrets/AIDENHQ_APP_TOKEN`), resolving to the app with `tools` = its manifest `calls:`, intersected with the
-  connection's read/write tags exactly as `toolsFor` does for modules (`calls:` precedent, `scripts/modules.ts`
-  `callsOf`). Widening `calls:` is an authority line on the module's card.
-- **Reach.** The app reaches only the kernel's tool proxy, over a dedicated network or route; it never joins the
-  backplane (that would expose the board, Paperclip and apps-mcp). The builder picks the narrowest mechanism.
-- **Writes through the same gates.** Every app gets a standing **app task** in Paperclip (like an agent's chat task),
-  assigned to its owning agent (or the App builder). The app principal files write records on that task, so tiering,
-  the AI reviewer, the owner's veto, cards and notices all work unchanged, with the app named as requester. A pending
-  write returns its record id; the app reads the outcome through one status call. No new approval path.
+- **An app principal.** The kernel's `whoami` gains `kind: "app"`, from a per-app credential the platform writes to the
+  app's vault dir, rotated on replacement and revoked when the app is disabled or removed. Its tools are the manifest's
+  `calls:`, validated at compile by `callsOf`'s tag checks and intersected live by `toolsFor`, as for modules. Calls
+  carry the app's identity in the signed caller assertion; connection tools that require an agent id accept an app only
+  where the connection marks them app-compatible.
+- **Reach.** A dedicated kernel listener on a network only apps and the kernel join, exposing only the connection proxy
+  and the app's own record-status route. Apps keep internet egress and never join the backplane (`connects: [paperclip]`
+  today puts an app beside the board, Paperclip and apps-mcp).
+- **Writes through the same gates.** Every app gets one durable **app task** in Paperclip, assigned to its owner agent and
+  bound server-side to the app principal. The app task gives records a place to live (notices, veto keying, dedupe); it
+  grants no authority. Writes by an app file records on it with the app as requester; `computeTier` sets a floor of 1 for
+  any connection write by an app (the AI reviewer, which fails open after one retry as for agents). Approved replays
+  re-check the app's live grants. Each write carries an idempotency key; an outcome the app can't learn reads as
+  `unknown` through the status route, never as success.
 - **Who clicked** is the app's business: it records it in its own database. The kernel sees the app (no per-call person
-  tagging, per the 2026-12-03 ruling).
-- Tool replies count against the connection's own rate budget (GitHub's 20% reserve applies to background callers); the
-  proxy log names the app.
+  tagging, 2026-12-03 ruling).
+- Tool calls count against each connection's own rate budget; the proxy log names the app.
 
 ### 5. Layer 3: Ask and actions through the app's agent
 
-- **One path.** The starter's `ask(text)` and `act(name, inputs)` post to the gate (`/.aidenhq/ask`), which passes the
-  gate-verified viewer and the message to the kernel; the kernel posts it to the app's chat on its **app task** and the
-  owning agent's fast lane answers it, usually in seconds (lane deadline, then "On it…" and the answer when done). The
-  app reads replies by message id from one JSON route.
-- **A viewer's words are never the owner's.** Messages arriving on an app task are fenced as untrusted app input naming
-  the viewer, and the lane on an app task gets a narrower tool set: the agent's read tools plus the declared actions.
-  Today the lane treats every non-agent comment as the owner (`lane/chat.ts` `lineOf`); the lane learns one more speaker
-  kind, "app", rather than a per-app special case.
-- **Actions** are the manifest's named requests with inputs. The agent carries them out with its own grants; every write
-  is a record on the app task, tiered as usual. Free-text Ask that needs a write the actions don't cover becomes a task
-  for the agent's normal job, not a write in the lane.
-- **What it replaces.** `/.aidenhq/request`, `notifyOwner`, `feedback_to` and the App builder's `app-request` routine are
-  app-to-agent messages; they collapse into this path (access requests become a built-in action on every shared app,
-  answered by the App builder as today). One app-to-agent channel.
+- **Intake stays one store.** The existing `app_requests` store (gate-verified viewer, live role, rate limits) becomes the
+  one app-to-agent intake, with a `kind`: `ask` (free text), `action` (name + inputs), `access` (role request) and
+  `feedback` (the bodyless "new item in the app" signal, coalesced). It works for every app the gate fronts, not only
+  shared ones. `/.aidenhq/notify`, `feedback_to`, the narrow feedback routine and the App builder's `app-request` routine
+  are retired once their producers and open items move to it; `access` items still need a current app admin and are
+  answered by the App builder role, as today.
+- **Answered by the owning agent's fast lane.** `ask` and `action` items wake the owning agent's lane on the app task,
+  reusing the lane's scheduler and reply correlation. App provenance is stamped at trusted ingress: the lane's `lineOf`
+  already tells `other` from `owner`; app items are fenced as untrusted with the viewer named, and history, replies and
+  continuations are scoped per viewer (one thread per viewer on the app task), so viewers never see each other's turns.
+  The app reads its viewer's replies by request id from one JSON route on the gate.
+- **Free-text Ask is read-only** in the lane and its continuations: the agent's read tools only; it can suggest an action
+  but not write. The lane's usual "file a task" escape is off for app threads.
+- **Actions are enforced in code.** Each declared action has an input schema, the viewer roles allowed to trigger it and
+  the fixed tools (and argument limits) it may use. The lane gets exactly those tools for that turn; inputs are validated
+  before the model sees them; every write is a record on the app task, tiered as usual. The model decides how, never
+  what the action may touch.
 
 ### 6. Layer 4: apps as tools
 
-A new read tool `app_query(app, path)` on the apps connection: GET only, within the app's `api.paths`, signed as the
-calling agent (the existing `app_api` signing), no record, reply capped and paged like any tool. Any agent with apps read
-may call it unless the app sets roles (open by default). Apps serve `GET <path>/schema` already (write-code
-`references/apps.md`); `fleet_catalog` lists each app's paths so Aiden knows what to ask. `app_api` stays the write path
-for agents.
+A new read tool `app_query(app, path)` on the apps connection: GET only, within the app's declared `api.reads` paths,
+reusing `app_api`'s transport and signing with a read-only agent identity (never an admin scope), no record, reply capped
+at the usual ~8k characters and paged. Any agent with apps read may call it unless the app sets roles. Apps already serve
+`GET <path>/schema` (write-code `references/apps.md`); `fleet_catalog` lists each app's read paths so Aiden knows what to
+ask. `app_api` stays the agents' write path.
 
 ### 7. "New app" and the plan
 
@@ -206,11 +229,17 @@ reference, the design-system guidelines and review checklist. No rule is copied 
 - `build_guide(kind: app|teammate)`: the guide above, plus this instance's facts: connected sources and their view
   columns, connection tools by read/write, existing apps and teammates (look first), the design-system tokens.
 - `build_kit(kind)`: the `app` template and the starter as files, pinned to the instance's product version.
-- `source_sample(source, view, limit)`: a few rows of a declared view (capped, fenced), so the first version runs
-  locally on real shapes. Reads go through the same warehouse read the agents use.
-- `propose_module(name, files, plan)`: uploads the module (chunked, size-capped, paths inside `modules/<name>/`), commits
-  it to a branch of the instance repo through the code host, and files the local-module card with the plan attached.
-  Returns the card and, for an app, its preview URL once built.
+- `source_fixtures(source)`: synthetic rows generated from the source catalog's view columns and types, so the first
+  version runs locally on the real shapes. **Whether real sample rows may go to the user's own Claude: OWNER DECISION
+  PENDING** (see "Open for the owner"); the default here sends none.
+- `propose_module(name, base, files, plan)`: an owner-MCP write with fresh authorization (an admin account's token). It
+  stages a bounded, canonical file set under `modules/<name>/` against an explicit base commit, refusing symlinks,
+  secrets (the secret scanner), path escapes and name collisions; commits it through the code host; files the existing
+  `kernel.apply` card bound to that exact commit, with the plan attached; dedupes retries by content hash; and returns
+  the card's status asynchronously. A re-proposal while a card is pending replaces it (the old card closes as stale).
+  No preview: module apps have none (section 2); the app deploys once the card lands.
+- Plan-only handoff (claude.ai, or a user who wants the fleet to build) uses the existing `ask` to the App builder with
+  the plan, not a new tool.
 - Existing tools cover the rest: `apps` (status and deploys), `app_view` screenshots through `ask`, `approvals`.
 
 **The guide's phases** (what the user's Claude does):
@@ -219,15 +248,15 @@ reference, the design-system guidelines and review checklist. No rule is copied 
    what they do in it, what "done" looks like. Write the plan's outline back to them.
 2. **Look first.** Read existing apps and teammates (`build_guide` lists them). If one fits, propose extending it instead
    and stop unless the user still wants a new one.
-3. **Research.** Prior art and the data available: the declared sources' columns, `source_sample` rows, the connection
+3. **Research.** Prior art and the data available: the declared sources' columns, `source_fixtures`, the connection
    tools it would call.
 4. **Design.** The plan (screens, its own data, sources, calls, actions, the agent's jobs, who can open it), then
    wireframes the user can see (HTML mockups rendered locally or as an artifact), checked against the design-system
    guidelines. One wireframe pick by the user.
 5. **Build.** From `build_kit`, in a local folder: the module, the app, its agent's handbook and routines. Run it locally
-   against sample rows; pass the starter's lint and tests. Declare only the sources, calls and actions the plan names.
-6. **Hand over.** `propose_module`; report the card to the user; once it lands, check the preview or live app with them
-   and fix through another `propose_module` while they iterate.
+   against fixtures; pass the starter's lint and tests. Declare only the sources, calls and actions the plan names.
+6. **Hand over.** `propose_module`; report the card to the user; once it lands, check the live app with them (`apps`,
+   screenshots through `ask`) and fix through another `propose_module` while they iterate.
 7. **Let Aiden take over.** Tell the user Aiden now owns it: improvements go through Aiden (or another "Build in Claude"
    from the app's page, which copies a prompt naming the existing module).
 
@@ -254,8 +283,13 @@ What I want (my words, may be empty):
 4. When it's live, tell me what you built and that Aiden now runs and improves it.
 ```
 
-claude.ai can design with the user but has no local build; the guide tells it to hand the plan over instead
-(`propose_module` with the plan only, which files a New app task for the fleet). The same prompt works in Codex.
+claude.ai can design with the user but has no local build; the guide tells it to hand the plan to the App builder
+through `ask`. The same prompt works in Codex.
+
+**Teammates** use the same button, prompt, guide and `propose_module`: kind `teammate` serves the Architect's design-doc
+skill, agent anatomy and the `agent-builder/templates/` as the kit; the module is an agent module (handbook, skills,
+routines, grants) and lands through the same card. After landing, the hiring flow's normal setup (`set_up_teammate`)
+runs.
 
 ### 8. The starter kit
 
@@ -294,16 +328,26 @@ Each new path gets a review and one end-to-end test: the app token (scope, revoc
 network reach, source grants (only curated views; revoked on removal), app-principal writes on the app task (tiering
 and veto unchanged), and the lane's "app" speaker (fencing, narrowed tools, no owner authority).
 
-## Order (few, large PRs)
+## Order (few, large PRs, in dependency order; each trust boundary proven end to end before it switches on)
 
-1. Data: declared sources and their grants; github source tables; starter `db`/`sources` helpers.
-2. Connections as the app: app principal, reach, app task, writes, starter `tools`.
-3. Agent layers: app speaker on the lane, `/.aidenhq/ask`, actions, `app_query`; collapse requests/notify/feedback.
-4. Apps in modules: instance `apps.<name>` settings, the `app` template, move Roadmap Keeper, delete `apps.yaml` and
-   `app_create`; New app, the plan in Primer, the richer Apps page.
-5. Build in Claude: the owner MCP's `build_guide`, `build_kit`, `source_sample`, `propose_module`; the button and its
-   prompt on the Apps and hiring pages.
+1. One registry: apps in modules, instance `apps.<name>` settings, authority diffs for apps, the upgrade conversion of
+   every install's `apps.yaml` (checkpoint release), delete `apps.yaml`, `app_create`, `app_remove`; the `app` template.
+2. Data: declared sources and their reconciled grants; github source tables; starter `db`/`sources` helpers.
+3. Connections as the app: app principal, its listener and network, app task, writes and status, starter `tools`.
+4. Agent layers: one intake with kinds, app threads on the lane, Ask, enforced actions, `app_query`; retire
+   notify/feedback_to/app-request.
+5. Asking for apps and teammates: New app and the Primer plan, the richer Apps page; Build in Claude (`build_guide`,
+   `build_kit`, `source_fixtures`, `propose_module`, the button and prompt on the Apps and hiring pages).
 6. Dogfood: the owner asks for the tracker through New app.
+
+## Calls I made (from the reviews)
+
+- Every install's `apps.yaml` apps are converted automatically (one way, no shim), not only Roadmap Keeper.
+- No previews for module apps; first versions test locally on fixtures.
+- Ask threads are per viewer on the app task; free-text Ask is read-only; actions are tool-scoped in code.
+- App writes get a Tier 1 floor (the AI reviewer); the app task is context, never authority.
+- GitHub backfill: 90 days of baseline for the repos in the github module's coverage setting, within the background
+  rate reserve; the tracker shows its coverage and denominators.
 
 ## Left to the builder
 
