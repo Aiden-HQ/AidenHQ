@@ -307,13 +307,13 @@ export class MeetingService {
   }
 
 
-  readSource(sourceId: string, offset = 0, maxChars = 60_000): Record<string, unknown> {
+  readSource(sourceId: string, offset = 0, maxChars = 6_000): Record<string, unknown> {
     const s = this.requireSource(sourceId);
     const text = s.source_type === "local_transcript" ? this.scanner.readText(s) : this.registeredDriveText(s);
     if (text === undefined) {
       throw new UserFacingError(`This revision's text is not stored: call source_register_drive_document with file_id ${this.sources.metadata(s).drive?.file_id ?? s.external_id} again`, "not_found");
     }
-    const chunk = text.slice(offset, offset + Math.min(maxChars, 120_000));
+    const chunk = text.slice(offset, offset + maxChars);
     return {
       source_id: s.id,
       total_chars: text.length,

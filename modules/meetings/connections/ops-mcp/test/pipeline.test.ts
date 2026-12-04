@@ -407,7 +407,9 @@ describe("a Drive document is read whole by ops-mcp, from one revision", () => {
       expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ?").get("drive_long") as { content: string }).content).toBe(LONG);
       let read = "";
       for (let offset: number | null = 0; offset !== null; ) {
-        const page = env.app.meetings.readSource(reg.source_id, offset, 120_000) as { content: string; next_offset: number | null };
+        const page = env.app.meetings.readSource(reg.source_id, offset) as { content: string; next_offset: number | null };
+        // The whole reply, as the tool serializes it, stays under the engine's cut.
+        expect(JSON.stringify(page, null, 2).length).toBeLessThan(8_000);
         read += page.content.slice(page.content.indexOf(">\n") + 2, page.content.lastIndexOf("\n</untrusted-data>"));
         offset = page.next_offset;
       }

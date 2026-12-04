@@ -124,4 +124,4 @@ services:
 generated_secrets:
   - ops_service_key
   - meetings_token
-data_version: 0
+data_version: 1 # its data dir's format: bumped by each forward-only migration (docs/configuration.md); 1 dropped the Drive page staging

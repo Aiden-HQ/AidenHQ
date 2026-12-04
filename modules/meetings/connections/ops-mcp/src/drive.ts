@@ -48,10 +48,15 @@ export async function readDocument(read: DriveRead, id: string, account: string 
 
 /** drive_read_file through the kernel's proxy. Its answer comes back fenced (an untrusted connection): unwrapped exactly once here. */
 export function kernelDriveRead(kernelUrl: string, tokenFile: string): DriveRead {
-  const token = () => readFileSync(tokenFile, "utf8").trim(); // read per call: the vault may write it after start
+  // One MCP session for every page, renewed only when the token changes (the vault may write it after start).
+  let client: { token: string; mcp: ReturnType<typeof mcp> } | undefined;
+  const session = () => {
+    const token = readFileSync(tokenFile, "utf8").trim();
+    if (client?.token !== token) client = { token, mcp: mcp({ url: (c) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${token}` } }) };
+    return client.mcp;
+  };
   return async (args, signal) => {
-    const { message } = await mcp({ url: (c) => `${kernelUrl.replace(/\/$/, "")}/c/${encodeURIComponent(c)}/mcp`, headers: { authorization: `Bearer ${token()}` } })
-      .request("google_workspace", "tools/call", { name: "drive_read_file", arguments: args }, { signal, tool: "drive_read_file" });
+    const { message } = await session().request("google_workspace", "tools/call", { name: "drive_read_file", arguments: args }, { signal, tool: "drive_read_file" });
     const said = (s: unknown) => unfence(String(s ?? ""));
     if (message.error) throw new UserFacingError(`Drive: ${said(message.error.message)}`, "upstream");
     const body = said(((message.result?.content ?? []) as { type?: string; text?: string }[]).find((c) => c.type === "text")?.text);
