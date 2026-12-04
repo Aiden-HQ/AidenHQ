@@ -115,17 +115,20 @@ export function buildServer(p: Platform, caller: Caller, board?: Board, canary?:
     if (!board) throw new Error("the kernel isn't wired to apps-mcp");
     return board(path, body);
   };
-  const maintains = (a: App) => caller.key === a.owner || caller.roles.includes("app-requests");
-  // A feedback item is its owning agent's to read and close; the App builder handles access requests.
-  const kindsOf = (a: App) => (caller.key === a.owner ? ["access", "feedback"] : ["access"]);
+  // Access requests: the app's owner and the App builder. Feedback: the owner and the agents its app.feedback routines run as.
+  const handlesAccess = (a: App) => caller.key === a.owner || caller.roles.includes("app-requests");
+  const handlesFeedback = (a: App) => caller.key === a.owner || (a.feedback_by ?? []).includes(caller.key);
+  const maintains = (a: App) => handlesAccess(a) || handlesFeedback(a);
+  const kindsOf = (a: App) => [...(handlesAccess(a) ? ["access"] : []), ...(handlesFeedback(a) ? ["feedback"] : [])];
   const requestsOf = (name: string) => {
     const a = p.find(name);
-    if (!maintains(a)) throw new Error(`only ${a.owner} (its owner) or the app builder handles ${name}'s requests`);
+    if (!maintains(a)) throw new Error(`only ${a.owner} (its owner), the app builder or its feedback routine's agent handles ${name}'s requests`);
     return a;
   };
-  // People roles belong to a shared app.
+  // People roles belong to a shared app: its owner and the App builder.
   const peopleOf = (name: string) => {
-    const a = requestsOf(name);
+    const a = p.find(name);
+    if (!handlesAccess(a)) throw new Error(`only ${a.owner} (its owner) or the app builder handles ${name}'s people roles`);
     if (!a.share?.host) throw new Error(`${name} isn't a shared app: it has no people roles`);
     return a;
   };

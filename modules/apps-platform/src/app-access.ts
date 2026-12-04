@@ -341,7 +341,8 @@ export function createAppAccess(d: AppAccessDeps) {
     /**
      * One item into the app's intake from the gate (identity verified there; the role is re-resolved here). Feedback is
      * coalesced: one open item per app, its count bumped, so its owning agent wakes once per item it closes. An ask or action
-     * goes to the app's owning agent before it is answered here; one it couldn't be handed to is not kept.
+     * goes to the app's owning agent before it is answered here; one it couldn't be handed to is closed as declined (never
+ * deleted: its line may have reached the thread).
      */
     async request(app: string, email: string, r: { kind: RequestKind; text?: string; context?: string; action?: string; inputs?: unknown }): Promise<{ id: string; status: "open" }> {
       const who = asEmail(email);
@@ -380,7 +381,8 @@ export function createAppAccess(d: AppAccessDeps) {
         try {
           await d.asked!({ app, id, viewer: viewerOf(app, who), email: who, role, kind: r.kind, text, ...(act ? { action: { name: text, ...act } } : {}) });
         } catch (err) {
-          db.prepare("DELETE FROM app_requests WHERE id = ?").run(id);
+          // Kept, closed: its line may have reached the thread anyway, and a later reply names it among the asks it read.
+          db.prepare("UPDATE app_requests SET status = 'declined', reply = ? WHERE id = ? AND status = 'open'").run("The app's agent couldn't be reached: ask again.", id);
           log.warn({ app, err: String((err as Error).message ?? err).slice(0, 200) }, "an ask couldn't reach the app's agent");
           throw new AccessError(503, "the app's agent can't be reached right now: try again");
         }

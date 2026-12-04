@@ -98,10 +98,18 @@ test("an action is checked against the app's declaration; a viewer reads only th
   assert.deepEqual(handed[0]!.action, { name: "nudge_reviewer", does: "Ping the requested reviewer about this PR", inputs: { pr: "7" } });
   assert.equal(a.one(APP, ADMIN, r.id).status, "open");
   assert.throws(() => a.one(APP, "ann@example.com", r.id), (e: AccessError) => e.status === 404);
-  // An ask its agent couldn't be handed is not kept.
-  const down = access({ asked: async () => { throw new Error("down"); } });
-  await assert.rejects(() => down.request(APP, ADMIN, { kind: "ask", text: "hi" }), (e: AccessError) => e.status === 503);
-  assert.deepEqual(down.threads(), []);
+  // An ask its agent couldn't be handed is closed, not deleted: its line may have reached the thread (the post landed, its
+  // answer didn't), and a later reply naming it with the next ask still answers that one.
+  const lines: Asked[] = [];
+  let up = false;
+  const flaky = access({ asked: async (x: Asked) => { lines.push(x); if (!up) throw new Error("timed out after posting"); } });
+  await assert.rejects(() => flaky.request(APP, ADMIN, { kind: "ask", text: "hi" }), (e: AccessError) => e.status === 503);
+  assert.deepEqual(flaky.threads(), []);
+  assert.deepEqual([flaky.one(APP, ADMIN, lines[0]!.id).status, flaky.one(APP, ADMIN, lines[0]!.id).reply], ["declined", "The app's agent couldn't be reached: ask again."]);
+  up = true;
+  const next = await flaky.request(APP, ADMIN, { kind: "ask", text: "hi again" });
+  assert.deepEqual(flaky.answer(APP, lines[0]!.viewer, [lines[0]!.id, next.id], "Hello."), { answered: 1 });
+  assert.equal(flaky.one(APP, ADMIN, next.id).status, "answered");
 });
 
 test("refreshManifests never asks apps-mcp about a shared module service", async () => {

@@ -226,7 +226,7 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
     // The module that declares it: a module's code works the tasks its own agents made (kernel modtasks.ts).
-    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}),
+    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
     max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),
@@ -1420,6 +1420,19 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (r.event != null) { if (r.tools != null) recipeEvent(key, r, paperclip, recipeNeeds.get(key) ?? []); eventRoutine(key, r, paperclip, settings); } // else Paperclip runs it in UTC
     // Status at creation; Paperclip then owns pause/resume. Third-party routines start paused until the Library install resumes them; official ones start paused only if they declare `status: paused`.
     r.status = THIRD_PARTY.includes(r.tier) || (r.tier === "official" && r.status === "paused") ? "paused" : "active";
+  }
+  // An app's feedback handlers: the agents whose routine runs on its app.feedback event. apps-mcp lets them list and close its
+  // feedback (`feedback_by`); tasks-mcp marks what they relay to others as untrusted app feedback (`feedback_for`).
+  // Only routines decide it: a module can't declare it.
+  for (const app of apps) delete app.feedback_by;
+  for (const r of Object.values<Obj>(paperclip.routines)) {
+    if (r.event?.connection !== "apps" || !(r.event.kind ?? []).includes("app.feedback")) continue;
+    const every = !r.event.resource || r.event.resource.includes("*");
+    for (const app of apps.filter((x: Obj) => every || r.event.resource.includes(x.name))) {
+      app.feedback_by = [...new Set([...(app.feedback_by ?? []), r.agent])];
+      const agent = paperclip.agents[r.agent];
+      agent.feedback_for = [...new Set([...(agent.feedback_for ?? []), app.name])];
+    }
   }
   // The gateway's and grader's grants fields (grantEntry), checked after the overrides that may set them.
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {

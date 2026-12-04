@@ -42,6 +42,8 @@ const AppSchema = z
     compose: z.string().default("compose.yaml").refine(plainRel, "compose must be relative, without .."),
     host: z.string().default("local"),
     owner: z.string(),
+    /** The agents whose routine runs on this app's app.feedback event (compile derives it): they list and close its feedback. */
+    feedback_by: z.array(z.string()).optional(),
     feedback_to: z.never({ error: "feedback_to is gone: people's feedback wakes the app's owning agent through the app.feedback event (its routine subscribes); remove it" }).optional(),
     description: z.string(),
     port: z.number().int().min(1024).max(65535).refine((p) => p < PREVIEW_PORTS.min || p > PREVIEW_PORTS.max, `ports ${PREVIEW_PORTS.min}-${PREVIEW_PORTS.max} are the previews'`).optional(),

@@ -305,7 +305,7 @@ test("a local module's feedback_to converts in the same reviewed apply: the fiel
   const m = YAML.parse(text);
   assert.equal(m.apps[0].feedback_to, undefined);
   assert.deepEqual([m.routines["app-feedback-tracker"].agent, m.routines["app-feedback-tracker"].event], ["feedback", { connection: "apps", resource: "tracker", kind: "app.feedback" }]);
-  assert.deepEqual(m.agents.feedback.connections.apps, ["app_view", "app_status"]);
+  assert.deepEqual(m.agents.feedback.connections.apps, ["app_view", "app_status", "app_requests", "app_request_reply"]);
 });
 
 test("the owner's every-agent skill list: checked against the compiled skills, written to overrides.all.skills.add, emptied away", () => {

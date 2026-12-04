@@ -261,10 +261,12 @@ test("a local module's feedback_to converts into its agent's app.feedback routin
   const after = compile(product, dir);
   assert.doesNotMatch(read("modules/roadmap-keeper/module.yaml"), /feedback_to/);
   assert.match(read("modules/roadmap-feedback/module.yaml"), /# narrow on purpose/);
-  assert.deepEqual(YAML.parse(read("modules/roadmap-feedback/module.yaml")).agents["roadmap-feedback"].connections.apps, ["app_view", "app_api", "app_status"]);
+  assert.deepEqual(YAML.parse(read("modules/roadmap-feedback/module.yaml")).agents["roadmap-feedback"].connections.apps, ["app_view", "app_api", "app_status", "app_requests", "app_request_reply"]);
   assert.deepEqual(after.apps.apps, before.apps.apps);
   assert.deepEqual(after.paperclip.agents, before.paperclip.agents);
   assert.deepEqual(after.paperclip.routines, before.paperclip.routines);
   const r = after.paperclip.routines["app-feedback-roadmap-keeper"];
+  // The routine's agent is the app's feedback handler: apps-mcp lets it list and close the feedback, tasks-mcp marks what it relays.
+  assert.deepEqual([after.apps.apps[0].feedback_by, after.paperclip.agents["roadmap-feedback"].feedback_for], [["roadmap-feedback"], ["roadmap-keeper"]]);
   assert.deepEqual([r.agent, r.title, r.event], ["roadmap-feedback", "App feedback: roadmap-keeper", { connection: "apps", resource: ["roadmap-keeper"], kind: ["app.feedback"] }]);
 });
