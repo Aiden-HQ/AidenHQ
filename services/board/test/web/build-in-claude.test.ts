@@ -16,3 +16,10 @@ it("the copied prompt fences the owner's words, carries the connect commands and
   expect(text).not.toContain("{{kind}}");
   expect(buildPrompt(template, { kind: "teammate", description: "", origin: "https://b.example" })).toContain('kind "teammate"');
 });
+
+it("an existing app is named apart from the owner's words", () => {
+  const text = buildPrompt(template, { kind: "app", description: "Add CSV export", origin: "https://b.example", existing: "invoices" });
+  expect(text).toContain("my existing app, named `invoices`");
+  expect(text).toContain("<<<\nAdd CSV export\n>>>");
+  expect(buildPrompt(template, { kind: "app", description: "x", origin: "https://b.example" })).not.toContain("existing");
+});

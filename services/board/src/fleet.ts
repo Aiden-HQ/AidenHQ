@@ -151,8 +151,8 @@ export async function appsApi<T>(path: string, { auth = false, timeoutMs = 20_00
     if (!token) throw new Refused("refused: the apps internal token is not configured (APPS_INTERNAL_TOKEN_FILE)");
     headers.authorization = `Bearer ${token}`;
   }
-  // ignore: an unreachable apps-mcp is refused below
   if (body !== undefined) headers["content-type"] = "application/json";
+  // ignore: an unreachable apps-mcp is refused below
   const res = await fetch(`${APPS_URL}${path}`, { headers, ...(body !== undefined ? { method: "POST", body: JSON.stringify(body) } : {}), signal: AbortSignal.timeout(timeoutMs) }).catch(() => undefined);
   if (!res) throw new Refused("apps-mcp is not reachable");
   const text = await res.text();

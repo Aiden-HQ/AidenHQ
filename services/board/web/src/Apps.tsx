@@ -217,7 +217,7 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
         actions={
           <>
             <OpenAction a={a} secureCookies={secureCookies} primary />
-            <Button onClick={() => void claude.start(`Improve my existing app ${a.name}: `)}>Improve in Claude</Button>
+            <Button onClick={() => void claude.start("", a.name)}>Improve in Claude</Button>
           </>
         }
       />

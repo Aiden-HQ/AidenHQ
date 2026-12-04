@@ -11,8 +11,8 @@ const refuse = (msg: string): never => {
 };
 
 /** The code hosts' own bounds (an apply: 200 files, 1 MB a file) held under the owner MCP's 1 MB request. */
-export const PROPOSAL_LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000 };
-export const MODULE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
+const PROPOSAL_LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000 };
+const MODULE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const BASE = /^[0-9a-f]{40}$/;
 /** Text only: no NUL or other control characters but tab, newline and carriage return. */
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;

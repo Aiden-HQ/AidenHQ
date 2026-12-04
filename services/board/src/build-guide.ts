@@ -79,8 +79,11 @@ export function guidePages(kind: Kind): string[] {
 
 // ---------------------------------------------------------------- the kit
 
-/** A kit's own files: text only, never a lockfile or a folder of built output. */
-const SKIP = /(^|\/)(node_modules|dist|\.git)(\/|$)|(^|\/)(bun\.lock|package-lock\.json)$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
+/**
+ * A kit's own files: text only, never built output, a hidden file (the mount is a checkout: an ignored `.env` may sit there; only
+ * `.dockerignore` is a module's) or a package-lock the starter doesn't use. The starter's `bun.lock` is served: its Dockerfile needs it.
+ */
+const SKIP = /(^|\/)(node_modules|dist)(\/|$)|(^|\/)\.(?!dockerignore$)[^/]*|(^|\/)package-lock\.json$|(^|\/)[^/]*\.env[^/]*$|\.(png|jpe?g|gif|webp|ico|woff2?|ttf|otf|pdf|zip|gz)$/i;
 
 function walk(root: string, rel = ""): string[] {
   return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {

@@ -194,6 +194,9 @@ describe("mcp end to end", () => {
     const kit = (await call("build_kit", { kind: "teammate" })).json.result.content[0].text as string;
     expect(kit).toContain("template/triage-bot/");
     expect(kit.split("\n").some((l) => l.startsWith("starter/")), "a teammate has no starter").toBe(false);
+    const appKit = (await call("build_kit", { kind: "app" })).json.result.content[0].text as string;
+    expect(appKit, "the starter's Dockerfile needs its lockfile").toContain("starter/bun.lock");
+    expect(appKit.split("\n").some((l) => /(^|\/)\.env/.test(l)), "no hidden file").toBe(false);
     const listed = (await rpc("tools/list", {})).json.result.tools as { name: string; description: string }[];
     for (const name of ["build_guide", "build_kit", "source_sample", "propose_module"]) expect(listed.find((t) => t.name === name)!.description.length, name).toBeLessThan(600);
   });

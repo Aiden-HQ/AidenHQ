@@ -683,8 +683,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         await pc.addComment(issue.id, `**Outcome unknown:** ${String((e as Error).message).slice(0, 300)}. The kernel may still have filed this module.`).catch(() => {});
         throw new HttpError(502, `couldn't tell whether the module was filed (${issue.identifier}): ${String((e as Error).message).slice(0, 300)}`);
       }
-      // ignore: the note and the cancel are best effort; the error thrown below tells the caller
+      // ignore: the note is best effort; the error thrown below tells the caller
       await pc.addComment(issue.id, `**Not filed:** ${String((e as Error).message).slice(0, 500)}`).catch(() => {});
+      // ignore: the cancel is best effort; the error thrown below tells the caller
       await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
       throw new HttpError(422, `not filed: ${(e as Error).message}`);
     }

@@ -668,6 +668,7 @@ export function createSettingsChanges(d: SettingsDeps) {
   const proposing = new Map<string, Promise<unknown>>();
   async function proposeModule(taskId: unknown, body: unknown, credential?: unknown) {
     const name = String((body as { name?: unknown } | null)?.name ?? "");
+    // ignore: the earlier proposal's own caller got its error; this one only waits for its turn
     const turn = (proposing.get(name) ?? Promise.resolve()).catch(() => undefined).then(() => proposeOne(taskId, body, credential));
     proposing.set(name, turn);
     try { return await turn; } finally { if (proposing.get(name) === turn) proposing.delete(name); }
@@ -709,7 +710,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `module: ${p.name} (${issue.identifier ?? taskId})\n\nProposed by the owner's own Claude (propose_module) on ${issue.identifier ?? taskId}; written by the kernel from the files it sent, which compile. The plan is modules/${p.name}/PLAN.md.` });
       const r = await d.file({ repo, branch, sha }, taskId as string);
       // The old card closes only once the new one stands, so a refused re-proposal leaves the old one to decide.
-      for (const o of earlier) if (["review", "owner"].includes(o.state) && lists.close(o.id, `superseded: ${p.name} was proposed again as ${r.id} (${ident})`)) d.log?.("module proposal superseded", { module: p.name, record: o.id, by: r.id });
+      for (const o of earlier) if (["review", "owner", "approved"].includes(o.state) && lists.close(o.id, `superseded: ${p.name} was proposed again as ${r.id} (${ident})`)) d.log?.("module proposal superseded", { module: p.name, record: o.id, by: r.id });
       d.log?.("module proposed", { task: issue.identifier, module: p.name, record: r.id, tier: r.tier });
       return { record: r.id, tier: r.tier, state: r.state, sha };
     } finally {
