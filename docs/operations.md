@@ -233,41 +233,9 @@ runs, its live database is left out and its hourly dumps carry it; for a complet
 first. A Postgres volume in use (the warehouse's `pgdata`) is skipped; its nightly dump volume is copied. The secret
 vault and the notes vault are not included. The backup holds `auth.secret`, so it is mode 0700. It refuses to start
 unless the output filesystem has 1.2 times the sources' size plus 20 GB free (a full root disk crashes Paperclip's
-Postgres). Every apply ends with the same reclaim, good or not — a refused image build and a failed/reverted switch included, so a generation that never ran cannot leave its build cache and dangling layers behind (AidenHQ#2295): it prunes unused images older than 48 hours, caps the build cache at 15% of the Docker disk clamped to 20-60 GB (`ops/lib/build-cache.sh`; least recently used
-first; both the buildx `--max-used-space` and the classic builder's `--keep-storage` form are tried, since which one the CLI
-knows depends on the buildx plugin), and sweeps one-off containers. What it freed (`docker system df` before/after) is on the generation's line as `reclaimed_bytes` in `fleet_generation_status`, and it prunes the older generations' `apply-<n>.log`/`.baseline` and `local-builds/<n>.json` beyond the current pin, the last known good and the two before it. The timer's two builder prunes (`ops/prune-docker-builder.sh`, one per flag form) cap the cache at that same ceiling, so it is no longer emptied every four hours. Each prune is its own `-`-prefixed `ExecStart=`, so every one runs whatever the ones
-before it did; a last, unprefixed step (`ops/prune-docker-verify.sh`) re-reads the host — daemon answering, build cache under
-its ceiling, no one-off left — and fails the unit when a prune did nothing. `prune-docker.timer` runs the unit every four hours
-(not once a night: the peak between prunes is what crossed the alert line), so the space peak between prunes stays under
-the alert line. It also removes one-off containers — a container with no compose service and no `aidenhq.computer` label, the class a
-`docker run` without `--rm` leaves behind (WOR-9559's two syft scans) — once it has been *stopped* for over a day. It is not
-`docker container prune --filter until=`, which filters on created time and so would delete a compose service that an
-apply's generation snapshot had just stopped, and its own check reads `State.FinishedAt`; a container with no stop time
-(created and never started) is kept, since the day cannot be measured against it. It only reaches containers that carry
-the opt-in label `aidenhq.oneoff=1` (the one `ops/security-sbom.sh` puts on its scan container): a container someone
-started by hand is never removed, however old. The stop time is read again immediately before `docker rm`, so a one-off
-that was restarted in between is kept rather than deleted on a stale reading. No volume is touched (`docker rm` without
-`-v`). That step is `ops/prune-docker-containers.sh`. Apply installs changed prune units and runs the same steps after its
-rebuilds. Each prune command has its own `timeout` under the unit's `TimeoutStartSec`, so one that hangs cannot stop
-systemd reaching the later steps and the verification; the apply-time steps are bounded the same way, since `|| true`
-only helps once the command exits. The verification judges the cache on a snapshot taken immediately after the two builder
-prunes and before the image and container prunes (its own prefixed step, `prune-docker-step.sh build-cache ... docker
-system df`), so a build that grows the cache while later steps run does not read as a prune that capped nothing. That
-ceiling is 20 GB above the number the prune caps at (`aidenhq_build_cache_verify_ceiling_gb` in `ops/lib/build-cache.sh`):
-`--max-used-space` budgets only unshared records while `docker system df` counts shared ones too, so a working prune can
-land over its own target, and the headroom keeps that from reading as a failed prune. It still catches a prune that did
-nothing (an uncapped store holds 100 GB or more), while disk pressure is left to `DiskSpaceLow`/`DiskNearlyFull`. In that snapshot, over the ceiling with nothing reclaimable is a build holding
-that cache in use (the ceiling holds), while any reclaimable bytes at all mean the prune did nothing. The snapshot, its status and its invocation are one record, so a run
-is only ever judged on its own result, and the ceiling's only tolerance is the precision Docker printed the size with.
+Postgres). Every apply ends with the same reclaim, good or not — a refused image build and a failed/reverted switch included, so a generation that never ran cannot leave its build cache and dangling layers behind (AidenHQ#2295). Both it and `prune-docker.timer` (every four hours: the peak between prunes is what crossed the alert line) run `ops/prune-docker.sh`: it caps the build cache at 15% of the Docker disk clamped to 20-60 GB (least recently used first; the buildx `--max-used-space` and the classic builder's `--keep-storage` forms are tried in turn, since which one the CLI knows depends on the buildx plugin), prunes unused images older than 48 hours (computer images, labelled `aidenhq.keep=true`, are left to `ops/prune-computer-images.sh`), and removes one-off containers. Every step runs whatever the ones before it did, and a failed step (or a daemon that does not answer) fails the unit, so a prune that did nothing is a failed unit, not a silent success. The apply sources the script before it checks anything out, so a revert's older checkout still reclaims, and a failing prune never changes the apply's status. What the apply's reclaim freed (`docker system df` before/after) is on the generation's line as `reclaimed_bytes` in `fleet_generation_status`, and it prunes the older generations' `apply-<n>.log`/`.baseline` and `local-builds/<n>.json` beyond the current pin, the last known good and the two before it.
 
-Each step's exit status is recorded for the verification: the `-` prefix keeps a failure from skipping the next step, and
-the verification reads the record, so a failed prune still fails the unit without running the same 48 h prune a second
-time. The two builder forms are read as a pair: one failing is the expected `unknown flag` on a CLI that lacks that form,
-but both failing is no cap at all, and the verification fails the unit for it — under the ceiling the size alone would
-read clean. The image step is wrapped by `ops/prune-docker-step.sh`, which writes it; `ops/prune-docker-containers.sh` writes its
-own, since a container listing that failed while the daemon was unreachable can recover before the verification's
-re-listing, and that fresh listing alone would read as a clean scan. A `build-cache` snapshot that could not be read is
-reported as unknown, never as "nothing cached".
+A one-off container is one with the opt-in label `aidenhq.oneoff=1` (the one `ops/security-sbom.sh` puts on its scan container), no compose service and no `aidenhq.computer` label: the class a `docker run` without `--rm` leaves behind (two syft scans left 140 GB). It goes once it has been *stopped* for over a day, read from `State.FinishedAt` (`docker container prune --filter until=` filters on created time, so it would delete a compose service an apply's generation snapshot had just stopped); one never started is kept, and the stop time is read again immediately before `docker rm`, so a one-off restarted in between is kept. A container someone started by hand is never removed, however old, and no volume is touched (`docker rm` without `-v`). Disk pressure itself is left to `DiskSpaceLow`/`DiskNearlyFull`.
 
 `scripts/restore.sh <backup>` refuses to run while containers or the kernel are up, and moves existing state aside
 (`.pre-restore-<stamp>/`) rather than deleting it. It leaves an app volume that already exists alone. A new host can be

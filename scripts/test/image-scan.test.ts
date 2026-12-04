@@ -1,7 +1,7 @@
 // The image-scan check (the product's CI and the app CI template). Its selection step, run for real on a scratch repo: a
 // Dockerfile a PR changes is always selected, whatever its FROM (a `FROM $X` it can't resolve fails the scan; it is never
 // skipped), a module.yaml-only service image re-pin selects that registry image, and a change that touches no image selects
-// nothing. And its Dockerfile reader (supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
+// nothing. And its Dockerfile reader (modules/ci/template/.github/supply-chain/image-scan.ts), which names the only images grype pulls: it refuses
 // anything but a plain digest-pinned reference.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -10,12 +10,12 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parse } from "yaml";
-import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../supply-chain/image-scan.ts";
+import { bases, ignored, main, meets, plan, readAccepted, readExceptions } from "../../modules/ci/template/.github/supply-chain/image-scan.ts";
 
 const root = join(import.meta.dirname, "../..");
-// The product's CI: its `find` step selects the service images a module.yaml-only change re-pins (an app repo's template has
-// no modules/, so it is unchanged there).
-const findStep = () => { const { jobs } = parse(readFileSync(join(root, ".github/workflows/ci.yml"), "utf8")); return jobs.checks.steps.find((s: { id: string }) => s.id === "find").run; };
+// The product's CI: its `find` step (.github/ci/find-images.sh) selects the service images a module.yaml-only change re-pins (an app
+// repo's template has no modules/, so it is unchanged there). It runs in the scratch repository, from this checkout's script.
+const findStep = () => `bash "${join(root, ".github/ci/find-images.sh")}"`;
 // The app CI template's selection step (the same discovery bug bit it: a starter `Dockerfile.dockerignore` selected as a Dockerfile).
 const templateFindStep = () => { const { jobs } = parse(readFileSync(join(root, "modules/ci/template/.github/workflows/ci.yml"), "utf8")); return jobs["image-changes"].steps.find((s: { id: string }) => s.id === "find").run; };
 // A scratch repository of its own, with a git and a put bound to it.
@@ -31,9 +31,9 @@ const scratch = (t: { after: (f: () => void) => void }) => {
 
 test("image-changes selects a module.yaml-only service image re-pin, and never an agent-level image line", (t) => {
   const { dir, git, put, env } = scratch(t);
-  // The step reads services.run through the repository's own parser (scripts/supply-chain/pins.ts), as CI runs it.
-  put("scripts/supply-chain/pins.ts", readFileSync(join(root, "scripts/supply-chain/pins.ts"), "utf8"));
-  put("scripts/supply-chain/best-version.ts", readFileSync(join(root, "scripts/supply-chain/best-version.ts"), "utf8"));
+  // The step reads services.run through the repository's own parser (modules/ci/template/.github/supply-chain/pins.ts), as CI runs it.
+  put("modules/ci/template/.github/supply-chain/pins.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/pins.ts"), "utf8"));
+  put("modules/ci/template/.github/supply-chain/best-version.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/best-version.ts"), "utf8"));
   // The step reads the computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) from the checkout too.
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   put("services/computer/images/agent-base/Dockerfile", "FROM node:24\n");
@@ -51,7 +51,7 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim();
   };
   // A docs-only change, and a change to the agent-level `image:` line alone, select nothing.
@@ -88,15 +88,15 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
 
 test("a changed engineer or session computer Dockerfile emits its base chain's named contexts", (t) => {
   const { dir, git, put, env } = scratch(t);
-  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   // The chain as it is built: session FROM engineer, engineer FROM agent-base; agent-base carries the starter from a named context.
   const img = (name: string) => `services/computer/images/${name}/Dockerfile`;
   put(img("browser"), `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
   put(img("agent-base"), "FROM aidenhq/computer-browser\nCOPY --from=app-starter /app /app\n");
-  put(img("engineer"), "FROM aidenhq/computer-agent-base\n");
+  put(img("engineer"), "FROM aidenhq/computer-agent-base\nCOPY --from=code-review-recipe . /r\n");
   put(img("session"), "FROM aidenhq/computer-engineer\n");
-  for (const [name, d] of Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" })) {
+  for (const [name, d] of Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval", "code-review-recipe": "modules/code-review/recipe" })) {
     put(`${d}/package.json`, `{"name":"${name}"}\n`);
     put(`${d}/.dockerignore`, "node_modules\n");
   }
@@ -107,17 +107,18 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
   const select = () => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", findStep()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     const lines = readFileSync(out, "utf8").trim().split("\n");
     const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
     return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
   };
-  // agent-base names the contexts itself; each other image names none and inherits them through its FROM chain, keyed by agent-base.
+  // Each image emits its own contexts and its FROM chain's: engineer adds the recipe, which session inherits from it.
+  const recipe = img("engineer") + ":code-review-recipe=modules/code-review/recipe";
   const agentBase = [img("agent-base") + ":app-starter=modules/apps-platform/starter", img("agent-base") + ":design-eval=modules/design/eval", img("agent-base") + ":design-system=modules/apps-platform/design-system"].sort();
   for (const name of ["agent-base", "engineer", "session"]) {
     put(img(name), readFileSync(join(dir, img(name)), "utf8") + `# change ${name}\n`);
     git("commit", "-qam", `change ${name}`);
-    assert.deepEqual(select(), { dockerfiles: img(name), contexts: [...agentBase] }, `a changed ${name} Dockerfile carries its chain's contexts`);
+    assert.deepEqual(select(), { dockerfiles: img(name), contexts: (name === "agent-base" ? [...agentBase] : [...agentBase, recipe]).sort() }, `a changed ${name} Dockerfile carries its chain's contexts`);
   }
   // A Dockerfile outside the computer images' chain emits none.
   put("services/other/Dockerfile", `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
@@ -129,13 +130,13 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
   git("commit", "-qam", "remap");
   assert.deepEqual(select().dockerfiles.split(" ").sort(), ["agent-base", "browser", "engineer", "session"].map(img).sort());
   // And the scan resolves the chain with exactly those contexts, as CI passes them: the base's COPY --from=app-starter finds it.
-  const contexts = new Map([["services/computer/images/agent-base/Dockerfile", new Map(Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" }))]]);
+  const contexts = new Map([["services/computer/images/agent-base/Dockerfile", new Map(Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" }))], [img("engineer"), new Map([["code-review-recipe", "modules/code-review/recipe"]])]]);
   const local = new Map(Object.entries({ "aidenhq/computer-browser": img("browser"), "aidenhq/computer-agent-base": img("agent-base"), "aidenhq/computer-engineer": img("engineer"), "aidenhq/computer-session": img("session") }));
   for (const name of ["engineer", "session"]) {
     const { dirs, notes } = plan([img(name)], { root: dir, local, contexts });
     // The chain resolves to every Dockerfile it visits and to each agent-base context; the starter is where the base copies from.
     const chain = name === "session" ? ["session", "engineer", "agent-base"] : ["engineer", "agent-base"];
-    assert.deepEqual([...dirs].sort(), ["modules/apps-platform/design-system", "modules/apps-platform/starter", "modules/design/eval", dirname(img("browser")), ...chain.map((i) => dirname(img(i)))].sort());
+    assert.deepEqual([...dirs].sort(), ["modules/apps-platform/design-system", "modules/apps-platform/starter", "modules/design/eval", ...(name === "session" || name === "engineer" ? ["modules/code-review/recipe"] : []), dirname(img("browser")), ...chain.map((i) => dirname(img(i)))].sort());
     assert.ok(notes.some((n) => n.includes(img("agent-base"))), "the chain reaches agent-base");
   }
 });
@@ -145,7 +146,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   // The starter ships `Dockerfile.dockerignore` beside its `Dockerfile`: a Dockerfile-specific ignore file. The discovery glob
   // matches it as a Dockerfile (`[Dd]ockerfile*`), and the scanner aborts on it with `no FROM line`. A change to the ignore file
   // itself, or to the starter's root `.dockerignore` (its named build context's filter), must still scan the Dockerfile.
-  for (const f of ["pins.ts", "best-version.ts"]) put(`scripts/supply-chain/${f}`, readFileSync(join(root, `scripts/supply-chain/${f}`), "utf8"));
+  for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
   const starters = "modules/apps-platform/starter";
   put(`${starters}/Dockerfile`, "FROM node:24\n");
@@ -158,7 +159,7 @@ test("neither selection step passes a Dockerfile-specific ignore file to the sca
   const select = (step: () => string) => {
     const head = git("rev-parse", "HEAD"), out = join(dir, "out");
     writeFileSync(out, "");
-    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request" }, stdio: "pipe" });
+    execFileSync("bash", ["-c", step()], { cwd: dir, env: { ...env, BASE_SHA: base, PR_BASE: base, HEAD_SHA: head, GITHUB_OUTPUT: out, GITHUB_EVENT_NAME: "pull_request", GITHUB_REF: "refs/pull/1/merge" }, stdio: "pipe" });
     return readFileSync(out, "utf8").trim().split("\n")[0];
   };
   // A change to the starter's root `.dockerignore` (its named context's filter) scans its Dockerfile, once: never the ignore

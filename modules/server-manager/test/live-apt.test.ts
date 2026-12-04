@@ -148,9 +148,8 @@ test("§14 live smoke: the exact UPDATE_ARGV and installCommand run against real
     assert.match(auditBroken, /smoke-broken/, "the half-configured package is what dpkg --audit reports");
     const rec: PatchArgs = { machine: "smoke", mode: "security", reboot_policy: "auto", fingerprint: "", packages: [PINNED], hash: hashOf([{ name: "smoke-pkg", version: "2.0" }]) };
     const fresh = {
-      list: [{ name: "smoke-pkg", version: "2.0" }], hash: rec.hash, downloaded_bytes: downloaded,
+      list: [{ name: "smoke-pkg", version: "2.0" }], downloaded_bytes: downloaded,
       disk: { root_free_gb: 20, boot_free_gb: null }, simulation: sim, installed: new Map([["smoke-pkg", "1.0"]]),
-      holds: [], unattended_upgrades: false, reboot_needed: false,
     };
     // What the module's own read yields on real apt: no estimate, so the gate refuses rather than guess the space. This is the
     // defect the separate fix addresses; the test records it rather than papering over it with a made-up zero.

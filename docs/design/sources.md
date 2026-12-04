@@ -59,13 +59,13 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 - **Text caps.** Long text is cut to about 4 KB with a `*_truncated` flag and a URL for the rest.
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
   commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
-  last good pass, whether the latest failed, and its expected pass interval (the median gap between its good passes in the
-  last 24 h, whole minutes, null under 3 good passes); the Fleet Steward's detector raises a stale or failing source, and a
-  failing pass is only an outage past twice the source's own interval (never under 15 minutes, never over 60, and slack's
-  fixed hour).
+  last good pass and whether the latest failed; the Fleet Steward's detector raises a stale or failing source, and a failing
+  pass is only an outage 30 minutes after the last good one (slack's is an hour).
   The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
   `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
-  pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
+  pass is retired, so its detector key recovers within one tick instead of after the 8-day window. A scope left behind by a
+  rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
+  last good pass, so one failure with nothing after it is not "every pass has failed".
   A writer whose API gives a reliable total for a scope it read to its end records `total` and `fetched` on that pass
   (`SourceStore.run`'s `pass.complete`; HubSpot first); the Fleet Steward flags a scope whose last two such passes both fetched fewer.
 

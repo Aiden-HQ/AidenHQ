@@ -9,6 +9,16 @@ export const GATE_CHECK = "ci-required";
 /** The product's PR-metadata job: its title check (and the supply-chain checks), the one job an `edited` run still runs. */
 export const POLICY_CHECK = "policy";
 
+/** The conclusions a check run fails a head on: a re-run is the recovery for the transient ones. */
+export const FAILING_CONCLUSIONS = new Set(["FAILURE", "ERROR", "CANCELLED", "TIMED_OUT", "ACTION_REQUIRED", "STARTUP_FAILURE"]);
+/** The head's check rollup as a GraphQL selection: every field a reader here, the merge gate and the PR watcher use. */
+export const ROLLUP_FIELDS = "statusCheckRollup { state contexts(first: 100) { pageInfo { hasNextPage } nodes { __typename ... on CheckRun { id databaseId name status conclusion startedAt completedAt checkSuite { workflowRun { databaseId } } } ... on StatusContext { context state description createdAt } } } }";
+/** A PR's head rollup, as read with `commits(last: 1) { nodes { commit { ROLLUP_FIELDS } } }`. */
+export const rollupOf = (pr: Json): Json => pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup;
+/** A rollup node that is red: a completed check run with a failing conclusion, or a failed or errored status other than code review's mirror. */
+export const isRedNode = (n: Json): boolean =>
+  n.__typename === "CheckRun" ? n.status === "COMPLETED" && FAILING_CONCLUSIONS.has(String(n.conclusion ?? "")) : ["FAILURE", "ERROR"].includes(n.state) && n.context !== CODE_REVIEW_STATUS;
+
 export const contextStatus = (n: Json): string | null | undefined => (n.__typename === "CheckRun" ? (n.status === "COMPLETED" ? n.conclusion : "PENDING") : n.state);
 
 /** Which judgement a context is: a check run and a status context that share a name are different judgements, both counted. */
@@ -98,7 +108,7 @@ export function judgedOnHead<T extends { name?: string; kind?: "run" | "status";
 const IMAGE_FILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 /** `image-scan` skipped on a PR that changes an image definition (or whose files weren't read): nothing was scanned. The newest report that judged the head decides (judgedOnHead). A truncated file list is answered on the pages read (paging is the caller's). Deleting an image definition is not a change: the workflow selects Dockerfiles from the head's tree, so no commit could unskip it. A missing `changeType` counts as a change (fail closed). */
 export function skippedImageScan(pr: Json): boolean {
-  const nodes = pr.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes ?? [];
+  const nodes = rollupOf(pr)?.contexts?.nodes ?? [];
   const scans = latestChecks(judgedOnHead(contextChecks({ contexts: { nodes } })).filter((c) => c.name === "image-scan"));
   if (!scans.some((c) => c.status === "SKIPPED")) return false;
   // No file list at all (ship's list read carries none) is no evidence: the full PR read answers instead.

@@ -5,6 +5,7 @@
 // a public POST can be exercised end to end (a plain-string caller reaches any route the app serves). An app's optional
 // `member_paths` extends that member grant to public routes outside its agent API. apps-mcp signs the call's identity token
 // (identity.ts: agent:<key>, bound to this method and path) and adds it to the request; the agent never sees it.
+import { script } from "./scripts.js";
 import { IDENTITY_HEADER, memberScope, type Sign } from "./identity.js";
 import type { App } from "./registry.js";
 
@@ -164,4 +165,4 @@ export async function callApi(app: App, callerKey: string, req: { method: Method
 }
 
 /** The one-shot request inside the app's network: reads the request JSON on stdin (never argv), prints only {status, headers, body}. */
-export const SEND_SCRIPT = `let s="";process.stdin.on("data",c=>s+=c).on("end",async()=>{const r=JSON.parse(s);try{const res=await fetch(r.url,{method:r.method,headers:r.headers,body:r.body,redirect:"manual",signal:AbortSignal.timeout(r.timeout||${TIMEOUT_MS})});const t=await res.text();process.stdout.write(JSON.stringify({status:res.status,headers:(()=>{const h=Object.create(null);for(const [k,v] of res.headers){(h[k]??=[]).push(String(v).slice(0,8192))}return h})(),body:t.slice(0,${BODY_CAP * 2})}))}catch(e){process.stdout.write(JSON.stringify({status:0,headers:{},body:String(e&&e.message||e)}))}})`;
+export const SEND_SCRIPT = script({ timeoutMs: TIMEOUT_MS, bodyCap: BODY_CAP }, "send");

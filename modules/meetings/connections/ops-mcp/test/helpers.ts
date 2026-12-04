@@ -5,6 +5,7 @@ import pino from "pino";
 import { type App, createApp } from "../src/app.js";
 import { type Config, ConfigSchema } from "../src/config.js";
 import { openDb } from "../src/db/db.js";
+import type { DriveRead } from "../src/drive.js";
 import type { CalendarEvent } from "../src/matching/types.js";
 import type { CreateIssueInput, IssueComment, IssueRef, PaperclipApi } from "../src/paperclip/api.js";
 
@@ -77,7 +78,7 @@ export interface Env {
   now: { ms: number };
 }
 
-export function makeEnv(overrides: Partial<{ routing: string; cfg: Record<string, unknown> }> = {}): Env {
+export function makeEnv(overrides: Partial<{ routing: string; cfg: Record<string, unknown>; drive: DriveRead }> = {}): Env {
   const dir = mkdtempSync(join(tmpdir(), "ops-mcp-test-"));
   const transcripts = join(dir, "transcripts");
   const vault = join(dir, "vault");
@@ -108,7 +109,7 @@ export function makeEnv(overrides: Partial<{ routing: string; cfg: Record<string
   });
   const paperclip = new FakePaperclip();
   const now = { ms: Date.parse("2026-10-04T14:40:00+02:00") };
-  const app = createApp(cfg, silentLog, { db: openDb(":memory:"), paperclip, now: () => now.ms });
+  const app = createApp(cfg, silentLog, { db: openDb(":memory:"), paperclip, now: () => now.ms, drive: overrides.drive });
   return { dir, transcripts, vault, cfg, app, paperclip, now };
 }
 

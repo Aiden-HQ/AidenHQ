@@ -292,3 +292,10 @@ test("the own-part task_finish refusal names a tool the Engineer is granted (#21
   const grant = /paperclip_tasks:\s*\[([^\]]*)\]/.exec(engineer)?.[1].split(",").map((t) => t.trim()) ?? [];
   for (const t of named) assert.ok(grant.includes(t), `the Engineer's own-part refusal names ${t}, which its paperclip_tasks does not grant`);
 });
+
+test("task_wait passes a typed `on` to the kernel as sent, and refuses one in words", async () => {
+  const on = { ref: "acme/widgets#12", until: "merged" };
+  assert.equal((await call("task_wait", { reason: "the fix lands", on })).error, undefined);
+  assert.deepEqual(waits.at(-1), { reason: "the fix lands", on });
+  assert.match((await call("task_wait", { reason: "the fix lands", on: "PR acme/widgets#12 merges" })).error, /expected object/);
+});

@@ -177,4 +177,12 @@ UPDATE sources SET status = 'pending', status_detail = NULL, attempts = 0 WHERE 
 DROP TABLE recheck;
 `,
   },
+  {
+    // Drive documents are read whole by ops-mcp itself (drive.ts): only complete texts are kept.
+    version: 6,
+    sql: `
+DELETE FROM drive_registrations WHERE complete = 0;
+ALTER TABLE drive_registrations DROP COLUMN complete;
+`,
+  },
 ];

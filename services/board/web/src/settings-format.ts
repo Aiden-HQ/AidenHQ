@@ -3,24 +3,14 @@
 import { hasBounds } from "@aidenhq/sdk/number-setting";
 import { describeCron } from "@aidenhq/sdk/schedule";
 import { clockFormat } from "./time-format.js";
-import type { AgentSettings, SettingChange, SettingRow } from "./types.js";
+import type { SettingChange, SettingRow } from "./types.js";
+import { plural } from "./format";
 
 /** A cron line in plain words, in the owner's clock format (describeCron). */
 export const cronText = (cron: string) => describeCron(cron, clockFormat());
 
 /** "openrouter/~deepseek/deepseek-flash-latest" → "deepseek-flash": the part a person recognizes. */
 export const modelShort = (id: string) => (id ? id.split("/").at(-1)!.replace(/^~/, "").replace(/-latest$/, "") : "");
-
-/** When an agent wakes, in a few words: its heartbeat and its routines' schedules, the rest as "+N". */
-export function wakeText(a: AgentSettings): { text: string; full: string[] } {
-  const parts: { text: string; raw: string }[] = [];
-  if (a.heartbeatHours) parts.push({ text: `every ${a.heartbeatHours}h`, raw: "heartbeat" });
-  for (const r of a.routines.filter((x) => !x.key.startsWith("heartbeat-")))
-    for (const s of r.schedules) parts.push({ text: cronText(s.cron), raw: `${r.title}: ${s.cron}${s.timezone ? ` (${s.timezone})` : ""}` });
-  if (!parts.length) return { text: a.routines.some((r) => r.webhook) ? "on an event" : "when asked", full: [] };
-  const shown = [...new Set(parts.map((p) => p.text))];
-  return { text: shown.length > 2 ? `${shown.slice(0, 2).join(", ")} +${shown.length - 2}` : shown.join(", "), full: parts.map((p) => `${p.text}  (${p.raw})`) };
-}
 
 /** A value as YAML would write it, for the preview (the board writes the real lines with a YAML library). */
 export function yamlValue(v: unknown): string {
@@ -32,7 +22,6 @@ export function yamlValue(v: unknown): string {
 }
 
 const MAX_LISTED = 3;
-const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
 const itemName = (x: unknown): string => {
   if (x && typeof x === "object") {
     const o = x as Record<string, unknown>;

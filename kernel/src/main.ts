@@ -132,8 +132,10 @@ import { createHosted, hostedRuntime } from "./kube/hosted.ts";
 import { kubeRun, kubeRunSync } from "./kube/exec.ts";
 import { dnsResolver, kubeApply, ready as hostedReady } from "./kube/apply.ts";
 import { boxListener } from "./kube/box.ts";
+import { sendJson } from "./http.ts";
 
 const log = (msg: string, fields: Record<string, unknown> = {}) => console.log(new Date().toISOString(), msg, JSON.stringify(fields));
+const errText = (e: unknown) => String((e as Error)?.message ?? e).slice(0, 300);
 
 const controlUrl = env("PAPERCLIP_URL", "http://127.0.0.1:3100");
 const launcherUrl = env("AIDENHQ_LAUNCHER_URL", "http://10.231.0.1:8199"); // the computer launcher: jobs' and checks' boxes
@@ -200,7 +202,7 @@ const events = createEvents({
 // The log takes and serves events at once: activation moves any legacy router's tables aside (events.ts) and stays off, with the
 // reason on every 503, only when they could not be moved; only wakes and sweeps wait for the previous kernel to exit (below).
 const eventsOn = (async function start(): Promise<boolean> {
-  try { return await events.activate(); } catch (e) { log("events start failed; tried again", { err: String((e as Error).message).slice(0, 300) }); await new Promise((r) => setTimeout(r, 10_000)); return start(); }
+  try { return await events.activate(); } catch (e) { log("events start failed; tried again", { err: errText(e) }); await new Promise((r) => setTimeout(r, 10_000)); return start(); }
 })();
 eventsStore.onAppend(() => { if (previousGone()) events.appended(); });
 // Flow's fact log (facts.ts) on the same file, so a kernel change and its fact commit together.
@@ -235,7 +237,7 @@ const polledKey = (holder: string) => {
 const taskStates = createTaskStateRead({ file: path.join(dataDir, "kernel", "kernel.db"), stages, agent: paperclipAgent, polled: polledKey });
 // A write's notices on its task (notices.ts): durable, sent every few seconds and as soon as one is queued.
 const notices = createNotices({ db: records.db, api: (m, p, b) => ownerApi(m, p, b), alert: (text) => notify.queue({ kind: "alert", text }), log });
-const sendNotices = () => void notices.send().catch((e: Error) => log("task notices failed", { err: String(e.message ?? e).slice(0, 300) }));
+const sendNotices = () => void notices.send().catch((e) => log("task notices failed", { err: errText(e) }));
 const onTask = {
   // A task gone (404) is closed; any other failed read throws with its status, so a blip never reads as "closed".
   open: async (task: string) => {
@@ -330,6 +332,7 @@ const writes = createWrites({
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
 const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
+  notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
   live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
   shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
 replay = proxy.replay as never;
@@ -350,11 +353,6 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
 const toOwner = (kind: "alert" | "done") => (text: string) => notify.queue({ kind, text });
-// The runner's state root can't be made (a reclaim removed it, or another user owns it): one alert per episode, naming the
-// path, its owner and mode, and the uid the kernel runs as, so the owner can fix it instead of every job failing unseen. The
-// key names the episode: the owner channel drops an alert key it already sent within the hour, so a second outage an hour or
-// even a minute later must not reuse the first one's.
-const warnStateNeed = (e: Error, episode: string) => notify.queue({ kind: "alert", text: `Jobs on this host can't start: ${e.message}. Recreate it as this user (mode 0700) or fix its owner and mode.`, dedupe_key: `runner-state-dir:${episode}` });
 // A judgement a task can't make for itself (a parked target, an agent's wait on its delegator or the owner) reaches whoever
 // can make it, once (escalate.ts).
 // A task as the control plane has it now (undefined when gone; throws when it can't be read now): escalate and connection state.
@@ -402,6 +400,8 @@ const advisories = createAdvisories({ db: records.db, repo, catalog: path.join(c
 const timers: NodeJS.Timeout[] = [];
 const every = (fn: () => void, ms: number) => timers.push(setInterval(fn, ms).unref());
 const once = (fn: () => void, ms: number) => timers.push(setTimeout(fn, ms).unref());
+/** `fn` every `ms`; a failed pass is logged as "<what> failed". */
+const loop = (what: string, fn: () => Promise<unknown>, ms: number) => every(() => void fn().catch((e) => log(`${what} failed`, { err: errText(e) })), ms);
 every(sendNotices, 5_000);
 // Facts are kept 400 days (docs/design/flow.md §8).
 every(() => { try { facts.prune(); } catch (e) { log("facts prune failed", { error: String((e as Error).message) }); } }, 864e5);
@@ -437,11 +437,11 @@ const selfHosted = !hostedRuntime(env);
 if (selfHosted) every(() => void advisories.tick(), 10 * 60_000);
 // The event log's sweep once the previous kernel has exited (and the log is on): at once and every minute.
 afterPrevious(() => {
-  const sweep = () => void events.sweep().catch((e: Error) => log("events sweep failed", { err: String(e.message).slice(0, 300) }));
+  const sweep = () => void events.sweep().catch((e) => log("events sweep failed", { err: errText(e) }));
   void eventsOn.then((on) => { if (on) { sweep(); every(sweep, SWEEP_MS); } });
 });
 // The instance's products map (instance.yaml `projects:`): a repo moved into a product moves its project, at start and after an apply.
-every(() => void projects.sync().catch((e: Error) => log("project sync failed", { err: e.message })), 60_000);
+loop("project sync", () => projects.sync(), 60_000);
 if (selfHosted) once(() => void advisories.tick(), 30_000);
 // The public front door's certificate (exposure public, compiled into config/exposure; the IP is the host's .env): hourly.
 const certWatch = createCertWatch({
@@ -461,7 +461,7 @@ const summon = createSummon({
   chief: () => { const a = grantsTable().agents ?? {}, id = chiefOfStaff(a); return id ? a[id]?.key : undefined; },
 });
 // Only once the previous kernel has exited (a claim accepted during a drain waits for the next pass): one process files a row.
-const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e: Error) => log("summon pass failed", { err: String(e.message).slice(0, 300) }));
+const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve()).catch((e) => log("summon pass failed", { err: errText(e) }));
 // Once the previous kernel has exited (it may be filing the same rows): at once (claimed rows left by a restart), then every 2 s.
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
 const updates = createUpdates({
@@ -479,7 +479,7 @@ const updates = createUpdates({
   record: (id) => records.get(id),
   close: (task, body, status) => moduleTasks.close("kernel", task, { status, body }),
 });
-const updatesTick = () => void updates.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
+const updatesTick = () => void updates.tick().catch((e) => log("update pass failed", { err: errText(e) }));
 if (selfHosted) {
   every(updatesTick, 5 * 60_000);
   once(updatesTick, 60_000);
@@ -538,9 +538,8 @@ const launcherCall = hosted?.computers.call ?? launcherClient(launcherUrl, () =>
 const tasksDir = path.join(sandbox.workDir, "tasks"), localScratch = path.join(sandbox.workDir, "codehost-scratch");
 mkdirSync(localScratch, { recursive: true });
 // The runner's state root and its logs (the engine homes and job logs live there): made 0700 at start, beside the other
-// startup directories, so a reclaim that removed them doesn't wait for the first job to find out. A root that still can't be
-// made is one owner alert; the first launch reports the same way (`stateNeed` below).
-try { ensureStateDirs(sandbox.stateDir, warnStateNeed); } catch (e) { log("WARNING: the runner state directory can't be made", { err: (e as Error).message }); }
+// startup directories, so a reclaim that removed them doesn't wait for the first job to find out.
+try { ensureStateDirs(sandbox.stateDir); } catch (e) { log("WARNING: the runner state directory can't be made", { err: (e as Error).message }); }
 const instanceRemote = env("AIDENHQ_INSTANCE_REMOTE", "");
 const localCode = codehostLocal({
   fact: localFacts(facts, projects),
@@ -569,7 +568,7 @@ const localMerge = () => localMergePass({
   restart: (c) => localCode.checks(c.repo, c.head, c.base, true),
   log,
 });
-every(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e: Error) => log("local auto-merge pass failed", { err: String(e.message ?? e).slice(0, 300) })), 60_000);
+every(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch((e) => log("local auto-merge pass failed", { err: errText(e) })), 60_000);
 once(() => void (localHost() ? localMerge() : Promise.resolve({ filed: [], restarted: [], skipped: [] })).catch(() => {}), 90_000);
 // A kernel-admitted job's computer (boxes.ts): made below, once the gateway it needs is up; a job that ends releases it.
 let boxes: Boxes | undefined;
@@ -602,7 +601,7 @@ let ringWakes = () => {};   // wakes.ts `ring`, set once the wake inbox exists (
 const jobs = createJobs({
   // A failed run's box is inspected for its State (OOMKilled, exit, error) and its memory limit, so its failure names why it died;
   // a hosted box has no docker and reports nothing, leaving its run's log text as the message.
-  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, stateNeed: (e, episode) => warnStateNeed(e, episode), inspect: hosted ? async () => undefined : dockerInspect, ...(hosted ? { kube: hosted.computers } : {}),
+  db: records.db, cfg: sandbox, log, facts, agentKey, boxWrap: BOX_EXEC_WRAP, onEnd: (id) => { boxes?.ended(id); ringWakes(); }, mayDispatch, inspect: hosted ? async () => undefined : dockerInspect, ...(hosted ? { kube: hosted.computers } : {}),
   budget: (id) => meter.budget(id), onTurn: (id, more) => meter.turn(id, more), onBegin: (id) => meter.begin(id), onDue: (id) => meter.due(id), beforeEnd: (id) => meter.end(id),
   cp: {
     task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); return r.ok ? ((await r.json()) as never) : undefined; },
@@ -642,7 +641,7 @@ let polling = false;
 every(() => {
   if (polling) return;
   polling = true;
-  void wakes.poll(drainSignal.signal).catch((e: Error) => log("wake poll failed", { err: String(e.message ?? e).slice(0, 300) })).finally(() => { polling = false; });
+  void wakes.poll(drainSignal.signal).catch((e) => log("wake poll failed", { err: errText(e) })).finally(() => { polling = false; });
 }, (Number(env("AIDENHQ_WAKE_POLL_SECONDS", "")) || 60) * 1000);
 // No idle agent-held task (idle.ts): agents' own waits (POST /v1/wait), and the idle sweep every 5 minutes.
 const idle = createIdle({ db: records.db, facts, state: taskStates, wakes, owner: ownerApi, team: (id) => Boolean(grantsTable().agents?.[id]?.team), escalate, product: baseRepos.product ?? "", log });
@@ -686,7 +685,7 @@ let sweeping = false;
 every(() => {
   if (sweeping) return;
   sweeping = true;
-  void idle.sweep().catch((e: Error) => log("idle sweep failed", { err: e.message })).finally(() => { sweeping = false; });
+  void idle.sweep().catch((e) => log("idle sweep failed", { err: errText(e) })).finally(() => { sweeping = false; });
 }, 5 * 60_000);
 // The disk stays bounded (workspaces.ts): closed and idle tasks' workspaces, cache layers, engine homes and left check folders
 // go, sooner when a disk is over PRESSURE. Every 15 minutes, and once soon after start; one pass at a time.
@@ -705,7 +704,7 @@ let diskSweeping = false;
 const sweepDisk = () => {
   if (diskSweeping) return;
   diskSweeping = true;
-  void sweepFolders().catch((e: Error) => log("disk sweep failed", { err: e.message })).finally(() => { diskSweeping = false; });
+  void sweepFolders().catch((e) => log("disk sweep failed", { err: errText(e) })).finally(() => { diskSweeping = false; });
   try { pruneSkillRuntimes({ companiesDir: path.join(dataDir, "paperclip/instances/default/companies"), log }); } catch (e) { log("skill runtime prune failed", { err: (e as Error).message }); }
 };
 every(sweepDisk, 15 * 60_000);
@@ -866,7 +865,6 @@ boxes = createBoxes({
     branches: ((r.args as { only?: { repo: string; branch: string; sha: string }[] } | null)?.only ?? []).map(({ repo, branch, sha }) => ({ repo, branch, sha })),
     outcome: String(r.outcome?.text ?? ""), filed: r.created_at, landed: r.updated_at,
   })).sort((x, y) => (x.landed < y.landed ? 1 : x.landed > y.landed ? -1 : 0)),
-  stateNeed: (e, episode) => warnStateNeed(e, episode),
   attachments: {
     list: async (task) => (await cpJson(`/api/issues/${encodeURIComponent(task)}/attachments`)) as { originalFilename?: string; byteSize?: number }[],
     add: async (task, name, type, data) => {
@@ -903,7 +901,7 @@ const admission = createAdmission({
     return (await r.json()) as never;
   } },
 });
-afterPrevious(() => void admission.recover().catch((e: Error) => log("WARNING: couldn't recover the previous kernel's admitted jobs", { err: e.message })));
+afterPrevious(() => void admission.recover().catch((e) => log("WARNING: couldn't recover the previous kernel's admitted jobs", { err: errText(e) })));
 const stopTending = boxes.start();
 // The GitHub code host's operations, brokered for modules under their own codehost grants (codehost.ts).
 const codehost = createCodehost({ repos: codehostRepos, grants: codehostGrants, kind: () => Object.values(moduleKinds()).find((k) => k.module === CODEHOST && k.executor), secret, resolver,
@@ -911,10 +909,10 @@ const codehost = createCodehost({ repos: codehostRepos, grants: codehostGrants, 
   // own call has no task chain, so it is background and reaches the owner's digest once a day (and, for a full cause, every
   // agent's connections-down list). The op's own answer goes back unchanged.
   recordNeed: (module, need) => void connectionState?.hit({ kind: "module", module, roles: [], tools: {}, credential: "" }, CODEHOST, need)
-    .catch((e: Error) => log("connection need not routed", { connection: CODEHOST, module, err: String(e?.message ?? e).slice(0, 300) })),
+    .catch((e) => log("connection need not routed", { connection: CODEHOST, module, err: errText(e) })),
   // A 2xx op is the owner's sign-in working, as the MCP proxy's SIGNED_IN answer is: the full causes clear and the tasks waiting on
   // them wake; a scope/sso/restricted need is partial and stays until the owner grants it.
-  clearNeed: () => { try { connectionState?.ok(CODEHOST, { fullOnly: true }); } catch (e) { log("connection state not cleared", { connection: CODEHOST, err: String((e as Error)?.message ?? e).slice(0, 300) }); } },
+  clearNeed: () => { try { connectionState?.ok(CODEHOST, { fullOnly: true }); } catch (e) { log("connection state not cleared", { connection: CODEHOST, err: errText(e) }); } },
   // codehost-local's snapshot for `local/…` repos, when that module is enabled.
   local: () => (localHost() ? { snapshot: localSnapshot({ bare: localCode.bare }), bundle: (repo) => localCode.bundle(repo) } : undefined) , noteObject: (ref, record) => records.addObjects(record, [ref]) });
 // Check jobs (checkjobs.ts): credential-free boxes of the launcher's, snapshots from the module that provides them.
@@ -1129,7 +1127,7 @@ if (accounts) {
   void accounts.syncGate();
   every(() => void accounts.syncGate(), 60_000);
   // A test-user session ends with its task (and never outlives the setting): the sweep reads each open task once a minute.
-  every(() => void accounts.test.sweep().catch((e: Error) => log("test session sweep failed", { err: e.message })), 60_000);
+  loop("test session sweep", () => accounts.test.sweep(), 60_000);
 }
 // The board's origins are the module UI origins a session may be handed to (/auth/handoff).
 const uiOrigins = () => Object.fromEntries(boardOrigins.map((o) => [o, "board"]));
@@ -1169,7 +1167,7 @@ afterPrevious(() => { once(reconcile, 60_000); every(reconcile, 10 * 60_000); })
 every(() => writes.retryApproved(), 60_000);
 once(() => writes.retryApproved(), 60_000);
 // Open records past their 7 days are cancelled here, not on a read of the lists (records.ts expire).
-const expireRecords = () => { try { records.expire(); } catch (e) { log("records expiry failed", { err: String((e as Error).message ?? e).slice(0, 300) }); } };
+const expireRecords = () => { try { records.expire(); } catch (e) { log("records expiry failed", { err: errText(e) }); } };
 every(expireRecords, 60_000);
 once(expireRecords, 5_000);
 
@@ -1212,7 +1210,7 @@ providerSwitch.recover(); // a switch that died with its kernel left a pause not
 // The previous kernel's check runs are its own until it has exited (it hands their box runs on as it drains); then this one
 // follows those again to their end, and what never reached its box is lost. Asked only after the gateway exists: with no
 // previous kernel alive afterPrevious runs at once, and a lost run's cost is read from the gateway (spent).
-afterPrevious(() => void checkJobs.recover().catch((e: Error) => log("WARNING: adopted checks failed outside their own handling", { err: String(e?.message ?? e).slice(0, 300) })));
+afterPrevious(() => void checkJobs.recover().catch((e) => log("WARNING: adopted checks failed outside their own handling", { err: errText(e) })));
 // Retention (retention.ts): finished rows lose their big text after 14 days, Paperclip prunes its runs; ten minutes after start, then daily.
 const retention = createRetention({ db: records.db, log, stopping: () => draining, ...(hosted ? { exec: { run: kubeRun, runSync: kubeRunSync } } : {}) });
 afterPrevious(() => { once(() => void retention.run(), 10 * 60_000); every(() => void retention.run(), 864e5); });
@@ -1247,7 +1245,7 @@ for (const addr of env("AIDENHQ_GATEWAY_LISTEN", "127.0.0.1:8201,10.231.0.1:8201
 const backplaneHandler: http.RequestListener = (req, res) => void backplane(req, res);
 listen(backplaneAddr, false, (req, res) => (ops.offboarded() && !offboardedAllows(req.method, req.url) ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : hosted ? void hosted.files.serveBundle(req, res).then((hit) => { if (!hit) backplaneHandler(req, res); }) : backplaneHandler(req, res)));
 // Hosted: the launcher the Claude adapter asks to start its box (AIDENHQ_LAUNCHER_URL, the chart points it here) is this process, on loopback.
-if (hosted) listen("127.0.0.1:8199", false, (req, res) => void (req.method === "POST" && req.url === "/claude/start" ? hosted.computers.call("/claude/start", {}).then((j) => [200, j] as const, (e: Error & { status?: number }) => [e.status ?? 500, { error: e.message }] as const) : Promise.resolve([404, { error: "not found" }] as const)).then(([code, j]) => res.writeHead(code, { "content-type": "application/json" }).end(JSON.stringify(j))));
+if (hosted) listen("127.0.0.1:8199", false, (req, res) => void (req.method === "POST" && req.url === "/claude/start" ? hosted.computers.call("/claude/start", {}).then((j) => [200, j] as const, (e: Error & { status?: number }) => [e.status ?? 500, { error: e.message }] as const) : Promise.resolve([404, { error: "not found" }] as const)).then(([code, j]) => sendJson(res, code, j)));
 // Hosted: what a job pod reaches (kube/box.ts), on the one port the chart's network policy opens to job pods.
 if (hosted) listen(env("AIDENHQ_BOX_LISTEN", "0.0.0.0:8200"), false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : boxListener({ gateway: (q, r) => gw.handle(q, r, { ci: false }), backplane: backplaneHandler, files: hosted.files })(req, res)));
 
@@ -1259,7 +1257,7 @@ listen(env("AIDENHQ_KERNEL_ADMIN", "127.0.0.1:3120"), false, (req, res) => void 
   // The probes stay answerable (an offboarded pod that reads unready leaves the Service, and its ops routes with it).
   if (ops.offboarded() && !/^\/(healthz|readyz)(\?|$)/.test(String(req.url ?? ""))) return void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded");
   adminHandler(req, res);
-}).catch((e: Error) => { log("ops route failed", { err: String(e.message).slice(0, 300) }); if (!res.headersSent) res.writeHead(500).end(); }));
+}).catch((e: Error) => { log("ops route failed", { err: errText(e) }); if (!res.headersSent) res.writeHead(500).end(); }));
 
 // The sign-in listener: loopback only; the gate (host network) reaches it there with its secret.
 const signinHandler: http.RequestListener = accounts ? createSignin({ accounts, hosts: signinHosts, gate: gateInfo, log: accountLog }) : ((_req, res) => void res.writeHead(503, { "content-type": "text/plain" }).end("accounts are off: see the kernel's log"));
@@ -1291,11 +1289,11 @@ if (metricsAddr) {
 // gone and the control plane answers, the routines and workloads are paused too (retried until it works; a resume ends it for good).
 if (ops.startPaused(env("AIDENHQ_PAUSED", "") === "true")) afterPrevious(() => {
   // The next attempt is 30 s after the last one ended, so a slow one never queues behind itself.
-  const enforce = () => { if (!draining) ops.enforce().catch((e: Error) => { log("pause not yet enforced; retrying", { err: String(e.message).slice(0, 300) }); const t = setTimeout(enforce, 30_000); t.unref(); timers.push(t); }); };
+  const enforce = () => { if (!draining) ops.enforce().catch((e: Error) => { log("pause not yet enforced; retrying", { err: errText(e) }); const t = setTimeout(enforce, 30_000); t.unref(); timers.push(t); }); };
   enforce();
 });
 // An apply may add active routines while paused: every five minutes a paused instance holds them again (recorded, so resume restores them).
-every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e: Error) => log("pause not enforced", { err: String(e.message).slice(0, 300) })); }, 5 * 60_000);
+every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e) => log("pause not enforced", { err: errText(e) })); }, 5 * 60_000);
 // The CI listener, on the CI runners' bridge address (modules/ci; ops/units/aidenhq-ci-net.service lets that bridge reach this
 // port only): CI routes and CI tokens only (lib.ts). Bound once config/gateway.json turns CI on (checked every minute, so
 // an apply that enables the ci module needs no restart); a host without the CI network never tries.

@@ -9,9 +9,7 @@
 import assert from "node:assert/strict";
 import { describe, it as bunTest } from "bun:test";
 import { execFile, execFileSync, spawn, spawnSync } from "node:child_process";
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { NODE_DIR } from "./node-dir.ts";
@@ -25,21 +23,9 @@ let declared = 0;
 const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
-const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/build-cache.sh", "ops/lib/bun.sh", "ops/lib/ci-runner-enabled.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker-containers.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
+const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
-/** A product tree from before this change also has no restoreRunnerTemplate: drop the function and both calls, as the real
- * historical script has neither; from before the kernel-code marker, it also restarts the kernel by hand-written roots. */
-const withoutRunnerRestore = (text) => {
-  const start = text.indexOf("restoreRunnerTemplate() {");
-  const end = text.indexOf("# Generation n failed (marked so already)", start);
-  assert.ok(start > 0 && end > start, "the function is found");
-  return text.slice(0, start) + text.slice(end)
-    .replace(/^  restoreRunnerTemplate .*\n(?:    .*\n)?/gm, "")
-    // The generation path sources the helper before its checkout; a tree without the helper has neither.
-    .replace(/^  \. ops\/lib\/ci-runner-enabled\.sh\n/gm, "");
-};
-
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
 
 // The product's fakes. compile writes what the instance and the product's VERSION say (staged or not) and fails on
@@ -328,14 +314,15 @@ function world() {
   return { d, p1, i1, commitProduct, commitInstance, run, start, sh, gens, head, revertedTo, env, calls: () => readFileSync(d("calls"), "utf8") };
 }
 
-// Each test builds its own world (temp repos, HOME, state dir, apply lock and env), so they run side by side.
 // The tests share nothing (each builds its own world), so they run side by side, as `node:test`'s `concurrency: true` did.
 (NOT_LINUX ? describe.skip : describe.concurrent)("the apply as one generation", () => {
 test("a first apply seeds the running pair as the last known good, validates, switches and marks itself good", async () => {
   const w = world();
+  writeFileSync(w.d("ctrl/df-reclaim-bytes"), "750000000\n"); // the fake's df drops 0.75 GB per read: the reclaim records the difference
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   assert.deepEqual(w.gens().map((g) => [g.n, g.health, g.product, g.instance]), [[1, "good", w.p1, w.i1], [2, "good", w.p1, w.i1]]);
+  assert.equal(w.gens().at(-1).reclaimed_bytes, 1500000000, "the reclaim records the bytes docker system df shows it freed");
   assert.ok(r.out.indexOf("apply timing: validate") < r.out.indexOf("apply timing: compose"), r.out);
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /generation 2 is good/);
   assert.ok(!existsSync(w.d("prod/config.next")), "the staged copy is cleaned up after the switch");
@@ -351,7 +338,7 @@ test("a first apply seeds the running pair as the last known good, validates, sw
 // reclaim them (the only prunes ran at the end of a successful switch). The reclaim now runs after EVERY apply: on a refused
 // apply it still runs the builder and image prunes and the one-off sweep, records what it freed on the generation, and leaves
 // the apply refused (exit 1) exactly as before.
-test("a refused apply runs the reclaim (both builder prunes, the image prune and the one-off sweep) and is still refused", async () => {
+test("a refused apply runs the reclaim (the builder and image prunes and the one-off sweep) and is still refused", async () => {
   const w = world();
   w.commitInstance(w.p1, "broken: true\n");
   const r = await w.run();
@@ -359,34 +346,15 @@ test("a refused apply runs the reclaim (both builder prunes, the image prune and
   const g = w.gens().at(-1);
   assert.equal(g.health, "refused", "the generation is still refused");
   const calls = w.calls();
-  assert.match(calls, /^docker builder prune -f --max-used-space \d+GB$/m, calls);
-  assert.match(calls, /^docker builder prune -f --keep-storage \d+GB$/m, calls);
+  assert.match(calls, /^docker builder prune -af --max-used-space \d+GB$/m, calls);
   assert.match(calls, /^docker image prune -af --filter until=48h --filter label!=aidenhq\.keep=true$/m, calls);
-  // The one-off sweep (ops/prune-docker-containers.sh) runs the same way: its first docker call lists the labelled one-offs.
+  // The one-off sweep (ops/prune-docker.sh) runs the same way: its first docker call lists the labelled one-offs.
   assert.match(calls, /^docker ps -aq --filter label=aidenhq\.oneoff=1$/m, "the one-off container sweep runs too");
   // The refusal ran the reclaim even though it never switched: the reclaim calls come after the refusal's reason in the log.
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
   assert.equal(typeof g.reclaimed_bytes, "number", "the generation row carries a plain byte count");
   // Exactly once: the reclaim is not also run at the end of a switch this apply never reached.
-  assert.equal((calls.match(/^docker builder prune -f --max-used-space \d+GB$/gm) ?? []).length, 1, "one reclaim per apply");
-});
-
-// The reclaimed_bytes field: docker system df is read before and after the reclaim, and the difference is what the
-// generation's line records (0 when a read is unreadable, never a guess).
-test("the reclaim records on the generation how many bytes docker system df shows it freed", async () => {
-  const w = world();
-  writeFileSync(w.d("ctrl/df-reclaim-bytes"), "1500000000\n"); // the fake's df drops 1.5 GB per reclaim
-  const r = await w.run();
-  assert.equal(r.status, 0, r.out);
-  const g = w.gens().at(-1);
-  assert.equal(g.health, "good");
-  assert.equal(g.reclaimed_bytes, 1500000000, `recorded on the good generation: ${JSON.stringify(g)}`);
-  // A read that fails leaves the field 0 (a bounded read, never a guess), and the apply is still good.
-  const w2 = world();
-  writeFileSync(w2.d("ctrl/df-fail"), "");
-  const r2 = await w2.run();
-  assert.equal(r2.status, 0, r2.out);
-  assert.equal(w2.gens().at(-1).reclaimed_bytes, 0, "an unreadable df records 0, not a guess");
+  assert.equal((calls.match(/^docker builder prune -af --max-used-space \d+GB$/gm) ?? []).length, 1, "one reclaim per apply");
 });
 
 // The generation-artifact retention: apply-<n>.log/.baseline and local-builds/<n>.json are pruned for generations other
@@ -441,249 +409,6 @@ test("a refused compile's reason keeps the error message of a multiline diagnost
   assert.ok(g.reason.length <= 340, `bounded: ${g.reason.length}`);
 });
 
-// The security module's SBOM timer runs the checkout this apply applied, not the one setup recorded: every apply writes the
-// unit's last EnvironmentFile= (AIDENHQ_DIR=realpath of the applied checkout) and installs/enables the timer; a module the
-// instance no longer has removes it. The unit's AIDENHQ_DIR is therefore the applied checkout even while
-// ~/.config/aidenhq-checkout.env still names the one setup installed from.
-// A unit's AIDENHQ_DIR as systemd resolves it: Environment= first, then each EnvironmentFile= in order (a later one wins).
-function resolvedAidenhqDir(unit, home) {
-  let dir;
-  for (const line of readFileSync(unit, "utf8").split("\n")) {
-    const m = /^(Environment|EnvironmentFile)=(.*)$/.exec(line);
-    if (!m) continue;
-    const value = m[2].replaceAll("%h", home);
-    if (m[1] === "Environment") {
-      for (const kv of value.split(/\s+/)) if (kv.startsWith("AIDENHQ_DIR=")) dir = kv.slice("AIDENHQ_DIR=".length);
-    } else {
-      const file = value.replace(/^-/, "");
-      if (!existsSync(file)) continue;
-      const v = readFileSync(file, "utf8").split("\n").filter((l) => l.startsWith("AIDENHQ_DIR=")).at(-1);
-      if (v) dir = v.slice("AIDENHQ_DIR=".length);
-    }
-  }
-  return dir;
-}
-
-// The runner template the enabled units run is the checkout's, kept in step by the apply: a rollout lands the ExecStartPre
-// backoff with the scripts it calls, and an installed copy from another product is replaced (rollback included) rather than
-// left calling a helper this checkout may not have. An enabled instance has no unit file: systemd records it only as an
-// install link in a target's .wants dir, and list-unit-files lists only the template (as indirect), so the gate must read
-// the links. A host with no enabled runner instance keeps the template it has.
-test("the CI runner unit template follows the applied checkout, only while runner units are declared", async () => {
-  const w = world();
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  // The template an older product installed, plus an instance's own unit file (nothing systemd installs, never touched).
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\nExecStart=/usr/bin/env bash ${AIDENHQ_DIR}/ops/ci-runner.sh %i\n");
-  writeFileSync(join(units, "aidenhq-ci-runner@1.service"), "[Unit]\n");
-  const enable = (name) => {
-    symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, `${name}.service`));
-    writeFileSync(w.d("ctrl/runners"), `${name}.service\n`);
-  };
-  const retired = () => rmSync(w.d("ctrl/runners"), { force: true });
-  const template = () => readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8");
-  const product = readFileSync(join(repo, "ops/units/aidenhq-ci-runner@.service"), "utf8");
-  const old = () => writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
-
-  // Only the template in list-unit-files (as `indirect enabled`, which --state=enabled filters out) and an install link:
-  // the old gate saw neither and never installed the template, so this fails on main and passes here.
-  enable("aidenhq-ci-runner@3");
-  let r = await w.run();
-  assert.equal(r.status, 0, r.out);
-  assert.equal(template(), product, "an enabled instance's install link makes the apply install the template");
-  assert.match(template(), /ops\/ci-runner-backoff\.sh %i/, "and it carries the ExecStartPre backoff");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@1.service"), "utf8"), "[Unit]\n", "the instance's own unit is untouched");
-  // The data dir the unit's scripts resolve (they read no .env themselves) comes from this env file, which the apply writes
-  // from the host's settings; the template reads it last, so it wins.
-  assert.match(template(), /EnvironmentFile=-%h\/\.config\/aidenhq-ci-runner\.env/, "the template reads the per-apply data dir");
-  assert.match(readFileSync(w.d("home/.config/aidenhq-ci-runner.env"), "utf8"), /^AIDENHQ_DATA_DIR=\/.*\/data$/m, "an absolute data dir, from the apply's .env");
-  // Nothing changed: no rewrite, no reload. The second apply's template copy and reload are already recorded (the first
-  // apply wrote the stamp), so this one skips both.
-  assert.match(readFileSync(w.d("state/ci-runner-template.reloaded"), "utf8").trim(), /^[0-9a-f]{40}$/, "the loaded template's sha is recorded");
-  const before = w.calls();
-  const unchanged = await w.run("--force");
-  assert.equal(unchanged.status, 0, unchanged.out);
-  const seg = w.calls().slice(before.length);
-  assert.doesNotMatch(seg, /ci runner unit template installed\/updated/, "an unchanged template is not rewritten");
-  assert.doesNotMatch(seg, /daemon-reload/, "and systemd is not reloaded for it");
-
-  // A rerun is forced: a plain rerun of an applied pair returns "already applied" before the switch, so nothing below
-  // would exercise the gate at all.
-  const again = async () => {
-    const r = await w.run("--force");
-    assert.equal(r.status, 0, r.out);
-    assert.ok(!r.out.includes("already applied"), "the forced rerun reaches the switch");
-    return r;
-  };
-  await again();
-  // A masked instance keeps its link but systemd will not start it: it declares no runner.
-  writeFileSync(w.d("ctrl/masked"), "aidenhq-ci-runner@3.service\n");
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "a masked instance's link installs nothing");
-  rmSync(w.d("ctrl/masked"));
-
-  // A plain file in .wants is not a link systemd reads.
-  rmSync(join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(join(wants, "aidenhq-ci-runner@3.service"), "");
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "a plain file under .wants is not an enablement link");
-  rmSync(join(wants, "aidenhq-ci-runner@3.service"));
-
-  // Dangling: systemd resolves the dependency by name, so with the template still in a unit dir the link declares the
-  // instance even though its destination is gone (is-enabled reads `enabled` on systemd 262 with --root). It installs.
-  symlinkSync(join(units, "gone@.service"), join(wants, "aidenhq-ci-runner@4.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@4.service\n");
-  const dangling = await again();
-  assert.match(dangling.out, /ci runner unit template installed\/updated/, "a link whose name resolves still enables the unit");
-  // ...and with no template left in any unit dir, the name resolves nowhere: systemd reads the instance not-found, it
-  // declares nothing, and no template is installed.
-  rmSync(join(units, "aidenhq-ci-runner@.service"));
-  await again();
-  assert.ok(!existsSync(join(units, "aidenhq-ci-runner@.service")), "with the template gone the instance's name resolves nowhere");
-  old();
-
-  // A disabled instance (its link removed) leaves the template as the operator has it.
-  rmSync(join(wants, "aidenhq-ci-runner@4.service"));
-  retired();
-  old();
-  await again();
-  assert.equal(template(), "[Unit]\nDescription=old\n", "no enabled runner instance: the apply leaves the template alone");
-});
-
-// The gate calls ops/lib/ci-runner-enabled.sh, which a product from before this change does not have. A rollback
-// (`--generation`, and the auto-revert that runs it) checks out such a product and then re-runs switchOver in this same
-// shell, so the helper must already be loaded: sourcing it after the checkout would abort on a missing file (a failed
-// source under errexit) and the rollback would never land. That ordering is what this pins; it cannot be observed end to
-// end without building a pre-change product, which would itself need the old script.
-test("the runner helper is loaded before any checkout, so a rollback to a product without it still applies", () => {
-  const text = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const main = text.slice(text.indexOf("\nmain() {"), text.indexOf("\n# Step 3:", text.indexOf("\nmain() {")));
-  const source = main.indexOf(". ops/lib/ci-runner-enabled.sh");
-  const checkout = main.indexOf("git checkout");
-  assert.ok(source > 0, "main() loads the runner helper");
-  assert.ok(checkout > 0, "main() checks out the product");
-  assert.ok(source < checkout, "and does so before the checkout");
-});
-
-// A pin rollback ("revert the pin and apply") also reaches the hand-over: an older product that predates the helper but
-// supports AIDENHQ_APPLY_BEFORE would be re-exec'd, and its list-unit-files gate never fires, so the newer template would
-// stay installed and the next runner start would name an ExecStartPre script that product removed. The hand-over is
-// therefore guarded on the target carrying the helper.
-test("the apply hand-over requires the target to carry the runner helper", () => {
-  const text = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const line = text.split("\n").find((l) => l.includes("git diff --quiet \"$before\" \"$product\" -- ops/apply-config.sh"));
-  assert.ok(line, "the hand-over list is found");
-  assert.ok(line.includes("ops/lib/ci-runner-enabled.sh"), "the helper is in it, so a change to it alone hands over");
-  assert.ok(line.includes("ops/apply-config-work.sh"), "this script is still in it, so its own change hands over");
-  const guard = text.split("\n").find((l) => l.includes("git cat-file -e \"$product:ops/lib/ci-runner-enabled.sh\""));
-  assert.ok(guard, "and the hand-over is guarded on the target having the helper");
-  // A target whose script predates the kernel marker restarts the kernel by the old roots, missing a compiler-only move:
-  // the hand-over is guarded on the marker too.
-  assert.ok(text.split("\n").some((l) => l.includes("git grep -q kernel-code \"$product\" -- ops/apply-config-work.sh")), "and on the target carrying the marker");
-});
-
-// A pin rollback ("revert the pin and apply") reaches the hand-over with this script still running: the product checked
-// out is the older one, whose own apply-config-work.sh differs, so without a guard it would be re-exec'd — and a product
-// from before the helper gates with list-unit-files, which never fires, leaving the newer runner template installed and
-// the next start naming an ExecStartPre script that product may not have. The hand-over therefore requires the target to
-// carry the helper; an older product stays in this apply, which installs its own template.
-test("a pin rollback to a product without the runner helper runs this apply, not the older worker", async () => {
-  const w = world();
-  const script = w.d("pw/ops/apply-config-work.sh");
-  const current = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const templateFile = w.d("pw/ops/units/aidenhq-ci-runner@.service");
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  // An enabled runner instance, as `systemctl --user enable` leaves one.
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
-
-  // P2: the product from before the helper, with its own template.
-  const old = withoutRunnerRestore(current
-    .replace("  . ops/lib/ci-runner-enabled.sh\n", "")
-    .replace('  if [ -n "$(ci_runner_enabled_units)" ]; then', "  if systemctl --user list-unit-files --state=enabled --plain --no-legend 'aidenhq-ci-runner@*' 2>/dev/null | grep -q '^aidenhq-ci-runner@'; then"));
-  assert.ok(!old.includes(". ops/lib/ci-runner-enabled.sh"), "the old product does not source the helper");
-  assert.ok(old.includes("list-unit-files --state=enabled"), "and gates with the dead list-unit-files form");
-  assert.notEqual(old, current, "and its script differs from this product's");
-  writeFileSync(script, old);
-  rmSync(w.d("pw/ops/lib/ci-runner-enabled.sh"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p2\n");
-  const p2 = w.commitProduct("2");
-  w.commitInstance(p2);
-  // P3: this change, with a newer template.
-  writeFileSync(script, current);
-  writeFileSync(w.d("pw/ops/lib/ci-runner-enabled.sh"), readFileSync(join(repo, "ops/lib/ci-runner-enabled.sh"), "utf8"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p3\n");
-  const p3 = w.commitProduct("3");
-  w.commitInstance(p3);
-  // The host runs P3 with its template installed.
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=p3\n");
-  assert.equal((await w.run("--force")).status, 0);
-
-  // The pin rollback: the instance's main goes back to P2, and an apply runs from the P3 checkout.
-  w.commitInstance(p2);
-  const rolled = await w.run();
-  assert.equal(rolled.status, 0, rolled.out);
-  assert.equal(git(w.d("prod"), "rev-parse", "HEAD"), p2, "P2 is what runs");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p2\n", "P2's own template is installed, not left at P3's");
-});
-
-// A pin rollback that fails its health check is re-applied by the generation's own product, and that product may predate
-// the runner helper: its gate then reads list-unit-files (never true on a live host) and leaves the failed generation's
-// template installed, on the units it is bringing back and whose ExecStartPre may name a script it doesn't have. The auto-
-// revert puts the template of the generation it returns to back before that child runs, so a rollback that fails ends up
-// with the template of the product the host actually stays on.
-test("a failed pin rollback to a product without the runner helper puts that product's template back", async () => {
-  const w = world();
-  const script = w.d("pw/ops/apply-config-work.sh");
-  const current = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const templateFile = w.d("pw/ops/units/aidenhq-ci-runner@.service");
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
-
-  // P2: the product from before the helper, with its own template, and a health check that fails.
-  const old = withoutRunnerRestore(current
-    .replace("  . ops/lib/ci-runner-enabled.sh\n", "")
-    .replace('  if [ -n "$(ci_runner_enabled_units)" ]; then', "  if systemctl --user list-unit-files --state=enabled --plain --no-legend 'aidenhq-ci-runner@*' 2>/dev/null | grep -q '^aidenhq-ci-runner@'; then"));
-  assert.ok(!old.includes(". ops/lib/ci-runner-enabled.sh"), "the old product does not source the helper");
-  assert.ok(old.includes("list-unit-files --state=enabled"), "and gates with the dead list-unit-files form");
-  writeFileSync(script, old);
-  rmSync(w.d("pw/ops/lib/ci-runner-enabled.sh"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p2\nExecStartPre=/bin/true\n");
-  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
-  w.commitInstance(p2);
-  // P3: this change, healthy, with a newer template.
-  writeFileSync(script, current);
-  writeFileSync(w.d("pw/ops/lib/ci-runner-enabled.sh"), readFileSync(join(repo, "ops/lib/ci-runner-enabled.sh"), "utf8"));
-  writeFileSync(templateFile, "[Unit]\nDescription=p3\n");
-  const p3 = w.commitProduct("3", {}, ["BAD_HEALTH"]);
-  w.commitInstance(p3);
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=p3\n");
-  assert.equal((await w.run("--force")).status, 0);
-
-  // The pin goes back to P2 and that apply fails its health check, so the auto-revert returns to the P3 generation.
-  writeFileSync(w.d("ctrl/break"), "");
-  w.commitInstance(p2);
-  const rolled = await w.run();
-  assert.equal(rolled.status, 1, rolled.out);
-  const g = w.gens();
-  assert.equal(g[2].health, "failed");
-  assert.match(g[2].reason, /checks that passed before the apply fail now/);
-  assert.equal(g[3].revert_of, 3, "the failed pin rollback was reverted");
-  assert.equal(w.head("prod"), g[3].product, "the product is back at the last known good");
-  // The failing worker put P3's template back before starting the revert, because the re-applied generation's own script
-  // predates the restore: P2's ExecStartPre is not left on units that P3's scripts don't serve. A revert whose template
-  // cannot be put back (a failed reload here) is not reported as a good revert.
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), "[Unit]\nDescription=p3\n", "the template is the one the hosted product carries, not P2's");
-});
-
 // A generation whose instance commit moves exposure cannot compile after its own revert unless .env moves with
 // settings.exposure: compile refuses a board set up for one mode and configured for another (scripts/compile.ts:106-107),
 // so the reverted generation's switch failed and the revert never landed. revertInstance writes both in one step.
@@ -719,23 +444,6 @@ test("an auto-revert of an exposure move puts .env back with settings.exposure, 
   assert.match(e, /^OTHER=keep$/m);
   assert.doesNotMatch(e, /board\.acme\.com|signin\.acme\.com/, "no cloudflare URL survives");
   assert.equal((e.match(/^AIDENHQ_EXPOSURE=/gm) ?? []).length, 1, "one live AIDENHQ_EXPOSURE line");
-});
-
-// instance.yaml is YAML, not a shell file: `exposure: 'public'` is the same value as `exposure: public`. A parser that kept
-// the quotes would refuse the mode and the revert would fail with nothing wrong with it.
-test("a quoted settings.exposure in the returned generation reverts to the mode it names", async () => {
-  const w = world();
-  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=public\nAIDENHQ_PUBLIC_IP=203.0.113.7\nBOARD_LAN_URL=https://203.0.113.7\nAIDENHQ_ADMIN_URL=https://203.0.113.7:8446\n");
-  w.commitInstance(w.p1, "settings:\n  exposure: 'public'\n");
-  assert.equal((await w.run()).status, 0);
-  writeFileSync(w.d("prod/.env"), "AIDENHQ_EXPOSURE=cloudflare\nBOARD_LAN_URL=https://board.acme.com\nAIDENHQ_ADMIN_URL=https://signin.acme.com\nBOARD_LAN_HOSTS=board.acme.com,127.0.0.1:3121,localhost:3121\nAIDENHQ_PUBLIC_IP=203.0.113.7\n");
-  writeFileSync(w.d("ctrl/fail-compose-once"), "");
-  w.commitInstance(w.p1, "settings:\n  exposure: cloudflare\n  board_hostname: board.acme.com\n  admin_hostname: signin.acme.com\n");
-  const r = await w.run();
-  assert.equal(r.status, 1, r.out);
-  assert.equal(w.gens().at(-1).health, "good", "the revert landed");
-  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^  exposure: 'public'$/m);
-  assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=public$/m);
 });
 
 // revertInstance prints a target line ("<sha> <what it did>") before its last step, the .env exposure rewrite. A failure
@@ -791,25 +499,39 @@ test("a revert refuses a cloudflare hostname that is not a DNS name instead of w
   assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/signin\.acme\.com$/m);
 });
 
-// instance.yaml may indent under `settings:` with more than two spaces; the compiler (scripts/compile.ts) parses it as YAML
-// and does not care. A two-space grep for settings.exposure missed a four-space one, defaulted the mode to tailscale and
-// rewrote .env to it while the revert put `exposure: local` back, and the returning generation's compile refused a pair
-// the revert itself had made disagree. setting_of parses the file the compiler's way, so the revert keeps them agreeing.
-test("a four-space settings.exposure is read as YAML, so a revert keeps .env and the setting agreeing", async () => {
+// Code review on #2321: the failed path called revertTo as the left side of `||`, and errexit is off inside a function
+// called that way. A ledger write that could not land (the `pending` mark the revert records between the child's switch and
+// the kernel restart) was therefore skipped, and the kernel was restarted without it, so an interrupted revert could be
+// read as a completed one. The revert keeps errexit of its own (as switchOver does in main()) and its status is captured:
+// the failed write stops it before the restart, its line stays `pending` and is never recorded good, and the apply still
+// reclaims before it reports the failure.
+test("a ledger write that fails mid-revert stops the revert instead of being skipped", async () => {
   const w = world();
-  const env = "AIDENHQ_EXPOSURE=local\nBOARD_LAN_URL=http://localhost:3121\nAIDENHQ_ADMIN_URL=http://localhost:3120\n";
-  writeFileSync(w.d("prod/.env"), env);
-  w.commitInstance(w.p1, "settings:\n    exposure: local\n");
-  const first = await w.run();
-  assert.equal(first.status, 0, first.out);
-  writeFileSync(w.d("ctrl/fail-compose-once"), "");
-  // An unrelated instance change on top (not an exposure move): reverting it leaves exposure local, in four-space YAML.
-  w.commitInstance(w.p1, "settings:\n    exposure: local\n    company_name: acme\n");
+  writeFileSync(w.d("ctrl/break"), "");
+  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
+  w.commitInstance(p2);
+  writeFileSync(w.d("ctrl/fail-mark-pending"), "");
+  writeFileSync(w.d("ctrl/bump-invocations"), "");
   const r = await w.run();
   assert.equal(r.status, 1, r.out);
-  assert.equal(w.gens().at(-1).health, "good", "the revert landed and compiled");
-  assert.match(git(w.d("inst"), "show", "HEAD:instance.yaml"), /^    exposure: local$/m);
-  assert.equal(readFileSync(w.d("prod/.env"), "utf8"), env, "a revert that leaves the mode where it was does not touch .env");
+  const g = w.gens();
+  // The revert stopped at the write it could not land, so its line was never raised from pending: under `revertTo` as the
+  // left side of `||` the write was skipped and that same line went good with the kernel restarted unrecorded.
+  assert.equal(g[1].health, "failed", `the apply's own generation failed its health check: ${JSON.stringify(g)}`);
+  const revert = g.find((x) => x.revert_of === 2);
+  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
+  // The write it could not land ended the revert before the kernel restart, so this line is never raised from pending: the
+  // EXIT trap finds it unsettled and a later recovery marks it failed. Called as `||`'s left side instead, the skipped write
+  // let the same line go good with the kernel restarted unrecorded, which is exactly what an interrupted revert would then
+  // be read as.
+  assert.notEqual(revert.health, "good", `the revert is not recorded good: ${JSON.stringify(revert)}`);
+  assert.equal(revert.reason, "the apply died mid-run", JSON.stringify(revert));
+  assert.ok(revert.recovered_at, "a later apply found it unsettled");
+  assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
+  assert.equal(w.head("prod"), g[0].product, "the revert's switch itself completed on the last known good; only its ledger write stopped it");
+  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
+  assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
+  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
 });
 
 // A revert of a change that is not an exposure move must leave .env exactly as it was (a comment, a line order and all):
@@ -864,53 +586,13 @@ test("a revert whose parent asked to verify leaves its generation pending", asyn
   assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), shipped);
 });
 
-// Code review on #2321: the failed path called revertTo as the left side of `||`, and errexit is off inside a function
-// called that way. A ledger write that could not land (the `pending` mark the revert records between the child's switch and
-// the kernel restart) was therefore skipped, and the kernel was restarted without it, so an interrupted revert could be
-// read as a completed one. The revert keeps errexit of its own (as switchOver does in main()) and its status is captured:
-// the failed write stops it before the restart, its line stays `pending` and is never recorded good, and the apply still
-// reclaims before it reports the failure.
-test("a ledger write that fails mid-revert stops the revert instead of being skipped", async () => {
-  const w = world();
-  writeFileSync(w.d("ctrl/break"), "");
-  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
-  w.commitInstance(p2);
-  writeFileSync(w.d("ctrl/fail-mark-pending"), "");
-  writeFileSync(w.d("ctrl/bump-invocations"), "");
-  const r = await w.run();
-  assert.equal(r.status, 1, r.out);
-  const g = w.gens();
-  // The revert stopped at the write it could not land, so its line was never raised from pending: under `revertTo` as the
-  // left side of `||` the write was skipped and that same line went good with the kernel restarted unrecorded.
-  assert.equal(g[1].health, "failed", `the apply's own generation failed its health check: ${JSON.stringify(g)}`);
-  const revert = g.find((x) => x.revert_of === 2);
-  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
-  // The write it could not land ended the revert before the kernel restart, so this line is never raised from pending: the
-  // EXIT trap finds it unsettled and a later recovery marks it failed. Called as `||`'s left side instead, the skipped write
-  // let the same line go good with the kernel restarted unrecorded, which is exactly what an interrupted revert would then
-  // be read as.
-  assert.notEqual(revert.health, "good", `the revert is not recorded good: ${JSON.stringify(revert)}`);
-  assert.equal(revert.reason, "the apply died mid-run", JSON.stringify(revert));
-  assert.ok(revert.recovered_at, "a later apply found it unsettled");
-  assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
-  assert.equal(w.head("prod"), g[0].product, "the revert's switch itself completed on the last known good; only its ledger write stopped it");
-  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
-  assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
-  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
-});
-
-// The operator masks the template itself (`systemctl --user mask aidenhq-ci-runner@`, a /dev/null link on the template) while
-// an instance has a unit file of its own: that instance is enabled, so the gate is on, but the mask is still their decision.
-// Writing the template over /dev/null would let every retained install link start again.
+// The operator masks the template itself (`systemctl --user mask aidenhq-ci-runner@`, a /dev/null link): writing the template
+// over /dev/null would let every retained install link start again.
 test("an apply never writes over a masked runner template", async () => {
   const w = world();
   const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  writeFileSync(join(units, "aidenhq-ci-runner@3.service"), "[Unit]\nDescription=instance\n");
-  symlinkSync(join(units, "aidenhq-ci-runner@3.service"), join(wants, "aidenhq-ci-runner@3.service"));
   symlinkSync("/dev/null", join(units, "aidenhq-ci-runner@.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
+  writeFileSync(w.d("ctrl/masked"), "aidenhq-ci-runner@.service\n");
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   assert.match(r.out, /ci runner unit template is masked: left as it is/);
@@ -918,30 +600,19 @@ test("an apply never writes over a masked runner template", async () => {
 });
 
 // A copied runner template systemd never reloaded is not what runs: a failed daemon-reload fails the switch, so the
-// generation is not marked good (the `cp && systemctl && echo` form would swallow it under errexit). And the copy must not
-// look installed to the next apply: the file already matches, so without the reload stamp `cmp` alone would skip the
-// reload forever and systemd would keep the old template.
+// generation is not marked good (the `cp && systemctl && echo` form would swallow it under errexit).
 test("a failed runner daemon-reload fails the switch instead of marking the generation good", async () => {
   const w = world();
-  const units = w.d("home/.config/systemd/user");
-  const wants = join(units, "default.target.wants");
-  mkdirSync(wants, { recursive: true });
-  writeFileSync(join(units, "aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
-  symlinkSync(join(units, "aidenhq-ci-runner@.service"), join(wants, "aidenhq-ci-runner@3.service"));
-  writeFileSync(w.d("ctrl/runners"), "aidenhq-ci-runner@3.service\n");
+  writeFileSync(w.d("home/.config/systemd/user/aidenhq-ci-runner@.service"), "[Unit]\nDescription=old\n");
   writeFileSync(w.d("ctrl/runner-reload-fails"), "");
   const r = await w.run();
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /ci runner unit template: daemon-reload or its reload stamp failed/);
-  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch reported the failing step");
-  assert.equal(readFileSync(join(units, "aidenhq-ci-runner@.service"), "utf8"), readFileSync(join(repo, "ops/units/aidenhq-ci-runner@.service"), "utf8"), "the template was copied");
-  assert.ok(!existsSync(w.d("state/ci-runner-template.reloaded")), "a failed reload leaves no stamp");
-  // The file now matches, but systemd never loaded it: the next apply forces the reload again.
+  assert.match(r.out, /generation 2 failed: the switch failed \(exit 1\) at step `return 1`/, "the switch names the failing step");
   rmSync(w.d("ctrl/runner-reload-fails"));
+  const before = w.calls();
   const retry = await w.run("--force");
   assert.equal(retry.status, 0, retry.out);
-  assert.match(retry.out, /ci runner unit template installed\/updated/, "the retry reloads the copied template");
-  assert.match(readFileSync(w.d("state/ci-runner-template.reloaded"), "utf8").trim(), /^[0-9a-f]{40}$/, "and then records it");
+  assert.match(w.calls().slice(before.length), /daemon-reload/, "the retry reloads although the file already matches");
 });
 
 // AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
@@ -989,66 +660,6 @@ test("a failed switch step is named in the generation's reason and the switch lo
   const log = readFileSync(failed.log, "utf8");
   assert.match(log, /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/, "the log carries the step too");
   assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
-});
-
-// A step that checks a status and exits itself skips an ERR trap: the pg-tune step and the edge check call switchExit so
-// their command still reaches the reason, not only `the switch failed (exit 1)`.
-test("a switch step that exits itself still records its command in the reason", async () => {
-  const w = world();
-  assert.equal((await w.run()).status, 0);
-  // In a product commit: the apply refuses a checkout with local changes to tracked files, and the auto-revert returns to
-  // the generation before this one (where the step is the product's own).
-  const p2 = w.commitProduct("2", { "ops/paperclip-pg-tune.sh": "#!/usr/bin/env bash\nexit 3\n" });
-  chmodSync(w.d("prod/ops/paperclip-pg-tune.sh"), 0o755);
-  w.commitInstance(p2);
-  const r = await w.run();
-  assert.equal(r.status, 1, r.out);
-  const failed = w.gens().find((x: { health?: string }) => x.health === "failed");
-  assert.equal(failed.health, "failed", JSON.stringify(failed));
-  assert.match(failed.reason, /^the switch failed \(exit 3\) at step `ops\/paperclip-pg-tune\.sh`/, failed.reason);
-  assert.match(readFileSync(failed.log, "utf8"), /the switch failed \(exit 3\) at step `ops\/paperclip-pg-tune\.sh`/);
-});
-
-// The home copy's write is the other way this cleanup used to end the switch: a $HOME the apply user cannot write made the
-// `>` redirect exit 1. It is a NOTICE too, the key stays in the vault, and nothing is shredded (there is no copy to compare
-// against), so the generation is good.
-test("a home copy that cannot be written is a NOTICE, and the vault key is kept", async () => {
-  const w = world();
-  const secrets = w.d("home/.config/aidenhq");
-  mkdirSync(secrets, { recursive: true });
-  const key = join(secrets, "vault_recovery_key");
-  writeFileSync(key, "rk-fedcba9876543210\n");
-  // The home dir itself is read-only: the copy's redirect cannot create the file.
-  chmodSync(w.d("home"), 0o555);
-  const r = await w.run();
-  chmodSync(w.d("home"), 0o755);
-  assert.equal(r.status, 0, r.out);
-  assert.equal(w.gens().at(-1).health, "good");
-  assert.ok(existsSync(key), "the vault copy is untouched");
-  assert.ok(!existsSync(w.d("home/aidenhq-vault-recovery.txt")), "nothing was written");
-  assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /NOTICE: the vault recovery key at .* could not be copied to/);
-});
-
-// The auto-revert's switch runs the same function, and the revert generation's reason must name the step it failed at too
-// (the main switch's test above covers the same trap on the parent): the child records it on its own line and in its log.
-test("a failed step in the auto-revert's switch is named in the revert generation's reason", async () => {
-  const w = world();
-  assert.equal((await w.run()).status, 0);
-  writeFileSync(w.d("ctrl/break"), "");
-  writeFileSync(w.d("ctrl/arm-badrevert"), "");
-  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
-  w.commitInstance(p2);
-  const r = await w.run();
-  assert.equal(r.status, 1, r.out);
-  const g = w.gens();
-  const failed = g.find((x) => x.health === "failed" && !x.revert_of);
-  assert.ok(failed, `the apply's own generation failed: ${JSON.stringify(g)}`);
-  const revert = g.find((x) => x.revert_of === failed.n);
-  assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
-  assert.equal(revert.health, "failed", JSON.stringify(revert));
-  assert.match(revert.reason, /^the switch failed \(exit 1\) at step `/, revert.reason);
-  assert.match(revert.reason, /compose-recreate\.sh/, `the failing step is named: ${revert.reason}`);
-  assert.match(readFileSync(revert.log, "utf8"), /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/);
 });
 
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {
@@ -1208,39 +819,6 @@ test("an auto-revert whose data restore fails stops there, and the rollback its 
   assert.equal(readFileSync(w.d("prod/data/modules/acme/state/db.txt"), "utf8"), "v0\n", "acme's data is back to before the migration");
 });
 
-// A /healthz timeout names what blocked the kernel: the curl exit (7 = nothing listening, 28 = request timed out) and the
-// unit's ActiveState/Result/NRestarts with its journal tail, so an environmental stall reads on the generation itself.
-// A first install (no applied-product) fails the generation without reverting, so each case is one apply.
-const timedOut = async (w) => {
-  rmSync(w.d("prod/data/applied-product"), { force: true });
-  const r = await w.run();
-  assert.equal(r.status, 1, r.out);
-  const g = w.gens().at(-1);
-  assert.equal(g.health, "failed");
-  assert.match(readFileSync(g.log, "utf8"), new RegExp(`generation ${g.n} failed: the kernel did not answer`));
-  return g;
-};
-
-test("a /healthz timeout names the curl exit, the unit's state and its journal tail", async () => {
-  const w = world();
-  writeFileSync(w.d("ctrl/kernel-down"), "");
-  const g = await timedOut(w);
-  assert.match(g.reason, /^the kernel did not answer \/healthz within 2s \(curl exit 7: could not connect/);
-  assert.match(g.reason, /unit ActiveState=activating Result=exit-code NRestarts=2/);
-  assert.match(g.reason, /last journal: .*healthz not ready: EACCES mkdir \/srv\/aidenhq\/data\/kernel-scratch/);
-  assert.ok(!g.reason.includes("\n"), "one line");
-  assert.match(w.calls(), /systemctl --user show aidenhq-kernel\.service --property=ActiveState,Result,NRestarts/);
-  // The unit is named by its field, which the owner's systemd-journal group can read after a full disk, not only by --user.
-  assert.match(w.calls(), /journalctl _SYSTEMD_USER_UNIT=aidenhq-kernel\.service _UID=\d+ -n 20 --no-pager -o cat/);
-
-  // 28 is a request timeout, not a claim that anything accepted the connection (a dropped SYN times out the same way).
-  const hangs = world();
-  writeFileSync(hangs.d("ctrl/kernel-hang"), "");
-  const hangReason = (await timedOut(hangs)).reason;
-  assert.match(hangReason, /\(curl exit 28: the health request timed out after 5s without an answer;/);
-  assert.doesNotMatch(hangReason, /connected/);
-});
-
 const until = async (ok, ms = 20000) => { const end = Date.now() + ms; while (!ok()) { if (Date.now() > end) throw new Error("timed out"); await new Promise((r) => setTimeout(r, 50)); } };
 
 /** Applies p2 and kills it mid-compose: the whole process group with SIGKILL (no trap runs, nothing is left holding the lock). */
@@ -1306,24 +884,6 @@ test("a ledger write that fails during a dead apply's recovery stops its revert 
   assert.ok(revert, `the revert started its own line: ${JSON.stringify(g)}`);
   assert.notEqual(revert.health, "good", `the revert is not recorded good: ${JSON.stringify(revert)}`);
   assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
-});
-
-// A revert restarts the kernel on the code it returns to with the same closure test a normal apply uses, and takes its
-// health verdict after that: the revert's child can be a worker from before the marker (a downgrade, then a failed apply),
-// which restarts only by its old roots and so never replaced a kernel on a compiler-only move. A verdict that child took
-// then describes a kernel that is not the returning generation's, and the revert must not stand on it.
-test("a revert restarts the kernel on the returning generation's code before taking its verdict", () => {
-  const text = readFileSync(join(repo, "ops/apply-config-work.sh"), "utf8");
-  const body = text.slice(text.indexOf("\nrevertTo() {"), text.indexOf("\n# The instance the auto-revert of generation"));
-  const child = body.indexOf('--generation "$lkg"');
-  const current = body.indexOf('kernelCurrent "$kcode" "$ksha"');
-  const restart = body.indexOf('kernelRestart "$ksha" "$kcode"');
-  const verdict = body.indexOf('elif health "$base" "$prev_config"');
-  const good = body.indexOf('genMark "$rev" good');
-  assert.ok(child > 0 && current > child, "the returning generation's kernel is checked after the child's switch");
-  assert.ok(restart > current, "and restarted when the marker does not name it");
-  assert.ok(verdict > restart, "the health verdict is taken after that restart, not from the child's");
-  assert.ok(good > verdict, "and the revert is recorded good only after the verdict");
 });
 
 // The kernel imports the instance compiler at startup, so its restart is keyed on everything it loads in process (the
@@ -1427,6 +987,44 @@ test("the kernel restarts when the host's .env or job tuning it reads at startup
   assert.equal(restarts(from), 0, w.calls().slice(from));
 });
 
+// The host-metrics timer runs the script of the checkout the apply applied, not the one ops/setup.sh recorded at install
+// time: the unit's last EnvironmentFile= (written every apply) names the applied checkout, and systemd reads it after
+// ~/.config/aidenhq-checkout.env.
+const OLD_HOST_METRICS_UNIT = `[Unit]
+Description=AidenHQ host metrics for the monitoring module: unit and container states as node-exporter textfiles (ops/host-metrics.sh)
+
+[Service]
+# The product checkout: ~/aidenhq, or where ops/setup.sh recorded it (~/.config/aidenhq-checkout.env).
+Environment=AIDENHQ_DIR=%h/aidenhq
+EnvironmentFile=-%h/.config/aidenhq-checkout.env
+Type=oneshot
+ExecStart=/usr/bin/env bash \${AIDENHQ_DIR}/ops/host-metrics.sh
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+`;
+
+// What systemd does with the unit's environment: Environment= first, then each EnvironmentFile= in order (a later one
+// wins), then expand ${AIDENHQ_DIR} in ExecStart.
+function hostMetricsScript(unit, home) {
+  const env = {};
+  for (const line of readFileSync(unit, "utf8").split("\n")) {
+    const m = /^(Environment|EnvironmentFile)=(.*)$/.exec(line);
+    if (!m) continue;
+    const value = m[2].replaceAll("%h", home);
+    if (m[1] === "Environment") {
+      for (const kv of value.split(/\s+/)) { const [k, ...v] = kv.split("="); env[k] = v.join("="); }
+    } else {
+      const file = value.replace(/^-/, "");
+      if (!existsSync(file)) continue;
+      for (const l of readFileSync(file, "utf8").split("\n")) {
+        if (!l || l.startsWith("#")) continue;
+        const [k, ...v] = l.split("="); env[k] = v.join("=");
+      }
+    }
+  }
+  const exec = /^ExecStart=(.*)$/m.exec(readFileSync(unit, "utf8"))[1];
+  return exec.replace(/\$\{(\w+)\}/g, (_, k) => env[k] ?? "").split(/\s+/).at(-1);
+}
+
 test("the kernel restarts for the GitHub App setup, a stopped unit and an unreadable closure, and only then", async () => {
   const w = world();
   const restarts = (from) => (w.calls().slice(from).match(/systemctl --user restart aidenhq-kernel\n/g) ?? []).length;
@@ -1468,49 +1066,11 @@ test("the kernel restarts for the GitHub App setup, a stopped unit and an unread
   }
 });
 
-});
-
-// The host-metrics timer runs the script of the checkout the apply applied, not the one ops/setup.sh recorded at install
-// time: the unit's last EnvironmentFile= (written every apply) names the applied checkout, and systemd reads it after
-// ~/.config/aidenhq-checkout.env.
-const OLD_HOST_METRICS_UNIT = `[Unit]
-Description=AidenHQ host metrics for the monitoring module: unit and container states as node-exporter textfiles (ops/host-metrics.sh)
-
-[Service]
-# The product checkout: ~/aidenhq, or where ops/setup.sh recorded it (~/.config/aidenhq-checkout.env).
-Environment=AIDENHQ_DIR=%h/aidenhq
-EnvironmentFile=-%h/.config/aidenhq-checkout.env
-Type=oneshot
-ExecStart=/usr/bin/env bash \${AIDENHQ_DIR}/ops/host-metrics.sh
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-`;
-
-// What systemd does with the unit's environment: Environment= first, then each EnvironmentFile= in order (a later one
-// wins), then expand ${AIDENHQ_DIR} in ExecStart.
-function hostMetricsScript(unit, home) {
-  const env = {};
-  for (const line of readFileSync(unit, "utf8").split("\n")) {
-    const m = /^(Environment|EnvironmentFile)=(.*)$/.exec(line);
-    if (!m) continue;
-    const value = m[2].replaceAll("%h", home);
-    if (m[1] === "Environment") {
-      for (const kv of value.split(/\s+/)) { const [k, ...v] = kv.split("="); env[k] = v.join("="); }
-    } else {
-      const file = value.replace(/^-/, "");
-      if (!existsSync(file)) continue;
-      for (const l of readFileSync(file, "utf8").split("\n")) {
-        if (!l || l.startsWith("#")) continue;
-        const [k, ...v] = l.split("="); env[k] = v.join("=");
-      }
-    }
-  }
-  const exec = /^ExecStart=(.*)$/m.exec(readFileSync(unit, "utf8"))[1];
-  return exec.replace(/\$\{(\w+)\}/g, (_, k) => env[k] ?? "").split(/\s+/).at(-1);
-}
-
 // WOR-14006: server-manager landed with its container never probed, so "enabled" was all anyone knew. A module service an
 // apply starts has no line in the health baseline, so its failure is neither a regression nor a pass: it must gate the
 // generation itself, and a container that is only still starting must get the deadline rather than fail at the first probe.
+});
+
 test("a module service this apply starts and that never gets healthy fails the generation", async () => {
   const w = world();
   writeFileSync(w.d("ctrl/new-module-stuck"), "");

@@ -120,7 +120,7 @@ CI health on demand (queue time, red rate, slow and failing jobs, merged-PR flak
 **The product repo's org.** The product workflows' heavy jobs can overflow to `[self-hosted, aidenhq]` (below).
 `image-scan` builds nothing (a build would run a PR's RUN steps on our runner, and the runner has no Docker): the grype
 baked into the runner image scans each changed image's directory (lock files) and the digest-pinned base images its
-Dockerfile names (`scripts/supply-chain/image-scan.ts` reads the Dockerfile as text), so packages RUN steps install are
+Dockerfile names (`modules/ci/template/.github/supply-chain/image-scan.ts` reads the Dockerfile as text), so packages RUN steps install are
 not covered there; the security module's scans of deployed images cover them. A base image's files a Dockerfile replaces
 or never copies out (node's bundled npm, the Alpine packages of a stage only partly copied) are owner-approved entries in
 `.github/image-scan-exceptions.yaml`, read from the base commit. A PR from a fork is routed to `ubuntu-latest` instead of

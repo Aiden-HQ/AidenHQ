@@ -102,7 +102,7 @@ export type Snapshot = Inputs & { vaultDir: string; transcriptsDir: string; vaul
  * dir would let it read the owner's secrets and live data before an apply is approved. So it gets a private copy of the facts:
  *   - secrets: the retired GitHub App id (a value the compile writes into settings), and placeholder files standing in for
  *     `tailscale_apps_authkey` and `cloudflared_credentials.json`, whose presence and non-emptiness are all the compile checks;
- *   - data: the modules' `data_version` markers, the only files a staged compile reads there;
+ *   - data: the modules' `data_version` markers and `applied-product` (the checkpoint guard), the only files a staged compile reads there;
  *   - config: `runner.yaml`, the one file it reads;
  *   - vault and transcripts: empty folders, which only build compose mount strings (their contents are never read).
  * A read that fails is operational (the caller retries), never a verdict on the target.
@@ -126,6 +126,8 @@ function snapshotInputs(i: Inputs, to: string, host: NodeJS.ProcessEnv = process
     }
   } catch { /* no data modules on this host: nothing to reproduce */ }
   if (existsSync(join(i.dataDir, "bundle-state.json"))) copyFileSync(join(i.dataDir, "bundle-state.json"), join(dataDir, "bundle-state.json"));
+  // The product the data was last applied with: the compile's checkpoint guard, so a pin past it is refused before it lands.
+  if (existsSync(join(i.dataDir, "applied-product"))) copyFileSync(join(i.dataDir, "applied-product"), join(dataDir, "applied-product"));
   if (existsSync(join(i.configDir, "runner.yaml"))) copyFileSync(join(i.configDir, "runner.yaml"), join(configDir, "runner.yaml"));
   // VAULT_FOLDERS and KNOWLEDGE_BASES are not paths the compile opens: they are *settings* hostMounts() validates and turns
   // into compose mount strings. Handing them over verbatim keeps those refusals ("invalid vault folder", "invalid

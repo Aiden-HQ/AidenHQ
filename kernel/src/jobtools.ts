@@ -11,6 +11,7 @@ import type { Asserter } from "./assert.ts";
 import { verifyToken } from "./gateway/token.ts";
 import type { Whoami } from "./identity.ts";
 import type { Resolver } from "./net.ts";
+import { ensureColumns } from "./schema.ts";
 
 export const JOB_TOOLS = ["reset", "engine", "cleanup"] as const;
 /** A job's prechecks (`aidenhq review`): each is a reviewer call. */
@@ -50,7 +51,7 @@ export function createJobTools({ db, secret, engines, orgs = () => [], reach = (
   // Tasks whose jobs fetched code from outside the repository (a fork's PR head, through `aidenhq ship checkout`): the code runs
   // in that box, so no job on the task gets a git token afterwards (gitToken, backplane.ts `/v1/jobtools/clone`).
   db.exec("CREATE TABLE IF NOT EXISTS job_untrusted (task TEXT PRIMARY KEY, at INTEGER NOT NULL)");
-  if (!(db.prepare("PRAGMA table_info(jobtool_reviews)").all() as { name: string }[]).some((c) => c.name === "refunds")) db.exec("ALTER TABLE jobtool_reviews ADD COLUMN refunds INTEGER NOT NULL DEFAULT 0");
+  ensureColumns(db, "jobtool_reviews", { refunds: "INTEGER NOT NULL DEFAULT 0" });
   const save = db.prepare(`INSERT INTO jobtools (job, fresh, engine, cleanup, at) VALUES (?, ?, ?, ?, ?)
     ON CONFLICT (job) DO UPDATE SET fresh = MAX(fresh, excluded.fresh), engine = COALESCE(excluded.engine, engine), cleanup = MAX(cleanup, excluded.cleanup), at = excluded.at`);
 

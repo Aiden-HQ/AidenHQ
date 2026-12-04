@@ -5,7 +5,7 @@ import { toSourceEvent, type Route } from "../src/map.js";
 import { once } from "../src/once.js";
 import { appIdOf, identity, proveApp, ScopeUnproven, reach, type Slack } from "../src/reach.js";
 import { summon } from "../src/summon.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 const OWNER = "U0OWNER1", GUEST = "U0GUEST1", BOT = "U0BOTAAA", ARIA_BOT = "U0ARIABT";
 const route: Route = {
@@ -35,7 +35,7 @@ describe("classification", () => {
     const a = toSourceEvent(env({ type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "7.1", text }), OWNER, route);
     const b = toSourceEvent(env({ type: "app_mention", user: GUEST, channel: "C0OTHER01", ts: "7.1", text }), OWNER, route);
     expect(a).toEqual(b);
-    const seen = once(openStore(":memory:"));
+    const seen = once(kv(openDb(":memory:")));
     const delivered: string[] = [];
     let release!: () => void;
     const first = seen(a!.id, () => new Promise<void>((ok) => (release = () => (delivered.push("first"), ok()))));
@@ -45,7 +45,7 @@ describe("classification", () => {
     await seen(a!.id, async () => void delivered.push("third"));
     expect(delivered).toEqual(["first"]);
     // A failed delivery fails its twin too (the retry is not acknowledged) and frees the message.
-    const bad = once(openStore(":memory:"));
+    const bad = once(kv(openDb(":memory:")));
     const x = bad("C:1.1", () => Promise.reject(new Error("503")));
     await expect(Promise.all([x, bad("C:1.1", async () => {})])).rejects.toThrow("503");
     await bad("C:1.1", async () => void delivered.push("again"));
@@ -88,7 +88,7 @@ const XOXB = (n: string) => `xoxb-${n}-abcdefabcdefabcdefabcdef`;
 
 describe("dedicated apps", () => {
   function setup(slackAnswers: Record<string, Record<string, any>> = {}) {
-    const store = openStore(":memory:");
+    const store = kv(openDb(":memory:"));
     const opened: { appToken: string; stopped: boolean; onEvent: (m: any) => Promise<void> }[] = [];
     const order: string[] = [];
     const forwarded: unknown[] = [];
@@ -191,7 +191,7 @@ describe("reply as the agent", () => {
     posts.push({ url, body: JSON.parse(init.body), auth: init.headers.authorization });
     return new Response(JSON.stringify({ ok: true, ts: "10.5" }));
   }) as unknown as typeof fetch;
-  const make = () => summon({ store: openStore(":memory:"), owner: () => OWNER, bot: (e) => (e === "slack:bot" ? "xoxb-instance" : e === "slack:app:A0ARIA00" ? "xoxb-aria" : undefined), fetchFn });
+  const make = () => summon({ store: kv(openDb(":memory:")), owner: () => OWNER, bot: (e) => (e === "slack:bot" ? "xoxb-instance" : e === "slack:app:A0ARIA00" ? "xoxb-aria" : undefined), fetchFn });
 
   it("the instance bot posts under the agent's name, with no owner sign-in and no signature", async () => {
     posts.length = 0;

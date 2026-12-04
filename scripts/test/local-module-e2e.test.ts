@@ -4,7 +4,6 @@
 // from the exact commit, and a product upgrade that moves only the pin builds nothing again.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -16,13 +15,13 @@ import { createApplyPlanner } from "../../kernel/src/apply-tier.ts";
 import { applySides, checkoutTree } from "../../kernel/src/settings-change.ts";
 import { ensureLocalImages } from "../../kernel/src/local-images.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
+import { testGit as git } from "../../kernel/test/git.ts";
 
 process.env.GIT_CONFIG_GLOBAL = "/dev/null";
 process.env.GIT_CONFIG_NOSYSTEM = "1";
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const fixture = join(product, "scripts/test/fixtures/local-echo");
 const REPO = "local/acme-instance";
-const git = (cwd: string, ...a: string[]) => execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", ...a], { cwd, encoding: "utf8" }).trim();
 const settings = { timezone: "UTC", owner_name: "Sam", owner_email: "o@example.com", product_repo: "acme/aidenhq" };
 
 /** A throwaway instance repo on its main, then a branch that adds the fixture as modules/local-echo. */

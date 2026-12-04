@@ -73,26 +73,35 @@ export const quoteWords = (argv: string[]) => argv.map(quote);
 
 const HOST_KEY_CHANGED = /REMOTE HOST IDENTIFICATION HAS CHANGED|Host key verification failed/i;
 
-/** The key a host presents, read *without* authenticating: ssh records the host key before user authentication and `PreferredAuthentications=none` stops there, so a private key is never offered to an unchecked host (§4, §10). No `-i`: the scan holds no key. */
-function scanPresented(
-  t: Transport, machine: SshMachine,
-  base: (strict: "accept-new" | "yes", pinFile: string, withKey: boolean) => string[],
-  run: (args: string[], timeoutMs: number) => Promise<ExecResult>,
-): Promise<{ fingerprints: string[]; knownHosts: string }> {
-  const dir = mkdtempSync(join(t.config.tmpDir ?? tmpdir(), "sm-scan-"));
-  chmodSync(dir, 0o700);
-  const tmp = join(dir, "known_hosts");
-  const target = (() => { const a = machine.address.startsWith("[") && machine.address.endsWith("]") ? machine.address.slice(1, -1) : machine.address; return `${machine.user}@${a}`; })();
-  return (async () => {
-    try {
-      await run([...base("accept-new", tmp, false), "-o", "PreferredAuthentications=none", "-o", "PasswordAuthentication=no", target, "true"], TIMEOUTS.connect * 1000);
-      let knownHosts = "";
-      try { knownHosts = readFileSync(tmp, "utf8"); } catch { knownHosts = ""; }
-      return { fingerprints: await fingerprintsOf(t, tmp), knownHosts };
-    } finally {
-      rmSync(dir, { recursive: true, force: true });
-    }
-  })();
+/** What ssh is told for one host: batch, always (no password prompt, agent, X11, port forwarding or TTY), the pin file checked in `strict` mode, and the key only when one is given (§4). */
+function sshBase(m: SshMachine, strict: "accept-new" | "yes", pinFile: string, keyFile?: string): string[] {
+  const args = [
+    "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
+    "-o", "RequestTTY=no", "-o", `ConnectTimeout=${TIMEOUTS.connect}`, "-o", "LogLevel=ERROR",
+    "-o", "UserKnownHostsFile=" + pinFile, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
+    "-o", `StrictHostKeyChecking=${strict}`,
+    "-p", String(m.port), "-l", m.user,
+  ];
+  if (keyFile) args.push("-i", keyFile);
+  return args;
+}
+
+/** Always user@address with -p port, never parsed from a string. An IPv6 literal is passed bare: ssh does not strip brackets from `user@[addr]` and would resolve them literally. */
+const target = (m: SshMachine) => `${m.user}@${m.address.startsWith("[") && m.address.endsWith("]") ? m.address.slice(1, -1) : m.address}`;
+
+function runSsh(t: Transport, args: string[], timeoutMs: number): Promise<ExecResult> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(t.config.sshBin ?? "ssh", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...(t.config.env ?? process.env), LC_ALL: "C" } });
+    let stdout = "", stderr = "", done = false;
+    const fail = (e: Error) => { if (done) return; done = true; child.kill("SIGKILL"); reject(e); };
+    const timer = setTimeout(() => fail(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
+    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
+    child.stderr.setEncoding("utf8").on("data", (d: string) => { if (stderr.length < 200_000) stderr += d; });
+    child.on("error", (e) => { clearTimeout(timer); fail(new Error(String(e.message))); });
+    child.on("close", (code) => { clearTimeout(timer); if (done) return; done = true; resolve({ code: code ?? -1, stdout, stderr }); });
+    // A command's stdin is closed at once: nothing waits for a prompt, and no secret is ever piped into a host.
+    child.stdin.end();
+  });
 }
 
 function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
@@ -106,67 +115,31 @@ function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
   });
 }
 
-/** The fingerprints a host presents, without authenticating (§10 re-pin reads this before writing); nothing is pinned here. */
-export async function presentedKey(t: Transport, machine: SshMachine): Promise<string[]> {
-  const base = (strict: "accept-new" | "yes", pinFile: string, withKey: boolean) => {
-    const args = [
-      "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
-      "-o", "RequestTTY=no", "-o", `ConnectTimeout=${TIMEOUTS.connect}`, "-o", "LogLevel=ERROR",
-      "-o", "UserKnownHostsFile=" + pinFile, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
-      "-o", `StrictHostKeyChecking=${strict}`, "-p", String(machine.port), "-l", machine.user,
-    ];
-    if (withKey) throw new Error("a scan takes no key");
-    return args;
-  };
-  const run = (args: string[], timeoutMs: number) => new Promise<ExecResult>((resolve, reject) => {
-    const child = spawn(t.config.sshBin ?? "ssh", args, { stdio: ["ignore", "pipe", "pipe"], env: { ...(t.config.env ?? process.env), LC_ALL: "C" } });
-    let stdout = "", stderr = "";
-    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
-    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-    child.on("error", (e) => { clearTimeout(timer); reject(new Error(String(e.message))); });
-    child.on("close", (code) => { clearTimeout(timer); resolve({ code: code ?? -1, stdout, stderr }); });
-  });
-  const seen = await scanPresented(t, machine, base, run);
-  return seen.fingerprints;
+/** The key a host presents, read *without* authenticating: ssh records the host key before user authentication and `PreferredAuthentications=none` stops there, so a private key is never offered to an unchecked host (§4, §10). No `-i`: the scan holds no key. */
+async function scanPresented(t: Transport, machine: SshMachine): Promise<{ fingerprints: string[]; knownHosts: string }> {
+  const dir = mkdtempSync(join(t.config.tmpDir ?? tmpdir(), "sm-scan-"));
+  chmodSync(dir, 0o700);
+  const tmp = join(dir, "known_hosts");
+  try {
+    await runSsh(t, [...sshBase(machine, "accept-new", tmp), "-o", "PreferredAuthentications=none", "-o", "PasswordAuthentication=no", target(machine), "true"], TIMEOUTS.connect * 1000);
+    let knownHosts = "";
+    try { knownHosts = readFileSync(tmp, "utf8"); } catch { knownHosts = ""; }
+    return { fingerprints: await fingerprintsOf(t, tmp), knownHosts };
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 }
 
 /** The owner's re-pin (§10): the host's key as presented now, written to `<stateDir>/known_hosts/<machine>`. The fingerprint the owner was shown must be among the presented keys or nothing is written (a stale click cannot pin a third key). */
 export async function repin(t: Transport, machine: SshMachine, expected: string): Promise<{ fingerprint: string }> {
-  const base = (strict: "accept-new" | "yes", pinFile: string) => [
-    "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
-    "-o", "RequestTTY=no", "-o", `ConnectTimeout=${TIMEOUTS.connect}`, "-o", "LogLevel=ERROR",
-    "-o", "UserKnownHostsFile=" + pinFile, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
-    "-o", `StrictHostKeyChecking=${strict}`, "-p", String(machine.port), "-l", machine.user,
-  ];
-  const run = (args: string[], timeoutMs: number) => new Promise<ExecResult>((resolve, reject) => {
-    const child = spawn(t.config.sshBin ?? "ssh", args, { stdio: ["ignore", "pipe", "pipe"], env: { ...(t.config.env ?? process.env), LC_ALL: "C" } });
-    let stdout = "", stderr = "";
-    const timer = setTimeout(() => { child.kill("SIGKILL"); reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
-    child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-    child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-    child.on("error", (e) => { clearTimeout(timer); reject(new Error(String(e.message))); });
-    child.on("close", (code) => { clearTimeout(timer); resolve({ code: code ?? -1, stdout, stderr }); });
-  });
-  const dir = mkdtempSync(join(t.config.tmpDir ?? tmpdir(), "sm-pin-"));
-  chmodSync(dir, 0o700);
-  const tmp = join(dir, "known_hosts");
-  try {
-    const a = machine.address.startsWith("[") && machine.address.endsWith("]") ? machine.address.slice(1, -1) : machine.address;
-    await run([...base("accept-new", tmp), "-o", "PreferredAuthentications=none", "-o", "PasswordAuthentication=no", `${machine.user}@${a}`, "true"], TIMEOUTS.connect * 1000);
-    const seen = await fingerprintsOf(t, tmp);
-    if (!seen.length) throw new Error(`${machine.name}: unreachable (the host presented no host key): nothing was re-pinned`);
-    if (!seen.includes(expected)) throw new Error(`${machine.name}: the host presents ${seen.join(", ")}, not ${expected}: nothing was re-pinned. Check the fingerprint and try again.`);
-    let knownHosts = "";
-    try { knownHosts = readFileSync(tmp, "utf8"); } catch { knownHosts = ""; }
-    if (!knownHosts.trim()) throw new Error(`${machine.name}: the host's key was read but not recorded: nothing was re-pinned`);
-    const pin = join(t.config.stateDir, "known_hosts", machine.name);
-    mkdirSync(dirname(pin), { recursive: true, mode: 0o700 });
-    writeFileSync(pin, knownHosts, { mode: 0o600 });
-    return { fingerprint: expected };
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
+  const { fingerprints: seen, knownHosts } = await scanPresented(t, machine);
+  if (!seen.length) throw new Error(`${machine.name}: unreachable (the host presented no host key): nothing was re-pinned`);
+  if (!seen.includes(expected)) throw new Error(`${machine.name}: the host presents ${seen.join(", ")}, not ${expected}: nothing was re-pinned. Check the fingerprint and try again.`);
+  if (!knownHosts.trim()) throw new Error(`${machine.name}: the host's key was read but not recorded: nothing was re-pinned`);
+  const pin = join(t.config.stateDir, "known_hosts", machine.name);
+  mkdirSync(dirname(pin), { recursive: true, mode: 0o700 });
+  writeFileSync(pin, knownHosts, { mode: 0o600 });
+  return { fingerprint: expected };
 }
 
 export class Connection {
@@ -189,24 +162,9 @@ export class Connection {
     this.pinFile = join(t.config.stateDir, "known_hosts", machine.name);
   }
 
-  /** Always user@address with -p port, never parsed from a string. An IPv6 literal is passed bare: ssh does not strip brackets from `user@[addr]` and would resolve them literally. */
-  private target(): string {
-    const a = this.machine.address.startsWith("[") && this.machine.address.endsWith("]") ? this.machine.address.slice(1, -1) : this.machine.address;
-    return `${this.machine.user}@${a}`;
-  }
-
-  private baseArgs(strict: "accept-new" | "yes" = "yes", pinFile = this.runPin ?? this.pinFile, withKey = true): string[] {
-    const args = [
-      // Batch, always: no password prompt, no agent forwarding, no X11, no port forwarding, and no TTY (§4).
-      "-o", "BatchMode=yes", "-o", "ForwardAgent=no", "-o", "ForwardX11=no", "-o", "ClearAllForwardings=yes",
-      "-o", "RequestTTY=no", "-o", `ConnectTimeout=${TIMEOUTS.connect}`, "-o", "LogLevel=ERROR",
-      "-o", "UserKnownHostsFile=" + pinFile, "-o", "GlobalKnownHostsFile=/dev/null", "-o", "IdentitiesOnly=yes",
-      // Every connection checks the pin: the first may record what the host presents, the rest must match it exactly (§4).
-      "-o", `StrictHostKeyChecking=${strict}`,
-      "-p", String(this.machine.port), "-l", this.machine.user,
-    ];
-    if (withKey && this.keyFile) args.push("-i", this.keyFile);
-    return args;
+  private baseArgs(strict: "accept-new" | "yes" = "yes", pinFile = this.runPin ?? this.pinFile): string[] {
+    // Every connection checks the pin: the first may record what the host presents, the rest must match it exactly (§4).
+    return sshBase(this.machine, strict, pinFile, this.keyFile ?? undefined);
   }
 
   private writeKey(): string {
@@ -220,46 +178,8 @@ export class Connection {
     return (this.keyFile = file);
   }
 
-  private spawnRun(args: string[], timeoutMs: number, input?: string): Promise<ExecResult> {
-    const bin = this.t.config.sshBin ?? "ssh";
-    return new Promise((resolve, reject) => {
-      const child = spawn(bin, args, { stdio: ["pipe", "pipe", "pipe"], env: { ...(this.t.config.env ?? process.env), LC_ALL: "C" } });
-      let stdout = "", stderr = "", done = false;
-      const fail = (e: Error) => { if (done) return; done = true; child.kill("SIGKILL"); reject(e); };
-      const timer = setTimeout(() => fail(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)), timeoutMs);
-      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-      child.stderr.setEncoding("utf8").on("data", (d: string) => { if (stderr.length < 200_000) stderr += d; });
-      child.on("error", (e) => { clearTimeout(timer); fail(new Error(String(e.message))); });
-      child.on("close", (code) => { clearTimeout(timer); if (done) return; done = true; resolve({ code: code ?? -1, stdout, stderr }); });
-      // A command's stdin is closed at once: nothing waits for a prompt, and no secret is ever piped into a host.
-      child.stdin.end(input ?? "");
-    });
-  }
-
-  private async fingerprints(file: string): Promise<string[]> {
-    try { if (statSync(file).size === 0) return []; } catch { return []; }
-    const r = await this.spawnKeygen(["-l", "-E", "sha256", "-f", file]);
-    if (r.code !== 0) return [];
-    return r.stdout.split("\n").flatMap((l) => { const m = /\b(SHA256:[A-Za-z0-9+/]{43})\b/.exec(l); return m ? [m[1]!] : []; });
-  }
-
   private pinned(): Promise<string[]> {
-    return this.fingerprints(this.pinFile);
-  }
-
-  private presented(): Promise<{ fingerprints: string[]; knownHosts: string }> {
-    return scanPresented(this.t, this.machine, this.baseArgs.bind(this), this.spawnRun.bind(this));
-  }
-
-  private spawnKeygen(args: string[]): Promise<ExecResult> {
-    return new Promise((resolve, reject) => {
-      const child = spawn(this.t.config.keygenBin ?? "ssh-keygen", args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env } });
-      let stdout = "", stderr = "";
-      child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
-      child.stderr.setEncoding("utf8").on("data", (d: string) => (stderr += d));
-      child.on("error", (e) => reject(new Error(String(e.message))));
-      child.on("close", (code) => resolve({ code: code ?? -1, stdout, stderr }));
-    });
+    return fingerprintsOf(this.t, this.pinFile);
   }
 
   /**
@@ -270,7 +190,7 @@ export class Connection {
   async open(): Promise<{ fingerprint: string; firstPinned: boolean }> {
     mkdirSync(dirname(this.pinFile), { recursive: true, mode: 0o700 });
     const before = await this.pinned();
-    const seen = await this.presented();
+    const seen = await scanPresented(this.t, this.machine);
     const presented = seen.fingerprints;
     if (!presented.length) throw new Error(`${this.machine.name}: unreachable (the host presented no host key)`);
     // The key is written only once the host key is known to be the expected one: never on a command line for an unchecked host.
@@ -291,13 +211,14 @@ export class Connection {
       if (!(await this.pinned()).length) throw new Error(`${this.machine.name}: could not pin the host key: nothing ran`);
     }
     this.runPin = this.freezePin();
-    const r = await this.spawnRun([...this.baseArgs("yes"), this.target(), "true"], TIMEOUTS.connect * 1000);
+    const r = await runSsh(this.t, [...this.baseArgs(), target(this.machine), "true"], TIMEOUTS.connect * 1000);
     if (r.code !== 0) {
       const msg = scrub(r.stderr || r.stdout, this.secret).trim();
       if (HOST_KEY_CHANGED.test(msg)) throw new HostKeyChanged(this.machine.name, before.join(", "), presented.join(", "));
       throw new Error(`${this.machine.name}: ${this.reason(msg)}`);
     }
-    const after = await this.pinned();
+    // Read from the frozen copy the commands use, so the reported fingerprint is the one this run verifies against.
+    const after = await fingerprintsOf(this.t, this.runPin!);
     return { fingerprint: (after.length ? after : presented).join(", "), firstPinned: first };
   }
 
@@ -321,7 +242,7 @@ export class Connection {
   async exec(argv: string[], timeoutMs = TIMEOUTS.read): Promise<ExecResult> {
     if (!this.keyFile) throw new Error("the connection was not opened");
     for (const a of argv) if (!commandWordOk(a)) throw new Error(`${this.machine.name}: refused a command word outside the allowed characters`);
-    const r = await this.spawnRun([...this.baseArgs(), this.target(), ...quoteWords(argv)], timeoutMs);
+    const r = await runSsh(this.t, [...this.baseArgs(), target(this.machine), ...quoteWords(argv)], timeoutMs);
     if (r.code !== 0) throw new Error(`${this.machine.name}: ${this.reason(scrub(r.stderr || r.stdout, this.secret))}`);
     return { code: r.code, stdout: r.stdout, stderr: scrub(r.stderr, this.secret) };
   }
@@ -330,7 +251,7 @@ export class Connection {
   async probe(argv: string[], timeoutMs = TIMEOUTS.read): Promise<ExecResult> {
     if (!this.keyFile) throw new Error("the connection was not opened");
     for (const a of argv) if (!commandWordOk(a)) throw new Error(`${this.machine.name}: refused a command word outside the allowed characters`);
-    const r = await this.spawnRun([...this.baseArgs(), this.target(), ...quoteWords(argv)], timeoutMs);
+    const r = await runSsh(this.t, [...this.baseArgs(), target(this.machine), ...quoteWords(argv)], timeoutMs);
     if (r.code === 255 || HOST_KEY_CHANGED.test(r.stderr)) throw new Error(`${this.machine.name}: ${this.reason(scrub(r.stderr || r.stdout, this.secret))}`);
     return { code: r.code, stdout: scrub(r.stdout, this.secret), stderr: scrub(r.stderr, this.secret) };
   }

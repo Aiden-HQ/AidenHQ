@@ -4,6 +4,7 @@ FROM ${BASE}
 # opencode pinned exact: nothing self-updates or is fetched at run time.
 RUN npm i -g opencode-ai@1.19.6 && npm cache clean --force && opencode --version | grep -qx 1.19.6
 # tmux and ttyd pinned exact: a moved-on sid fails the build loudly (bump both).
+# apt-source: debian sid
 RUN apt-get update && apt-get install -y --no-install-recommends tmux=3.8-1 ttyd=1.7.7-8 \
     && rm -rf /var/lib/apt/lists/* && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7
 # opencode works offline (provider packages are bundled); engine-opencode sets OPENCODE_CONFIG, XDG_DATA_HOME and OPENCODE_CONFIG_DIR.

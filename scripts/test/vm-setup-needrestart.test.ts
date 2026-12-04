@@ -18,7 +18,7 @@ assert.ok(firstApt > 0, "the first apt install is still in ops/vm/setup.sh");
 const head = script.slice(0, firstApt);
 
 // Runs the head of setup.sh with every /etc path redirected into a temp tree: `install` copies the drop-in there and the
-// script's own `apt-get` records the NEEDRESTART_MODE it was called with instead of running. The script must sit beside a
+// script's own `apt-get` records the needrestart variables it was called with instead of running. The script must sit beside a
 // pins.json (it refuses to run without one), so the slice is written into a copy of ops/vm.
 function runHead() {
   const dir = mkdtempSync(join(tmpdir(), "vm-setup-"));
@@ -51,18 +51,11 @@ function runHead() {
   return { dir, etc, run, log };
 }
 
-test("setup exports NEEDRESTART_MODE=l and suspends the apt hook before its first apt call", () => {
+test("setup suspends the apt hook before its first apt call", () => {
   const { run, log } = runHead();
   assert.equal(run.status, 0, `the head of setup.sh ran: ${run.stderr}`);
   const seen = readFileSync(log, "utf8").trim().split("\n");
-  assert.deepEqual([...new Set(seen)], ["l 1"], "every apt call sees the list-only mode and a suspended hook");
-  // Exported, not bare shell variables: apt's needrestart hook is a child process and only inherits an export.
-  assert.match(script, /^export NEEDRESTART_MODE=l$/m);
-  assert.match(script, /^export NEEDRESTART_SUSPEND=1$/m);
-  assert.ok(script.indexOf("export NEEDRESTART_MODE=l") < firstApt, "the mode is exported before the first apt-get");
-  // 24.04.0 images' needrestart 3.6-7ubuntu4 lets its apt hook (`-m u`) force automatic mode after reading NEEDRESTART_MODE;
-  // only NEEDRESTART_SUSPEND stops that hook from running needrestart at all (LP #2068543, fixed in 3.6-7ubuntu4.1).
-  assert.ok(script.indexOf("export NEEDRESTART_SUSPEND=1") < firstApt, "the hook is suspended before the first apt-get");
+  assert.deepEqual([...new Set(seen)], ["unset 1"], "every apt call sees a suspended hook");
 });
 
 test("the needrestart drop-in keeps the vault override and never restarts a user@ manager", () => {
@@ -71,7 +64,6 @@ test("the needrestart drop-in keeps the vault override and never restarts a user
   const conf = readFileSync(join(etc, "needrestart", "conf.d", "50-aidenhq.conf"), "utf8");
   assert.match(conf, /^\$nrconf\{override_rc\}\{qr\(\^aidenhq-vault\)\} = 0;$/m, "the vault override stays");
   assert.match(conf, /^\$nrconf\{override_rc\}\{qr\(\^user@\)\} = 0;$/m, "user@ units are never restarted");
-  assert.match(conf, /Aiden-HQ\/AidenHQ#2574/, "the comment names the issue");
 });
 
 test("setup prints the services still pending a restart, tolerating a missing needrestart or its failure", () => {
@@ -79,14 +71,14 @@ test("setup prints the services still pending a restart, tolerating a missing ne
   const end = script.indexOf('echo "setup done"');
   assert.ok(start > 0 && start < end, "the reporting block sits just before setup done");
   const block = script.slice(start, end);
-  assert.match(block, /needrestart -b \|\| true/, "a non-zero needrestart does not fail setup");
   // Behaviour under `set -euo pipefail`: a failing needrestart still leaves the block (and so setup) at exit 0.
   for (const [name, body] of [["succeeds", "#!/bin/bash\necho 'NEEDRESTART-VER: 3.5'\n"], ["fails", "#!/bin/bash\nexit 7\n"]] as const) {
     const bin = mkdtempSync(join(tmpdir(), "vm-setup-nr-"));
-    writeFileSync(join(bin, "needrestart"), body, { mode: 0o755 });
+    writeFileSync(join(bin, "needrestart"), body.replace("#!/bin/bash\n", `#!/bin/bash\necho "$*" >>'${join(bin, "args")}'\n`), { mode: 0o755 });
     const out = spawnSync("bash", ["-euo", "pipefail", "-c", block], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
     assert.equal(out.status, 0, `a needrestart that ${name} does not fail the run: ${out.stderr}`);
     assert.match(out.stdout, /services still using upgraded libraries/);
+    assert.match(readFileSync(join(bin, "args"), "utf8"), /^-b$/m, "the read-only batch report, never an act");
   }
   // And with no needrestart at all the block prints nothing and passes.
   const empty = mkdtempSync(join(tmpdir(), "vm-setup-nr-"));

@@ -16,7 +16,8 @@
 // record's `image` (repo@digest) is what deploys; no docker, builder pull or launcher.
 // Builds run one at a time. Every failure throws one `local image: …` line.
 import { spawn } from "node:child_process";
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { sha256 } from "./http.ts";
 import { chmodSync, closeSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, posix, resolve } from "node:path";
 import { contextHash, dockerfilePins, localInput, localTag, type LocalBuild, type LocalBuilds } from "../../scripts/compiler/services.ts";
@@ -140,7 +141,7 @@ export function appBuildOf(b: Record<string, unknown>, apps: { name?: string; mo
 export function appService(app: string, name: string, bad: (msg: string) => never): string {
   if (!/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,63}$/.test(name)) bad(`${app}: service ${name.slice(0, 64)} isn't a Compose service name`);
   const plain = name.toLowerCase().replace(/[^a-z0-9-]/g, "-");
-  const service = `app-${app}-${plain}${plain === name ? "" : `-${createHash("sha256").update(name).digest("hex").slice(0, 8)}`}`;
+  const service = `app-${app}-${plain}${plain === name ? "" : `-${sha256(name).slice(0, 8)}`}`;
   if (!/^[a-z0-9][a-z0-9-]{0,127}$/.test(service)) bad(`${app}: service ${name} makes too long an image name`);
   return service;
 }

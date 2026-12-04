@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createAdmission } from "../src/admission.ts";
-import { cgroupMemory, cgroupReading, createBoxes, dockerInspect, hostCgroupMemory, launcherClient, readSampler, runWindow, samplerScript, SAMPLE_FILE, stopSampler } from "../src/boxes.ts";
+import { createBoxes, dockerInspect, launcherClient, readSampler, samplerScript, SAMPLE_FILE, stopSampler } from "../src/boxes.ts";
 import { jobServers } from "../../services/computer/lib.ts";
 import { buildJob } from "../src/sandbox.ts";
 import { createOnce } from "../src/once.ts";
@@ -19,7 +19,6 @@ import { admittedJob, createJobs } from "../src/jobs.ts";
 import { createJobTools } from "../src/jobtools.ts";
 import { OPENROUTER_ACTIVE, gateway } from "./gateway-rig.ts";
 import { createMeter } from "../src/meter.ts";
-import type { CgroupMemorySnapshot } from "../src/sandbox.ts";
 
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const BIN = mkdtempSync(join(tmpdir(), "kernel-boxes-bin-"));
@@ -170,133 +169,16 @@ async function host(t, { metered = false } = {}) {
   return { published, kernelSeen, attached, dir, cfg, db, grants, conns, declared, calls, whoami, admit, release, make, jobTools, cloned, codehostDown, launcher, draining, gw, jobs, paused };
 }
 
-// #2525: the kernel's inspect of a failed job's box: its State (OOMKilled, exit, error) and the container's memory limit.
+// The kernel's one inspect of a failed job's box: its State (OOMKilled, error, status) and the container's configured memory limit.
 test("dockerInspect reads the box's State and its memory limit; a hosted box reports none", async (t) => {
   const dir = mkdtempSync(join(tmpdir(), "kernel-inspect-"));
   writeFileSync(join(dir, "box-1.box.json"), JSON.stringify({ state: { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited" }, memory: 12884901888 }));
   const prev = process.env.FAKE_BOXES;
   process.env.FAKE_BOXES = dir;
   t.after(() => { if (prev === undefined) delete process.env.FAKE_BOXES; else process.env.FAKE_BOXES = prev; rmSync(dir, { recursive: true, force: true }); });
-  assert.deepEqual(await dockerInspect({ container: "box-1", envFile: "" }), { OOMKilled: true, ExitCode: 137, Error: "", Status: "exited", Memory: 12884901888 });
+  assert.deepEqual(await dockerInspect({ container: "box-1", envFile: "" }), { OOMKilled: true, Error: "", Status: "exited", Memory: 12884901888 });
   assert.equal(await dockerInspect({ container: "box-1", envFile: "", kube: true }), undefined, "a hosted box has no docker to ask");
   assert.equal(await dockerInspect({ container: "box-gone", envFile: "" }), undefined, "a container already removed is no state");
-});
-
-// #2563: the box's own cgroup memory facts, parsed from one `cat` dump (each file after its own marker), and the run window: a
-// warm/shared box's `memory.peak` and `memory.events` are lifetime cumulative, so the run's own are their differences.
-test("cgroupReading reads a cgroup v2 box's path, memory.max, peak/current and memory.events", () => {
-  const dump = [
-    "# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "",
-    "# /sys/fs/cgroup/memory.max", "6442450944", "",
-    "# /sys/fs/cgroup/memory.peak", "3221225472", "",
-    "# /sys/fs/cgroup/memory.current", "1073741824", "",
-    "# /sys/fs/cgroup/memory.events", "low 0", "high 0", "max 12", "oom 4", "oom_kill 1", "oom_group_kill 1", "",
-  ].join("\n");
-  assert.deepEqual(cgroupReading(dump), { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 3221225472, current: 1073741824, oomKill: 1, oomGroup: 1 });
-  // `max` is no limit, not 0 bytes; a missing memory.events is named unreadable, never a zero.
-  const noLimit = "# /proc/self/cgroup\n0::/x\n# /sys/fs/cgroup/memory.max\nmax\n";
-  assert.equal(cgroupReading(noLimit)?.max, 0);
-  assert.deepEqual(cgroupReading(noLimit)?.unreadable, ["memory.events"]);
-  // Neither a path nor a cap: nothing is a guess.
-  assert.equal(cgroupReading("# /sys/fs/cgroup/memory.peak\n1\n"), undefined);
-});
-
-test("cgroupReading falls through an empty v2 memory.max to v1's limit and v1's oom_control", () => {
-  // A v1 host (or a v2 file that couldn't be read): the cap is v1's `memory.limit_in_bytes`, the kill v1's `memory.oom_control`.
-  const dump = ["# /sys/fs/cgroup/memory.max", "", "# /sys/fs/cgroup/memory/memory.limit_in_bytes", "6442450944", "# /sys/fs/cgroup/memory/memory.max_usage_in_bytes", "1024", "# /sys/fs/cgroup/memory/memory.oom_control", "oom_kill_disable 0", "under_oom 0", "oom_kill 1"].join("\n");
-  assert.deepEqual(cgroupReading(dump, "/sys/fs/cgroup/system.slice/docker-abc.scope"), { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, oomKill: 1 });
-  // v1's "no limit" is a near-2^63 count, read as no limit.
-  assert.equal(cgroupReading("# /sys/fs/cgroup/memory/memory.limit_in_bytes\n9223372036854771712\n", "/x")?.max, 0);
-});
-
-test("runWindow diffs a shared box's oom counters to this run's window and leaves a high-water peak unknown", () => {
-  const start = { path: "/c", max: 6442450944, peak: 2 * 1024 ** 3, current: 1024 ** 3, oomKill: 0, oomGroup: 0, takenAt: Date.parse("2026-12-03T13:00:00Z") };
-  const end = { path: "/c", max: 6442450944, peak: 5 * 1024 ** 3, current: 2 * 1024 ** 3, oomKill: 1, oomGroup: 1, takenAt: Date.parse("2026-12-03T13:22:49Z") };
-  // `memory.events` are counters; `memory.peak` is a high-water mark, so the run's peak is not a subtraction (a box that peaked at
-  // 5 GB earlier reads 5 again when a later run reaches 4): it is left unknown rather than printed as a 0 GB delta.
-  assert.deepEqual(runWindow(start, end), { ...end, window: "run", since: start.takenAt, peak: undefined, peakSinceStart: 5 * 1024 ** 3, oomKill: 1, oomGroup: 1 });
-  // The box was replaced under the run (a new cgroup path or cap): no window, and the lifetime reading says why.
-  const moved = runWindow(start, { ...end, path: "/other" });
-  assert.equal(moved.window, undefined);
-  assert.deepEqual(moved.unreadable, ["a cgroup that restarted during the run"]);
-  // A counter that went backwards is not a negative delta: it is left unknown, never printed as a drop.
-  const reset = runWindow({ ...start, oomKill: 2 }, end);
-  assert.equal(reset.oomKill, undefined);
-});
-
-test("cgroupMemory reads a running box's files through docker exec and takes its lease's process group when asked", async () => {
-  const dump = ["# /proc/self/cgroup", "0::/system.slice/docker-abc.scope", "# /sys/fs/cgroup/memory.max", "6442450944", "# /sys/fs/cgroup/memory.peak", "1024", "# /sys/fs/cgroup/memory.current", "512", "# /sys/fs/cgroup/memory.events", "oom_kill 2", "# /aidenhq-out/l-abcd1234/pgid", "4242"].join("\n");
-  const calls = [];
-  const exec = async (_box, argv) => { calls.push(argv); return { code: 0, out: dump }; };
-  // The in-box read cannot walk ancestor cgroups, so its cap is named as the box's own (`ancestorsUnread`), never the effective one.
-  assert.deepEqual(await cgroupMemory({ container: "abc", envFile: "", boxOut: "/aidenhq-out/l-abcd1234" }, exec, () => 1700000000000, true),
-    { path: "/sys/fs/cgroup/system.slice/docker-abc.scope", max: 6442450944, peak: 1024, current: 512, oomKill: 2, ancestorsUnread: true, takenAt: 1700000000000, pgid: "4242" });
-  assert.equal(calls[0][0], "sh", "one shell in the box reads every file");
-  // The shell runs in /workspace: a bare `memory.max` would read a workspace file, so every cgroup file is read by absolute path.
-  assert.match(calls[0][2], /cat \/sys\/fs\/cgroup\/memory\.max/, "memory.max is read from the cgroupfs, not /workspace");
-  assert.match(calls[0][2], /cat \/proc\/self\/cgroup/);
-  // A kube box has no docker to exec into: nothing, never a guess.
-  assert.equal(await cgroupMemory({ container: "abc", envFile: "", kube: true }, exec), undefined);
-  // A box that answers with no marker at all read nothing.
-  assert.equal(await cgroupMemory({ container: "abc", envFile: "" }, async () => ({ code: 1, out: "Error response from daemon: no such container" })), undefined);
-});
-
-test("hostCgroupMemory reads an exited container's cgroupfs by its Docker id, and refuses a path-shaped id", async (t) => {
-  const root = mkdtempSync(join(tmpdir(), "kernel-hostcgroup-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dir = join(root, "system.slice", "docker-abc123.scope");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "memory.max"), "6442450944\n");
-  writeFileSync(join(dir, "memory.peak"), "1073741824\n");
-  writeFileSync(join(dir, "memory.events"), "oom_kill 1\noom_group 1\n");
-  const got = await hostCgroupMemory("aidenhq-computer-x", root, () => 1700000000000, async () => "abc123");
-  assert.deepEqual(got, { path: dir, max: 6442450944, peak: 1073741824, oomKill: 1, oomGroup: 1, takenAt: 1700000000000 });
-  assert.equal(got?.maxAt, undefined, "the box's own memory.max is the effective one here: no ancestor is named");
-  assert.equal(await hostCgroupMemory("nope", root, undefined, async () => undefined), undefined, "no such cgroup directory: nothing");
-  assert.equal(await hostCgroupMemory("../../etc", root), undefined, "an id that would traverse a path is refused");
-  // A v1 host keeps its files under the container dir's `memory/` controller: read there too.
-  const v1 = join(root, "docker", "def456");
-  mkdirSync(join(v1, "memory"), { recursive: true });
-  writeFileSync(join(v1, "memory", "memory.limit_in_bytes"), "3221225472\n");
-  writeFileSync(join(v1, "memory", "memory.oom_control"), "under_oom 0\noom_kill 1\n");
-  const v1Got = await hostCgroupMemory("def456", root, () => 1, async () => undefined);
-  assert.deepEqual(v1Got && { ...v1Got, takenAt: undefined }, { path: v1, max: 3221225472, oomKill: 1, takenAt: undefined });
-});
-
-test("hostCgroupMemory reports the effective limit from the tightest ancestor, not the box's own larger memory.max", async (t) => {
-  // A box capped at 12 GiB inside a 6 GiB slice is killed at 6 GiB: the ancestor's limit is the one the run hit.
-  const root = mkdtempSync(join(tmpdir(), "kernel-ancestor-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const dir = join(root, "system.slice", "docker-abc123.scope");
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "memory.max"), "12884901888\n");
-  writeFileSync(join(dir, "memory.events"), "oom_kill 1\noom_group_kill 1\n");
-  writeFileSync(join(root, "system.slice", "memory.max"), "6442450944\n");
-  const got = await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123");
-  assert.equal(got?.max, 6442450944, "the ancestor's 6 GiB, not the box's 12 GiB");
-  assert.equal(got?.maxAt, join(root, "system.slice"));
-  // An unlimited box in a limited slice: the slice's cap is still the effective limit (the box's `max` is no limit at all).
-  writeFileSync(join(dir, "memory.max"), "max\n");
-  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 6442450944);
-  // A tighter grandparent still wins over a tighter parent: the walk goes to the root, not just one level up.
-  writeFileSync(join(root, "memory.max"), "3221225472\n");
-  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 3221225472);
-  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.maxAt, root);
-  rmSync(join(root, "memory.max"));
-  // No limit anywhere in the hierarchy: said as no limit (0), never a guess.
-  rmSync(join(root, "system.slice", "memory.max"));
-  assert.equal((await hostCgroupMemory("aidenhq-computer-x", root, () => 1, async () => "abc123"))?.max, 0);
-});
-
-test("cgroupReading never turns a gVisor pids-only /proc/self/cgroup line into a memory cgroup path", () => {
-  // A gVisor box can show only a pids hierarchy: `7:pids:/<id>` names no memory cgroup, and `/sys/fs/cgroup/<id>` need not exist.
-  const pidsOnly = "# /proc/self/cgroup\n7:pids:/abc\n# /sys/fs/cgroup/memory.max\n6442450944\n# /sys/fs/cgroup/memory.events\noom_kill 1\n";
-  const read = cgroupReading(pidsOnly);
-  assert.equal(read?.path, "an unreadable cgroup path", "no memory path is invented from a pids line");
-  assert.deepEqual(read?.unreadable, ["the cgroup path"]);
-  // A v1 memory line does name the memory hierarchy: it is read under v1's mount.
-  const v1 = "# /proc/self/cgroup\n4:memory:/docker/abc\n7:pids:/docker/abc\n# /sys/fs/cgroup/memory/memory.limit_in_bytes\n3221225472\n";
-  assert.equal(cgroupReading(v1)?.path, "/sys/fs/cgroup/memory/docker/abc");
 });
 
 test("the sampler runs once and writes the box's top processes by RSS to the out folder, redacted", { timeout: 60_000 }, async (t) => {
@@ -319,41 +201,6 @@ test("the sampler runs once and writes the box's top processes by RSS to the out
   // The stop marker ends the loop at its next tick (a kernel dies before it could: the clock backstops it, here `life`).
   stopSampler(out);
   assert.ok(existsSync(join(out, ".memory-samples.stop")));
-});
-
-// A kill lands between ticks: the tick after it sees only surviving (smaller) processes. Retention keeps the burst's sample, and the
-// reader quotes the largest sample rather than whichever was written last.
-test("the sampler keeps the pre-kill sample when the next tick sees only survivors, and quotes the burst", () => {
-  const root = mkdtempSync(join(execDir(), ".sampler-keep-"));
-  try {
-    const out = join(root, "out");
-    mkdirSync(out);
-    const burst = ["# 1000", "  PID  PGID   RSS COMMAND", " 4242   4242 8388608 bun test /tmp/hs/probe.test.ts", " 4243   4242 1048576 node worker.mjs"].join("\n");
-    const after = ["# 1005", "  PID  PGID   RSS COMMAND", " 4243   4242 1048576 node worker.mjs", " 5000   5000 204800 sh sampler"].join("\n");
-    // A trimmed leading block (the file was cut to its last samples) is dropped, never read as a sample of its own.
-    writeFileSync(join(out, SAMPLE_FILE), [" 9000   9000 2048 tail-of-a-dropped-row"].concat(burst.split("\n"), after.split("\n")).join("\n") + "\n");
-    const rows = readSampler(out);
-    assert.deepEqual(rows?.map((r) => r.split(/\s+/)[0]), ["4242", "4243"], "the largest sample's rows are quoted, not the survivor list");
-    assert.match(rows![0]!, /8388608 bun test/, "the allocator's size and command survive the post-kill tick");
-    assert.ok(!rows!.some((r) => /sh sampler|tail-of-a-dropped-row/.test(r)), "neither a later tick nor a trimmed fragment is quoted");
-  } finally { rmSync(root, { recursive: true, force: true }); }
-});
-
-// A short run can finish while the sampler's `docker exec` is still starting: the stop marker is already there and the loop must
-// honour it, never clear it and run for its whole clock.
-test("the sampler honours a stop marker written before it starts", { timeout: 60_000 }, async (t) => {
-  const root = mkdtempSync(join(execDir(), ".sampler-stop-"));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const out = join(root, "out"), bin = join(root, "bin");
-  for (const d of [out, bin]) mkdirSync(d);
-  writeFileSync(join(bin, "ps"), "#!/bin/sh\necho '  PID  PGID   RSS COMMAND'\necho ' 7000  7000 8388608 opencode --serve'\n", { mode: 0o755 });
-  writeFileSync(join(root, "sample.sh"), `#!/bin/sh\n${samplerScript(out, { every: 0, life: 2 })}`, { mode: 0o755 });
-  // `done()` wrote the marker first (the run ended before the sampler's shell came up).
-  stopSampler(out);
-  const rk = spawnSync(join(root, "sample.sh"), [], { cwd: root, timeout: 20_000, encoding: "utf8", env: { ...process.env, PATH: `${bin}:/usr/local/bin:/usr/bin:/bin` } });
-  assert.equal(rk.status, 0, `the sampler exited: ${rk.stderr}`);
-  assert.ok(existsSync(join(out, ".memory-samples.stop")), "the run's stop marker is still there");
-  assert.equal(existsSync(join(out, SAMPLE_FILE)), false, "it sampled nothing after the run had ended");
 });
 
 /** A directory a test-written `sh` script can execute from: `tmpdir()` normally, and only when it mounts noexec (some sandboxes do) a
@@ -504,25 +351,6 @@ test("a check-profile job is exempt: its authority has no tools by design", asyn
   }
 });
 
-test("a recipe's run is held to its own frozen tools: it starts without its agent's other servers, and not without one of its own", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].routines = { digest: { tools: { tasks: ["create"] } } };
-  h.declared["agent-1"] = ["slack", "tasks"];
-  const job = await h.admit("task-1", { cause: "routine:digest" });
-  const boxed = h.calls.some((c) => c.route === "/job");
-  try {
-    assert.equal(job.state, "running");
-    const mcp = h.calls.find((c) => c.route === "/job").body.mcp;
-    assert.match(mcp, /\[mcp_servers\.tasks\]/);
-    assert.doesNotMatch(mcp, /\[mcp_servers\.slack\]/);
-  } finally {
-    h.release();
-    if (boxed) await until("the box released", () => h.db.prepare("SELECT released FROM jobs WHERE id = ?").get(job.id).released > 0);
-  }
-  delete h.conns.tasks;
-  await assert.rejects(h.admit("task-2", { cause: "routine:digest" }), (e) => e.status === 500 && /tasks/.test(e.message));
-});
-
 test("a job resumes only a session its engine ran in: never one from before the kernel admitted jobs, never one whose resume died at start", async (t) => {
   const h = await host(t);
   const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
@@ -593,30 +421,6 @@ test("every prompt, resumed or full, leads with the image's shell tools; the box
   assert.equal(job(second).session, "s-1");
   assert.equal(job(second).prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nhello");
   assert.equal(h.db.prepare("SELECT full_prompt FROM jobs WHERE id = ?").get(second.id).full_prompt, "(Shell tools in your computer: `gh`, `jq`.)\n\nFULL PROMPT");
-});
-
-/** The instructions file is written when a session starts and left alone while it is resumed; a task's 20th turn starts a fresh session. */
-test("a resumed session keeps its handbook as it was; a fresh one gets the current handbook", async (t) => {
-  const h = await host(t);
-  const session = (job) => JSON.parse(readFileSync(join(h.db.prepare("SELECT dir FROM jobs WHERE id = ?").get(job.id).dir, "job.json"), "utf8")).session;
-  const book = () => readFileSync(join(h.cfg.stateDir, "wait", "agent-1_task-1", "AGENTS.md"), "utf8");
-  const done = async (job) => { h.release(); await until("a job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state === "done"); };
-  const first = await h.admit("task-1");
-  await done(first);
-  assert.equal(book(), "# Acme crew handbook\n");
-  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(first.id);
-  writeFileSync(join(h.dir, "config/handbooks/agent-1.md"), "# Changed handbook\n");
-  const second = await h.admit("task-1");
-  assert.equal(session(second), "s-1");
-  assert.equal(book(), "# Acme crew handbook\n", "a resumed session's handbook does not change under it");
-  await done(second);
-  // The session has served 20 jobs: the next starts fresh, and its handbook is today's.
-  h.db.prepare("UPDATE jobs SET session = 's-1', offset = 900 WHERE id = ?").run(second.id);
-  for (let n = 0; n < 18; n++) h.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, authority, session, offset, released, box) VALUES (?, 'acme-dispatch', 'agent-1', 'task-1', 'wait', 7, '', '', 1, '[]', 0, 0, 'done', '{}', 's-1', 900, 1, '{\"container\":\"c\"}')").run(`j-turn-${n}`);
-  const third = await h.admit("task-1");
-  assert.equal(session(third), undefined);
-  assert.equal(book(), "# Changed handbook\n");
-  await done(third);
 });
 
 /**
@@ -763,65 +567,6 @@ test("a resumed session Codex can't record a rollout for is cleared and the turn
   assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
   assert.equal(v.final, "fresh: the whole conversation");
   assert.ok(!v.final.includes("failed to record rollout items"), "nothing told the task its run failed");
-});
-
-test("a resumed session whose write_stdin reached a dead shell is cleared and the turn runs again fresh", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].engine = "stale-stdin";
-  h.grants["agent-1"].engines = ["stale-stdin"];
-  // A finished run on this engine first, so the session's frozen handbook is in place and the next run resumes it.
-  const first = await h.admit("task-1");
-  h.release();
-  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
-  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
-  const job = await h.admit("task-1", { full: "the whole conversation" });
-  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
-  assert.deepEqual([v.state, v.exit], ["done", 0], "the dead shell's tool error is not the run's end: the fresh one is");
-  assert.equal(v.session, "s-new");
-  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-  const spec = (dir) => JSON.parse(readFileSync(join(outDir, dir, "job.json"), "utf8"));
-  assert.equal(spec("job").session, "s-gone");
-  assert.equal(spec("job-2").session, undefined, "the turn runs again on a fresh session");
-  assert.equal(spec("job-2").prompt, "the whole conversation", "with the full first-turn prompt");
-  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, null, "the stored session is cleared");
-  assert.equal(v.final, "fresh: the whole conversation");
-  assert.ok(!v.final.includes("write_stdin failed"), "nothing told the task its run failed");
-});
-
-test("a fresh run that reports a rollout-recording or dead-shell error is not run again", async (t) => {
-  for (const [engine, error] of [["stale-record-always", /failed to record rollout items: thread/], ["stale-stdin-always", /write_stdin failed: Unknown process id/]]) {
-    const h = await host(t);
-    h.grants["agent-1"].engine = engine;
-    h.grants["agent-1"].engines = [engine];
-    const job = await h.admit("task-1", { full: "the whole conversation" });
-    await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-    const v = h.db.prepare("SELECT state, exit, final FROM jobs WHERE id = ?").get(job.id);
-    assert.equal(v.state, "failed", engine);
-    assert.match(v.final, error);
-    const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-    assert.equal(existsSync(join(outDir, "job-2")), false, `${engine}: a run that started fresh is never retried`);
-  }
-});
-
-test("a resumed run that only read a stale-session phrase in its own output fails, rather than restarting", async (t) => {
-  const h = await host(t);
-  h.grants["agent-1"].engine = "stale-echo";
-  h.grants["agent-1"].engines = ["stale-echo"];
-  const first = await h.admit("task-1");
-  h.release();
-  await until("the first job's end", () => h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(first.id).state === "done");
-  h.db.prepare("UPDATE jobs SET session = 's-gone', offset = 900 WHERE id = ?").run(first.id);
-  const job = await h.admit("task-1", { full: "the whole conversation" });
-  await until("the job to end", () => ["done", "failed"].includes(h.db.prepare("SELECT state FROM jobs WHERE id = ?").get(job.id).state));
-  const v = h.db.prepare("SELECT state, exit, session, final FROM jobs WHERE id = ?").get(job.id);
-  assert.equal(v.state, "failed", "the run failed for its own reason");
-  assert.equal(v.exit, 1);
-  assert.equal(v.session, "s-gone", "the session it read about is kept: it is not cleared");
-  assert.match(v.final, /provider error/);
-  const outDir = JSON.parse(h.db.prepare("SELECT box FROM jobs WHERE id = ?").get(job.id).box).outDir;
-  assert.equal(existsSync(join(outDir, "job-2")), false, "the run's own output quoting the phrase is not a reason to run it again");
-  assert.equal(h.db.prepare("SELECT session FROM jobs WHERE id = ?").get(first.id).session, "s-gone", "the stored session is not cleared");
 });
 
 test("buildJob writes the job's connections, its models, and a standing box's own folders", async (t) => {

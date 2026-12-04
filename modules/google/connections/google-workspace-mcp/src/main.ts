@@ -14,7 +14,7 @@ import type { SuggestionsViewMode } from "./workspace.js";
 import { registerWrites } from "./write-tools.js";
 import { Reconnect, ReconnectError } from "./reconnect.js";
 import { kernelJwks, verifyCaller, type Caller } from "@aidenhq/sdk/caller";
-import { signedIn } from "./aidenhq-sdk/needs.js";
+import { signedIn } from "@aidenhq/sdk/vendor/needs";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
 import { Identities, parseAddresses, ReachState, SendLedger } from "./reach.js";
@@ -65,18 +65,19 @@ const sendLedger = new SendLedger(reachState);
 const identities = new Identities((account) => multi?.workspace(account));
 
 /** (Re)loads the accounts: at start, after a reconnect from the board, and when google-auth.sh rewrites the file. */
-function loadWorkspace() {
+function loadWorkspace(): Promise<void> | undefined {
   try {
     multi = new MultiWorkspace(credsPath, process.env.CALENDAR_ID ?? "primary", fetch, { ledger: sendLedger });
     workspace = multi;
     authError = undefined;
     log.info({ accounts: multi.accounts(), primary: multi.primary }, "Google accounts loaded");
-    void checkAuth();
+    return checkAuth();
   } catch (err) {
     // A file caught mid-write keeps the accounts already loaded; the next change reloads.
     if (!workspace) authError = err;
     log.warn({ err: (err as Error).message }, "Google credentials not available; tools will report an auth error");
   }
+  return undefined;
 }
 
 /** Every account's sign-in, refreshed now; logs accounts that need re-consent. */
@@ -88,9 +89,9 @@ if (fixturesDir) {
   workspace = new FixtureWorkspace(fixturesDir) as unknown as WorkspaceLike;
   log.warn({ fixturesDir }, "FIXTURE MODE: serving calendar/Drive data from fixtures, not Google");
 } else {
-  loadWorkspace();
+  void loadWorkspace();
   setInterval(() => void checkAuth(), Number(process.env.AUTH_CHECK_MINUTES ?? 30) * 60_000).unref();
-  watchFile(credsPath, { interval: 5_000 }, (cur, prev) => cur.mtimeMs !== prev.mtimeMs && loadWorkspace());
+  watchFile(credsPath, { interval: 5_000 }, (cur, prev) => cur.mtimeMs !== prev.mtimeMs && void loadWorkspace());
 }
 
 // src_docs (shared sources): the primary account's Drive files into the warehouse, with cheap summaries. Off until its
@@ -163,7 +164,9 @@ function buildServer(): McpServer {
       try {
         const result = await fn(workspace, a);
         const proved = servedBy(account, result, sweep ? (a.account ? 1 : workspace.accounts?.().length ?? 1) : undefined);
-        const answer = { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        // A literal fence marker in Google content is JSON-escaped, so the kernel's fence never rewrites it and a module reading
+        // the reply through the proxy (meetings' Drive import) parses the exact text back.
+        const answer = { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2).replace(/<(\/?untrusted-data)/gi, "\\u003c$1") }] };
         // A sweep that didn't serve every account marks none: the rows carry the errors, and no failed account clears.
         return proved === null ? answer : signedIn(answer, proved);
       } catch (err) {
@@ -389,9 +392,10 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 const ReconcileSchema = z.object({ since: z.string().min(10).max(40).refine((v) => !Number.isNaN(Date.parse(v))), run: z.string().min(1).max(100) });
 const StartSchema = z.object({ account: z.string().email().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
 // `error`: Google's own error from the redirect (the person refused, the project doesn't allow them), instead of a code.
+const PrimarySchema = z.object({ account: z.string().email().max(320) }).strict();
 const FinishSchema = z.object({ state: z.string().min(16).max(100), code: z.string().min(4).max(2000).optional(), error: z.string().max(100).optional() }).strict();
 
-/** /auth/status, /auth/start and /auth/finish for the board. */
+/** /auth/status, /auth/start, /auth/finish and /auth/primary for the board. */
 async function handleAuth(req: IncomingMessage, path: string): Promise<[number, unknown]> {
   if (path === "/auth/status" && req.method === "GET") {
     if (fixturesDir) return [200, { accounts: [] }];
@@ -404,12 +408,18 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
       const a = StartSchema.parse(await readJson(req));
       return [200, reconnect.start(a.account, a.redirect_uri)];
     }
+    if (path === "/auth/primary") {
+      const a = PrimarySchema.parse(await readJson(req));
+      await reconnect.setPrimary(a.account);
+      await loadWorkspace(); // answers once every account has been checked
+      log.info({ account: a.account }, "Google primary account changed from the board");
+      return [200, { primary: a.account }];
+    }
     if (path === "/auth/finish") {
       const a = FinishSchema.parse(await readJson(req));
       if (!a.code && !a.error) throw new ReconnectError("Google sent no code");
       const { email } = await reconnect.finish(a.state, a.code ?? "", a.error);
-      loadWorkspace();
-      await checkAuth();
+      await loadWorkspace();
       log.info({ account: email }, "Google account connected from the board");
       return [200, { email }];
     }

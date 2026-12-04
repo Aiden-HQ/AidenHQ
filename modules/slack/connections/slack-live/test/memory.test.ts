@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { channelContext } from "../src/bind.js";
 import { memoryWriter } from "../src/memory.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 const realFetch = globalThis.fetch;
 afterEach(() => (globalThis.fetch = realFetch));
@@ -12,9 +12,9 @@ const requester = (task: string, key = "roadmap-keeper") => ({ agent: "a1", key,
 const note = (channel: string, text: string, rev: number) => ({ channel, note: text, base_revision: rev });
 
 async function setup() {
-  const store = openStore(":memory:");
-  store.setKv("bind:C0BOUND01", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
-  store.setKv("bind:C0BOUND02", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
+  const store = kv(openDb(":memory:"));
+  store.set("bind:C0BOUND01", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
+  store.set("bind:C0BOUND02", JSON.stringify({ agent: "roadmap-keeper", by: OWNER, at: 1 }));
   // The kernel names the conversation a task was filed for (GET /v1/conversations?task=).
   const convs: Record<string, { resource: string; thread: string }> = {
     "task-C0BOUND01:1700000000.000100": { resource: "C0BOUND01", thread: "1700000000.000100" },
@@ -39,8 +39,8 @@ describe("channel memory", () => {
     expect(await write(ex, note("C0BOUND01", "- Dana owns the export", 0), here)).toMatchObject({ ok: true });
     await expect(write(ex, note("C0BOUND01", "- stale", 0), here)).rejects.toThrow(/stale/);
     expect(await write(ex, note("C0BOUND01", "- Dana owns the export\n- weekly thread", 1), here)).toMatchObject({ ok: true });
-    expect(JSON.parse(store.getKv("mem:C0BOUND01")!)).toMatchObject({ revision: 2, provenance: "slack:C0BOUND01:1700000000.000100" });
-    expect(store.getKv("mem:C0BOUND02")).toBeUndefined();
+    expect(JSON.parse(store.get("mem:C0BOUND01")!)).toMatchObject({ revision: 2, provenance: "slack:C0BOUND01:1700000000.000100" });
+    expect(store.get("mem:C0BOUND02")).toBeUndefined();
   });
 
   it("slack_channel_context returns the note fenced as data, with its revision", async () => {

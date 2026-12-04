@@ -1,0 +1,27 @@
+# The `title` check: the PR title is a Conventional Commit. It runs on every title edit as well as every push, so an edited
+# title re-posts this check on its own and never needs a full CI run. Each run reads the PR's current title, as data, so
+# whichever run finishes last reports the title the PR has now.
+name: title
+
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+
+permissions:
+  pull-requests: read
+
+jobs:
+  title:
+    runs-on: ubuntu-latest # metadata only, no checkout or secrets: also fine for a fork PR, which our runners refuse
+    timeout-minutes: 2
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          TITLE=$(gh api "repos/$REPO/pulls/$PR" --jq .title)
+          if ! printf '%s' "$TITLE" | grep -Eq '^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]]'; then
+            echo '::error::The PR title must be a Conventional Commit, e.g. "fix(board): keep the drawer open" or "docs: explain pins". Types: feat, fix, docs, chore, test, refactor, perf, ci, build, style, revert. Edit the title and this check re-runs.'
+            exit 1
+          fi

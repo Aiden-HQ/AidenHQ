@@ -1,7 +1,8 @@
 // `login: oidc`: one identity provider signs the owner in (authorization code with PKCE S256, state and nonce kept in a
 // short-lived `__Host-` cookie, openid-client does every protocol check). Only the ID token of `issuer` whose `sub` is
 // `ownerSubject` opens a session; anything else, and an offboarded instance, is refused before any cookie is made.
-import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { safeEqual } from "./http.ts";
 import type { IncomingMessage } from "node:http";
 import * as client from "openid-client";
 
@@ -62,8 +63,7 @@ export function createOidc(o: OidcOptions) {
   const makeState = () => { const body = Buffer.from(JSON.stringify({ origin: o.origin, nonce: randomBytes(16).toString("base64url"), ts: now() })).toString("base64url"); return `${body}.${sign(body)}`; };
   const stateOk = (state: string): boolean => {
     const [body = "", sig = ""] = state.split(".");
-    const want = Buffer.from(sign(body)), got = Buffer.from(sig);
-    if (want.length !== got.length || !timingSafeEqual(want, got)) return false;
+    if (!safeEqual(sig, sign(body))) return false;
     try { const s = JSON.parse(Buffer.from(body, "base64url").toString("utf8")); return s.origin === o.origin && Number.isFinite(s.ts) && now() - s.ts >= -60_000 && now() - s.ts <= COOKIE_TTL_S * 1000; } catch { return false; }
   };
   const pack = (v: Record<string, string>) => Buffer.from(JSON.stringify(v)).toString("base64url");

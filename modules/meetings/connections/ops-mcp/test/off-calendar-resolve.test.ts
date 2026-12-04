@@ -37,15 +37,15 @@ describe("resolving a meeting as off-calendar without an open review task", () =
   it("publishes an unmatched Drive document whose score is below the review range", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const reg = env.app.meetings.registerDriveDocument({
+    const reg = env.app.meetings.storeDriveDocument({
       file_id: "drive_file_1",
       title: "Kinexys 2026/10/04 14:00 GMT+02:00",
-      modified_time: "2026-10-04T15:40:00+02:00",
+      modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00",
       web_link: "https://drive.example.com/drive_file_1",
       content: "A short note about a Kinexys transaction evidence report.",
     }) as { source_id: string };
     const unrelated = event({ id: "unrelated", title: "Quarterly Facilities Review", start: "2026-10-05T09:00:00+02:00", end: "2026-10-05T10:00:00+02:00", attendees: people("Zoe") });
-    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [unrelated], hints: { title_guesses: [], people: [] }, source_text: "A short note about a Kinexys transaction evidence report." })) as { status: string; review_task?: unknown };
+    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [unrelated], hints: { title_guesses: [], people: [] } })) as { status: string; review_task?: unknown };
     expect(m.status).toBe("unmatched");
     expect(m.review_task).toBeUndefined();
     expect(env.paperclip.issues.size).toBe(0);
@@ -160,13 +160,13 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
     const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
     expect(first.status).toBe("processed");
-    const before = env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all();
+    const before = env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").all();
     // Publishing renamed the recorder-named transcript, so repeating the resolution no longer computes the same event id.
     const externalId = (env.app.db.prepare("SELECT external_id FROM sources WHERE id = ?").get(sourceId) as { external_id: string }).external_id;
     expect(externalId).not.toBe("2026-10-04_1501.md");
 
     await env.app.meetings.resolve(sourceId, "unscheduled", "Still the impromptu call.");
-    expect(env.app.db.prepare("SELECT id, start_at, end_at FROM meetings").all()).toEqual(before);
+    expect(env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").all()).toEqual(before);
     const again = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "A different title");
     expect(again.canonical_note.path).toBe(first.canonical_note.path);
   });
@@ -276,7 +276,7 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] } });
     await env.app.meetings.resolve(sourceId, "unscheduled", "Impromptu call.");
     const first = await env.app.meetings.publish(sourceId, EXTRACTION, "none", "Kinexys call with JPM");
-    const meeting = env.app.db.prepare("SELECT id FROM meetings").get();
+    const meeting = env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").get();
     expect(first.status).toBe("processed");
     // The (renamed) transcript changes and is resolved off-calendar before its new revision is matched.
     const path = (env.app.db.prepare("SELECT path FROM sources WHERE id = ?").get(sourceId) as { path: string }).path;
@@ -287,7 +287,7 @@ describe("resolving a meeting as off-calendar without an open review task", () =
     expect(newId).not.toBe(sourceId);
     await env.app.meetings.resolve(newId, "unscheduled", "Still the impromptu call.");
     expect(env.app.db.prepare("SELECT id FROM meetings").all()).toHaveLength(1);
-    expect(env.app.db.prepare("SELECT id FROM meetings").get()).toEqual(meeting);
+    expect(env.app.db.prepare("SELECT id, title, start_at, end_at FROM meetings").get()).toEqual(meeting);
     const again = await env.app.meetings.publish(newId, EXTRACTION, "none", "Kinexys call with JPM");
     expect(again.canonical_note.path).toBe(first.canonical_note.path);
   });
@@ -508,16 +508,16 @@ describe("a corrected match's remaining record", () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     const cal = event({ id: "drive_cal_1", title: "Kinexys Review", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alex", "Dan") });
-    const reg = env.app.meetings.registerDriveDocument({
+    const reg = env.app.meetings.storeDriveDocument({
       file_id: "drive_file_2",
       title: "Kinexys 2026/10/04 14:00 GMT+02:00",
-      modified_time: "2026-10-04T15:40:00+02:00",
+      modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00",
       web_link: "https://drive.example.com/drive_file_2",
       content: "A short note about the Kinexys review with Dan from JPM.",
     }) as { source_id: string };
     // The event is explicitly linked to the document, so the match is not a judgement call.
     const linked = event({ ...cal, attachments: [{ title: "Kinexys 2026/10/04 14:00 GMT+02:00", url: "https://drive.example.com/drive_file_2" }] });
-    const matched = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [linked], hints: { title_guesses: ["Kinexys"], people: ["Alex", "Dan"] }, source_text: "A short note about the Kinexys review with Dan from JPM." })) as { status: string };
+    const matched = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [linked], hints: { title_guesses: ["Kinexys"], people: ["Alex", "Dan"] } })) as { status: string };
     expect(matched.status).toBe("matched");
     const pub = await env.app.meetings.publish(reg.source_id, EXTRACTION, "none", "Kinexys Review");
     expect(pub.canonical_note.path).toContain("Kinexys Review");

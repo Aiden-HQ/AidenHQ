@@ -38,7 +38,7 @@ import { MAX_ANSWER, readCapped, shareReads, TooLarge, TYPED } from "./cplimit.t
 import type { Connection, Grant, Whoami } from "./identity.ts";
 import type { Once } from "./once.ts";
 import { delegateIds, OutcomeError, type PluginPost } from "./outcomes.ts";
-import { fail } from "./proxy.ts";
+import { bearer, httpError as fail, readBody } from "./http.ts";
 import { ProjectError, type Projects } from "./projects.ts";
 import { isLogTask, logTasks, scopeOf as taskScopeOf } from "./task-scope.ts";
 
@@ -117,7 +117,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
   const tagIds = new Map<string, string>();
   /** `who`: the module and the agent the call is for, as soon as they are known (a refusal's log line names them). */
   async function handle(req: IncomingMessage, res: ServerResponse, path: string, query: string, who: { module?: string; agent?: string }): Promise<void> {
-    const mod = await whoami(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim()).catch(() => undefined);
+    const mod = await whoami(bearer(req)).catch(() => undefined);
     if (mod?.kind !== "module" || !mod.module) throw fail(401, "unauthorized", "a module's own token is required");
     who.module = mod.module;
     const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), mod.module);
@@ -131,9 +131,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     const key = agent ? agentKey(agent) : "";
     if (!key) throw fail(403, "forbidden", "this caller has no control-plane identity (only a kernel job acts on the control plane)");
     const task = c.task!;
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const ch of req) { n += ch.length; if (n > 4 * 1024 * 1024) throw fail(413, "too_large", "too large"); chunks.push(ch); }
+    const raw = await readBody(req, 4 * 1024 * 1024);
     const read = async (p: string) => {
       const r = await agentFetch(new URL(p, controlUrl), { signal: AbortSignal.timeout(60_000), headers: { authorization: `Bearer ${key}`, accept: String(req.headers.accept ?? "application/json") } });
       return { status: r.status, type: r.headers.get("content-type") ?? "application/json", out: await capped(r) };
@@ -145,7 +143,7 @@ export function createCp({ whoami, asserter, plugin, once, sawn = () => 0, selfF
     if (method === "GET") { const r = await read(`${path}${query}`); return answer(r.status, r.out, r.type); }
 
     let b: Record<string, unknown>;
-    try { b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
+    try { b = JSON.parse(raw.toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
     if (!b || typeof b !== "object" || Array.isArray(b)) throw fail(400, "bad_request", "the body must be a JSON object");
     const issue = async (ref: string): Promise<Issue> => {
       const r = await read(`/api/issues/${encodeURIComponent(ref)}`);
@@ -478,11 +476,9 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
    * remaining reads are never issued into the shared issue-list queue.
    */
   async function tasks(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const c of req) { n += c.length; if (n > 1_000_000) throw fail(413, "too_large", "too large"); chunks.push(c); }
+    const raw = await readBody(req, 1_000_000);
     let b: { company?: unknown; ids?: unknown; depth?: unknown; comments?: unknown };
-    try { b = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
+    try { b = JSON.parse(raw.toString("utf8") || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
     const id = new RegExp(`^${ID}$`);
     const depth = b.depth === undefined ? 1 : b.depth, keep = b.comments === undefined ? 0 : b.comments;
     if (typeof b.company !== "string" || !id.test(b.company) || !Array.isArray(b.ids) || b.ids.length > BATCH_TASKS || !b.ids.every((x) => typeof x === "string" && id.test(x))
@@ -563,10 +559,8 @@ export function createBoardCp({ controlUrl, key, fetch = globalThis.fetch, obser
     if (!allowed) throw fail(403, "forbidden", `${method} ${path} isn't one of the board's ${lane === "read" ? "read" : "owner"} routes`);
     const account = String(req.headers["x-aidenhq-account"] ?? "");
     if (account && !/^[A-Za-z0-9_-]{1,100}$/.test(account)) throw fail(400, "bad_request", "X-AidenHQ-Account isn't an account id");
-    const chunks: Buffer[] = [];
-    let n = 0;
-    for await (const c of req) { n += c.length; if (n > BOARD_MAX_BODY) throw fail(413, "too_large", "too large"); chunks.push(c); }
-    const body = method === "GET" ? undefined : Buffer.concat(chunks);
+    const raw = await readBody(req, BOARD_MAX_BODY);
+    const body = method === "GET" ? undefined : raw;
     const type = req.headers["content-type"];
     // An owner write that would leave an open task with no holder (leavesNoHolder) is refused before it reaches the control plane.
     const created = method === "POST" && /^\/api\/companies\/[^/]+\/issues$/.test(path), changed = method === "PATCH" && /^\/api\/issues\/[^/]+$/.test(path);
@@ -631,7 +625,7 @@ export function createAsCaller({ whoami, connections, asserter, log = () => {} }
   return async function asCaller(req: IncomingMessage): Promise<string | undefined> {
     const jwt = String(req.headers["x-aidenhq-caller"] ?? "");
     if (!jwt) return undefined;
-    const mod = await whoami(String(req.headers.authorization ?? "").replace(/^Bearer\s+/i, "").trim()).catch(() => undefined);
+    const mod = await whoami(bearer(req)).catch(() => undefined);
     if (mod?.kind !== "module" || !mod.module) throw fail(401, "unauthorized", "a caller assertion needs a module's own token");
     if (!Object.values(connections()).some((c) => c.module === mod.module && c.model_as_caller === true)) throw fail(403, "forbidden", `${mod.module} doesn't make model calls for its callers`);
     const live = await asserter.inFlight(jwt, mod.module);

@@ -142,6 +142,3 @@ export function shortTitle(title: string, max = 56): string {
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,:;(—–-]+$/, "")}…`;
 }
-
-/** A throwaway test chat ("TEST …", "(throwaway …)"): listed under a folded Tests bucket. */
-export const isTestChat = (title: string) => /^\s*\[?TEST\b/.test(title) || /\bthrowaway\b/i.test(title);

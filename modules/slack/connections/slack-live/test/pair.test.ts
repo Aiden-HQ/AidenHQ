@@ -1,6 +1,6 @@
 import { expect, it, vi } from "bun:test";
 import { createPairing, handlePairingDm } from "../src/pair.js";
-import { openStore } from "../src/store.js";
+import { openDb } from "@aidenhq/sdk/sqlite";
 
 /** conversations.info as the bot token sees it: our DMs are D1/D2, anyone else's DM is not found. */
 const botSees = (...channels: string[]) =>
@@ -10,7 +10,7 @@ const botSees = (...channels: string[]) =>
   });
 
 const setup = (t = { now: 1_000_000 }) => {
-  const pairing = createPairing(openStore(":memory:").db, () => t.now);
+  const pairing = createPairing(openDb(":memory:"), () => t.now);
   const said: [string, string][] = [];
   const dm = (code: string, over: Record<string, unknown> = {}, user = "U1", channel = "D1") =>
     handlePairingDm(

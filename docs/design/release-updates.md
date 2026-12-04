@@ -20,8 +20,8 @@ is `kernel/src/updates.ts`.
   only graduated tags; `verify` checks again (`releases/tags/<name>`), so a pre-release is never offered or told to the owner.
   An API error is the network's: retried, never a refusal.
 - **The candidate exception** (graduation's test instance). `AIDENHQ_UPDATE_CANDIDATE=<release> node kernel/src/updates.ts check
-  <release> <by>`, run from the host's own shell, considers that one tag and may prepare it while it is still a pre-release;
-  every other check stays. The prepared release carries a `candidate` mark (its distro commit) in `data/updates/state.json`, and
+  <release> <by>`, run from the host's own shell, adds that one tag to the graduated ones and may prepare it while it is still a
+  pre-release (or the hop it needs first, below); every other check stays. The prepared release carries a `candidate` mark (its distro commit) in `data/updates/state.json`, and
   `verify` accepts the pre-release only while the state's ready or filed release is that name and commit. The variable is read
   by that CLI run alone (the kernel's hourly check strips it) and is no `instance.yaml` setting; no agent's container or
   computer mounts `data/updates`. Every read-modify-write of `state.json` holds `data/updates/state.lock` (a dead holder's lock
@@ -31,7 +31,24 @@ is `kernel/src/updates.ts`.
   passes verification. A refused one is told to the owner once and the next older is tried; a network error waits for the next
   check, silently. The result goes to `data/updates/state.json` and a display copy at `~/.local/state/aidenhq/board/updates.json`
   (the board's read-only mount).
-- **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. They compare part by part as numbers.
+- **Checkpoints.** A kernel's `kernel/checkpoint.json` names the oldest release it upgrades from (`{}`: none). `verify` reads it
+  first, git only: when the product this host runs (its newest good generation) doesn't descend from the checkpoint's kernel, the
+  release is skipped quietly and the check takes the next older one, so it lands on the newest release this host can reach (any
+  release from the checkpoint on still converts the data it needs). The next check goes on from there: the same night while the
+  window lasts. An Update now (or graduation's candidate run) for a release that needs a hop prepares the hop; with auto-updates
+  off the owner presses Update now again for the next one. A main commit past this host's checkpoint is refused. A failed hop
+  blocks every newer release, so the night retries it once per newest release that needs it, only after a failure on record
+  (never after the owner's rollback): the hop when it never landed, else a re-apply of its landed pin. Compile refuses to run
+  when the host's newest good generation or the data's `applied-product` (a restored backup brings its own back) is older
+  than the checkpoint; the planner's preflight sees the same, and the installer's pin move refuses first, so no path starts
+  code on data it no longer reads. A hosted kernel image has no git history, so compile can't answer there: the hosted
+  platform rolls releases out in order. The rule for moving the checkpoint
+  is in `docs/conventions-safety-delivery.md`.
+- **Release names** are the cut date, `2026.11.18`; a second cut that day is `2026.11.18.1`. The bridge keeps its plain name: it
+  is the first graduated release whose kernel reads both formats, and only once it is GitHub's latest does the distro name
+  releases with a `v` (`v2026.12.20`), a tag no updater before the bridge lists. Those installs stop at the newest plain
+  release, the bridge or a plain cut after it, whose updater carries on to the `v` releases. Every `v` name orders after
+  every plain one; within a format they compare part by part as numbers (`compareRelease`, `scripts/compiler/release.ts`).
 - **When it is filed.** The owner asked (Update now), or auto-updates are on, it is 02:00-05:00 in `settings.timezone` (`NIGHT`)
   and this release never failed here.
 - **Preparing it.** The kernel commit is put on the product checkout's `origin/main`, where the planner reads the product move;

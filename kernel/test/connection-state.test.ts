@@ -366,8 +366,7 @@ test("a wait from before it named its need is backfilled when its connection has
 test("a partial cause waits a day and is not listed down; a success clears only full causes", async () => {
   const w = world(ownerChain(), { w1: [OWNER_COMMENT] });
   await w.s.hit(w.who("w3"), "github", { cause: "scope", scope: "read:org", detail: "" });
-  assert.equal(w.waits[0].b.until, undefined);
-  assert.equal(w.waits[0].b.on, "github connection");
+  assert.equal(Date.parse(w.waits[0].b.until), w.now() + DAY);
   assert.match(w.queued[0].text, /grant the read:org permission/);
   assert.equal(w.queued[0].dedupe_key, "connect:github:scope:read:org");
   assert.deepEqual(w.s.downFor("a1"), []);

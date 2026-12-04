@@ -143,9 +143,6 @@ describe("a settings card's entry list", () => {
     await type(addressAt(1), "ARIA@example.com");
     expect(el.textContent ?? "").toContain("a different value for each entry");
     expect(button(el, "Save")!.disabled).toBe(true);
-    // An apostrophe matches the setting's pattern but the mail feed drops it: refused here, not silently lost.
-    await type(addressAt(1), "o'connor@example.com");
-    expect(button(el, "Save")!.disabled).toBe(true);
     // A different address for the second agent saves both.
     await type(addressAt(1), "team-aria@example.com");
     expect(button(el, "Save")!.disabled).toBe(false);

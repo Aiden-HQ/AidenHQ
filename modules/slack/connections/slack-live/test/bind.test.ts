@@ -2,7 +2,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { binder, channelContext, slashCommand } from "../src/bind.js";
 import { poster } from "../src/post.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 const realFetch = globalThis.fetch;
 afterEach(() => (globalThis.fetch = realFetch));
@@ -10,7 +10,7 @@ const OWNER = "U0OWNER1";
 const agents = async () => ({ a1: { key: "roadmap-keeper" }, a2: { key: "newbie" } });
 
 function bound() {
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   const ex = binder(store, { ownerId: OWNER, agents });
   // The kernel's side in miniature: plan, then execute the record.
   const file = async (args: Record<string, string>) => {

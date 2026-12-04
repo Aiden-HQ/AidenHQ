@@ -9,8 +9,8 @@ const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
 
 /** Register the Gemini notes document with the given text and match it to the Liquidity event. */
 async function register(env: ReturnType<typeof makeEnv>, content: string, fileId = "drive_liquidity") {
-  const reg = env.app.meetings.registerDriveDocument({ file_id: fileId, title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content }) as { source_id: string };
-  const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] }, source_text: content })) as { status: string };
+  const reg = env.app.meetings.storeDriveDocument({ file_id: fileId, title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content }) as { source_id: string };
+  const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } })) as { status: string };
   return { sourceId: reg.source_id, match: m };
 }
 
@@ -58,14 +58,14 @@ describe("empty recording keeps the meeting in the record", () => {
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     // Empty text matches on the document being attached to the event, but a plain re-match of the same
     // revision must not flip it back to unmatched (the same-revision decision row is the flapping one).
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_liquidity", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: "" }) as { source_id: string };
-    await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] }, source_text: "" });
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_liquidity", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content: "" }) as { source_id: string };
+    await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } });
     // Simulate the flapping state: the source is matched but its decision row says partial/unmatched.
     env.app.db.prepare("UPDATE match_decisions SET status = 'unmatched', chosen_event_id = ? WHERE source_id = ?").run(LIQUIDITY.id, reg.source_id);
     env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(reg.source_id);
 
     for (let i = 0; i < 3; i++) {
-      const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] }, source_text: "" })) as { status: string };
+      const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } })) as { status: string };
       expect(m.status).toBe("matched");
       const src = env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(reg.source_id) as { status: string };
       expect(src.status).toBe("matched");
@@ -76,9 +76,9 @@ describe("empty recording keeps the meeting in the record", () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     // No calendar event in the window, so an empty document can never match.
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_lost_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_lost_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
     // It stays eligible while its match attempts are unused: a calendar event the scan could not see yet may appear.
-    const match = () => env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: " \n " }) as Promise<{ status: string }>;
+    const match = () => env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } }) as Promise<{ status: string }>;
     expect((await match()).status).toBe("unmatched");
     expect((env.app.db.prepare("SELECT status FROM sources WHERE id = ?").get(reg.source_id) as { status: string }).status).toBe("unmatched");
     expect((await match()).status).toBe("unmatched");
@@ -101,8 +101,8 @@ describe("empty recording keeps the meeting in the record", () => {
   it("backfills the empty flag when an existing Drive revision is re-read", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
-    await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] }, source_text: " \n " });
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
+    await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [LIQUIDITY], hints: { title_guesses: [], people: [] } });
 
     // Simulate a row registered before the emptiness flag existed.
     const old = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json);
@@ -110,7 +110,7 @@ describe("empty recording keeps the meeting in the record", () => {
     env.app.db.prepare("UPDATE sources SET metadata_json = ? WHERE id = ?").run(JSON.stringify(old), reg.source_id);
 
     // Re-reading the unchanged document restores the flag, so the old stuck meeting publishes its stub.
-    const again = env.app.meetings.registerDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
+    const again = env.app.meetings.storeDriveDocument({ file_id: "drive_old_empty", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content: " \n " }) as { source_id: string };
     expect(again.source_id).toBe(reg.source_id);
     const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };
     expect(md.no_usable_text).toBe(true);
@@ -121,9 +121,9 @@ describe("empty recording keeps the meeting in the record", () => {
   it("keeps the known emptiness when a retried match omits the Drive text", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_no_text_retry", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", content: "" }) as { source_id: string };
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_no_text_retry", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "2026-10-04T14:40:00+02:00", content: "" }) as { source_id: string };
 
-    // A retry without source_text must not erase the emptiness recorded at registration.
+    // A retried match keeps the emptiness recorded at registration.
     const first = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } })) as { status: string };
     expect(first.status).toBe("unmatched");
     const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };

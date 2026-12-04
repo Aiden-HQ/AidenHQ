@@ -8,9 +8,6 @@ import type { CatalogModel } from "../../src/model-catalog";
 import type { ModelProviderView } from "../../src/settings-provider";
 import type { PushDevice, BrowseModule, GrantConnection, LibraryPlan, MarketplaceRow, NotifyTestResult, SavedView, ScheduledRow, GetStartedAct, GetStartedView, TeammateReach, TeammateStart, TeammatesList, TrialView, ViewSpec, WorkCard } from "./types";
 
-/** A request that took longer than its own deadline: the client stops waiting, the server may still finish it. */
-class SlowRequest extends Error {}
-
 async function call<T>(method: string, path: string, body?: unknown, answered?: Response, timeoutMs?: number): Promise<T> {
   // The deadline is its own signal, so any abort of it (fetch or a stalled body read) reads as this call's timeout.
   const signal = timeoutMs === undefined ? undefined : AbortSignal.timeout(timeoutMs);
@@ -25,7 +22,7 @@ async function call<T>(method: string, path: string, body?: unknown, answered?: 
     });
     text = await res.text();
   } catch (e) {
-    if (signal?.aborted) throw new SlowRequest("the board took too long to answer — check the board before trying again");
+    if (signal?.aborted) throw new Error("the board took too long to answer — check the board before trying again");
     throw e;
   }
   const data = text ? JSON.parse(text) : {};
@@ -329,8 +326,7 @@ export const api = {
   homeSeen: (asOf: string) => call<{ seen: string }>("POST", "/api/home/seen", { as_of: asOf }),
   /** Hide a row from Home until 08:00 on `date` (YYYY-MM-DD, after today), or with no date bring a hidden row back. */
   homeSnooze: (id: string, date: string | null) => call<{ until?: string }>("POST", "/api/home/snooze", date === null ? { id, on: false } : { id, on: true, date }),
-  /** `peek`: a prefetch, which leaves the chat unread. */
-  chat: (ref: string, peek = false) => call<ChatDetail>("GET", `/api/chats/${encodeURIComponent(ref)}${peek ? "?peek" : ""}`),
+  chat: (ref: string) => call<ChatDetail>("GET", `/api/chats/${encodeURIComponent(ref)}`),
   newChat: (text: string, agent?: string) => call<{ identifier: string }>("POST", "/api/chats", { text, ...(agent ? { agent } : {}) }),
   /** The fast chat lane (LaneChat.tsx): its agents (empty without a lane), and one agent's conversation after message `after`. */
   lane: () => call<{ agents: LaneAgent[] }>("GET", "/api/lane"),
@@ -370,6 +366,7 @@ export const api = {
   devicePhone: (id: string, phone: string) => call<{ code: string; expires_in: number }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/phone`, { phone }),
   deviceCancel: (id: string) => call<{ ok: boolean }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/device/cancel`, {}),
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
+  googlePrimary: (account: string) => call<{ ok: boolean }>("POST", "/api/google/primary", { account }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),
   organisationApply: (id: string, module?: string) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, module ? { module } : {}),
   signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean; saved: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),

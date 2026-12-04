@@ -7,7 +7,8 @@
 import type { Asserter } from "./assert.ts";
 import type { Connection } from "./identity.ts";
 import type { Resolver } from "./net.ts";
-import { fail, mapMessages, postOnce } from "./proxy.ts";
+import { httpError as fail } from "./http.ts";
+import { mapMessages, postOnce } from "./proxy.ts";
 
 export type ViewCall = { view: string; method: "resources/read" | "tools/call"; params: Record<string, unknown> };
 

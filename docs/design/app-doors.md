@@ -138,7 +138,7 @@ ports, so:
 
 Slack and HubSpot refuse an IP address as an OAuth redirect host, so on a public install their sign-ins (`named_host: true`)
 can't return to `https://<ip>/<callback>`. They return to one more sslip.io name instead, `0-signin.<ip-with-dashes>.sslip.io`
-(`signinOrigin`, `services/board/src/signin-host.ts`; the label starts with a digit, so no app name can take it). It is the
+(`signinOrigin`, `kernel/sdk/src/vendor/signin-host.ts`; the label starts with a digit, so no app name can take it). It is the
 one exception to "the board stays on the bare IP", and it is narrow:
 
 - **Caddy only, no upstream.** Its site answers each named_host sign-in's exact callback path (from compile's `board.signins`)

@@ -4,6 +4,7 @@
 //   - Aiden's recipe suggestions after a connection: which fitting recipes to offer, once each, ever.
 // The web build reads this file too (Library.tsx's titleOf), so it imports nothing but types.
 import type { AgentJob } from "./timeline.js";
+import { cap, oneLine } from "./text.js";
 
 /**
  * A connection module a library entry needs (`optional`: used when connected, never blocks install). `title` is what the owner
@@ -30,7 +31,6 @@ export interface LibraryRow {
   sample?: string;
 }
 
-const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 /** "stale-pr-nudge" → "Stale PR nudge": sentence case, with the short words people write in capitals (PR, CI, CRM). */
 export const titleOf = (name: string) => cap(name.replace(/-/g, " ")).replace(/\b(prs?|ai|ci|crm|cto|ceo|api)\b/gi, (m) => m.toUpperCase());
 export const needTitle = (n: Pick<LibraryNeed, "module" | "title">) => n.title ?? titleOf(n.module);
@@ -119,7 +119,6 @@ export interface SuggestDeps {
   link: (id: string) => string;
 }
 const MOST = 3;
-const oneLine = (s: string) => s.replace(/\s+/g, " ").trim();
 
 /**
  * Offers the fitting recipes once each. Every fitting recipe is recorded as offered, but the message lists at most three, so a

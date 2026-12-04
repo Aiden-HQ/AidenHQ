@@ -9,13 +9,13 @@
 // repeat gets the first result. It is keyed by the `key` the channel sends (its own id for the inbound message) for an owner
 // message, and by the token for a decision. A write whose outcome was unknown (a 5xx, a timeout) left its key pending, so its
 // retry is told `retry` and looks first: an owner message for its comment on the task, a decision at the record.
-import { createHash, randomBytes } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { StageDecl } from "./flow-stages.ts";
 import type { JourneyDecl } from "./journeys.ts";
 import type { Facts } from "./facts.ts";
 import { factWriter, iso } from "./factlog.ts";
-import { fail } from "./proxy.ts";
+import { httpError as fail, sha256 } from "./http.ts";
 import { actionOf, type RecDetail, type RecRow, type Records } from "./records.ts";
 import type { Writes } from "./writes.ts";
 import type { Once } from "./once.ts";
@@ -23,6 +23,7 @@ import type { SummonDecl, Teammate } from "./summon.ts";
 import type { Selector } from "../sdk/src/selector.ts";
 import type { Notice } from "./notify.ts";
 import { createCardContext, ROLLING_CHAT } from "./card-context.ts";
+import { ensureColumns } from "./schema.ts";
 
 /** config/kernel/modules.json (compile): modules with kernel roles, a privileged entry, a token of their own or a channel. */
 export type ModuleInfo = { label?: string; roles?: string[]; state?: boolean; privileged?: string[]; token?: string; channel?: { transport?: string; silent?: boolean }; settings?: Record<string, unknown>; facts?: Record<string, { subject?: string; reasons?: string[] }>; stages?: StageDecl[]; journeys?: JourneyDecl[]; subscribes?: Record<string, Selector>; summon?: SummonDecl };
@@ -37,7 +38,6 @@ export const OWNER_FILE_MAX = 10 * 1024 * 1024;
 const ONCE_MS = 7 * 86_400_000;
 
 const KERNEL_ID = /^k-[0-9a-f]{16}$/;
-const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 /** The owner's timezone; an unknown zone reads as UTC (as the updater does). */
 const zone = (tz: unknown): string => { try { return new Intl.DateTimeFormat("en-CA", { timeZone: String(tz || "UTC") }).resolvedOptions().timeZone; } catch { return "UTC"; } };
 const str = (v: unknown, max: number) => (typeof v === "string" ? v.slice(0, max) : "");
@@ -81,8 +81,7 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     CREATE INDEX IF NOT EXISTS channel_tokens_card ON channel_tokens (card, channel);
     CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));`);
-  // A kernel from before the spent mark adds it (SQLite has no ADD COLUMN IF NOT EXISTS).
-  if (!(db.prepare("SELECT name FROM pragma_table_info('channel_tokens')").all() as { name: string }[]).some((c) => c.name === "spent")) db.exec("ALTER TABLE channel_tokens ADD COLUMN spent INTEGER");
+  ensureColumns(db, "channel_tokens", { spent: "INTEGER" });
   // Today's chat being made, by its kv key: concurrent first messages of a day share one creation.
   const opening = new Map<string, Promise<any>>();
   const kv = { get: (k: string) => (db.prepare("SELECT v FROM channel_kv WHERE k = ?").get(k) as { v: string } | undefined)?.v, set: (k: string, v: string) => db.prepare("INSERT INTO channel_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v) };
@@ -115,7 +114,7 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
   const mint = (card: string, digest: string, channel: string, kind: string) => {
     const tokens = { approve: randomBytes(32).toString("base64url"), reject: randomBytes(32).toString("base64url") };
     const ins = db.prepare("INSERT INTO channel_tokens (hash, card, digest, channel, decision, created_at, kind) VALUES (?, ?, ?, ?, ?, ?, ?)");
-    for (const d of ["approve", "reject"] as const) ins.run(sha(tokens[d]), card, digest, channel, d, new Date(now()).toISOString(), kind);
+    for (const d of ["approve", "reject"] as const) ins.run(sha256(tokens[d]), card, digest, channel, d, new Date(now()).toISOString(), kind);
     return tokens;
   };
 
@@ -148,25 +147,25 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     // marks it spent and names the card and the decision it stood for, so the record is read. Decided by this channel in that direction,
     // that is the first answer. A card still waiting is not decided: it falls through and spends the token, so a crash between the two
     // writes loses no tap either. A card this channel decided the other way (its reject token won the race) is not this tap's answer.
-    const held = db.prepare("SELECT card, spent, decision FROM channel_tokens WHERE hash = ?").get(sha(token)) as { card: string; spent: number | null; decision: "approve" | "reject" } | undefined;
+    const held = db.prepare("SELECT card, spent, decision FROM channel_tokens WHERE hash = ?").get(sha256(token)) as { card: string; spent: number | null; decision: "approve" | "reject" } | undefined;
     const wasCard = typeof pending?.card === "string" ? pending.card : held?.card;
     const wasDecision = typeof pending?.decision === "string" && (pending.decision === "approve" || pending.decision === "reject") ? pending.decision : held?.decision;
     if (wasCard) {
       const r = records.get(wasCard);
       if (r && r.state !== "owner" && r.state !== "stale" && r.decided_by === by && (!wasDecision || r.state === (wasDecision === "approve" ? "approved" : "rejected"))) {
         db.prepare("UPDATE channel_tokens SET spent = COALESCE(spent, ?) WHERE card = ?").run(now(), r.id);
-        db.prepare("DELETE FROM channel_tokens WHERE card = ? AND hash != ?").run(r.id, sha(token));
+        db.prepare("DELETE FROM channel_tokens WHERE card = ? AND hash != ?").run(r.id, sha256(token));
         return { ok: true, id: r.id, identifier: r.identifier ?? r.task, sentence: r.card.sentence, state: r.state };
       }
       // Spent, but its card still waits: the kernel stopped between marking the token and deciding the card. The row is given back
       // so this tap decides the card, rather than answering a conflict for a decision that never happened.
-      if (held?.spent != null && held.card === wasCard) db.prepare("UPDATE channel_tokens SET spent = NULL WHERE hash = ?").run(sha(token));
+      if (held?.spent != null && held.card === wasCard) db.prepare("UPDATE channel_tokens SET spent = NULL WHERE hash = ?").run(sha256(token));
     }
     // Taken atomically: a token is spent once, even by two taps at the same moment. Marking, not deleting, leaves its row for the
     // read above after a crash, so the token stays usable until the decision it makes is durable.
-    const row = db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ? AND spent IS NULL RETURNING card, digest, channel, decision, created_at, kind").get(now(), sha(token)) as { card: string; digest: string; channel: string; decision: "approve" | "reject"; created_at: string; kind: string } | undefined;
+    const row = db.prepare("UPDATE channel_tokens SET spent = ? WHERE hash = ? AND spent IS NULL RETURNING card, digest, channel, decision, created_at, kind").get(now(), sha256(token)) as { card: string; digest: string; channel: string; decision: "approve" | "reject"; created_at: string; kind: string } | undefined;
     if (!row) throw fail(409, "conflict", "this decision is no longer valid: it was used, or the card was decided or replaced");
-    const unspend = () => db.prepare("UPDATE channel_tokens SET spent = NULL WHERE hash = ?").run(sha(token));
+    const unspend = () => db.prepare("UPDATE channel_tokens SET spent = NULL WHERE hash = ?").run(sha256(token));
     if (row.channel !== module) { unspend(); throw fail(403, "forbidden", "this token was issued to another channel"); }
     // The setting as it is now (the owner may have narrowed it since the token was minted): a withheld card burns its tokens.
     if (!decides(m, { kind: row.kind })) { db.prepare("DELETE FROM channel_tokens WHERE card = ? AND channel = ?").run(row.card, module); throw fail(403, "forbidden", `${module}'s decide setting keeps this card for the owner's other channels`); }
@@ -350,7 +349,7 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       const title = text.split("\n")[0]!.replace(/^@\S+(\s+\S+){0,3}?\s*/, "").slice(0, 80) || "New chat";
       const note = neutral(str(b.note, 300));
       // Keyed by the channel's message id: a retry whose first answer was lost gets the chat it opened, never a second one.
-      const keyed = typeof b.key === "string" && b.key ? { idempotencyKey: `channel-chat:${sha(`${label}\n${b.key}`)}` } : {};
+      const keyed = typeof b.key === "string" && b.key ? { idempotencyKey: `channel-chat:${sha256(`${label}\n${b.key}`)}` } : {};
       const issue = await ok(owner("POST", `/api/companies/${company}/issues`, { title, description: `${body}${note ? `\n\n${note}` : ""}\n\n<!-- aidenhq-chat-agent:${agent.replace(/[^\w-]/g, "")} -->`, status: file ? "backlog" : "todo", assigneeAgentId: agent, labelIds: [chat.id], ...keyed }), "a new chat");
       // The owner's own message opened it (admission.ts reads this: a known filer).
       db.exec("CREATE TABLE IF NOT EXISTS task_filers (task TEXT PRIMARY KEY, filer TEXT NOT NULL)");
@@ -500,8 +499,8 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       // first outcome was unknown (a 5xx, a timeout) is told so, and reads the card before deciding it again.
       // The card and decider are recorded with the pending key, so a retry can reconcile at the record even after the token is spent.
       const by = b.reply === true ? "owner:reply" : `owner:${channelId(module)}`;
-      const held = db.prepare("SELECT card, decision FROM channel_tokens WHERE hash = ?").get(sha(token)) as { card: string; decision: "approve" | "reject" } | undefined;
-      return (await once(`channel:${module}\ntok:${sha(token)}`, (retry, _since, pending) => spend(module, m, token, b, pending as { card?: unknown; decision?: unknown } | null, retry), { maxAge: ONCE_MS, prune: `channel:${module}\n`, pending: { card: held?.card ?? null, decision: held?.decision ?? null, by } })).value;
+      const held = db.prepare("SELECT card, decision FROM channel_tokens WHERE hash = ?").get(sha256(token)) as { card: string; decision: "approve" | "reject" } | undefined;
+      return (await once(`channel:${module}\ntok:${sha256(token)}`, (retry, _since, pending) => spend(module, m, token, b, pending as { card?: unknown; decision?: unknown } | null, retry), { maxAge: ONCE_MS, prune: `channel:${module}\n`, pending: { card: held?.card ?? null, decision: held?.decision ?? null, by } })).value;
     },
 
     /**

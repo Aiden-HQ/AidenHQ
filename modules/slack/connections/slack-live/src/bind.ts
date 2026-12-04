@@ -3,39 +3,39 @@ import { randomBytes } from "node:crypto";
 import type { Executor } from "@aidenhq/sdk/executor";
 import { fence } from "@aidenhq/sdk/fence";
 import { clearMemory, channelMemoryOf } from "./memory.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export const CHANNEL = /^[CG][A-Z0-9]{6,}$/;
 const AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 export type Binding = { agent: string; by: string; at: number };
 export type Agents = () => Promise<Record<string, { key?: string }>>;
 
-export const bindings = (store: Store) => ({
+export const bindings = (store: Kv) => ({
   get: (channel: string): Binding | undefined => {
-    const v = store.getKv(`bind:${channel}`);
+    const v = store.get(`bind:${channel}`);
     return v ? (JSON.parse(v) as Binding) : undefined;
   },
-  all: () => store.listKv("bind:").map((r) => ({ channel: r.k.slice(5), ...(JSON.parse(r.v) as Binding) })),
+  all: () => store.list("bind:").map(([k, v]) => ({ channel: k.slice(5), ...(JSON.parse(v) as Binding) })),
 });
 
 const TOKEN_MS = 120_000;
 /** The single-use proof that a bind record comes from the owner's own /aiden command: made by the slash handler, spent by execute. */
-const pending = (store: Store, a: { op: string; channel: string; agent?: string; by: string }) => {
+const pending = (store: Kv, a: { op: string; channel: string; agent?: string; by: string }) => {
   const token = randomBytes(24).toString("base64url");
-  store.setKv(`bindtok:${token}`, JSON.stringify({ ...a, exp: Date.now() + TOKEN_MS }));
+  store.set(`bindtok:${token}`, JSON.stringify({ ...a, exp: Date.now() + TOKEN_MS }));
   return token;
 };
 
 /** slack.bind, executor side. Tier 0, but only a record this module filed for the owner's typed command: the slash handler left a single-use token matching the record's channel, op and agent; a record without one (a forged `by`) is refused. */
-export function binder(store: Store, opts: { ownerId: string; agents: Agents; module?: string }): Executor {
+export function binder(store: Kv, opts: { ownerId: string; agents: Agents; module?: string }): Executor {
   const { agents, module = process.env.AIDENHQ_MODULE ?? "slack" } = opts; // ownerId is read per check: pairing changes it after start
   const check = async (a: any, requester: { kind?: string; module?: string } | undefined, spend: boolean) => {
     const ownerId = opts.ownerId;
     if (requester?.kind !== "module" || requester.module !== module) throw new Error("only this module files a binding");
     const key = `bindtok:${String(a?.token ?? "")}`;
-    const t = a?.token ? (JSON.parse(store.getKv(key) ?? "null") as { op: string; channel: string; agent?: string; by: string; exp: number } | null) : null;
+    const t = a?.token ? (JSON.parse(store.get(key) ?? "null") as { op: string; channel: string; agent?: string; by: string; exp: number } | null) : null;
     if (!t || t.exp < Date.now() || t.by !== ownerId || !ownerId || t.op !== a.op || t.channel !== a.channel || (t.agent ?? "") !== (a.agent ?? "")) throw new Error("only the owner may bind a channel, with their own /aiden command");
-    if (spend) store.delKv(key);
+    if (spend) store.del(key);
     if (!CHANNEL.test(a?.channel ?? "")) throw new Error("run it in a channel (a public or private channel, not a DM)");
     if (a.op === "unassign") return { op: "unassign", channel: a.channel, by: t.by, agent: "", token: a.token };
     if (a.op !== "assign" || !AGENT.test(a.agent ?? "")) throw new Error("assign needs an agent key");
@@ -52,8 +52,8 @@ export function binder(store: Store, opts: { ownerId: string; agents: Agents; mo
       const a = await check(rec.args, { kind: "module", module }, true);
       // A channel's memory belongs to its binding: an unbind or a hand-over to another agent clears it.
       if (a.op === "unassign" || bindings(store).get(a.channel)?.agent !== a.agent) clearMemory(store, a.channel);
-      if (a.op === "assign") store.setKv(`bind:${a.channel}`, JSON.stringify({ agent: a.agent, by: a.by, at: Date.now() } satisfies Binding));
-      else store.delKv(`bind:${a.channel}`);
+      if (a.op === "assign") store.set(`bind:${a.channel}`, JSON.stringify({ agent: a.agent, by: a.by, at: Date.now() } satisfies Binding));
+      else store.del(`bind:${a.channel}`);
       return { ok: true, text: a.op === "assign" ? `${a.channel} is bound to ${a.agent}.` : `${a.channel} is unbound.` };
     },
   };
@@ -69,7 +69,7 @@ export const ownCommand = (command: string | undefined) => {
   return slug.length > 0 && command === `/aiden-${slug}`;
 };
 
-export async function slashCommand(body: Slash, { store, ownerId, file }: { store: Store; ownerId: string; file: (args: Record<string, string>) => Promise<{ state: string }> }): Promise<string> {
+export async function slashCommand(body: Slash, { store, ownerId, file }: { store: Kv; ownerId: string; file: (args: Record<string, string>) => Promise<{ state: string }> }): Promise<string> {
   if (!ownerId || body.user_id !== ownerId) return `Only the owner can use ${body.command ?? "/aiden"}.`;
   const [cmd, agent] = String(body.text ?? "").trim().split(/\s+/);
   const channel = String(body.channel_id ?? "");
@@ -107,7 +107,7 @@ export function admit(channel: string, now = Date.now()): boolean {
   return true;
 }
 
-export async function channelContext(store: Store, botToken: string, callerKey: string | undefined, a: { channel: string; thread_ts?: string | undefined; limit?: number | undefined }) {
+export async function channelContext(store: Kv, botToken: string, callerKey: string | undefined, a: { channel: string; thread_ts?: string | undefined; limit?: number | undefined }) {
   const bound = bindings(store).get(a.channel);
   if (!bound || !callerKey || bound.agent !== callerKey) throw new Error(`${a.channel} isn't a channel assigned to you`);
   const method = a.thread_ts ? "conversations.replies" : "conversations.history";

@@ -65,8 +65,8 @@ or an agent paused was active in some revision, so it stays paused. A routine wi
 first, for the kernel to turn on; any other has its schedules updated first, which moves each to its next tick (no catch-up). A marker
 (`config/grants/quiet-start-resumed`) records that it finished; until then each apply that reaches setup runs it again. Heartbeats need no resume: compile now creates their routines.
 
-Follow-up: the step can't retire itself, because an install may upgrade from any older release. Delete `resumeQuietStart`
-and its `DROPPED_SETTINGS` entry in compile once every install has applied a release that carries it.
+Follow-up: delete `resumeQuietStart` and its `DROPPED_SETTINGS` entry in compile in a PR that moves the checkpoint
+(`kernel/checkpoint.json`) to a release that carries it.
 
 ## New installs
 

@@ -1,0 +1,18 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "jsPlugins": ["./lint/aidenhq-plugin.mjs"],
+  "categories": { "correctness": "off" },
+  "rules": {
+    "aidenhq/no-todo-comments": "error",
+    "aidenhq/no-disabled-tests": "error",
+    "aidenhq/no-test-retries": "error",
+    "aidenhq/no-test-env": "error",
+    "aidenhq/no-legacy-names": "warn",
+    "max-params": ["warn", { "max": 4 }]
+  },
+  "overrides": [
+    { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "max-params": "off" } },
+    { "files": ["modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } }
+  ],
+  "ignorePatterns": ["node_modules", "dist", "data", "**/vendor/**", "services/computer/images/**/node_modules"]
+}

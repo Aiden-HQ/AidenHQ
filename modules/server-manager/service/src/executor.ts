@@ -3,13 +3,12 @@
 // A reboot on an "ask me first" machine raises to Tier 2 in `plan` (the owner decides, not the reviewer), bound to a pending id over boot ID, kernel and package set; `execute` re-derives it and refuses a mismatch.
 // A write a run cannot finish is reported to the owner's agent as a task (§13), never retried blind.
 import { readMachines, type Machine } from "./config.ts";
-import { runPatch, revalidate, StalePatch, type PatchArgs, type PatchOutcome } from "./execute.ts";
+import { hashOf, runPatch, StalePatch, type PatchArgs, type PatchOutcome } from "./execute.ts";
 import { ConsentStore, inWindow, pendingId, readRebootState, rebootAndProve, RebootLocked } from "./reboot.ts";
 import { withConnection, type Keys, type SshMachine, type Transport } from "./ssh.ts";
 import type { Executor, ExecuteRequest, PlanRequest, PlanResult } from "@aidenhq/sdk/executor";
-import { detect, downloadEstimate, parseOsRelease, parseSimulatedUpgrade } from "./apt.ts";
-import { parseDf, READ } from "./status.ts";
-import * as apt from "./apt.ts";
+import { downloadEstimate, diskVerdict, estimateCommand, exactList, word } from "./apt.ts";
+import { readFacts, readoutOf } from "./status.ts";
 
 type Dict = Record<string, unknown>;
 
@@ -46,36 +45,21 @@ function patchCard(rec: PatchArgs): Record<string, string> {
     details: `Kind server-manager.patch. Mode ${rec.mode}. Machine ${rec.machine}, pinned host key ${rec.fingerprint}. Reboot policy: ${rec.reboot_policy}. Package-set hash ${rec.hash}. The packages that actually change are in the outcome.`,
   };
 }
-type Planned = { name: string; version: string };
 
-async function planPatch(d: ExecutorDeps, m: Machine, mode: "security" | "full", rebootPolicy: "auto" | "ask"): Promise<{ rec: PatchArgs; list: Planned[]; reboot_needed: boolean }> {
+async function planPatch(d: ExecutorDeps, m: Machine, mode: "security" | "full", rebootPolicy: "auto" | "ask"): Promise<PatchArgs> {
   return withConnection(d.transport(), target(m), d.keys(), async (c, pin) => {
-    const os = await c.exec([...READ.osRelease]);
-    const fam = detect(parseOsRelease(os.stdout));
-    if ("unsupported" in fam) throw Object.assign(new Error(`${m.name}: ${fam.unsupported}`), { code: "unsupported" });
-    const sim = await c.exec([...apt.SIMULATE_UPGRADE]);
-    const names = [...new Set(parseSimulatedUpgrade(sim.stdout).map((p) => p.name))].sort();
-    const policy = names.length ? await c.exec(["apt-cache", "policy", ...names]) : { code: 0, stdout: "", stderr: "" };
-    const holds = await c.probe([...READ.holds]);
-    const dfRoot = await c.probe([...READ.diskRoot]);
-    const dfBoot = await c.probe([...READ.diskBoot]);
-    const boot = (await c.exec([...READ.bootId])).stdout.trim();
-    const reboot = await c.probe(["test", "-f", "/var/run/reboot-required"]);
-    const secStatus = await c.probe([...READ.securityStatus]);
-    const fresh = revalidate({ os: os.stdout, policy: policy.stdout, simulated: sim.stdout, holds: holds.code === 0 ? holds.stdout : "", bootId: boot, rebootRequired: reboot.code === 0, freeRootGb: parseDf(dfRoot.stdout).root_free_gb, freeBootGb: parseDf(dfBoot.stdout).boot_free_gb, unattendedUpgrades: false, securityStatus: secStatus.code === 0 ? secStatus.stdout : undefined }, mode);
-    if ("unsupported" in fresh) throw Object.assign(new Error(`${m.name}: ${fresh.unsupported}`), { code: "unsupported" });
-    const list = fresh.list;
-    // §11.3's guard runs at plan time too, so the card already says the disk is short. The estimate is the list's own from `--print-uris` (`-s` prints no `Need to get` line and judged every host against the 1 GB floor with `0`);
-    // an estimate the host did not print is a refusal. It takes no lock, which keeps it inside the kernel's 30 s plan deadline: `flock` would queue the plan behind a running patch's install for up to 600 s.
+    const facts = await readFacts(c, { state: false });
+    if ("unsupported" in facts) throw Object.assign(new Error(`${m.name}: ${facts.unsupported}`), { code: "unsupported" });
+    const readout = readoutOf(facts);
+    const list = exactList(readout.upgradable, readout.security, mode);
+    // §11.3's guard runs at plan time too, so the card already says the disk is short; an estimate the host did not print is a refusal (estimateCommand says why it takes no lock).
     if (list.length) {
-      const est = await c.exec(apt.estimateCommand(list.map(apt.word)));
-      const downloaded = downloadEstimate(est.stdout);
+      const downloaded = downloadEstimate((await c.exec(estimateCommand(list.map(word)))).stdout);
       if (downloaded == null) throw Object.assign(new Error(`${m.name}: apt printed no download estimate for this plan, so the space the run needs is unknown`), { code: "disk_unknown" });
-      const disk = apt.diskVerdict(fresh.readout.disk, downloaded);
+      const disk = diskVerdict(readout.disk, downloaded);
       if (!disk.ok) throw Object.assign(new Error(`${m.name}: ${disk.reason}`), { code: "low_disk" });
     }
-    const rec: PatchArgs = { machine: m.name, mode, reboot_policy: rebootPolicy, fingerprint: pin.fingerprint, packages: list.map(apt.word), hash: fresh.hash };
-    return { rec, list, reboot_needed: fresh.readout.reboot_needed };
+    return { machine: m.name, mode, reboot_policy: rebootPolicy, fingerprint: pin.fingerprint, packages: list.map(word), hash: hashOf(list) };
   });
 }
 
@@ -96,6 +80,14 @@ export function createExecutor(d: ExecutorDeps): Executor {
     return next;
   };
   const log = d.log;
+  /** Wakes the agent with a run's problem; the wake never fails a run (the service's own wake already logs). */
+  const warn = (machine: string, title: string, body: string, source: string) => d.wake({ machine, title: `Server Manager: ${title}`, body, source }).catch(() => undefined);
+  /** A reboot refused: the agent is woken and the record's outcome says why (the same words, unless the outcome needs its own). */
+  const refuse = async (machine: string, title: string, source: string, said: string | { body: string; text: string }) => {
+    const { body, text } = typeof said === "string" ? { body: said, text: said } : said;
+    await warn(machine, title, body, source);
+    return { ok: false as const, text };
+  };
 
   return {
     async plan(req: PlanRequest): Promise<PlanResult> {
@@ -105,7 +97,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
         const m = machineOf(d.machines(), a.machine);
         const mode = a.mode === "full" ? "full" : a.mode === "security" ? "security" : undefined;
         if (!mode) throw new Error("mode is security or full");
-        const { rec } = await planPatch(d, m, mode, m.reboot_policy);
+        const rec = await planPatch(d, m, mode, m.reboot_policy);
         return { args: rec, targets: { machine: { name: m.name, fingerprint: rec.fingerprint } }, card: patchCard(rec) };
       }
       if (req.kind === "server-manager.reboot") {
@@ -142,7 +134,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
           const out = await oneAtATime(m.name, () => withConnection(d.transport(), target(m), d.keys(), async (c, pin) => {
             // §10: a pin that changed since the record was filed is a different identity; an older approval never patches the host behind a new key (a re-pin is what allows a new record).
             if (pin.fingerprint !== args.fingerprint) {
-              await d.wake({ machine: m.name, title: `Server Manager: ${m.name} presented a different host key`, body: `${m.name}: this patch's record named ${args.fingerprint}, and the host presented ${pin.fingerprint}. Nothing ran.`, source: `server-manager:host-key:${m.name}` }).catch(() => undefined);
+              await warn(m.name, `${m.name} presented a different host key`, `${m.name}: this patch's record named ${args.fingerprint}, and the host presented ${pin.fingerprint}. Nothing ran.`, `server-manager:host-key:${m.name}`);
               return { ok: false, machine: m.name, mode: args.mode, fingerprint: pin.fingerprint, hash: args.hash, installed: [], held: [], before: [], after: [], stopped: [], restarted: [], boot_id_before: "", boot_id_after: "", reboot_needed: false, unattended_upgrades: false, disk: { root_free_gb: null, boot_free_gb: null }, needed_gb: 1, refused: "host-key-changed", detail: `the host key changed since this record was filed (filed ${args.fingerprint}, presented ${pin.fingerprint}): nothing ran. Only the owner's re-pin gets past it.` };
             }
             return runPatch(c, m, args);
@@ -156,12 +148,12 @@ export function createExecutor(d: ExecutorDeps): Executor {
                 .catch((e: Error) => log("the reboot record did not file", { machine: m.name, err: e.message.slice(0, 200) }));
             }
             if (out.stopped.length) {
-              await d.wake({ machine: m.name, title: `Server Manager: a service stopped on ${m.name}`, body: `${m.name}'s patch left a service stopped, and it was not restarted: ${out.stopped.join(", ")}. Read the record and report; a service restart is not this module's to do.`, source: `server-manager:service-stopped:${m.name}:${out.hash.slice(0, 12)}` }).catch((e: Error) => log("wake failed", { err: e.message.slice(0, 200) }));
+              await warn(m.name, `a service stopped on ${m.name}`, `${m.name}'s patch left a service stopped, and it was not restarted: ${out.stopped.join(", ")}. Read the record and report; a service restart is not this module's to do.`, `server-manager:service-stopped:${m.name}:${out.hash.slice(0, 12)}`);
             }
             return { ok: true, text };
           }
           // A refused run (simulation mismatch, release jump, low disk, broken dpkg) is a failure the agent reports with the numbers, never a silent skip. A changed host key already woke it above.
-          if (out.refused !== "host-key-changed") await d.wake({ machine: m.name, title: `Server Manager: a patch run stopped on ${m.name}`, body: `${m.name}: ${out.detail ?? "the run stopped"}`, source: `server-manager:patch-failed:${m.name}:${(out.refused ?? "failed")}:${args.hash.slice(0, 12)}` }).catch((e: Error) => log("wake failed", { err: e.message.slice(0, 200) }));
+          if (out.refused !== "host-key-changed") await warn(m.name, `a patch run stopped on ${m.name}`, `${m.name}: ${out.detail ?? "the run stopped"}`, `server-manager:patch-failed:${m.name}:${(out.refused ?? "failed")}:${args.hash.slice(0, 12)}`);
           return { ok: false, text: patchText(out) };
         } catch (e) {
           if (e instanceof StalePatch) {
@@ -180,7 +172,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
                   const why = String((err as Error).message ?? err).slice(0, 200);
                   log("a stale patch could not be refiled", { machine: m.name, mode: args.mode, err: why });
                   // The wake lives here: a filing slower than the outcome's 5 s bound fails after the outcome was written, and the owner must still be told no replacement exists.
-                  await d.wake({ machine: m.name, title: `Server Manager: a stale patch could not be refiled on ${m.name}`, body: `${m.name}: the ${args.mode} patch found the set had moved and stopped before installing; its replacement record could not be filed (${why}). The next scheduled run follows the set.`, source: `server-manager:refile-failed:${m.name}:${args.mode}:${e.actual.slice(0, 12)}` }).catch(() => undefined);
+                  await warn(m.name, `a stale patch could not be refiled on ${m.name}`, `${m.name}: the ${args.mode} patch found the set had moved and stopped before installing; its replacement record could not be filed (${why}). The next scheduled run follows the set.`, `server-manager:refile-failed:${m.name}:${args.mode}:${e.actual.slice(0, 12)}`);
                   return { ok: false as const, why };
                 }
               })();
@@ -215,8 +207,10 @@ export function createExecutor(d: ExecutorDeps): Executor {
         // §10: a changed host key refuses the run first. Both kinds share the machine's queue (§12), so a reboot never starts while a patch on the host is installing.
         return oneAtATime(m.name, () => withConnection(d.transport(), target(m), d.keys(), async (c, pin) => {
           if (args.fingerprint !== pin.fingerprint) {
-            await d.wake({ machine: m.name, title: `Server Manager: ${m.name} presented a different host key`, body: `${m.name}: this reboot's record named ${args.fingerprint}, and the host presented ${pin.fingerprint}. Nothing ran.`, source: `server-manager:host-key:${m.name}` }).catch(() => undefined);
-            return { ok: false, text: `${m.name}: the host key changed since the record was filed (filed ${args.fingerprint}, presented ${pin.fingerprint}): nothing ran. Only the owner's re-pin gets past it.` };
+            return refuse(m.name, `${m.name} presented a different host key`, `server-manager:host-key:${m.name}`, {
+              body: `${m.name}: this reboot's record named ${args.fingerprint}, and the host presented ${pin.fingerprint}. Nothing ran.`,
+              text: `${m.name}: the host key changed since the record was filed (filed ${args.fingerprint}, presented ${pin.fingerprint}): nothing ran. Only the owner's re-pin gets past it.`,
+            });
           }
           // §11.12: state is read first and the clock sampled after, so consent, window and reboot are judged by a time taken once the reads are done. The final read takes the dpkg lock non-blocking: an active package writer is a refusal.
           let st: Awaited<ReturnType<typeof readRebootState>>;
@@ -224,20 +218,18 @@ export function createExecutor(d: ExecutorDeps): Executor {
             st = await readRebootState(c, { lock: true });
           } catch (e) {
             if (!(e instanceof RebootLocked)) throw e;
-            await d.wake({ machine: m.name, title: `Server Manager: a reboot waited on the package manager on ${m.name}`, body: `${m.name}: ${e.message}; nothing was rebooted.`, source: `server-manager:reboot-locked:${m.name}:${args.pending_id.slice(0, 12)}` }).catch(() => undefined);
-            return { ok: false, text: `${m.name}: ${e.message}: nothing was rebooted.` };
+            return refuse(m.name, `a reboot waited on the package manager on ${m.name}`, `server-manager:reboot-locked:${m.name}:${args.pending_id.slice(0, 12)}`, { body: `${m.name}: ${e.message}; nothing was rebooted.`, text: `${m.name}: ${e.message}: nothing was rebooted.` });
           }
           const now = new Date();
           const id = pendingId(st);
           if (id !== args.pending_id) {
-            await d.wake({ machine: m.name, title: `Server Manager: a reboot approval no longer matches on ${m.name}`, body: `${m.name}: this approval was for another reboot (what the host needs now hashes to ${id.slice(0, 12)}…, the record to ${args.pending_id.slice(0, 12)}…), so nothing was rebooted.`, source: `server-manager:consent-mismatch:${m.name}:${args.pending_id.slice(0, 12)}` }).catch(() => undefined);
-            return { ok: false, text: `${m.name}: this approval was for another reboot (what the host needs now hashes to ${id.slice(0, 12)}…, the record to ${args.pending_id.slice(0, 12)}…): nothing was rebooted.` };
+            const said = `this approval was for another reboot (what the host needs now hashes to ${id.slice(0, 12)}…, the record to ${args.pending_id.slice(0, 12)}…)`;
+            return refuse(m.name, `a reboot approval no longer matches on ${m.name}`, `server-manager:consent-mismatch:${m.name}:${args.pending_id.slice(0, 12)}`, { body: `${m.name}: ${said}, so nothing was rebooted.`, text: `${m.name}: ${said}: nothing was rebooted.` });
           }
           // §6: consent expires 12 h after the decision (not the plan); recheck before the reboot, for the machine the decision was for.
           const granted = consent.check(m.name, args.pending_id, now, args.fingerprint);
           if (!granted.ok) {
-            await d.wake({ machine: m.name, title: `Server Manager: a reboot consent was dropped on ${m.name}`, body: `${m.name}: ${granted.reason}`, source: `server-manager:consent-expired:${m.name}:${args.pending_id.slice(0, 12)}` }).catch(() => undefined);
-            return { ok: false, text: `${m.name}: ${granted.reason}` };
+            return refuse(m.name, `a reboot consent was dropped on ${m.name}`, `server-manager:consent-expired:${m.name}:${args.pending_id.slice(0, 12)}`, `${m.name}: ${granted.reason}`);
           }
           // §11.12: the window is rechecked just before the reboot. Outside it the approval is neither spent nor failed: it stays live (12 h at most) and the scheduler files a fresh record when the window opens (§6).
           if (!inWindow(args.quiet_window.start, args.quiet_window.end, now, d.timeZone())) {
@@ -249,8 +241,7 @@ export function createExecutor(d: ExecutorDeps): Executor {
           const r = await rebootAndProve(c, { before: st.boot_id, window: args.quiet_window, timeZone: d.timeZone(), at: now });
           if (!r.ok) {
             const locked = /held the dpkg lock/.test(r.reason);
-            await d.wake({ machine: m.name, title: locked ? `Server Manager: a reboot waited on the package manager on ${m.name}` : `Server Manager: a reboot was not proven on ${m.name}`, body: `${m.name}: ${r.reason}`, source: locked ? `server-manager:reboot-locked:${m.name}:${args.pending_id.slice(0, 12)}` : `server-manager:reboot-failed:${m.name}:${args.pending_id.slice(0, 12)}` }).catch(() => undefined);
-            return { ok: false, text: `${m.name}: ${r.reason}` };
+            return refuse(m.name, locked ? `a reboot waited on the package manager on ${m.name}` : `a reboot was not proven on ${m.name}`, `server-manager:${locked ? "reboot-locked" : "reboot-failed"}:${m.name}:${args.pending_id.slice(0, 12)}`, `${m.name}: ${r.reason}`);
           }
           consent.drop(m.name);
           return { ok: true, text: `${m.name} rebooted inside its quiet window ${args.quiet_window.start}–${args.quiet_window.end}: the boot ID changed from ${st.boot_id.slice(0, 8)}… to ${r.boot_id_after.slice(0, 8)}…, which is the proof.` };

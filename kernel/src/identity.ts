@@ -4,7 +4,7 @@
 // one of its agents (laneCaller).
 // What an agent may do comes from the kernel's records and the grants table setup writes (config/grants/grants.json), never
 // from control-plane metadata, which agents can edit.
-import { timingSafeEqual } from "node:crypto";
+import { safeEqual } from "./http.ts";
 import { verifyToken } from "./gateway/token.ts";
 
 /** A connection the connections module's connector serves (an owner-listed one, or a shipped `upstream:` definition): its writes never fail open. */
@@ -56,10 +56,6 @@ export type Identity = {
 export class Unknown extends Error { code = "denied_unknown_caller"; }
 export class NoGrants extends Error { code = "denied_no_grants"; }
 
-const same = (a: string, b: string) => {
-  const x = Buffer.from(a), y = Buffer.from(b);
-  return Boolean(a && b) && x.length === y.length && timingSafeEqual(x, y);
-};
 /** An agent's roles as it holds them: its own, and a team member's team record's too (the record alone carries them for filing). */
 export function heldRoles(agents: Record<string, Grant | undefined> | undefined, id: string): string[] {
   const g = agents?.[id];
@@ -117,8 +113,8 @@ export function createIdentity({ grants, connections, jobcaps, modules = () => (
     // A module with a token of its own holds its roles, and speaks as itself, by that token alone: its connections' service key (a
     // server that reads untrusted text, github-mcp beside the github module's code host, slack-mcp beside the Slack channel) is the
     // module with no role.
-    for (const [, c] of Object.entries(connections())) if (same(token, secret(c.auth_secret))) return modules()[c.module]?.token ? { ...mod(c.module), roles: [], connection: new URL(c.url).hostname } : mod(c.module);
-    for (const [m, d] of Object.entries(modules())) if (d.token && same(token, secret(d.token))) return mod(m, true);
+    for (const [, c] of Object.entries(connections())) if (safeEqual(token, secret(c.auth_secret))) return modules()[c.module]?.token ? { ...mod(c.module), roles: [], connection: new URL(c.url).hostname } : mod(c.module);
+    for (const [m, d] of Object.entries(modules())) if (d.token && safeEqual(token, secret(d.token))) return mod(m, true);
     throw new Unknown("not a credential the kernel knows");
   };
 }

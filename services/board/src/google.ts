@@ -1,4 +1,5 @@
 import type { Logger } from "pino";
+import { kernelCall } from "./kernel-client.js";
 
 /** The setup step to redo (an id in the flow's steps) and the Cloud console page that does it. */
 export interface Redo {
@@ -32,12 +33,7 @@ export class GoogleAuth {
   ) {}
 
   private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
-    const res = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method,
-      headers: { authorization: `Bearer ${this.token}`, ...(body ? { "content-type": "application/json" } : {}) },
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(20_000),
-    });
+    const res = await kernelCall({ url: this.baseUrl, token: this.token }, path, { method, body, ms: 20_000, fetchFn: this.fetchImpl });
     const data = (await res.json().catch(() => ({}))) as T & { error?: string; redo?: Redo };
     if (!res.ok) throw new GoogleAuthFailed(data.error ?? `google-workspace-mcp answered ${res.status}`, data.redo);
     return data;
@@ -73,6 +69,11 @@ export class GoogleAuth {
   /** A consent URL: reconnecting `account`, or (none given) connecting a new one. */
   start(account: string | undefined, redirectUri: string) {
     return this.call<{ url: string }>("POST", "/auth/start", { ...(account ? { account } : {}), redirect_uri: redirectUri });
+  }
+
+  async setPrimary(account: string) {
+    await this.call("POST", "/auth/primary", { account });
+    this.cached = undefined;
   }
 
   /** Exchanges Google's code; with Google's `error` instead, the service says why in words. */

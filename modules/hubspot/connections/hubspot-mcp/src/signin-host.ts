@@ -1,5 +1,5 @@
 // Where a vendor that refuses an IP address as its redirect host (a sign-in with named_host: Slack, HubSpot) returns to.
-// Canonical here; scripts/sync-shared.ts copies it into the modules that check or list that redirect.
+// Canonical here (@aidenhq/sdk/vendor/signin-host); scripts/sync-shared.ts copies it into the board and the modules that check or list that redirect.
 // On a board reached at https://<ipv4> (public exposure) it is one sslip.io name that Caddy answers only on those sign-ins'
 // callback paths, redirecting each to the same path on the board at the IP (scripts/front-door.ts, docs/design/app-doors.md).
 import { isIP } from "node:net";

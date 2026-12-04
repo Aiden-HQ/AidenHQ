@@ -9,13 +9,14 @@
 # Node for the jobs sits in setup-node's tool cache (<cache>/node/<version>/x64 plus x64.complete) so `node-version: 24.x` resolves without a download
 # (setup-node took 9-16 s a job). npm 11.21.2 replaces the bundled 11.19.1 (vulnerable undici and brace-expansion); the exact `npm install -g npm@<version>`
 # form, no other flag or argument, is what its image-scan exception accepts.
-FROM node:24.22.3-bookworm-slim@sha256:dc26ae92c9fb15cf6b1d63e20f0944b2efe0f115b20e00be48fb23fceb061c54 AS node
+FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
 RUN npm install -g npm@11.21.2
 
 FROM ghcr.io/actions/actions-runner:2.338.2@sha256:6d0b2d80d80f143f77dcb676e50920100bbb547e39e883454d57f45ab8c31300
 USER root
 # iproute2: the product's kernel runs `ip` (kernel/src/sandbox.ts), which its unit tests reach (the base image has none). Noble's versions with the three
 # libraries it adds; apt keeps only the current version, so a bump of any of them is a deliberate edit here. libc6 and libc-bin are upgraded from the base's 2.39-0ubuntu8.9 (medium CVEs).
+# apt-source: ubuntu noble
 RUN apt-get update \
  && apt-get install -y --no-install-recommends iproute2=6.1.0-1ubuntu6.4 libbpf1=1:1.3.0-2build2 libmnl0=1.0.5-2build1 libxtables12=1.8.10-3ubuntu2 libc6=2.39-0ubuntu8.12 libc-bin=2.39-0ubuntu8.12 \
  && rm -rf /var/lib/apt/lists/*

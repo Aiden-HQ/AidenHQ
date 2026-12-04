@@ -49,7 +49,6 @@
 .ui-facts dt[title] { cursor: help; }
 .ui-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
 .ui-none { color: var(--faint); }
-.ui-mono-text { font-family: var(--mono); font-size: var(--text-sm); }
 
 /* ------------------------------------------------------------ status and tags */
 /* A task's state (TaskState.tsx): the dot and word, what it is doing or waiting for, and a warning when an agent must act. */

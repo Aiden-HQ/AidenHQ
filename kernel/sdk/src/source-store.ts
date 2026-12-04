@@ -216,6 +216,25 @@ export class SourceStore {
         .catch(() => undefined);
     }
   }
+
+  /**
+   * A source's sync on a timer: `pass` runs `firstMs` after the start (a minute by default), then `everyMs` after each pass ends,
+   * so passes never overlap. Its result is logged as `<name> done`, a failure as `<name> failed`, and the timer keeps going.
+   */
+  static schedule(name: string, pass: () => Promise<unknown>, o: { everyMs: number; firstMs?: number; log: { info(f: object, msg: string): void; warn(f: object, msg: string): void } }): { stop(): void } {
+    let timer: ReturnType<typeof setTimeout> | undefined, stopped = false;
+    const next = (ms: number) => { if (!stopped) (timer = setTimeout(tick, ms)).unref?.(); };
+    async function tick() {
+      try {
+        o.log.info({ result: await pass() }, `${name} done`);
+      } catch (err) {
+        o.log.warn({ err: String((err as Error)?.message ?? err).slice(0, 300) }, `${name} failed`);
+      }
+      next(o.everyMs);
+    }
+    next(o.firstMs ?? 60_000);
+    return { stop: () => { stopped = true; clearTimeout(timer); } };
+  }
 }
 
 function jsonDiff(a: unknown, b: unknown): [string, unknown, unknown][] {

@@ -8,7 +8,7 @@ description: "Guides building or changing the UI of an AidenHQ app or the board 
 In every agent computer: `/opt/aidenhq/design-system/` (read `guidelines.md`, the floors, and `review-checklist.md`, what
 blocks a UI PR) and `/opt/aidenhq/app-starter/` (its `README.md` says what's where, `AGENTS.md` is the short build guide).
 In the product repo they are `modules/apps-platform/design-system/` and `modules/apps-platform/starter/`; the image
-builds from them, and after changing the design system's theme run `node scripts/sync-shared.ts` (the starter vendors it).
+builds from them. The theme (`tokens.css`, `shadcn.css`, `presets/`) lives only in the starter's `src/styles/`.
 
 **The look** (owner's taste): Stripe's polish and Linear's crispness, with more colour. Buttons, inputs and cards use
 moderate corner radius; badges, avatars and switches may be round. Dense but calm, little wasted space. Fluid from a phone to 2560.

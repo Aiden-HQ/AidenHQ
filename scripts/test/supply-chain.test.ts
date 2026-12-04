@@ -1,8 +1,8 @@
-// The npm 7-day rule check (scripts/supply-chain/npm-age.ts): a fixture bun.lock diff, a stubbed registry and advisory API.
+// The npm 7-day rule check (modules/ci/template/.github/supply-chain/npm-age.ts): a fixture bun.lock diff, a stubbed registry and advisory API.
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../supply-chain/npm-age.ts";
+import { bunfigProblem, changedEntries, check, lockProblems, npmChangedEntries, parseBunLock } from "../../modules/ci/template/.github/supply-chain/npm-age.ts";
 
 const now = Date.parse("2026-11-13T00:00:00Z");
 const day = (n) => new Date(now - n * 86400000).toISOString();

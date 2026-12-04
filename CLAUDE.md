@@ -72,6 +72,8 @@ test file in its own process, so a suite has no shared state between files). Get
 Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff.
 
 ```sh
+bun install --frozen-lockfile --ignore-scripts && bun run lint  # the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
+bun run typecheck  # each package's own typecheck, for the packages you installed
 cd scripts && bun run test && bun run typecheck  # compiler, setup, sync-shared drift; types of the converted scripts and modules
 cd services/computer && bun test --parallel=2 --timeout=60000 ./test/
 cd modules/apps-platform/gate && bun run test && bun run typecheck
@@ -87,7 +89,7 @@ the CI template's supply-chain scripts), run `node scripts/sync-shared.ts` (a te
 `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a module is one PR. CI (`.github/workflows/ci.yml`)
 runs the suites a PR touches (map: `.github/ci/areas.json`, read from the base: each module package is a suite of its own
 whose paths list what it imports; a path under no suite runs everything) and all of them on main. The `scripts/test` files are grouped
-into `scripts/*` suites; a new test file goes in exactly one suite's `run` (`scripts/test/ci-suites.test.ts` fails otherwise).
+into `scripts/*` suites; a new test file goes in exactly one suite's `run`, which is also its path (`scripts/test/ci-suites.test.ts` fails otherwise).
 
 The app starter (`modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
 render test skips without `dist/`). Copying files from macOS with `tar`, set `COPYFILE_DISABLE=1` (else `._*` files break

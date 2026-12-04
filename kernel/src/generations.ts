@@ -16,24 +16,19 @@ export interface Generation {
   revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null; reclaimed_bytes: number | null;
 }
 
-/** The most of a failed generation's log that is read: the last 100 lines or 8 KiB, whichever is smaller. */
-const TAIL_BYTES = 8 * 1024, TAIL_LINES = 100;
-/**
- * The bounded tail of a failed generation's log (`apply-<n>.log` beside the generations file, named from `n` so a ledger row's
- * own path is never followed): at most the last 100 lines or 8 KiB. A missing or unreadable file, or a row without a usable `n`,
- * is null, and nothing here throws.
- */
+/** The bounded tail of a failed generation's log (`apply-<n>.log` beside the generations file, named from `n` so a ledger row's own
+ * path is never followed): the last 100 lines or 8 KiB. Null for a missing file or a row without a usable `n`. */
 function logTail(dir: string, n: number | null): string | null {
   if (n === null || !Number.isInteger(n) || n < 0) return null;
   let fd: number | undefined;
   try {
     fd = openSync(join(dir, `apply-${n}.log`), "r");
-    const size = fstatSync(fd).size, start = Math.max(0, size - TAIL_BYTES);
+    const size = fstatSync(fd).size, start = Math.max(0, size - 8 * 1024);
     const buf = Buffer.alloc(size - start);
     const got = readSync(fd, buf, 0, buf.length, start);
     const lines = buf.subarray(0, got).toString("utf8").split("\n");
-    if (lines.at(-1) === "") lines.pop(); // a trailing newline does not start a line
-    return lines.slice(-TAIL_LINES).join("\n");
+    if (lines.at(-1) === "") lines.pop();
+    return lines.slice(-100).join("\n");
   } catch {
     return null;
   } finally {

@@ -10,7 +10,7 @@ const FILING_MS = 2 * 60_000;
 export const FAILED_MAX = 3;
 
 export type FeedEvent = { seq: number; kind: string; resource: string; data?: Record<string, unknown> };
-export type FeedPage = { events: FeedEvent[]; next: number; gap?: boolean; more?: boolean };
+type FeedPage = { events: FeedEvent[]; next: number; gap?: boolean; more?: boolean };
 
 export interface ScheduleDeps {
   store: Store;

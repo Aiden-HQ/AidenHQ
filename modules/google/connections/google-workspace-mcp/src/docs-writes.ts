@@ -27,10 +27,10 @@ export type DriveCreateOp = { name: string; content: string; mime_type: string; 
  * name, type and folder, so the tool takes what the write gate will carry rather than advertising a size it can never send.
  */
 export const DRIVE_CREATE_MAX_BYTES = 68_000;
+/** A MIME type safe to place in the media part's Content-Type header: a CR or LF there would split the part. */
+export const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
 /** Canonical base64 (standard alphabet, padding included): Buffer.from alone skips anything outside it, and a padded value re-encodes to itself. */
 export const CANONICAL_BASE64 = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
-/** A MIME type safe to place in the media part's Content-Type header: a CR or LF there would split the part. */
-const MIME_TYPE = /^[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}\/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]{0,126}$/;
 
 const DRIVE_UPLOAD = "https://www.googleapis.com/upload/drive/v3/files";
 const DRIVE_FILE = "https://drive.google.com/file";
@@ -52,20 +52,14 @@ function partial(e: unknown, url: string): unknown {
  * importer turn it into a native Doc. Word revision marks survive only as far as that importer keeps them.
  */
 export async function driveCreateFile(g: GoogleClient, o: DriveCreateOp): Promise<Record<string, unknown>> {
-  const name = o.name.trim();
-  if (!name) throw new Error("name must not be empty");
-  if (!o.content) throw new Error("content must not be empty: base64 of the file's bytes");
-  if (!CANONICAL_BASE64.test(o.content) || Buffer.from(o.content, "base64").toString("base64") !== o.content) throw new Error("content is not canonical base64 (standard alphabet, padding included): encode the file's bytes with base64");
+  // The tool's schema has checked name, content (canonical base64, size) and mime_type.
   const bytes = Buffer.from(o.content, "base64");
-  if (!bytes.length) throw new Error("content decodes to no bytes");
-  if (bytes.length > DRIVE_CREATE_MAX_BYTES) throw new Error(`content decodes to ${bytes.length} bytes; the limit is ${DRIVE_CREATE_MAX_BYTES}, the reviewed call's own budget`);
-  if (!MIME_TYPE.test(o.mime_type)) throw new Error(`mime_type must be a MIME type like application/pdf, got ${JSON.stringify(o.mime_type.slice(0, 100))}`);
   const convert = o.convert ?? true;
   // Converting asks for a native Doc; otherwise the source type is kept as given.
-  const metadata = { name, mimeType: convert ? "application/vnd.google-apps.document" : o.mime_type, ...(o.parent_id ? { parents: [o.parent_id] } : {}) };
+  const metadata = { name: o.name, mimeType: convert ? "application/vnd.google-apps.document" : o.mime_type, ...(o.parent_id ? { parents: [o.parent_id] } : {}) };
   const f = await g.uploadBytes<{ id: string; name?: string; webViewLink?: string }>(DRIVE_UPLOAD, { uploadType: "multipart", fields: "id,name,webViewLink", supportsAllDrives: true }, metadata, bytes, o.mime_type);
   const url = convert ? link("document", f.id) : (f.webViewLink ?? `${DRIVE_FILE}/d/${encodeURIComponent(f.id)}/view`);
-  return { id: f.id, name: f.name ?? name, url };
+  return { id: f.id, name: f.name ?? o.name, url };
 }
 
 /** Whether a raw documents.batchUpdate request targets `tabId`: a location/range `tabId`, or `tabsCriteria.tabIds` (replaceAllText). */
@@ -190,14 +184,6 @@ export async function sheetsWrite(g: GoogleClient, o: SheetsOp): Promise<Record<
   if (o.op === "create") {
     // Every named tab is created in the same spreadsheets.create; without tabs Google's single default tab is kept.
     const tabs = o.tabs?.length ? o.tabs : undefined;
-    if (tabs) {
-      const seen = new Set<string>();
-      for (const t of tabs) {
-        if (!t.trim()) throw new Error("tab titles must not be empty");
-        if (seen.has(t.toLowerCase())) throw new Error(`tab title "${t}" is given twice: every tab needs its own title`);
-        seen.add(t.toLowerCase());
-      }
-    }
     // Google's default grid (1000 rows by 26 columns) stays; it grows only when the initial values need more.
     const cols = o.values?.length ? widthOf(o.values) : 0;
     const big = cols > 26 || (o.values?.length ?? 0) > 1000;

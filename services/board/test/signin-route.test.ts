@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { exposureOf, resolveRoute, type Redirect } from "../src/signin-route.js";
+import { resolveRoute, type Redirect } from "../src/signin-route.js";
 
 // The one resolver Connect, the setup steps' {redirect_url} and the start share: exposure x the vendor's declared redirect.
 const boards = { public: "https://203.0.113.5", tailscale: "https://aiden.tail1234.ts.net", cloudflare: "https://board.example.com" };
@@ -7,13 +7,6 @@ const via = (redirect: Redirect, exposure: keyof typeof boards | "local", more: 
   const board = exposure === "local" ? undefined : new URL(boards[exposure]);
   return resolveRoute({ redirect, board, host: more.host ?? (board ? board.host : "localhost:3121"), signedBefore: false, ...more }).via;
 };
-
-it("names the exposure from the board's own address", () => {
-  expect(exposureOf(undefined)).toBe("local");
-  expect(exposureOf(new URL(boards.public))).toBe("public");
-  expect(exposureOf(new URL(boards.tailscale))).toBe("tailscale");
-  expect(exposureOf(new URL(boards.cloudflare))).toBe("cloudflare");
-});
 
 it("returns to the board's callback in every exposure with an https address, for a vendor that registers it", () => {
   for (const e of ["public", "tailscale", "cloudflare"] as const) expect(via("register", e)).toBe("callback");

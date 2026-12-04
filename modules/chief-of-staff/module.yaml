@@ -27,7 +27,7 @@ agents:
         skin: 0
         hair_color: 0
         palette: 0
-    skills: [ chief-of-staff.library, chief-of-staff.connect-something, tasks.delegate-work, tasks.look-first, tasks.owner-triage ]
+    skills: [ chief-of-staff.library, chief-of-staff.connect-something, chief-of-staff.daily-brief, tasks.delegate-work, tasks.look-first, tasks.owner-triage ]
     department: leadership
     # The owner's message must not queue behind a long wake on another task. Paperclip still runs one at a time per task.
     max_parallel: 2
@@ -102,7 +102,7 @@ routines:
     title: Prepare daily brief
     agent: chief-of-staff
     description: |
-      Today is {{date}}. Prepare today's daily brief following your instructions: gather open tasks and
+      Today is {{date}}. Prepare today's daily brief following skill `daily-brief`: gather open tasks and
       today's calendar, create or update today's "Daily Brief" task, close yesterday's,
       then close this task with a one-line summary. When there is no earlier Daily Brief (the first one, run as
       onboarding finishes), add what already runs and what each unconnected connection would add (`fleet_catalog`), and

@@ -4,12 +4,13 @@
 // Better Auth does the passwords (argon2id), sessions, TOTP and reset tokens; this is the glue: which endpoints each listener
 // exposes, the admin-TOTP rules, the fixed 15-minute lockout, the per-address ban, the owner's sign-in alerts and notices, and
 // TOTP replay (spent codes live in the file, so a code used on one listener is spent on the other too).
-import { randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { safeEqual } from "./http.ts";
 import { hash, verify } from "@node-rs/argon2";
 import { BASE_ERROR_CODES, type BetterAuthOptions } from "better-auth";
 import { APIError, createAuthMiddleware, getSessionFromCtx } from "better-auth/api";
@@ -46,8 +47,7 @@ const NAMED_HEADER = "x-aidenhq-named";
 
 /** A secret header against its expected value, in constant time; no expected value matches nothing. */
 export function secretIs(given: string | string[] | undefined, secret: string | undefined): boolean {
-  const g = Buffer.from(String(given ?? ""));
-  return Boolean(secret) && g.length === Buffer.byteLength(secret!) && timingSafeEqual(g, Buffer.from(secret!));
+  return safeEqual(String(given ?? ""), secret ?? "");
 }
 
 /** A proxy-named address, if it is one: no IPv4-mapped prefix, no zone, lowercase; else "". */
@@ -130,17 +130,6 @@ export class AccountError extends Error {
     super(message);
     this.status = status;
   }
-}
-
-export async function readBody(req: IncomingMessage, max: number): Promise<Buffer> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    size += (chunk as Buffer).length;
-    if (size > max) throw new AccountError(413, "too large");
-    chunks.push(chunk as Buffer);
-  }
-  return Buffer.concat(chunks);
 }
 
 /**

@@ -92,12 +92,11 @@ export class Reconnect {
 
   private saving: Promise<unknown> = Promise.resolve();
 
-  /** One merge at a time, each read after the last was saved: two sign-ins landing together never drop each other's account. */
-  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[]): Promise<void> {
+  /** One edit at a time, each read after the last was saved: two sign-ins landing together never drop each other's account. */
+  private edit(mutate: (latest: CredentialsFile) => void): Promise<void> {
     const run = this.saving.then(async () => {
       const latest = readCredentials(this.credsPath, true); // the file may have changed while the user was at Google
-      latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, scopes } };
-      if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
+      mutate(latest);
       // Saved through the kernel into the module's own secret store, which answers once it is persisted; a process with no key (dev, test) writes the file.
       const text = JSON.stringify(latest, null, 2);
       if (canSaveState(this.state)) await saveState(basename(this.credsPath), text, this.state);
@@ -105,6 +104,21 @@ export class Reconnect {
     });
     this.saving = run.catch(() => undefined);
     return run;
+  }
+
+  private merge(name: string, clientId: string, clientSecret: string | undefined, refreshToken: string, scopes: string[]): Promise<void> {
+    return this.edit((latest) => {
+      latest.accounts = { ...(latest.accounts ?? {}), [name]: { ...(latest.accounts?.[name] ?? {}), client_id: clientId, client_secret: clientSecret, refresh_token: refreshToken, scopes } };
+      if (!latest.primary || !latest.accounts[latest.primary]) latest.primary = name;
+    });
+  }
+
+  /** The account Calendar and meeting documents use. */
+  setPrimary(account: string): Promise<void> {
+    return this.edit((latest) => {
+      if (!latest.accounts?.[account]) throw new ReconnectError(`${account} isn't a connected account`);
+      latest.primary = account;
+    });
   }
 
   private async emailFor(accessToken: string, clientId?: string): Promise<string> {

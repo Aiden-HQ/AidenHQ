@@ -14,7 +14,7 @@ import { toSourceEvent, type Route, type SourceEvent, type Target } from "./map.
 import { carriesCode } from "./pair.js";
 import { once } from "./once.js";
 import { listen, type Listener } from "./socket.js";
-import type { Store } from "./store.js";
+import type { Kv } from "@aidenhq/sdk/sqlite";
 
 const AGENT = /^[a-z][a-z0-9-]{0,63}$/;
 const APP_TOKEN = /^xapp-[A-Za-z0-9-]{20,300}$/;
@@ -96,7 +96,7 @@ export async function proveApp(slack: Slack, p: { app_token: string; bot_token: 
 interface Worker { agent: string; app_id: string; fp: string; bot_token: string; bot_user: string; listener: Listener; state: "connected" | "disconnected" }
 
 export interface ReachOptions {
-  store: Store;
+  store: Kv;
   log: Pick<Logger, "info" | "warn" | "error">;
   /** The agents with a dedicated app (the setting `slack_agent_apps`). */
   agents: () => string[];

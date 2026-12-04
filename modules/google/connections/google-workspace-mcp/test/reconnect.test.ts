@@ -44,6 +44,15 @@ describe("reconnect from the board", () => {
     expect(q.get("access_type")).toBe("offline");
   });
 
+  it("makes any connected account the primary, and refuses one that isn't connected", async () => {
+    const path = credsFile();
+    const r = new Reconnect(path);
+    await r.setPrimary("me@side.io");
+    expect(JSON.parse(readFileSync(path, "utf8")).primary).toBe("me@side.io");
+    expect(loadAccounts(path).primary).toBe("me@side.io");
+    await expect(r.setPrimary("stranger@x.io")).rejects.toThrow(/isn't a connected account/);
+  });
+
   it("refuses unknown accounts and non-loopback redirects", () => {
     const r = new Reconnect(credsFile());
     expect(() => r.start("stranger@x.io", redirect)).toThrow(/isn't a connected account/);

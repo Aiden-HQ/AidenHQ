@@ -1,6 +1,5 @@
 // The service's own state dir (SERVERS_STATE_DIR, a volume at /data): the last readout per machine (one file, rewritten atomically), the due-slot records and known_hosts/. Nothing secret: a status row carries name, distro, counts, disk and times, never a key, address, user name or package list (spec §8).
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
 
 export interface StatusRow {
   name: string;
@@ -17,36 +16,18 @@ export interface StatusRow {
 }
 
 export class StatusStore {
-  private readonly file: string;
-  private rows: Record<string, StatusRow> = {};
+  private readonly file: JsonFile<Record<string, StatusRow>>;
   constructor(dir: string) {
-    this.file = dir.endsWith(".json") ? dir : `${dir.replace(/\/+$/, "")}/status.json`;
-    mkdirSync(dirname(this.file), { recursive: true });
-    try {
-      const v = JSON.parse(readFileSync(this.file, "utf8"));
-      if (v && typeof v === "object" && !Array.isArray(v)) this.rows = v as Record<string, StatusRow>;
-    } catch {
-      this.rows = {};
-    }
+    this.file = jsonFile(dir.endsWith(".json") ? dir : `${dir.replace(/\/+$/, "")}/status.json`, {}, { corrupt: "reset" });
   }
   all(): StatusRow[] {
-    return Object.values(this.rows).sort((a, b) => a.name.localeCompare(b.name));
+    return Object.values(this.file.read()).sort((a, b) => a.name.localeCompare(b.name));
   }
   get(name: string): StatusRow | undefined {
-    return this.rows[name];
+    return this.file.read()[name];
   }
-  /** Upsert one machine's readout and write the file atomically (a torn file would lose every other machine's row). */
+  /** Upsert one machine's readout; the file is replaced atomically (a torn file would lose every other machine's row). */
   put(row: StatusRow): void {
-    this.rows[row.name] = row;
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.rows, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
-  }
-  remove(name: string): void {
-    if (!(name in this.rows)) return;
-    delete this.rows[name];
-    const tmp = `${this.file}.tmp`;
-    writeFileSync(tmp, `${JSON.stringify(this.rows, null, 2)}\n`, { mode: 0o600 });
-    renameSync(tmp, this.file);
+    this.file.update((rows) => { rows[row.name] = row; });
   }
 }

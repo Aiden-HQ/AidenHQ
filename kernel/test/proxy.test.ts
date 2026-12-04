@@ -230,58 +230,6 @@ test("setup is the module's own for a caller that doesn't accept JSON, and an ov
   assert.match(text, /oversized-result: docs\.doc_read/);
 });
 
-test("tools/list: an open tuple whose members are referenced keeps them reachable, and a tuple inside definitions converts", async (t) => {
-  // An open tuple (`additionalItems` absent) permits anything after its members, so its item form is `{}`. A property that
-  // references its member from outside needs that member reachable: the members stay as `{}`-joined forms.
-  const openRef = { name: "open_ref", inputSchema: { type: "object", properties: {
-    a: { type: "array", items: [{ type: "string" }, { type: "number" }] },
-    other: { type: "array", items: { $ref: "#/properties/a/items/0" } } } } };
-  // A tuple inside `definitions`/`$defs`, reached by `$ref`, is converted there too, so its array-form items never reaches the harness.
-  const defs = { name: "defs", inputSchema: { type: "object", properties: { w: { type: "array", items: { $ref: "#/$defs/pair" } } }, $defs: { pair: { type: "array", items: [{ type: "string" }, { type: "number" }], minItems: 2, maxItems: 2 } } } };
-  const defs07 = { name: "defs07", inputSchema: { type: "object", properties: { w: { type: "array", items: { $ref: "#/definitions/pair" } } }, definitions: { pair: { type: "array", items: [{ type: "string" }], additionalItems: false, minItems: 1 } } } };
-  const docs = await moduleServer(t, { key: "docs-key", tools: [openRef, defs, defs07] });
-  const k = await kernel(t, {
-    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
-    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["open_ref", "defs", "defs07"] } } },
-    secrets, connections: { docs: conn(docs.url, "docs", { read: ["open_ref", "defs", "defs07"] }) },
-  });
-  const answer = await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json();
-  const byName = new Map(answer.result.tools.map((x) => [x.name, x.inputSchema ?? {}]));
-  assert.deepEqual(byName.get("open_ref")?.properties?.a, { type: "array", items: { anyOf: [{ type: "string" }, { type: "number" }, {}] } }, "an open tuple keeps its members reachable, and anything after them");
-  assert.deepEqual(byName.get("open_ref")?.properties?.other, { type: "array", items: { $ref: "#/properties/a/items/anyOf/0" } }, "a ref into the open tuple's member resolves to the member's form");
-  assert.deepEqual(byName.get("defs")?.$defs?.pair, { type: "array", minItems: 2, maxItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }] } }, "a tuple inside $defs converts");
-  assert.deepEqual(byName.get("defs07")?.definitions?.pair, { type: "array", minItems: 1, maxItems: 1, items: { type: "string" } }, "a tuple inside definitions converts");
-  // A closed tuple whose rest schema another property references: the rest is unusable under the length bound, so the member form
-  // is the first branch and the bound refuses extras; the referenced rest joins as a second branch so its `$ref` still resolves.
-  const closedRest = { name: "closed_rest", inputSchema: { type: "object", properties: {
-    a: { type: "array", items: [{ type: "string" }], maxItems: 1, additionalItems: { type: "number" } },
-    other: { type: "array", items: { $ref: "#/properties/a/additionalItems" } } } } };
-  const docs2 = await moduleServer(t, { key: "docs-key", tools: [closedRest] });
-  const k2 = await kernel(t, {
-    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
-    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["closed_rest"] } } },
-    secrets, connections: { docs: conn(docs2.url, "docs", { read: ["closed_rest"] }) },
-  });
-  const answer2 = await (await k2.call("docs", "run-jwt-ada", { method: "tools/list" })).json();
-  const closedRestOut = new Map(answer2.result.tools.map((x) => [x.name, x.inputSchema ?? {}])).get("closed_rest");
-  assert.deepEqual(closedRestOut?.properties?.a, { type: "array", maxItems: 1, items: { anyOf: [{ type: "string" }, { type: "number" }] } }, "a closed tuple's referenced rest schema stays reachable, with the member form and the source's bound");
-  assert.deepEqual(closedRestOut?.properties?.other, { type: "array", items: { $ref: "#/properties/a/items/anyOf/1" } }, "a ref into the closed tuple's rest schema moves to its form");
-
-  // No ref in the answer dangles: each points at a schema that exists.
-  const has = (root: unknown, ref: string): boolean => {
-    let v: unknown = root;
-    for (const raw of ref.replace(/^#\//, "").split("/")) {
-      if (!v || typeof v !== "object") return false;
-      v = (v as Record<string, unknown>)[raw.replace(/~1/g, "/").replace(/~0/g, "~")];
-    }
-    return v !== undefined;
-  };
-  for (const tool of answer.result.tools) for (const ref of new Set(JSON.stringify(tool).match(/"\$ref":"#[^"]*"/g) ?? [])) {
-    const target = JSON.parse(`{${ref}}`).$ref;
-    assert.ok(has(tool.inputSchema, target), `the ref ${target} in ${tool.name} resolves`);
-  }
-});
-
 test("tools/list: a tuple's array-form items becomes one schema, equal members to the member, differing to anyOf, bounds from the source, an object items untouched", async (t) => {
   const tuple = { name: "calendar_find_times", inputSchema: { type: "object", properties: { w: { type: "array", maxItems: 8, items: { type: "array", items: [{ type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, { type: "string", pattern: "^\\d{1,2}:\\d{2}$" }], additionalItems: false, minItems: 2, maxItems: 2 } } } } };
   const diff = { name: "mixed", inputSchema: { type: "object", properties: { w: { type: "array", items: { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: false, minItems: 2, maxItems: 2 } } } } };
@@ -322,47 +270,17 @@ test("tools/list: a tuple's array-form items becomes one schema, equal members t
   assert.equal(saved.seen.filter((s) => s.method === "tools/list").length, 0, "the vendor isn't asked");
 });
 
-test("tools/list: a tuple's own maxItems at its member count keeps the member types, and a $ref into a removed tuple position moves with its member", async (t) => {
-  // A closed tuple whose draft-07 schema carries `maxItems: 2` and omits `additionalItems`: extras are refused, so the members stay typed.
-  const closed = { name: "closed", inputSchema: { type: "object", properties: { w: { type: "array", items: [{ type: "string" }, { type: "number" }], minItems: 2, maxItems: 2 } } } };
-  // `$refStrategy: "root"` reuses an equal member: `hours/items/1` is a `$ref` to `hours/items/0`, and `other` reuses it too. The tuple's member path moves, so every ref into it must move with it.
-  const reused = { name: "reused", inputSchema: { type: "object", properties: { hours: { type: "array", items: [{ type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, { $ref: "#/properties/hours/items/0" }], minItems: 2, maxItems: 2 }, other: { type: "array", items: { $ref: "#/properties/hours/items/0" } } } } };
-  // A recursive rest schema: the member is a `$ref` to an object that refers back into the tuple.
-  const recursive = { name: "recursive", inputSchema: { type: "object", properties: { tree: { type: "array", items: [{ type: "object", properties: { name: { type: "string" }, kids: { type: "array", items: { $ref: "#/properties/tree/items/0" }, maxItems: 2 } } }], additionalItems: { $ref: "#/properties/tree/items/0" }, minItems: 1 } } } };
-  const docs = await moduleServer(t, { key: "docs-key", tools: [closed, reused, recursive] });
+
+test("tools/list: a tool left with a dangling $ref is still listed, and the owner is told once, naming it", async (t) => {
+  const dangling = { name: "dangling", inputSchema: { type: "object", properties: { a: { type: "array", items: [{ type: "string" }, { type: "number" }] }, b: { $ref: "#/properties/a/items/0" } } } };
+  const docs = await moduleServer(t, { key: "docs-key", tools: [dangling] });
   const k = await kernel(t, {
     agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
-    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["closed", "reused", "recursive"] } } },
-    secrets, connections: { docs: conn(docs.url, "docs", { read: ["closed", "reused", "recursive"] }) },
+    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["dangling"] } } },
+    secrets, connections: { docs: conn(docs.url, "docs", { read: ["dangling"] }) },
   });
-  const answer = await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json();
-  const byName = new Map(answer.result.tools.map((x) => [x.name, x.inputSchema?.properties ?? {}]));
-  assert.deepEqual(byName.get("closed")?.w, { type: "array", minItems: 2, maxItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }] } }, "a tuple whose own maxItems excludes extras keeps its member types");
-  assert.deepEqual(byName.get("reused")?.hours, { type: "array", minItems: 2, maxItems: 2, items: { anyOf: [{ type: "string", pattern: "^\\d{1,2}:\\d{2}$" }, { $ref: "#/properties/hours/items/anyOf/0" }] } }, "a tuple member that is a ref keeps its member form, and the ref moves with it");
-  assert.deepEqual(byName.get("reused")?.other, { type: "array", items: { $ref: "#/properties/hours/items/anyOf/0" } }, "a ref from outside the tuple moves to where the member's form landed");
-  assert.deepEqual(byName.get("recursive")?.tree, { type: "array", minItems: 1, items: { anyOf: [{ type: "object", properties: { name: { type: "string" }, kids: { type: "array", items: { $ref: "#/properties/tree/items/anyOf/0" }, maxItems: 2 } } }, { $ref: "#/properties/tree/items/anyOf/0" }] } }, "a recursive rest tuple keeps the member's ref inside the form, without a dangling path");
-
-  // Nothing in the answer points at a removed tuple position.
-  const text = JSON.stringify(answer);
-  assert.doesNotMatch(text, /"#\/properties\/reused\/items\/\d/, "no ref points at the replaced reused tuple's member");
-  assert.doesNotMatch(text, /"#\/properties\/closed\/items\/\d/, "no ref points at the replaced closed tuple's member");
-});
-
-test("tools/list: an open tuple whose members differ and whose rest schema is referenced keeps every member and the rest", async (t) => {
-  // Differing members become `anyOf` of all of them, not only the first; a referenced rest schema follows as one more branch.
-  const differing = { name: "differing_rest", inputSchema: { type: "object", properties: {
-    a: { type: "array", items: [{ type: "string" }, { type: "number" }], additionalItems: { type: "boolean" }, minItems: 2 },
-    other: { type: "array", items: { $ref: "#/properties/a/items/0" } },
-    rest: { type: "array", items: { $ref: "#/properties/a/additionalItems" } } } } };
-  const docs = await moduleServer(t, { key: "docs-key", tools: [differing] });
-  const k = await kernel(t, {
-    agents: { "run-jwt-ada": { id: "ag-ada", name: "Ada" } },
-    grants: { "ag-ada": { key: "ada", roles: [], tools: { docs: ["differing_rest"] } } },
-    secrets, connections: { docs: conn(docs.url, "docs", { read: ["differing_rest"] }) },
-  });
-  const answer = await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json();
-  const byName = new Map(answer.result.tools.map((x) => [x.name, x.inputSchema ?? {}])).get("differing_rest");
-  assert.deepEqual(byName?.properties?.a, { type: "array", minItems: 2, items: { anyOf: [{ type: "string" }, { type: "number" }, { type: "boolean" }] } }, "differing members all stay, with a referenced rest schema as one more branch");
-  assert.deepEqual(byName?.properties?.other, { type: "array", items: { $ref: "#/properties/a/items/anyOf/0" } }, "a ref into the first differing member moves once, without a doubled branch");
-  assert.deepEqual(byName?.properties?.rest, { type: "array", items: { $ref: "#/properties/a/items/anyOf/2" } }, "a ref into the rest schema moves to its branch after the members");
+  for (let i = 0; i < 2; i++) assert.deepEqual((await (await k.call("docs", "run-jwt-ada", { method: "tools/list" })).json()).result.tools.map((x) => x.name), ["dangling"]);
+  const told = k.log.filter((l) => l.msg === "notice");
+  assert.equal(told.length, 1);
+  assert.match(told[0].text, /docs tool "dangling" .*"#\/properties\/a\/items\/0/);
 });

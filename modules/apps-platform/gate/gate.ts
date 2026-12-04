@@ -39,11 +39,12 @@
 import { createHash, createPrivateKey, createPublicKey, randomBytes, sign, timingSafeEqual, verify } from "node:crypto";
 import type { JsonWebKey, KeyObject } from "node:crypto";
 import { readFileSync, statSync } from "node:fs";
-import { createServer, request as httpRequest } from "node:http";
+import { createServer } from "node:http";
 import type { IncomingHttpHeaders, IncomingMessage, OutgoingHttpHeaders, Server, ServerResponse } from "node:http";
 import { isIP } from "node:net";
 import type { Duplex } from "node:stream";
-import { signinPage } from "./signin-pages.ts";
+import { HOP, STRIP, cookieName, cookies, proxyHttp, proxyUpgrade, refuseSocket } from "./proxy.ts";
+import { esc, signinPage } from "./signin-pages.ts";
 
 /**
  * Trust brands: a value of a branded type comes only from the place that checked it (an inline `as` at that site and nowhere
@@ -145,7 +146,6 @@ const JWKS_MAX_AGE_MS = 3600_000;
 const JWKS_HARD_MAX_MS = 2 * JWKS_MAX_AGE_MS; // past this without a good refresh, trust no cached key
 const JWKS_REFETCH_MS = 30_000; // an unknown kid refetches at most this often
 const LEEWAY_S = 60; // nbf only; exp is strict
-const STRIP = /^(x-aidenhq-|tailscale-|cf-access-)/; // cf-access-jwt-assertion, -authenticated-user-email, -client-id…
 const AUTH_PATH = "/.auth/"; // sign-in pages (the gate's own, signin-pages.ts) and Better Auth's endpoints (the kernel's sign-in listener)
 // The only auth paths the gate passes on, and only on the sign-in host (my_apps): the pages (GET) and the endpoints that
 // sign in, finish TOTP, set a password from a link and sign out (POST). Never get-session, list-sessions, change-*, token.
@@ -179,7 +179,6 @@ const ENCODED = /%2e|%2f|%5c|\\/i; // no encoded dots or slashes, no backslashes
 const AUTH_BODY_MAX = 64 * 1024;
 const SESSION_TTL_MS = 60_000;
 const SESSION_CACHE_MAX = 1000;
-const HOP = ["connection", "keep-alive", "proxy-connection", "proxy-authenticate", "proxy-authorization", "te", "trailer", "transfer-encoding", "upgrade"];
 
 const b64json = (s: string): unknown => JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
 const b64url = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
@@ -273,8 +272,6 @@ export async function verifyToken(token: string, { issuer, aud, key, alg = "RS25
 /** A Set-Cookie without any Domain attribute: host-only (a preview's cookies never reach a sibling host). */
 export const hostOnly = (c: string) => c.replace(/;\s*domain\s*=[^;]*/gi, "");
 export const hostOf = (req: IncomingMessage) => String(req.headers.host ?? "").toLowerCase().replace(/:\d+$/, "");
-const cookies = (req: IncomingMessage) => String(req.headers.cookie ?? "").split(";").map((c) => c.trim()).filter(Boolean);
-const cookieName = (c: string) => c.split("=")[0]!.trim();
 /** Only Better Auth's cookies (for the auth listener), "" when there are none. */
 const authCookies = (req: IncomingMessage) => cookies(req).filter((c) => AUTH_COOKIE.test(cookieName(c))).join("; ");
 /** The session cookie's value (`name`: Better Auth's on the my-apps host, the gate's own on an app host) when the request carries exactly one, else "". */
@@ -382,7 +379,6 @@ export function parseAccounts(text: string): AccountState {
   return { accounts, apps: apps as Record<string, AppRoles> };
 }
 
-const esc = (s: unknown) => String(s).replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
 const STYLE = `<style>body{font:16px/1.5 system-ui,sans-serif;max-width:44rem;margin:2rem auto;padding:0 1rem}a{color:inherit}table{border-collapse:collapse;width:100%}td{padding:6px 8px 6px 0;vertical-align:middle}form{display:inline}.muted{color:#777;font-size:14px}input,select,button{font:inherit;padding:4px 8px}code{word-break:break-all}.note{padding:10px;border:1px solid #ccc;border-radius:8px}</style>`;
 /** A stored UTC instant on a page with no script (the CSP): stated as UTC, the instant kept in `datetime`. */
 const utc = (at: unknown) => { const t = Date.parse(String(at)); return Number.isFinite(t) ? `<time datetime="${new Date(t).toISOString()}">${new Date(t).toISOString().slice(0, 16).replace("T", " ")} UTC</time>` : ""; };
@@ -940,18 +936,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     const u = new URL(toKernel ? i.kernel : i.board);
     const headers = { ...req.headers };
     for (const k of [...HOP, ...Object.keys(headers).filter((h) => h.startsWith("x-aidenhq-"))]) delete headers[k];
-    const up = httpRequest({ host: u.hostname, port: Number(u.port) || 80, method: req.method, path: req.url, headers });
-    up.on("response", (r) => {
-      const h = { ...r.headers };
-      for (const k of HOP) delete h[k];
-      res.writeHead(r.statusCode ?? 502, r.statusMessage, h);
-      res.flushHeaders(); // SSE
-      r.pipe(res);
-      r.on("close", () => r.complete || res.destroy());
-    });
-    up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));
-    res.on("close", () => up.destroy());
-    req.pipe(up);
+    proxyHttp(req, res, { host: u.hostname, port: Number(u.port) || 80, method: req.method, path: req.url, headers });
   };
 
   const serve = async (req: IncomingMessage, res: ServerResponse) => {
@@ -983,10 +968,7 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
       target = { host: u.hostname, port: Number(u.port) || 80, headers: authHeaders(req, boardSecret(cfg), fromTunnel) };
     } else if (a.site) target = { host: a.site.host ?? "127.0.0.1", port: a.site.port, headers: upstreamHeaders(req, a.token, { strip: cfg.identity?.header, proto: cfg.origin?.scheme }) };
     else return void res.writeHead(a.status, { "content-type": "text/plain", ...(a.location ? { location: a.location, "cache-control": "no-store" } : {}), ...(a.cookie ? { "set-cookie": a.cookie } : {}) }).end(`${a.msg}\n`);
-    const up = httpRequest({ ...target, method: req.method, path: a.auth ? a.path : req.url });
-    up.on("response", (r) => {
-      const h = { ...r.headers };
-      for (const k of HOP) delete h[k];
+    proxyHttp(req, res, { ...target, method: req.method, path: a.auth ? a.path : req.url }, { adjust: (r, h) => {
       delete h["set-auth-token"]; // Better Auth's bearer header: the session token never leaves through the gate
       // Every answer here is one signed-in person's: private, so no shared cache (Cloudflare's caches by extension, ignoring
       // cookies) keeps it; the app's own directives (max-age, no-store) still guide the browser.
@@ -1000,21 +982,19 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
           cur = config(); // cookie isolation follows the policy as of now; unreadable refuses just this response (outside serve()'s .catch)
         } catch {
           r.destroy();
-          return plain(res, 503, "unavailable: the gate can't read its config right now");
+          plain(res, 503, "unavailable: the gate can't read its config right now");
+          return true;
         }
       }
       const kept = [h["set-cookie"] ?? []].flat().filter((c) => !AUTH_COOKIE.test(cookieName(c)) || (a.auth && !/;\s*domain\s*=/i.test(c))).map((c) => (a.site && (cur.previews || cur.login === "header-jwt" || a.site.door) ? hostOnly(c) : c));
       if (kept.length) h["set-cookie"] = kept;
       else delete h["set-cookie"];
-      if (a.auth && (/json/i.test(String(h["content-type"] ?? "")) || a.path.startsWith(`${AUTH_PATH}api/`))) return void tokenless(r, res, h);
-      res.writeHead(r.statusCode ?? 502, r.statusMessage, h);
-      res.flushHeaders(); // SSE: the client sees the response before the first event
-      r.pipe(res);
-      r.on("close", () => r.complete || res.destroy()); // the upstream died mid-body: close the client's stream so it reconnects
-    });
-    up.on("error", () => (res.headersSent ? res.destroy() : res.writeHead(502, { "content-type": "text/plain" }).end("bad gateway\n")));
-    res.on("close", () => up.destroy());
-    req.pipe(up);
+      if (a.auth && (/json/i.test(String(h["content-type"] ?? "")) || a.path.startsWith(`${AUTH_PATH}api/`))) {
+        tokenless(r, res, h);
+        return true;
+      }
+      return false;
+    } });
   };
   // An unreadable gate.json (a torn write) or any other throw refuses the request: the gate never serves from a stale policy.
   const server = createServer((req, res) => {
@@ -1031,42 +1011,25 @@ export function createGate({ config, fetch: fetchImpl = fetch, now = Date.now, l
     // An upgrade is refused or proxied: authorize() returns no other kind for one.
     if (!a.site) {
       const r = a as Refusal;
-      return void socket.end(`HTTP/1.1 ${r.status} ${({ 400: "Bad Request", 401: "Unauthorized", 404: "Not Found", 503: "Service Unavailable" } as Record<number, string>)[r.status] ?? "Forbidden"}\r\nConnection: close\r\nContent-Type: text/plain\r\nContent-Length: ${r.msg.length + 1}\r\n\r\n${r.msg}\n`);
+      return refuseSocket(socket, r.status, r.msg);
     }
     const cfg = config(); // read again after the sign-in checks and kept for this upgrade: the callbacks below never read it
-    const up = httpRequest({ host: a.site.host ?? "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a.token!, { upgrade: true, strip: cfg.identity?.header, proto: cfg.origin?.scheme }) });
-    const raw = (cur: GateConfig, status: number | undefined, message: string | undefined, rawHeaders: string[]) => {
-      let s = `HTTP/1.1 ${status} ${message}\r\n`;
-      for (let i = 0; i < rawHeaders.length; i += 2) {
-        if (rawHeaders[i]!.toLowerCase() === "set-cookie" && AUTH_COOKIE.test(cookieName(rawHeaders[i + 1]!))) continue; // as for responses
-        s += `${rawHeaders[i]}: ${rawHeaders[i]!.toLowerCase() === "set-cookie" && (cur.previews || cur.login === "header-jwt" || a.site!.door) ? hostOnly(rawHeaders[i + 1]!) : rawHeaders[i + 1]}\r\n`;
-      }
-      return `${s}\r\n`;
-    };
-    up.on("upgrade", (r, usock, uhead) => {
-      usock.on("error", () => socket.destroy());
-      usock.on("close", () => socket.destroy());
-      socket.on("close", () => usock.destroy());
+    proxyUpgrade(socket, head, { host: a.site.host ?? "127.0.0.1", port: a.site.port, method: req.method, path: req.url, headers: upstreamHeaders(req, a.token!, { upgrade: true, strip: cfg.identity?.header, proto: cfg.origin?.scheme }) }, (r) => {
       let cur = cfg;
       if (r.rawHeaders.some((x, i) => i % 2 === 0 && x.toLowerCase() === "set-cookie")) {
         try {
           cur = config();
         } catch {
-          usock.destroy();
-          return void socket.end("HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\nContent-Length: 0\r\n\r\n");
+          return undefined;
         }
       }
-      socket.write(raw(cur, r.statusCode, r.statusMessage, r.rawHeaders));
-      if (uhead.length) socket.write(uhead);
-      if (head.length) usock.write(head);
-      usock.pipe(socket).pipe(usock);
+      let s = `HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\n`;
+      for (let i = 0; i < r.rawHeaders.length; i += 2) {
+        if (r.rawHeaders[i]!.toLowerCase() === "set-cookie" && AUTH_COOKIE.test(cookieName(r.rawHeaders[i + 1]!))) continue; // as for responses
+        s += `${r.rawHeaders[i]}: ${r.rawHeaders[i]!.toLowerCase() === "set-cookie" && (cur.previews || cur.login === "header-jwt" || a.site!.door) ? hostOnly(r.rawHeaders[i + 1]!) : r.rawHeaders[i + 1]}\r\n`;
+      }
+      return `${s}\r\n`;
     });
-    up.on("response", (r) => { // the app declined the upgrade: pass its status on, nothing more
-      r.resume();
-      socket.end(`HTTP/1.1 ${r.statusCode} ${r.statusMessage}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
-    });
-    up.on("error", () => socket.destroy());
-    up.end();
   };
   server.on("upgrade", (req: IncomingMessage, socket: Duplex, head: Buffer) => {
     upgrade(req, socket, head).catch((e) => {

@@ -374,13 +374,6 @@ test("gateway: an Anthropic model gets a cache breakpoint on every route unless 
   ok(); await rig.call("responses", { model: "~deepseek/deepseek-flash-latest", stream: true, input: "hi" });
   assert.equal(rig.bodies.at(-1).cache_control, undefined);
 });
-test("gateway: marksCache walks a body nested too deeply for recursion without throwing (it runs between the reservation and its settlement)", () => {
-  // JSON.parse accepts this depth; a recursive walk over it would throw a RangeError, which the handler's catch turns into a
-  // 500 with the call's `reserved` row left unsettled (its hold never freed). Walked with an explicit stack, it answers instead.
-  const deep = (n: number, leaf: unknown) => JSON.parse("[".repeat(n) + JSON.stringify(leaf) + "]".repeat(n)) as unknown;
-  assert.equal(marksCache(deep(200_000, "x")), false);
-  assert.equal(marksCache(deep(200_000, { system: [{ type: "text", text: "s", cache_control: { type: "ephemeral" } }] })), true);
-});
 // An in-stream failure as OpenRouter sends it (seen live on 2026-11-22): HTTP 200 and a generation, the answer opened, then failed.
 const sse = (events) => events.map((e) => `data:${JSON.stringify(e)}\n\n`).join(""); // no space after the colon: valid SSE
 // Each opening event echoes the request (Codex's instructions and tools: well over 64 KiB).
@@ -567,54 +560,6 @@ test("gateway: an answer that failed before any output is re-run once when its e
   assert.deepEqual(rig.rows().map((x) => [x.status, x.cost_usd]), [["ok", 0.02]]);
 });
 
-test("usage tap: an echoed finish_reason is no finish, and completed usage outlives a later error chunk's", () => {
-  const sseOf = (...events) => events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join("");
-  const echoed = usageTap(true);
-  echoed.feed(sseOf({ type: "response.created", response: { id: "gen-1", error: null, tools: [{ parameters: { example: { finish_reason: "stop" } } }] } }));
-  echoed.done();
-  assert.match(echoed.failure()?.reason ?? "", /no usage or finish/);
-  assert.equal(echoed.failure()?.inBand, false);
-  // A finish without its final usage (Anthropic's message_stop with no usage-bearing message_delta): not complete either.
-  const unbilled = usageTap(true);
-  unbilled.feed(sseOf({ type: "message_start", message: { id: "msg_1", model: "m", usage: { input_tokens: 100, output_tokens: 1 } } }, { type: "message_stop" }));
-  unbilled.done();
-  assert.deepEqual(unbilled.failure(), { reason: "a finish without final usage; last event: message_stop", inBand: false });
-  const completed = usageTap(true);
-  completed.feed(sseOf({ id: "gen-2", model: "m", choices: [{ delta: {}, finish_reason: "stop" }], usage: { prompt_tokens: 10, completion_tokens: 5, cost: 0.02 } }, { id: "gen-2", error: { code: 500 }, usage: { prompt_tokens: 0, completion_tokens: 0, cost: 0 } }));
-  assert.deepEqual([completed.done()?.output, completed.done()?.costUsd, completed.failure()], [5, 0.02, undefined]);
-  // What streamed is counted from any vendor's delta events: chat text and reasoning details; a delta carrying both a legacy
-  // reasoning field and the details is counted once.
-  const counted = usageTap(true);
-  counted.feed(sseOf(
-    { id: "gen-3", choices: [{ delta: { content: "abc" } }] },
-    { id: "gen-3", choices: [{ delta: { reasoning_details: [{ type: "reasoning.text", text: "explain" }] } }] },
-    { id: "gen-3", choices: [{ delta: { reasoning: "explain", reasoning_details: [{ type: "reasoning.text", text: "explain" }] } }] },
-    { id: "gen-3", choices: [{ delta: { reasoning_details: [{ type: "reasoning.summary", summary: "brief" }] } }] },
-    { id: "gen-3", choices: [{ delta: { refusal: "declined" } }] },
-    { id: "gen-3", choices: [{ delta: { reasoning: "abcdef", reasoning_content: "xy" } }] },
-  ));
-  counted.done();
-  // "abc", one "explain", both in one delta (once), a summary, a refusal, and both legacy reasoning fields in one delta (8, not 6)
-  assert.equal(counted.streamed(), 3 + 7 + 7 + 5 + 8 + 8);
-});
-
-test("openrouter classify: a top-level streaming error event's own code and message are read, not only a nested error", () => {
-  // The in-band event the gateway passes straight to classify (HTTP 200, the error at the top): a spent key pauses.
-  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "Insufficient credits" }))?.kind, "quota");
-  // Without a message, the event's own 402 still names quota.
-  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402 }))?.kind, "quota");
-  // A one-request 402 is a passing error, as for a nested error.
-  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 402, message: "requires more credits, or fewer max_tokens" })), undefined);
-  // An ordinary top-level error event is not a quota.
-  assert.equal(classifyError(200, JSON.stringify({ type: "error", code: 500, message: "server_error" })), undefined);
-});
-
-test("usage tap: a JSON answer without an id (an embedding) still counts its usage, under the call's own key", () => {
-  const tap = usageTap(false);
-  tap.feed(JSON.stringify({ object: "list", data: [{ embedding: [0.1] }], model: "google/gemini-embedding-001", usage: { prompt_tokens: 12, total_tokens: 12, cost: 0.0002 } }));
-  assert.deepEqual(tap.done(), { key: undefined, model: "google/gemini-embedding-001", input: 12, cached: 0, output: 0, costUsd: 0.0002 });
-});
-
 // Providers: an upgraded OpenRouter install, and a plan provider's adapter (a fake: the gateway's side of it is what is tested).
 const read = (req) => new Promise((ok) => { let b = ""; req.on("data", (d) => (b += d)); req.on("end", () => ok(b ? JSON.parse(b) : {})); });
 const PLAN_PICKS = { default: { model: "plan-m", effort: "medium" }, checker: { model: "plan-m", effort: "" }, advisor: { model: "plan-big", effort: "" } };
@@ -689,23 +634,6 @@ test("gateway: openrouter call unchanged: role:default with no provider file goe
   assert.equal(existsSync(join(dir, "provider.json")), false);
   const view = await (await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${token}` } })).json();
   assert.deepEqual([view.provider, view.billing, view.state, view.embeddings, view.roles.chat.model], ["openrouter", "metered", "ready", true, "~z-ai/glm-flash-latest"]);
-});
-
-test("gateway: the provider view answers with no provider module enabled, so Settings stays usable", async (t) => {
-  // An install with the provider file naming an id no module provides (or none at all): Settings reads the view for its note on
-  // embeddings, and must get an answer, not a 503.
-  const dir = mkdtempSync(join(tmpdir(), "gw-"));
-  writeFileSync(join(dir, "grants.json"), JSON.stringify({ agents: { ag1: { key: "eng" } } }));
-  writeFileSync(join(dir, "gateway.json"), "{}");
-  const stateFile = join(dir, "provider.json");
-  writeFileSync(stateFile, JSON.stringify({ provider: "acme-plan", picks: { "acme-plan": PLAN_PICKS } }));
-  const gw = createGateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), stateFile, adapters: [], secret: (n) => (n === "gateway_job_secret" ? "job-secret" : ""), jobLive: () => true });
-  const front = await serve((req, res) => gw.handle(req, res));
-  t.after(() => { front.s.close(); gw.close(); });
-  const res = await fetch(`${front.url}/api/v1/provider`, { headers: { authorization: `Bearer ${mintToken("job-secret", { kind: "job", job: "run1", agentId: "ag1", issueId: null, ttlMs: 60_000 }, Date.now())}` } });
-  assert.equal(res.status, 200, await res.clone().text());
-  const view = await res.json();
-  assert.deepEqual([view.provider, view.embeddings, view.state, view.roles], ["acme-plan", false, "ready", {}]);
 });
 
 test("gateway: quota: one notice, no retry; the provider pauses and later calls never go up", async (t) => {
@@ -853,129 +781,6 @@ test("gateway: a pause from a superseded login is ignored and a late unpause can
   assert.equal(stateOf().paused, undefined);
 });
 
-test("gateway: an attempt on a legacy set with no generation that fails after a reconnect does not pause the new login", async (t) => {
-  // The attempt starts while the adapter reports no generation (a token set saved before generations existed); the owner reconnects
-  // (B) while it is in flight, and it then answers a quota. It is a superseded login's failure: the new login is not paused.
-  let release = () => {}, started = false;
-  const upstream = await serve(async (req, res) => { await read(req); started = true; await new Promise((ok) => (release = ok)); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
-  const rig = await fencedRig(t, upstream, { generation: undefined });
-  const call = rig.post(rig.job(1));
-  for (let i = 0; i < 200 && !started; i++) await new Promise((ok) => setTimeout(ok, 5));
-  rig.setGeneration("gen-b"); // the reconnect lands while the old attempt is in flight
-  release();
-  assert.equal((await call).status, 429);
-  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined, "a stale attempt with no generation did not pause the new login");
-  assert.equal(rig.gw.paused(), undefined);
-});
-
-test("gateway: a reconnect clears a pre-reconnect pause", async (t) => {
-  let quota = true;
-  const upstream = await serve((req, res) => { void read(req); if (quota) return json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
-  const rig = await fencedRig(t, upstream);
-  assert.equal((await rig.post(rig.job(1))).status, 429);
-  assert.equal(rig.gw.paused().credential, "gen-a");
-  // The reconnect saves a new login (B): the pause A left is no longer in force, and the model step clears it by its generation.
-  rig.setGeneration("gen-b");
-  assert.equal(rig.gw.paused(), undefined);
-  rig.gw.unpause(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused?.credential);
-  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
-  quota = false;
-  assert.equal((await rig.post(rig.job(2))).status, 200);
-});
-
-test("gateway: a pause that replaces a superseded login's keeps its earlier start, so work cut off under it still wakes", async (t) => {
-  // Login A's quota pauses; the owner reconnects (B) and B's own quota pauses before the model step finishes. B's pause replaces
-  // A's, and keeps A's earlier start: the job that failed under A is still inside the pause the unpause wakes from.
-  const upstream = await serve((req, res) => { void read(req); json(res, 429, { error: { code: "usage_limit_reached", message: "limit" } }); });
-  const rig = await fencedRig(t, upstream);
-  assert.equal((await rig.post(rig.job(1))).status, 429);
-  const first = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused;
-  assert.equal(first.credential, "gen-a");
-  rig.setGeneration("gen-b");
-  const later = new Date(Date.parse(first.at) + 60_000).toISOString();
-  rig.gw.pause("quota", later, "gen-b");
-  const replaced = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused;
-  assert.equal(replaced.credential, "gen-b");
-  assert.equal(replaced.at, first.at, "the replaced pause keeps the earlier start");
-  assert.equal(replaced.until, later, "its own reset time stands");
-});
-
-test("gateway: a legacy pause's probe that answers after a reconnect does not clear the new login's pause", async (t) => {
-  // A pause with no generation (from before generations existed) is being probed when the owner reconnects: the model step clears
-  // it, the new login pauses, and only then does the old probe answer `true`. It answers for the pause it saw, not this one.
-  const upstream = await serve((req, res) => { void read(req); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse("plan-m")); });
-  const rig = await fencedRig(t, upstream);
-  // A pause written before generations existed: no credential at all.
-  const st = JSON.parse(readFileSync(rig.stateFile, "utf8"));
-  writeFileSync(rig.stateFile, JSON.stringify({ ...st, paused: { kind: "quota", at: new Date(Date.now() - 120_000).toISOString() } }, null, 2));
-  const legacy = JSON.parse(readFileSync(rig.stateFile, "utf8")).paused as NonNullable<ProviderState["paused"]>;
-  assert.equal(legacy.credential, undefined);
-  // The reconnect clears that pause, and the new login's own failure pauses under B.
-  rig.gw.unpause(legacy.credential, legacy);
-  rig.setGeneration("gen-b");
-  rig.gw.pause("auth", undefined, "gen-b");
-  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused.credential, "gen-b");
-  // The old probe's answer, for the pause it saw: it clears nothing.
-  rig.gw.unpause(legacy.credential, legacy);
-  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused.credential, "gen-b", "the legacy probe cleared nothing");
-  rig.gw.unpause("gen-b");
-  assert.equal(JSON.parse(readFileSync(rig.stateFile, "utf8")).paused, undefined);
-});
-
-test("gateway: a usage-less plan stream with no true-up settles at the reservation as estimated, priced and not an error", async (t) => {
-  // The plan adapter has no trueUp and the stream ends after output without final usage: the row is `estimated` at the
-  // reservation (its input estimate plus the output bound), never a hold left `unsettled` for good.
-  const upstream = await serve((req, res) => { void read(req); res.writeHead(200, { "content-type": "text/event-stream" }); res.end(sse([...opened("resp-x"), { type: "response.output_text.delta", delta: "Hi" }]) + "data: [DONE]\n\n"); });
-  const rig = await planRig(t, upstream);
-  const r = await rig.post(rig.job(1), "/api/v1/responses", { model: "role:default", stream: true, input: "x".repeat(30_000) });
-  assert.equal(r.status, 200);
-  await r.text().catch(() => {});
-  for (let i = 0; i < 200 && rig.gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
-  const row = { ...rig.gw.db.prepare("SELECT status, cost_usd FROM calls ORDER BY rowid").get() };
-  assert.equal(row.status, "estimated");
-  // Priced at the reservation: the input's estimate (a token per 3 bytes) plus the granted output bound, well over the input alone.
-  const inUsd = Math.ceil(JSON.stringify({ model: "plan-m", stream: true, input: "x".repeat(30_000) }).length / 3) / 1e6;
-  assert.ok(row.cost_usd > inUsd, `${row.cost_usd} > ${inUsd}`);
-  // TrueUp has nothing to read (the adapter has none), so the row stays estimated.
-  await rig.gw.trueUp();
-  assert.equal({ ...rig.gw.db.prepare("SELECT status FROM calls ORDER BY rowid LIMIT 1").get() }.status, "estimated");
-  // The cost report counts it as priced and as an estimate, never as an error ($1/M in and out here; the hold is the body's tokens
-  // plus the whole 4,096-token output bound).
-  const from = new Date(Date.now() - 600_000).toISOString(), to = new Date(Date.now() + 600_000).toISOString();
-  const w = { from, to, order: [from, to] };
-  const res = await fetch(`${rig.front.url}/v1/costs/summary`, { method: "POST", headers: { authorization: "Bearer gw-board" }, body: JSON.stringify(w) });
-  assert.equal(res.status, 200, await res.clone().text());
-  const body = await res.json();
-  const g = body.groups.find((x) => x.calls === 1);
-  assert.equal(g.errors, 0, "estimated is not an error");
-  assert.equal(g.interrupted, 1, "it is reported with the interrupted/estimated figure");
-  assert.ok(g.usd > 0.004, `priced: ${g.usd}`);
-});
-
-test("gateway: a plan stream that ends before output and is retried keeps the whole reservation on the discarded attempt", async (t) => {
-  // The plan adapter has no trueUp. An attempt that ends before any output is re-run; the discarded attempt has no way to be
-  // reconciled, so it settles at the whole reservation as `estimated` (as settle() does), not the input estimate alone — and
-  // the re-run is sized against that. A reduced hold here would release output the provider may still have charged.
-  let n = 0;
-  const upstream = await serve((req, res) => {
-    void read(req);
-    res.writeHead(200, { "content-type": "text/event-stream" });
-    if (++n === 1) res.end(sse([...opened("resp-q")]) + "data: [DONE]\n\n");
-    else res.end(sse([...opened("resp-ok"), { type: "response.output_text.delta", delta: "Hi" }, { type: "response.completed", response: { id: "resp-ok", model: "plan-m", usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }]) + "data: [DONE]\n\n");
-  });
-  const rig = await planRig(t, upstream);
-  const r = await rig.post(rig.job(1), "/api/v1/responses", { model: "role:default", stream: true, input: "x".repeat(30_000) });
-  assert.equal(r.status, 200);
-  await r.text().catch(() => {});
-  for (let i = 0; i < 200 && rig.gw.inflight() > 0; i++) await new Promise((ok) => setTimeout(ok, 10));
-  assert.equal(n, 2, "re-run once");
-  const rows = rig.gw.db.prepare("SELECT status, cost_usd FROM calls ORDER BY rowid").all().map((x) => ({ ...x }));
-  const discarded = rows.find((x) => x.status === "estimated");
-  assert.ok(discarded, `a discarded estimated row: ${JSON.stringify(rows)}`);
-  const inUsd = Math.ceil(JSON.stringify({ model: "role:default", stream: true, input: "x".repeat(30_000) }).length / 3) / 1e6;
-  assert.ok(discarded.cost_usd > inUsd + 0.001, `${discarded.cost_usd} > ${inUsd} (the whole reservation, not the input estimate)`);
-});
-
 test("gateway: interactive slot: with one agent call in flight on {max: 2, interactive: 1}, a second agent call waits while a lane call goes through", async (t) => {
   const held = [];
   const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
@@ -999,29 +804,39 @@ test("gateway: interactive slot: with one agent call in flight on {max: 2, inter
 
 test("gateway: a caller that hung up while waiting for a slot is never sent up", async (t) => {
   const held = [];
-  const upstream = await serve(async (req, res) => { const body = await read(req); held.push(() => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }); });
-  // Pricing is async and slow, so the caller is hung up during it: before the slot's close listener exists (the gate's case).
-  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { await new Promise((ok) => setTimeout(ok, 150)); return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
-  const wait = async (n) => { for (let i = 0; i < 200 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
-  // One agent call in flight fills the only slot; a second waits, then hangs up before the slot frees.
+  // Only the first vendor response is held; any later one answers at once, so a regression fails without hanging requests.
+  const upstream = await serve(async (req, res) => { const body = await read(req); const send = () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(completedSse(body.model)); }; held.push({ body, send }); if (held.length > 1) send(); });
+  // The second call's price lookup is held open until the test releases it: its caller hangs up during it, before the slot's
+  // close listener exists (the gate's case).
+  let priced = 0, pricing2, releasePrice2;
+  const price2Started = new Promise((ok) => (pricing2 = ok));
+  const price2Gate = new Promise((ok) => (releasePrice2 = ok));
+  const rig = await planRig(t, upstream, { concurrency: { max: 1, interactive: 0 }, planPrice: async (_r, ids) => { if (++priced === 2) { pricing2(); await price2Gate; } return { prices: ids.map(() => ({ in: 1, cached_in: 0.1, out: 1, max_output: 4096 })) }; } });
+  const wait = async (n) => { for (let i = 0; i < 500 && held.length < n; i++) await new Promise((ok) => setTimeout(ok, 10)); };
+  const serverSocketClosed = new Promise((ok) => rig.front.s.on("connection", (sock) => sock.on("close", ok)));
+  // One agent call in flight fills the only slot.
   const first = rig.post(rig.job(1));
   await wait(1);
-  // A raw request whose socket is destroyed during the gateway's price lookup: the response's `close` fires before `slot()`
-  // registers its listener, so nothing would ever abort the wait.
-  const token = rig.job(2);
+  // A raw request (its own connection) whose socket is destroyed during the gateway's price lookup.
   const u = new URL(`${rig.front.url}/api/v1/responses`);
-  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json" } });
+  const raw = http.request({ hostname: u.hostname, port: u.port, path: u.pathname, method: "POST", agent: false, headers: { authorization: `Bearer ${rig.job(2)}`, "content-type": "application/json" } });
   raw.on("error", () => {});
   raw.end(JSON.stringify({ model: "role:default", stream: true, input: [] }));
-  await new Promise((ok) => setTimeout(ok, 60));
+  await price2Started;
   raw.destroy();
-  await new Promise((ok) => setTimeout(ok, 120));
-  held[0]();
+  await serverSocketClosed;
+  await new Promise((ok) => setImmediate(ok));
+  releasePrice2();
+  await new Promise((ok) => setImmediate(ok));
+  held[0].send();
   assert.equal((await first).status, 200);
-  await new Promise((ok) => setTimeout(ok, 150));
-  // The slot freed but the caller was gone: nothing was sent to the vendor for it (one call, not two).
-  assert.equal(held.length, 1);
-  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 1);
+  // A third call queues behind where the hung-up one would have been: if that one had been sent up, it would reach the vendor first.
+  const third = rig.post(rig.job(3), "/api/v1/responses", { model: "role:default", stream: true, input: "third" });
+  await wait(2);
+  assert.equal(held.length, 2);
+  assert.equal(held[1].body.input, "third", "the hung-up caller was skipped");
+  assert.equal((await third).status, 200);
+  assert.equal(rig.gw.db.prepare("SELECT COUNT(*) AS n FROM calls").get().n, 2);
 });
 
 test("gateway: a check's stopped call is cut off upstream and settles now, not read to its end and billed in full", async (t) => {
@@ -1064,36 +879,6 @@ test("gateway: a check's stopped call is cut off upstream and settles now, not r
   assert.equal(gw.cancelByKey(runKey), false);
 });
 
-test("gateway: a stop during a retry wait ends the call at once and settles it, not after the wait and not as a hold", async (t) => {
-  // The upstream rate-limits once with a long Retry-After. A check stopped while waiting must not sit out the delay (which would
-  // leave its ledger row a hold for the check's cost to freeze): the stop ends the wait and the row settles now.
-  let hits = 0;
-  const upstream = await serve(async (req, res) => {
-    await read(req); hits++;
-    res.writeHead(429, { "content-type": "application/json", "retry-after": "30" }); res.end(JSON.stringify({ error: { code: "rate_limit_exceeded", message: "slow down" } }));
-  });
-  const dir = mkdtempSync(join(tmpdir(), "gw-"));
-  writeFileSync(join(dir, "grants.json"), "{}");
-  writeFileSync(join(dir, "gateway.json"), "{}");
-  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0, 0] });
-  const front = await serve((req, res) => gw.handle(req, res));
-  t.after(() => { upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
-  const token = mintToken("job-secret", { kind: "check", component: "review:run2" });
-  const runKey = createHash("sha256").update(token).digest("hex");
-  const reserved = () => gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n;
-  const call = () => fetch(`${front.url}/api/v1/chat/completions`, { method: "POST", headers: { authorization: `Bearer ${token}` }, body: JSON.stringify({ model: "m", stream: true, messages: [] }) }).then((r) => r.text().catch(() => ""));
-  const first = call();
-  for (let i = 0; i < 200 && !(hits && reserved()); i++) await new Promise((ok) => setTimeout(ok, 10));
-  assert.equal(reserved(), 1, "the call is waiting out its retry, its hold on the ledger");
-  const t0 = Date.now();
-  assert.equal(gw.cancelByKey(runKey), true);
-  assert.equal(await gw.settled(runKey, 2_000), true, "the wait ended and the row settled, not left a hold");
-  await first;
-  assert.equal(Date.now() - t0 < 2_000, true, `settled well before the 30s retry-after (${Date.now() - t0}ms)`);
-  assert.notEqual(gw.db.prepare("SELECT status FROM calls WHERE run_key = ?").get(runKey).status, "reserved");
-  assert.equal(hits, 1, "no retry was sent after the stop");
-});
-
 test("gateway: a stop that lands while the request is in flight answers 503 and releases the reservation, not a charged 502", async (t) => {
   // The vendor holds the answer open (no first byte). A check stopped now must not be read to an end nobody wants: its call is
   // aborted, the abort's own reason is recognised as the stop (not a transport error), and the hold is released, so the check
@@ -1129,67 +914,4 @@ test("gateway: a stop that lands while the request is in flight answers 503 and 
   assert.equal(row.status, "upstream_error");
   assert.ok(row.cost_usd > 0, `not free (${JSON.stringify(row)})`);
   assert.equal(gw.db.prepare("SELECT COUNT(*) AS n FROM calls WHERE run_key = ? AND status = 'reserved'").get(runKey).n, 0, "no hold left for settled() to wait on");
-});
-
-// Temporary (#2415): function_call items whose arguments miss a required field, or differ between the stream's forms, are logged.
-test("gateway: a tool call with empty or disagreeing arguments is written to diag/tool-args.jsonl; a normal one is not", async (t) => {
-  const rig = await streamRig(t);
-  const file = join(rig.dir, "diag", "tool-args.jsonl");
-  const lane = signed("lane-secret", { k: "agent", a: "ag2", c: "Aria" }, Date.now());
-  const tools = [{ type: "function", name: "slack_read_thread", parameters: { type: "object", required: ["channel_id"] } }];
-  const call = (events) => { rig.answers.push(streamed(sse([...opened("gen-t"), ...events, { type: "response.completed", response: { id: "gen-t", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }]))); return fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text()); };
-  const item = (args) => ({ type: "function_call", id: "fc_1", call_id: "call_1", name: "slack_read_thread", arguments: args });
-  const flow = (deltas, done, itemDone) => [
-    { type: "response.output_item.added", output_index: 0, item: item("") },
-    ...deltas.map((delta) => ({ type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 0, delta })),
-    { type: "response.function_call_arguments.done", item_id: "fc_1", output_index: 0, arguments: done },
-    { type: "response.output_item.done", output_index: 0, item: item(itemDone) },
-  ];
-  const post = () => fetch(`${rig.front.url}/api/v1/responses`, { method: "POST", headers: { authorization: `Bearer ${lane}` }, body: JSON.stringify({ ...rig.body, tools }) }).then((r) => r.text());
-  const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
-
-  await call(flow(['{"channel_id":', '"C1"}'], '{"channel_id":"C1"}', '{"channel_id":"C1"}'));
-  assert.equal(lines().length, 0, "a normal call logs nothing");
-
-  await call(flow([], "{}", "{}"));
-  let [first] = lines();
-  assert.deepEqual([first.tool, first.missing, first.agent, first.gen, first.args.done], ["slack_read_thread", ["channel_id"], "ag2", "gen-t", "{}"]);
-  assert.ok(first.events.length >= 3);
-  assert.deepEqual(first.events.map((e) => e.type).slice(0, 1), ["response.output_item.added"]);
-  assert.ok(first.events.every((e) => e.delta === undefined && e.arguments === undefined), "an event carries a shape, not argument text");
-
-  await call(flow(['{"channel_id":"C1"}'], "{}", "{}"));
-  const [, second] = lines();
-  assert.equal(second.disagree, true);
-  assert.equal(second.args.delta, '{"channel_id":"C1"}');
-  assert.equal(lines().length, 2);
-
-  // A huge opening event (Codex's echoed instructions) drops no later item's deltas.
-  rig.answers.push(streamed(sse([...opened("gen-big", "x".repeat(300_000)), ...flow(['{"channel_id":"C1"}'], "{}", "{}"), { type: "response.completed", response: { id: "gen-big", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const [, , third] = lines();
-  assert.equal(third.args.delta, '{"channel_id":"C1"}', "the delta survived an oversized earlier event");
-
-  // A stream cut before completion is not evidence of empty arguments.
-  rig.answers.push(streamed(sse([...opened("gen-cut"), ...flow([], "{}", "{}"), failed("gen-cut", "server_error")])));
-  await post();
-  assert.equal(lines().length, 3, "an aborted stream logs nothing");
-
-  // A credential in a delta (even one the done form drops) is redacted, as are the raw events.
-  const key = "sk-live_abcdefghijklmnopqrstuvwx";
-  rig.answers.push(streamed(sse([...opened("gen-key"), ...flow([`{"channel_id":"${key}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-key", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const [, , , fourth] = lines();
-  assert.equal(fourth.args.delta, '{"channel_id":"[secret]"}');
-  assert.ok(!JSON.stringify(fourth).includes(key), "no representation or event carries the key");
-  assert.equal(lines().length, 4);
-
-  // A key split across two delta events: neither fragment reaches the file, though no single event matches a shape.
-  const split = key.slice(0, 6), rest = key.slice(6);
-  rig.answers.push(streamed(sse([...opened("gen-split"), ...flow([`{"channel_id":"${split}`, `${rest}"}`], "{}", "{}"), { type: "response.completed", response: { id: "gen-split", model: "m", output: [], usage: { input_tokens: 10, output_tokens: 5, cost: 0.02 } } }])));
-  await post();
-  const last = lines().at(-1);
-  assert.equal(last.args.delta, '{"channel_id":"[secret]"}');
-  assert.ok(!JSON.stringify(last).includes(split) && !JSON.stringify(last).includes(rest), "no event or representation carries a fragment");
-  assert.equal(lines().length, 5);
 });

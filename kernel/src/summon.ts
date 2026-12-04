@@ -25,7 +25,7 @@
 // - conversation.reply (kinds.ts): the agent's reply, planned here (bound to the task's conversation and entry point; the
 //   agent's signature appended in code, signature.ts; the source's /prepare freezes what it will send, e.g. Gmail's
 //   recipients, into the reviewed record) and executed here (idempotent on the record id, the frozen payload sent unchanged).
-import { createHash } from "node:crypto";
+import { sha256 } from "./http.ts";
 import http from "node:http";
 import type { DatabaseSync } from "node:sqlite";
 import { FOR_OTHERS } from "../sdk/src/for-others.ts";
@@ -36,6 +36,7 @@ import type { SourceEvent } from "./events.ts";
 import type { Resolver } from "./net.ts";
 import type { Rec } from "./records.ts";
 import type { Planner } from "./writes.ts";
+import { ensureColumns } from "./schema.ts";
 
 export const DEBOUNCE_MS = 5_000;
 /** The role a source module holds to say which of its connection's events the owner wrote. */
@@ -151,14 +152,15 @@ export function createSummon(o: {
     CREATE INDEX IF NOT EXISTS summon_sends_message ON summon_sends (connection, message);`);
   // Entry points (agent reach): where the conversation came in, as whom the teammate answers, and who opened it (the owner, or
   // someone else by id: only the opener's own quick lines fold into a summons in its debounce).
-  const cols = new Set((db.prepare("PRAGMA table_info(summons)").all() as { name: string }[]).map((c) => c.name));
-  if (!cols.has("entry")) db.exec("ALTER TABLE summons ADD COLUMN entry TEXT");
-  if (!cols.has("reply_as")) db.exec("ALTER TABLE summons ADD COLUMN reply_as TEXT NOT NULL DEFAULT 'owner'");
-  if (!cols.has("owner")) db.exec("ALTER TABLE summons ADD COLUMN owner INTEGER NOT NULL DEFAULT 1");
-  if (!cols.has("author")) db.exec("ALTER TABLE summons ADD COLUMN author TEXT");
-  // When the row left 'filed' (closed, or superseded as done): retention counts from then, not from the opening, so a summons
-  // that stayed active for weeks still keeps its last-teammate and thread link for the full period after it closes.
-  if (!cols.has("closed_at")) db.exec("ALTER TABLE summons ADD COLUMN closed_at INTEGER");
+  ensureColumns(db, "summons", {
+    entry: "TEXT",
+    reply_as: "TEXT NOT NULL DEFAULT 'owner'",
+    owner: "INTEGER NOT NULL DEFAULT 1",
+    author: "TEXT",
+    // When the row left 'filed' (closed, or superseded as done): retention counts from then, not from the opening, so a summons
+    // that stayed active for weeks still keeps its last-teammate and thread link for the full period after it closes.
+    closed_at: "INTEGER",
+  });
   const settings = () => ({ on: o.modules().summon?.on !== false, signature: o.modules().signature || DEFAULT_SIGNATURE });
   const roster = () => o.modules().teammates ?? [];
   /** The module whose summon contract serves this connection, holding the attest role. */
@@ -226,7 +228,7 @@ export function createSummon(o: {
     ].join("\n\n");
     let t: { id: string; identifier: string; deduplicated: boolean };
     try {
-      t = await o.file({ title: `${a.label}: ${head || "summons"}`, description, agent: id, source: `summon:${createHash("sha256").update(r.conv).digest("hex").slice(0, 24)}:${r.agent}`, quiet: true });
+      t = await o.file({ title: `${a.label}: ${head || "summons"}`, description, agent: id, source: `summon:${sha256(r.conv).slice(0, 24)}:${r.agent}`, quiet: true });
     } catch (e) {
       const st = (e as { status?: number }).status ?? 502;
       if (st >= 400 && st < 500) return drop(String((e as Error).message).slice(0, 200));

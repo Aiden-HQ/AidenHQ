@@ -60,7 +60,9 @@
 // check's hash binds the bytes), laid at /aidenhq-out/<field>; a recipe with `keep: true` may leave one file at
 // /aidenhq-out/keep, which the kernel keeps after the run (a regular file of at most INPUT_MAX, never through a link) for its
 // module to fetch (GET /v1/checks/:check/kept). Both are the box's data, never read by the kernel; both go after FILES_DAYS.
-import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { createHmac, randomBytes } from "node:crypto";
+import { safeEqual, sha256 } from "./http.ts";
+import { ensureColumns } from "./schema.ts";
 import { closeSync, constants, copyFileSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { readdir } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -194,7 +196,7 @@ function checkSpec(run: Run, recipe: Recipe, spec: unknown): Record<string, stri
   return s as Record<string, string>;
 }
 /** The check's hash: the spec's fields in key order and the recipe itself, so a changed recipe is a new check. */
-const specHash = (spec: Record<string, string>, recipe: Recipe) => createHash("sha256").update(JSON.stringify([Object.keys(spec).sort().map((k) => [k, spec[k]]), recipe])).digest("hex");
+const specHash = (spec: Record<string, string>, recipe: Recipe) => sha256(JSON.stringify([Object.keys(spec).sort().map((k) => [k, spec[k]]), recipe]));
 
 const FIELDS = ["v", "check", "repo", "head", "run", "judge", "policy", "hash", "verdict", "ran", "summary", "at"] as const;
 // `result` is signed after the fixed fields only when present, so receipts without one (every recipe before result artifacts)
@@ -213,8 +215,7 @@ export function verifyReceipt(secret: string, r: unknown, want: Binding): { ok: 
   const x = r as Receipt | null;
   if (!secret) return { ok: false, why: "the kernel has no receipt_secret" };
   if (!x || typeof x !== "object" || x.v !== 1 || typeof x.sig !== "string" || FIELDS.some((k) => !(k in x))) return { ok: false, why: "not a receipt" };
-  const good = Buffer.from(mac(secret, x)), got = Buffer.from(x.sig);
-  if (good.length !== got.length || !timingSafeEqual(good, got)) return { ok: false, why: "its signature isn't the kernel's" };
+  if (!safeEqual(x.sig, mac(secret, x))) return { ok: false, why: "its signature isn't the kernel's" };
   if (x.repo.toLowerCase() !== String(want.repo).toLowerCase()) return { ok: false, why: `it is for ${x.repo}` };
   if (x.head !== want.head) return { ok: false, why: `it is for head ${String(x.head).slice(0, 12)}` };
   if (x.run !== want.run) return { ok: false, why: `it is a ${x.run} check's` };
@@ -338,13 +339,13 @@ const DDL = `CREATE TABLE IF NOT EXISTS checks (
   id TEXT PRIMARY KEY, module TEXT NOT NULL, repo TEXT NOT NULL, head TEXT NOT NULL, run TEXT NOT NULL, hash TEXT NOT NULL, spec TEXT NOT NULL,
   state TEXT NOT NULL, receipt TEXT, error TEXT, at INTEGER NOT NULL, ended INTEGER, result TEXT, cost_usd REAL, tries INTEGER NOT NULL DEFAULT 1, retry INTEGER NOT NULL DEFAULT 0, UNIQUE (module, repo, head, run, hash))`;
 /** A check attempt's folder name under <workDir>/checks (workspaces.ts keeps a running one's). */
-export const checkAttempt = (id: string, at: number) => `c-${createHash("sha256").update(`${id}:${at}`).digest("hex").slice(0, 16)}`;
+export const checkAttempt = (id: string, at: number) => `c-${sha256(`${id}:${at}`).slice(0, 16)}`;
 /** How many of a check's runs restarts may lose before it stays lost. */
 const MAX_LOST = 3;
 /** A token's run key in the gateway's ledger. */
-const runKey = (token: string) => createHash("sha256").update(token).digest("hex");
+const runKey = (token: string) => sha256(token);
 /** The result's sha256 as the receipt carries it. */
-export const resultHash = (text: string) => createHash("sha256").update(text).digest("hex");
+export const resultHash = (text: string) => sha256(text);
 
 export function createChecks({ db, secret, recipes, box, snapshot, modelToken, spent = () => 0, tokens, refused = () => [], cancelModel = () => false, modelSettled = async () => true, gatewayUrl, workDir, log, now = Date.now }: {
   db: DatabaseSync;
@@ -379,24 +380,25 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
 }) {
   db.exec(DDL);
   // A database from before result artifacts: the columns they need.
-  const cols = new Set((db.prepare("PRAGMA table_info(checks)").all() as { name: string }[]).map((c) => c.name));
-  if (!cols.has("result")) db.exec("ALTER TABLE checks ADD COLUMN result TEXT");
-  if (!cols.has("expired")) db.exec("ALTER TABLE checks ADD COLUMN expired INTEGER"); // retention.ts: when it cleared the row
-  if (!cols.has("cost_usd")) db.exec("ALTER TABLE checks ADD COLUMN cost_usd REAL");
-  if (!cols.has("tries")) db.exec("ALTER TABLE checks ADD COLUMN tries INTEGER NOT NULL DEFAULT 1");
-  if (!cols.has("retry")) db.exec("ALTER TABLE checks ADD COLUMN retry INTEGER NOT NULL DEFAULT 0");
-  // The running attempt's model token's run key (never the token), and how many of its runs restarts have lost.
-  if (!cols.has("run_key")) db.exec("ALTER TABLE checks ADD COLUMN run_key TEXT");
-  if (!cols.has("lost")) db.exec("ALTER TABLE checks ADD COLUMN lost INTEGER NOT NULL DEFAULT 0");
-  // The task the check was asked for (the asker's own say), carried on its check.ended fact.
-  if (!cols.has("task")) db.exec("ALTER TABLE checks ADD COLUMN task TEXT");
-  // The running attempt's box run and step (execute's `launched`): what the next kernel follows after a restart.
-  if (!cols.has("follow")) db.exec("ALTER TABLE checks ADD COLUMN follow TEXT");
-  // When the running attempt got its box (epoch ms; the first box of its passes).
-  if (!cols.has("box_at")) db.exec("ALTER TABLE checks ADD COLUMN box_at INTEGER");
-  // Which spend limit the attempt ended at ("day", "month", …): a budget outcome, not the change's failure (a later ask runs
-  // it again); NULL when it didn't end at one.
-  if (!cols.has("capped")) db.exec("ALTER TABLE checks ADD COLUMN capped TEXT");
+  ensureColumns(db, "checks", {
+    result: "TEXT",
+    expired: "INTEGER", // retention.ts: when it cleared the row
+    cost_usd: "REAL",
+    tries: "INTEGER NOT NULL DEFAULT 1",
+    retry: "INTEGER NOT NULL DEFAULT 0",
+    // The running attempt's model token's run key (never the token), and how many of its runs restarts have lost.
+    run_key: "TEXT",
+    lost: "INTEGER NOT NULL DEFAULT 0",
+    // The task the check was asked for (the asker's own say), carried on its check.ended fact.
+    task: "TEXT",
+    // The running attempt's box run and step (execute's `launched`): what the next kernel follows after a restart.
+    follow: "TEXT",
+    // When the running attempt got its box (epoch ms; the first box of its passes).
+    box_at: "INTEGER",
+    // Which spend limit the attempt ended at ("day", "month", …): a budget outcome, not the change's failure (a later ask runs
+    // it again); NULL when it didn't end at one.
+    capped: "TEXT",
+  });
   const facts = openFacts(db);
   /** The end of the attempt that started at `started` and its check.ended fact, in one transaction (a re-run reuses the id: its
    * start time is the version). False when a newer attempt has taken the row: this one's end is dropped. */
@@ -839,12 +841,12 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
     putInput(module: string, data: Buffer): { sha256: string } {
       if (data.length > INPUT_MAX) throw new CheckError(413, "too-large", `an input is at most ${INPUT_MAX} bytes`);
       sweepFiles();
-      const sha256 = createHash("sha256").update(data).digest("hex"), file = inputPath(module, sha256);
+      const hash = sha256(data), file = inputPath(module, hash);
       mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
       const tmp = `${file}.${randomBytes(4).toString("hex")}`;
       writeFileSync(tmp, data, { mode: 0o600 });
       renameSync(tmp, file);
-      return { sha256 };
+      return { sha256: hash };
     },
     /** A finished check's kept file (the box's data, never read here), or undefined when it left none. */
     kept(module: string, id: string): Buffer | undefined {

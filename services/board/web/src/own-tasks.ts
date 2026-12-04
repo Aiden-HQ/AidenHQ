@@ -5,6 +5,7 @@ import { laneOf } from "./filters";
 import { BUCKETS, type Board, type Bucket, type Card, type WorkCard } from "./types";
 import { stateWords } from "./ui/TaskState";
 import { SOURCE_NAMES, addDays, dayDate, ago, todayIn } from "./util";
+import { cap } from "./format";
 
 export type Buckets = Record<Bucket, Card[]>;
 
@@ -103,7 +104,6 @@ export function delegatedOf(work: WorkCard[], anyDay = false, agentsOnly = true)
 }
 export const delegatedCount = (g: Record<DelegatedGroup, WorkCard[]>) => g.working.length + g.waiting.length + g.blocked.length + g.queued.length;
 
-const cap = (s: string) => (s ? s[0]!.toUpperCase() + s.slice(1) : s);
 /** What a delegated task says it is doing: the kernel's own words for its state (the question it asked, the card that waits, the stage). */
 export function progressOf(c: WorkCard): string {
   const s = c.state;

@@ -22,6 +22,7 @@ import type { Idle } from "./idle.ts";
 import type { Notice } from "./notify.ts";
 import { ownerVia } from "./relay.ts";
 import type { Wakes } from "./wakes.ts";
+import { ensureColumns } from "./schema.ts";
 
 export type Down = { connection: string; module: string; cause: Cause; account?: string; since: string };
 /** The wake cause ok() opens; dispatch's RESUME words it. */
@@ -112,14 +113,14 @@ export function createConnectionState(o: {
         CREATE TABLE IF NOT EXISTS connection_waits (module TEXT NOT NULL, account TEXT NOT NULL DEFAULT '', task TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, full INTEGER NOT NULL DEFAULT 1, need TEXT, PRIMARY KEY (module, account, task));`);
       const cols = (t: string) => (db.prepare(`PRAGMA table_info(${t})`).all() as { name: string }[]).map((c) => c.name);
       // A table made before accounts keeps its shape under IF NOT EXISTS: add the column ('' = whole module), rebuild the key.
-      if (!cols("connection_state").includes("account")) db.exec("ALTER TABLE connection_state ADD COLUMN account TEXT NOT NULL DEFAULT ''");
+      ensureColumns(db, "connection_state", { account: "TEXT NOT NULL DEFAULT ''" });
       if (!cols("connection_waits").includes("account")) {
         db.exec("ALTER TABLE connection_waits RENAME TO connection_waits_before_accounts");
         db.exec(`CREATE TABLE connection_waits (module TEXT NOT NULL, account TEXT NOT NULL DEFAULT '', task TEXT NOT NULL, agent TEXT NOT NULL, at INTEGER NOT NULL, full INTEGER NOT NULL DEFAULT 1, need TEXT, PRIMARY KEY (module, account, task))`);
         db.exec("INSERT INTO connection_waits (module, account, task, agent, at, full) SELECT module, '', task, agent, at, full FROM connection_waits_before_accounts");
         db.exec("DROP TABLE connection_waits_before_accounts");
       }
-      if (!cols("connection_waits").includes("need")) db.exec("ALTER TABLE connection_waits ADD COLUMN need TEXT");
+      ensureColumns(db, "connection_waits", { need: "TEXT" });
       // A wait from before it named its need: the one need of its connection and account, when there is exactly one; otherwise it stays
       // null and counts for any need there (ASKED).
       db.exec(`UPDATE connection_waits SET need = (SELECT key FROM connection_state s WHERE s.module = connection_waits.module AND s.account = connection_waits.account)
@@ -292,7 +293,7 @@ export function createConnectionState(o: {
       // Registered before the wait is armed, so a Connect that lands while it is being armed still finds and wakes this task.
       q("INSERT INTO connection_waits (module, account, task, agent, at, full, need) VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(module, account, task) DO UPDATE SET agent = excluded.agent, at = excluded.at, full = excluded.full, need = excluded.need").run(connection, n.account ?? "", who.task!, who.agent!, t, full ? 1 : 0, key);
       try {
-        await o.idle.wait({ agent: who.agent!, key: who.key ?? "", task: who.task! }, { reason: `waiting for the ${label} connection`, on: `${connection} connection`, ...(full ? { until: iso(t + FULL_WAIT) } : {}) });
+        await o.idle.wait({ agent: who.agent!, key: who.key ?? "", task: who.task! }, { reason: `waiting for the ${label} connection`, until: iso(t + (full ? FULL_WAIT : DAY)) });
       } catch (e) {
         log("connection need: the wait wasn't recorded", { connection, task: who.task, err: (e as Error).message });
         q("DELETE FROM connection_waits WHERE module = ? AND account = ? AND task = ?").run(connection, n.account ?? "", who.task!); // no orphan registration

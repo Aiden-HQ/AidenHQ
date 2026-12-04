@@ -87,23 +87,6 @@ export function CardListSkeleton({ count = 3 }: { count?: number }) {
   );
 }
 
-/** The chat list in the workspace sidebar. */
-export function ChatListSkeleton({ count = 6 }: { count?: number }) {
-  return (
-    <div className="sk-chats" role="status" aria-label="Loading chats" aria-busy>
-      {Array.from({ length: count }, (_, i) => (
-        <div key={i} className="sk-chat" aria-hidden>
-          <Bone round w={26} h={26} />
-          <div className="sk-stack" style={{ flex: 1, gap: 6 }}>
-            <Bone w={widths[i % widths.length]} h={12} />
-            <Bone w={widths[(i + 3) % widths.length]} h={10} />
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
 /** Beside a page's subtitle while cached data is shown and fresh data loads. */
 export function Updating({ on }: { on: boolean }) {
   return on ? (

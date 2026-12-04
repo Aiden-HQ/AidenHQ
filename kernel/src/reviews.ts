@@ -12,16 +12,15 @@
 // A dispatch's answer names the service instance, and so does its /healthz: the loop asks that each sweep, and a review held by
 // an instance other than the one serving now went to a service that restarted, so it is failed at once, never waited out.
 import http from "node:http";
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { randomBytes } from "node:crypto";
+import { httpError as fail, safeEqual, sha256 } from "./http.ts";
 import type { Resolver } from "./net.ts";
 import { readHealth } from "./health.ts";
 
 /** The bound reviewer (compile: config/kernel/modules.json `reviewer`). */
 export type ReviewerSlot = { module: string; url: string; auth_secret: string };
 /** One review waiting: its token's hash, how it ends, when it last showed progress, its hard ceiling and the instance it went to. */
-type Pending = { token: Buffer; done: (v: { verdict?: unknown; error?: string }) => void; beat: number; deadline: number; instance?: string; timer?: NodeJS.Timeout };
-const fail = (status: number, type: string, message: string) => Object.assign(new Error(message), { status, type });
-const hash = (s: string) => createHash("sha256").update(s).digest();
+type Pending = { token: string; done: (v: { verdict?: unknown; error?: string }) => void; beat: number; deadline: number; instance?: string; timer?: NodeJS.Timeout };
 /** What a service may name as its instance (dispatch answer and /healthz alike): anything else is no instance, never a restart. */
 const INSTANCE = /^[\w.-]{1,64}$/;
 // A review's deadlines are measured on a monotonic clock: a wall-clock step (an NTP correction, a manual change) must neither
@@ -147,7 +146,7 @@ export function createReviews({ slot, secret, resolver, modelToken, timeoutMs = 
       const token = randomBytes(32).toString("base64url");
       const component = typeof request.component === "string" && /^[\w .-]{1,60}$/.test(request.component) ? request.component : "AI reviewer";
       const now = clock();
-      const p: Pending = { token: hash(token), done: () => {}, beat: now, deadline: now + timeoutMs };
+      const p: Pending = { token: sha256(token), done: () => {}, beat: now, deadline: now + timeoutMs };
       const answer = new Promise<{ verdict?: unknown; error?: string }>((done) => (p.done = done));
       pending.set(id, p);
       arm(id);
@@ -211,8 +210,7 @@ export function createReviews({ slot, secret, resolver, modelToken, timeoutMs = 
      */
     verdict(id: string, token: string, body: { error?: unknown; keepalive?: unknown } & Record<string, unknown>): boolean {
       const p = pending.get(id);
-      const t = hash(token);
-      if (!p || !timingSafeEqual(p.token, t)) return false;
+      if (!p || !safeEqual(sha256(token), p.token)) return false;
       if (body.keepalive === true) {
         // A beat that arrives after the review's stall (or ceiling) has passed is too late: a delayed event loop can run it
         // before the overdue timer, and a beat must never revive a review the kernel has already given up on.

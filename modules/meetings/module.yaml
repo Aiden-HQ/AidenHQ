@@ -5,6 +5,9 @@ roles:
 requires:
   - google
   - warehouse
+# ops-mcp reads each Drive meeting document whole itself (source_register_drive_document, connections/ops-mcp/src/drive.ts).
+calls:
+  google_workspace: [ drive_read_file ]
 # Its schema and the views agents read with source_new (the warehouse's point, modules/warehouse/schemas/sources.json).
 contributes:
   warehouse.sources:
@@ -40,6 +43,7 @@ agents:
       # The meeting scan (skill meeting-notes): ops-mcp makes every vault write decision; its runs are webhook routines (tier0).
       ops_mcp: [ obsidian_search, obsidian_read, obsidian_read_document_map, transcripts_scan, source_read, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, source_mark_failed ]
       google_workspace: [ calendar_list_events, calendar_get_event, drive_read_file ]
+      # drive_read_file: the Drive event source's `reads`, so the meeting-drive routine may read its events.
       # app_view: every crew agent; no web_view (web_search off). source_new/ack: published meetings (skill meeting-actions).
       apps: [ app_view, source_new, source_ack ]
       owner_channel: [ notify ]
@@ -69,7 +73,7 @@ routines:
     description: |
       Runs as soon as a Google Meet transcript or Gemini notes document is created or changed in the Drive of any connected Google account:
       matches it to the calendar, publishes the meeting note and files the owner's action items. Follow your meeting-notes skill: scan with ops-mcp,
-      read, register and publish the documents your events name (its Drive step), then close this task with a short count summary.
+      register and publish the documents your events name (its Drive step), then close this task with a short count summary.
     event: { connection: google_workspace, resource: "*", kind: drive_file, contains: [ Transcript, "Notes by Gemini" ], data: { mime_type: application/vnd.google-apps.document } }
     wake: live
     needs: [ google_workspace ]
@@ -112,9 +116,12 @@ services:
       env:
         OPS_MCP_CONFIG: /config/system.yaml
         OPS_MCP_TOKEN_FILE: ${secrets.ops_service_key}
+        MEETINGS_TOKEN_FILE: ${secrets.meetings_token}
+        AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
       # scripts/compile.ts adds the host's folders from its .env: config/system.yaml, TRANSCRIPTS_DIR (writable: ops-mcp
       # renames recorder-named transcripts and deletes their audio once published), VAULT_DIR's VAULT_FOLDERS and
       # KNOWLEDGE_BASES (validated; only the listed folders).
 generated_secrets:
   - ops_service_key
-data_version: 0
+  - meetings_token
+data_version: 1 # its data dir's format: bumped by each forward-only migration (docs/configuration.md); 1 dropped the Drive page staging

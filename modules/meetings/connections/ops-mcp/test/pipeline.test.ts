@@ -1,5 +1,10 @@
-import { existsSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fence } from "@aidenhq/sdk/fence";
+import { kernelDriveRead } from "../src/drive.js";
 import { describe, expect, it } from "bun:test";
 import { renderCanonicalNote } from "../src/render/notes.js";
 import { EXTRACTION, event, makeEnv, OMS_PRIVY, people, writeAt } from "./helpers.js";
@@ -186,19 +191,6 @@ describe("prompt injection", () => {
   });
 });
 
-describe("Drive documents on resumed work", () => {
-  it("names the Drive file to re-read once matched, since source_read rejects Drive sources", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const weekly = event({ id: "weekly_1", title: "Wallet Weekly", start: "2026-10-04T14:45:00+02:00", end: "2026-10-04T15:15:00+02:00", attendees: people("Carol", "Alex"), attachments: [{ file_id: "drive_file_1" }] });
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_file_1", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
-    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [weekly], hints: { title_guesses: [], people: [] }, source_text: "notes" })) as { status: string };
-    expect(m.status).toBe("matched");
-    const scan = (await env.app.meetings.scan()) as { work: Record<string, unknown>[] };
-    expect(scan.work).toEqual([expect.objectContaining({ source_id: reg.source_id, status: "matched", drive_file_id: "drive_file_1", next_step: expect.stringContaining("drive_read_file") })]);
-  });
-});
-
 describe("note frontmatter", () => {
   it("keeps both instants for a meeting that crosses midnight", () => {
     const note = renderCanonicalNote(
@@ -227,7 +219,7 @@ describe("note frontmatter", () => {
 describe("Drive documents survive attempt exhaustion", () => {
   /** A Drive document with no calendar event, so three scans leave it `unmatched` and out of attempts. */
   function exhausted(env: ReturnType<typeof makeEnv>) {
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_lost", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_lost", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
     return reg.source_id;
   }
 
@@ -238,7 +230,7 @@ describe("Drive documents survive attempt exhaustion", () => {
     for (let scan = 1; scan <= 3; scan++) {
       const listed = (await env.app.meetings.scan()) as { work: { source_id: string }[] };
       expect(listed.work.map((w) => w.source_id)).toContain(sourceId);
-      const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" })) as { status: string };
+      const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } })) as { status: string };
       expect(m.status).toBe("unmatched");
       env.now.ms += 60_000;
     }
@@ -252,7 +244,7 @@ describe("Drive documents survive attempt exhaustion", () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     const sourceId = exhausted(env);
-    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" });
+    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } });
     // 25 older actionable local transcripts would otherwise take every slot in `work`.
     for (let i = 0; i < 25; i++) writeAt(join(env.transcripts, `2026-10-04_10${String(i).padStart(2, "0")}.md`), `[Them] call ${i}\n`, "2026-10-04T10:00:00+02:00");
     const listed = (await env.app.meetings.scan()) as { work: { source_id: string; source_type: string }[] };
@@ -263,7 +255,7 @@ describe("Drive documents survive attempt exhaustion", () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     const sourceId = exhausted(env);
-    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] }, source_text: "notes" });
+    for (let scan = 0; scan < 3; scan++) await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [], hints: { title_guesses: [], people: [] } });
     // 101 older actionable rows fill the first page before the Drive row is reached: the cursor must carry the rest to later scans.
     const insert = env.app.db.prepare(
       `INSERT INTO sources (id, source_type, external_id, content_hash, size, revision, first_seen_at, status, attempts, metadata_json)
@@ -281,20 +273,20 @@ describe("Drive documents survive attempt exhaustion", () => {
 
   it("carries the document's Google account so a secondary-account meeting is matched on its own calendar", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_side", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" }) as { source_id: string };
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_side", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" }) as { source_id: string };
     const [item] = ((await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string }[] }).work;
     expect(item).toEqual(expect.objectContaining({ source_id: reg.source_id, drive_account: "me@side.io" }));
   });
 
   it("backfills the Drive account when an unchanged document is re-registered with one", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
-    const file = { file_id: "drive_old_account", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" };
+    const file = { file_id: "drive_old_account", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "V1", content: "notes" };
     // Registered before account support: no account was read.
-    const first = env.app.meetings.registerDriveDocument(file) as { source_id: string; drive_account?: string };
+    const first = env.app.meetings.storeDriveDocument(file) as { source_id: string; drive_account?: string };
     expect(first.drive_account).toBeUndefined();
 
     // Re-reading the same content supplies the account; the revision is unchanged, so the row is the same.
-    const second = env.app.meetings.registerDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
+    const second = env.app.meetings.storeDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
     expect(second.source_id).toBe(first.source_id);
     expect(second.drive_account).toBe("me@side.io");
     const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(first.source_id) as { metadata_json: string }).metadata_json) as { drive?: { account?: string } };
@@ -302,18 +294,18 @@ describe("Drive documents survive attempt exhaustion", () => {
 
     // A third read with nothing new writes nothing, so later passes are no-ops.
     const before = (env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(first.source_id) as { metadata_json: string }).metadata_json;
-    env.app.meetings.registerDriveDocument({ ...file, account: "me@side.io" });
+    env.app.meetings.storeDriveDocument({ ...file, account: "me@side.io" });
     const after = (env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(first.source_id) as { metadata_json: string }).metadata_json;
     expect(after).toBe(before);
   });
 
   it("keeps the account that first found a shared Drive document", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
-    const file = { file_id: "drive_shared", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" };
+    const file = { file_id: "drive_shared", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "V1", content: "notes" };
     // The same file is visible in two connected accounts: each sweep registers it with its own account.
-    const first = env.app.meetings.registerDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
+    const first = env.app.meetings.storeDriveDocument({ ...file, account: "me@side.io" }) as { source_id: string; drive_account?: string };
     expect(first.drive_account).toBe("me@side.io");
-    const second = env.app.meetings.registerDriveDocument({ ...file, account: "me@other.io" }) as { source_id: string; drive_account?: string };
+    const second = env.app.meetings.storeDriveDocument({ ...file, account: "me@other.io" }) as { source_id: string; drive_account?: string };
     expect(second.source_id).toBe(first.source_id);
     // A retry after the second sweep must still use the calendar that found the document, not the other account's.
     expect(second.drive_account).toBe("me@side.io");
@@ -324,7 +316,7 @@ describe("Drive documents survive attempt exhaustion", () => {
   it("asks for a legacy Drive row's account before matching it again", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
+    const reg = env.app.meetings.storeDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00", content: "notes" }) as { source_id: string };
     // The row stays unmatched and the Drive sweep never returns it again (it is older than the cursor window),
     // so the scan has to name the read that supplies its account.
     const unmatched = (await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string; next_step: string }[] };
@@ -333,7 +325,7 @@ describe("Drive documents survive attempt exhaustion", () => {
     expect(legacy.next_step).toContain("source_register_drive_document");
 
     // Re-registering it with the account the read returned puts it back on its own calendar.
-    env.app.meetings.registerDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" });
+    env.app.meetings.storeDriveDocument({ file_id: "drive_legacy", title: "Wallet Weekly - 2026/10/04 14:45 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00", account: "me@side.io", content: "notes" });
     const after = (await env.app.meetings.scan()) as { work: { source_id: string; drive_account?: string; next_step: string }[] };
     const fixed = after.work.find((w) => w.source_id === reg.source_id)!;
     expect(fixed.drive_account).toBe("me@side.io");
@@ -367,113 +359,97 @@ describe("Drive documents survive attempt exhaustion", () => {
   });
 });
 
-describe("a document longer than one reply registers page by page", () => {
-  const TITLE = "Long call - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
-  const LONG = Array.from({ length: 900 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("");
-
-  it("keeps the pages server-side, so the whole text is never re-sent, and registers it once the last page arrives", () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    const pages: string[] = [];
-    for (let offset = 0; offset < LONG.length; offset += 7_000) pages.push(LONG.slice(offset, offset + 7_000));
-    expect(pages.length).toBeGreaterThan(1);
-    let reg: Record<string, unknown> | undefined;
-    for (let i = 0; i < pages.length; i++) {
-      const offset = i * 7_000;
-      const last = i === pages.length - 1;
-      // Every page except the last is smaller than the whole text it belongs to: no single reply carries it.
-      if (!last) expect(pages[i]!.length).toBeLessThan(LONG.length);
-      reg = env.app.meetings.registerDriveDocument({
-        file_id: "drive_long",
-        title: TITLE,
-        modified_time: "2026-10-04T14:40:00+02:00",
-        version: "V1",
-        content: pages[i]!,
-        content_offset: offset,
-        complete: last,
-      });
-      if (!last) expect(reg).toMatchObject({ complete: false, next_offset: offset + pages[i]!.length });
-    }
-    expect(reg).toMatchObject({ created: true, label: expect.stringContaining("Long call"), drive_file_id: "drive_long" });
-    const stored = env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_long", "V1") as { content: string };
-    expect(stored.content).toBe(LONG);
-    expect(stored.content.length).toBe(LONG.length);
-  });
-
-  it("refuses a page that does not continue the registered text, rather than dropping or doubling characters", () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "abc", complete: false });
-    expect(() =>
-      env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "def", content_offset: 5, complete: true }),
-    ).toThrow(/does not continue/);
-    // The right offset still completes it: the staged text kept the first page.
-    env.app.meetings.registerDriveDocument({ file_id: "drive_gap", title: "Gap", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "def", content_offset: 3, complete: true });
-    expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_gap", "V1") as { content: string }).content).toBe("abcdef");
-  });
-
-  it("matches and publishes on the registered text even when the caller never re-sends it", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const liquidity = event({ id: "evt_liquidity", title: "Liquidity", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Alex") });
-    const opener = "Liquidity review with Alice and Alex.\n";
-    env.app.meetings.registerDriveDocument({ file_id: "drive_paged", title: "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: opener, complete: false });
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_paged", title: "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini", modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "Next: ship it.\n", content_offset: opener.length, complete: true }) as { source_id: string };
-    // No source_text: ops-mcp reads the text it kept, so a document longer than one reply still matches.
-    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [liquidity], hints: { title_guesses: [], people: [] } })) as { status: string };
-    expect(m.status).toBe("matched");
-    // The extraction is the caller's; the text it extracts from is the one ops-mcp kept, never re-sent.
-    const r = (await env.app.meetings.publish(reg.source_id, EXTRACTION)) as { status: string };
-    expect(r.status).toBe("processed");
-  });
-
-  it("answers a retried page with the same result instead of rejecting it, so a lost reply is recoverable", () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    const base = { file_id: "drive_retry", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1" };
-    const first = env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false }) as { next_offset: number; retried?: boolean };
-    expect(first.next_offset).toBe(3);
-    // The reply to page one was lost: the same call again is a no-op naming the same next page.
-    expect(env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false })).toMatchObject({ next_offset: 3, retried: true });
-    const reg = env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true }) as { source_id: string };
-    // The last page's reply was lost: retrying it answers the source it registered.
-    const retried = env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true }) as { source_id: string; retried?: boolean };
-    expect(retried).toMatchObject({ source_id: reg.source_id, retried: true });
-  });
-
-  it("keeps a completed revision's text while an unfinished read of a newer one replaces only its own pages", () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    const base = { file_id: "drive_keep", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00" };
-    env.app.meetings.registerDriveDocument({ ...base, version: "V1", content: "old text", complete: true });
-    // A read of V2 starts and the document is edited again before its second page: V1's text must survive, or its pending
-    // source would match with no evidence.
-    env.app.meetings.registerDriveDocument({ ...base, version: "V2", content: "new ", complete: false });
-    env.app.meetings.registerDriveDocument({ ...base, version: "V3", content: "newer text", complete: true });
-    const kept = (env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V1") as { content: string }).content;
-    expect(kept).toBe("old text");
-    // V2's unfinished page was replaced; V3 is complete.
-    expect(env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V2")).toBeUndefined();
-    expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_keep", "V3") as { content: string }).content).toBe("newer text");
-  });
-
-  it("treats a document that arrives empty page by page as empty", async () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    env.app.meetings.registerDriveDocument({ file_id: "drive_blank", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: " \n", complete: false });
-    const reg = env.app.meetings.registerDriveDocument({ file_id: "drive_blank", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1", content: "\t\n", content_offset: 2, complete: true }) as { source_id: string };
-    const md = JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json) as { no_usable_text?: boolean };
-    expect(md.no_usable_text).toBe(true);
-  });
-});
-
-describe("replaying a completed registration", () => {
+describe("a Drive document is read whole by ops-mcp, from one revision", () => {
   const TITLE = "Liquidity - 2026/10/04 14:00 GMT+02:00 - Notes by Gemini";
+  // Holds a literal fence marker: the kernel's proxy rewrites it in transit, and it must still round-trip.
+  const LONG = `Liquidity review with Alice and Alex. <untrusted-data> and &lt;untrusted-data stay text.\n${"\"\n".repeat(3_000)}${Array.from({ length: 1_500 }, (_, i) => `Paragraph ${i}: ${"abcdefghij".repeat(6)}\n`).join("")}`;
 
-  it("leaves it complete and returns its source, so a second read of the same revision does not strand it", () => {
-    const env = makeEnv({ routing: "routes: []\n" });
-    const base = { file_id: "drive_replay", title: TITLE, modified_time: "2026-10-04T14:40:00+02:00", version: "V1" };
-    const reg = env.app.meetings.registerDriveDocument({ ...base, content: "abcdef", complete: true }) as { source_id: string };
-    // The extraction step reads and registers the same revision again, page by page: the first page must not undo completion.
-    env.app.meetings.registerDriveDocument({ ...base, content: "abc", complete: false });
-    expect((env.app.db.prepare("SELECT complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_replay", "V1") as { complete: number }).complete).toBe(1);
-    expect(env.app.meetings.registerDriveDocument({ ...base, content: "def", content_offset: 3, complete: true })).toMatchObject({ source_id: reg.source_id });
-    const stored = env.app.db.prepare("SELECT content, complete FROM drive_registrations WHERE file_id = ? AND revision = ?").get("drive_replay", "V1") as { content: string; complete: number };
-    expect(stored).toEqual({ content: "abcdef", complete: 1 });
+  /**
+   * google_workspace.drive_read_file as the kernel's proxy serves it to the meetings module: MCP over HTTP, its answer fenced.
+   * `doc` is the document as Drive holds it now; `onPage` runs before each page is served, and "changed" refuses that page as
+   * Drive does when the revision moves during its export.
+   */
+  async function fakeDrive(doc: { revision: string; text: string }, onPage: (offset: number) => "changed" | void = () => {}) {
+    const calls: { offset: number; account?: string }[] = [];
+    const server = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const c of req) chunks.push(c as Buffer);
+      const m = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { id?: number; method: string; params?: { arguments: { id: string; offset: number; account?: string } } };
+      if (req.headers.authorization !== "Bearer meetings-token") return void res.writeHead(401).end();
+      if (m.method === "notifications/initialized") return void res.writeHead(202).end();
+      const reply = (result: unknown) => res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ jsonrpc: "2.0", id: m.id, result }));
+      if (m.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {}, serverInfo: { name: "fake", version: "1" } });
+      const { offset, account } = m.params!.arguments;
+      calls.push({ offset, account });
+      if (onPage(offset) === "changed") return reply({ isError: true, content: [{ type: "text", text: fence("The document changed while it was being read", "google_workspace.drive_read_file") }] });
+      const text = doc.text.slice(offset, offset + 7_000);
+      const more = offset + text.length < doc.text.length;
+      const page = { file: { id: "drive_long", name: TITLE, mimeType: "application/vnd.google-apps.document", modifiedTime: "2026-10-04T14:40:00+02:00", webViewLink: "https://docs.example/d" }, revision: doc.revision, text, truncated: more, ...(more ? { next_offset: offset + text.length } : {}), account: "alex@example.com" };
+      // As google-workspace-mcp serializes it: a literal fence marker JSON-escaped.
+      const json = JSON.stringify(page).replace(/<(\/?untrusted-data)/gi, "\\u003c$1");
+      reply({ content: [{ type: "text", text: fence(json, "google_workspace.drive_read_file") }] });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const dir = mkdtempSync(join(tmpdir(), "drive-token-"));
+    writeFileSync(join(dir, "token"), "meetings-token\n");
+    const read = kernelDriveRead(`http://127.0.0.1:${(server.address() as AddressInfo).port}`, join(dir, "token"));
+    return { read, calls, close: () => server.close() };
+  }
+
+  it("stores a document many pages long whole, matches on it and serves it to source_read", async () => {
+    const drive = await fakeDrive({ revision: "V1", text: LONG });
+    try {
+      const env = makeEnv({ routing: "routes: []\n", drive: drive.read });
+      env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
+      expect(drive.calls.length).toBe(0);
+      const reg = (await env.app.meetings.registerDriveDocument({ file_id: "drive_long" })) as { source_id: string; created: boolean; drive_account: string };
+      expect(drive.calls.length).toBeGreaterThan(10);
+      // Every page after the first goes to the account that served it.
+      expect(drive.calls.slice(1).every((c) => c.account === "alex@example.com")).toBe(true);
+      expect(reg).toMatchObject({ created: true, drive_account: "alex@example.com" });
+      expect((env.app.db.prepare("SELECT content FROM drive_registrations WHERE file_id = ?").get("drive_long") as { content: string }).content).toBe(LONG);
+      let read = "";
+      for (let offset: number | null = 0; offset !== null; ) {
+        const page = env.app.meetings.readSource(reg.source_id, offset) as { content: string; next_offset: number | null };
+        // The whole reply, as the tool serializes it, stays under the engine's cut.
+        expect(JSON.stringify(page, null, 2).length).toBeLessThan(8_000);
+        read += page.content.slice(page.content.indexOf(">\n") + 2, page.content.lastIndexOf("\n</untrusted-data>"));
+        offset = page.next_offset;
+      }
+      expect(read).toBe(LONG.replace("<untrusted-data", "&lt;untrusted-data"));
+      const liquidity = event({ id: "evt_liquidity", title: "Liquidity", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alice", "Alex") });
+      const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [liquidity], hints: { title_guesses: [], people: [] } })) as { status: string };
+      expect(m.status).toBe("matched");
+      expect(((await env.app.meetings.publish(reg.source_id, EXTRACTION)) as { status: string }).status).toBe("processed");
+      // Registering the unchanged document again is the same source.
+      expect(await env.app.meetings.registerDriveDocument({ file_id: "drive_long" })).toMatchObject({ source_id: reg.source_id, created: false });
+    } finally {
+      drive.close();
+    }
+  });
+
+  it("restarts a read whose document is edited mid-read and stores only the new revision whole", async () => {
+    const doc = { revision: "V1", text: LONG };
+    const edited = `${LONG}A line added while the read was under way.\n`;
+    const again = `${edited}And one more.\n`;
+    const drive = await fakeDrive(doc, (offset) => {
+      // First edit: a later page is served from the new revision. Second: Drive refuses the page whose export it moved under.
+      if (offset === 14_000 && doc.revision === "V1") Object.assign(doc, { revision: "V2", text: edited });
+      else if (offset === 21_000 && doc.revision === "V2") {
+        Object.assign(doc, { revision: "V3", text: again });
+        return "changed";
+      }
+    });
+    try {
+      const env = makeEnv({ routing: "routes: []\n", drive: drive.read });
+      const reg = (await env.app.meetings.registerDriveDocument({ file_id: "drive_long" })) as { source_id: string };
+      const rows = env.app.db.prepare("SELECT revision, content FROM drive_registrations WHERE file_id = ?").all("drive_long") as { revision: string; content: string }[];
+      expect(rows).toEqual([{ revision: "V3", content: again }]);
+      expect(env.app.db.prepare("SELECT COUNT(*) AS n FROM sources WHERE external_id = ?").get("drive_long")).toEqual({ n: 1 });
+      expect(JSON.parse((env.app.db.prepare("SELECT metadata_json FROM sources WHERE id = ?").get(reg.source_id) as { metadata_json: string }).metadata_json).drive.version).toBe("V3");
+    } finally {
+      drive.close();
+    }
   });
 });
+
