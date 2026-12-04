@@ -41,7 +41,7 @@ function fake() {
   return { store: store as unknown as SourceStore, tables, scopes, issues };
 }
 
-const pr = (number: number, updatedAt: string, extra: Record<string, any> = {}) => ({
+const pr = (number: number, updatedAt: string, extra: Record<string, any> = {}): any => ({
   number, url: `https://github.com/o/a/pull/${number}`, title: `PR ${number}`, state: "MERGED", isDraft: false, createdAt: "2026-11-20T09:00:00Z", updatedAt, mergedAt: "2026-11-21T09:00:00Z", closedAt: "2026-11-21T09:00:00Z",
   additions: 10, deletions: 2, changedFiles: 3, headRefOid: `head${number}`, baseRefName: "main", mergeCommit: { oid: `merge${number}` }, author: { login: "ann", __typename: "User", databaseId: 1 }, mergedBy: { login: "bob" },
   labels: { nodes: [{ name: "port" }] }, fc: { totalCount: 2, nodes: [{ commit: { authoredDate: "2026-11-19T10:00:00Z", committedDate: "2026-11-19T10:05:00Z" } }] },
