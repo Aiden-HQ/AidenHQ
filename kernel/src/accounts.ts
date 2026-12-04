@@ -14,7 +14,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { dirname, join } from "node:path";
 import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
-import { createAppAccess, type Manifest, type SharedApp } from "../../modules/apps-platform/src/app-access.ts";
+import { createAppAccess, type AppAccessDeps, type Manifest, type SharedApp } from "../../modules/apps-platform/src/app-access.ts";
 import { createTestSessions } from "./test-session.ts";
 import { AccountError, authCore, authSecret, forwardedProto, GATE_HEADER, inboundCookies, openAuthDb, outboundCookie, secretIs, EDGE_HEADER, type Log } from "./auth-rules.ts";
 import { readBody, safeEqual, sha256 } from "./http.ts";
@@ -168,10 +168,8 @@ interface AccountsOptions {
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
   manifest?: (app: string) => Promise<Manifest>;
-  /** An in-app request arrived: logged as the event that wakes the app-request routine (main.ts). */
-  requested?: (app: string, id: string) => void;
-  /** Runs an app's "App feedback: <app>" routine (app-access.ts notify). */
-  feedbackWake?: (app: string, count: number) => Promise<boolean>;
+  /** The app intake's hooks to the rest of the kernel (app-access.ts AppAccessDeps; main.ts wires them). */
+  intake?: Pick<AppAccessDeps, "requested" | "askable" | "actionOf" | "asked">;
   /** A task as the control plane has it now (the test user's own task check). */
   task?: (id: string) => Promise<{ id: string; identifier?: string | null; status?: string; assigneeAgentId?: string | null } | undefined>;
   log: Log;
@@ -274,8 +272,7 @@ export async function openAccounts(o: AccountsOptions) {
     testAccount: (email) => testSessions.isTestAccount(email),
     ...(o.manifest ? { manifest: o.manifest } : {}),
     exported: changed,
-    ...(o.requested ? { requested: o.requested } : {}),
-    ...(o.feedbackWake ? { feedbackWake: o.feedbackWake } : {}),
+    ...o.intake,
     log,
   });
   const auth = betterAuth(rules.options);
@@ -711,12 +708,11 @@ export async function openAccounts(o: AccountsOptions) {
     apps,
 
     /**
-     * Every minute and at start: each shared app's manifest from apps-mcp, held-back feedback wakes, then the gate's accounts.json
+     * Every minute and at start: each shared app's manifest from apps-mcp, then the gate's accounts.json
      * (also how a removed app's rows leave and a failed write is retried). Never throws.
      */
     async syncGate(): Promise<void> {
       await apps.refreshManifests().catch((err) => log.warn({ err: String(err) }, "manifest refresh failed"));
-      await apps.wakePending().catch((err) => log.warn({ err: String(err) }, "app-request wakes failed"));
       // ignore: a failed export is logged inside changed()
       await changed().catch(() => {});
     },

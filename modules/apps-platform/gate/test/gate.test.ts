@@ -40,7 +40,7 @@ writeFileSync(ACCOUNTS, JSON.stringify({ accounts: [
   other: { default: "blocked", roles: { "viewer@example.com": "member" } },
 } }));
 const listen = (s) => new Promise((r) => s.listen(0, "127.0.0.1", () => r(s.address().port)));
-let jwksSrv, app, gate, gatePort, seen;
+let jwksSrv, app, gate, gatePort, seen, cfg;
 before(async () => {
   jwksSrv = createServer((_q, s) => s.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ keys: [{ ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "RS256" }] })));
   const jwksPort = await listen(jwksSrv);
@@ -56,7 +56,7 @@ before(async () => {
     s.writeHead(200, { "content-type": "application/json", "cache-control": "public, max-age=3600", "cdn-cache-control": "max-age=3600", "cloudflare-cdn-cache-control": "max-age=3600", "set-cookie": ["__Secure-better-auth.session_token=planted; Domain=example.com", "theme=dark"] }).end(JSON.stringify(q.headers));
   });
   const appPort = await listen(app);
-  const cfg = {
+  cfg = {
     login: "access", issuer: ISSUER, certs_url: `http://127.0.0.1:${jwksPort}/cdn-cgi/access/certs`, owner_email: "Squat@Example.com",
     accounts_file: ACCOUNTS, identity_key_file: KEY, my_apps: { host: "apps.example.com", aud: "aud-apps" },
     hosts: {
@@ -435,6 +435,42 @@ test("header-jwt: the front door's token for this host signs a person in; wrong 
   } finally {
     cookieApp.close();
     cookieApp.closeAllConnections();
+    g.close();
+    g.closeAllConnections();
+  }
+});
+
+// The intake: the gate names the verified visitor and passes on only the kind's own fields; a reply is read by id as that
+// visitor (the kernel answers only their own); a preview has no intake.
+test("POST /.aidenhq/ask files as the verified visitor; GET /.aidenhq/ask/<id> reads as them", async () => {
+  const sent = [];
+  const g = createGate({ config: () => ({ ...cfg, auth_url: "http://kernel.test" }), log: () => {}, fetch: async (url, init) => {
+    if (!String(url).startsWith("http://kernel.test/")) return fetch(url, init);
+    sent.push([new URL(String(url)).pathname, JSON.parse(String(init.body))]);
+    return new Response(JSON.stringify({ id: "req_0123456789ab", status: "open" }), { status: 200 });
+  } });
+  const port = await listen(g);
+  const go = (method, path, body, origin = "https://roadmap.example.com") => new Promise((resolve, reject) => {
+    const q = request({ host: "127.0.0.1", port, method, path, headers: { host: "roadmap.example.com", origin, "content-type": "application/json", "cf-access-jwt-assertion": token({ email: "viewer@example.com" }) } }, (r) => {
+      let b = "";
+      r.on("data", (c) => (b += c)).on("end", () => resolve({ status: r.statusCode, body: b }));
+    });
+    q.on("error", reject);
+    q.end(body === undefined ? undefined : JSON.stringify(body));
+  });
+  try {
+    assert.equal((await go("POST", "/.aidenhq/ask", { text: "why?", email: "owner@example.com" })).status, 200); // its own email field is dropped
+    assert.equal((await go("POST", "/.aidenhq/ask", { action: "nudge_reviewer", inputs: { pr: "7" } })).status, 200);
+    assert.equal((await go("POST", "/.aidenhq/ask", { kind: "feedback" })).status, 200);
+    assert.equal((await go("POST", "/.aidenhq/ask", { text: "why?" }, "https://evil.example")).status, 403);
+    assert.equal((await go("GET", "/.aidenhq/ask/req_0123456789ab")).status, 200);
+    assert.deepEqual(sent, [
+      ["/.auth/api/app-request/new", { email: "viewer@example.com", app: "roadmap", kind: "ask", text: "why?" }],
+      ["/.auth/api/app-request/new", { email: "viewer@example.com", app: "roadmap", kind: "action", action: "nudge_reviewer", inputs: { pr: "7" } }],
+      ["/.auth/api/app-request/new", { email: "viewer@example.com", app: "roadmap", kind: "feedback" }],
+      ["/.auth/api/app-request/one", { email: "viewer@example.com", app: "roadmap", id: "req_0123456789ab" }],
+    ]);
+  } finally {
     g.close();
     g.closeAllConnections();
   }

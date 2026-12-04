@@ -89,9 +89,9 @@ describe.if(!!process.env.AIDENHQ_BROWSER_E2E)("the browser image renders (end t
   });
 
   // The test-user page canary, end to end: a real fixture page with a real "Send feedback" form whose own JavaScript posts
-  // /api/intake (returning a reference) and then /.aidenhq/notify, a real handoff that sets the listener's host-only cookie,
+  // /api/intake (returning a reference) and then /.aidenhq/ask, a real handoff that sets the listener's host-only cookie,
   // and the real renderer on the canary network. The page's own JS is what runs; nothing calls the app on its behalf.
-  it("app_page_canary: the page's own JS posts /.aidenhq/notify, and the canary reads notify: fired with the reference", () => {
+  it("app_page_canary: the page's own JS posts /.aidenhq/ask, and the canary reads notify: fired with the reference", () => {
     // A bridge of the test's own, never the host's aidenhq-canary: that one has inter-container traffic off, so the browser
     // could not reach the fixture at all, and creating it here (or reusing it) would leave a production-named, unguarded
     // network on a developer's host for ops/vm/canary-net.sh to trip over.
@@ -106,7 +106,7 @@ const app = http.createServer((req, res) => {
     res.writeHead(302, { location: "/intake", "set-cookie": ["__Host-aidenhq-canary.session=tok.sig; Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=900"] });
     return res.end();
   }
-  if (req.url === "/.aidenhq/notify") { res.writeHead(204); return res.end(); }
+  if (req.url === "/.aidenhq/ask") { res.writeHead(200, { "content-type": "application/json" }); return res.end(JSON.stringify({ id: "1", status: "open" })); }
   if (req.url === "/api/intake") {
     res.writeHead(200, { "content-type": "application/json" });
     return res.end(JSON.stringify({ reference: "TEST-RT-2026-11-24-9" }));
@@ -119,7 +119,7 @@ const app = http.createServer((req, res) => {
       "<script>document.getElementById('f').addEventListener('submit', async (e) => { e.preventDefault();" +
       "const t = document.querySelector('textarea').value;" +
       "const r = await fetch('/api/intake', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({text:t}) });" +
-      "const j = await r.json(); await fetch('/.aidenhq/notify', { method: 'POST' });" +
+      "const j = await r.json(); await fetch('/.aidenhq/ask', { method: 'POST', headers: {'content-type':'application/json'}, body: JSON.stringify({kind:'feedback'}) });" +
       "document.getElementById('out').textContent = 'Thanks. Reference ' + j.reference; });</script>");
   }
   res.writeHead(404); res.end();
@@ -137,12 +137,12 @@ app.listen(8080, "0.0.0.0");
       const r = JSON.parse(docker(renderArgs(testNet, IMAGE, CANARY_SCRIPT), JSON.stringify(input))) as { error?: string; notify?: string; notifyStatus?: number | null; reference?: string | null; finalUrl?: string; pageTitle?: string; png?: string };
       console.log(JSON.stringify({ ...r, png: r.png ? `${r.png.length} b64 chars` : undefined }));
       expect(r.error).toBeUndefined();
-      expect(r).toMatchObject({ notify: "fired", notifyStatus: 204, reference: "TEST-RT-2026-11-24-9", pageTitle: "Roadmap Keeper" });
+      expect(r).toMatchObject({ notify: "fired", notifyStatus: 200, reference: "TEST-RT-2026-11-24-9", pageTitle: "Roadmap Keeper" });
       expect(r.finalUrl).toMatch(/roadmap-keeper\.canary\.localhost:8080\/intake/);
       expect(Buffer.from(r.png!, "base64").subarray(1, 4).toString()).toBe("PNG");
       // The page's own requests reached it, with the host-only cookie the handoff set; the canary never calls the app itself.
       const seen = JSON.parse(docker(["exec", page, "node", "-e", "fetch('http://127.0.0.1:8080/__seen').then(r=>r.text()).then(t=>process.stdout.write(t))"])) as { method: string; url: string; cookie: string }[];
-      expect(seen.find((x) => x.method === "POST" && x.url === "/.aidenhq/notify")).toMatchObject({ cookie: "__Host-aidenhq-canary.session=tok.sig" });
+      expect(seen.find((x) => x.method === "POST" && x.url === "/.aidenhq/ask")).toMatchObject({ cookie: "__Host-aidenhq-canary.session=tok.sig" });
       expect(seen.find((x) => x.method === "POST" && x.url === "/api/intake")).toBeTruthy();
     } finally {
       docker(["rm", "-f", page]);

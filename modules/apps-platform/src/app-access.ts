@@ -1,8 +1,8 @@
 // App access (docs/design/access.md), the apps platform's, run in the kernel's process (accounts.ts, signin.ts: the gate's
 // access listener on 127.0.0.1:3129 calls it): per-app roles by email, each app's default,
-// the change log, and in-app requests, in the accounts DB (data/kernel/auth/auth.db; lean 3g: the kernel is its one opener). Keyed by app name: an app that leaves
+// the change log, and the in-app intake (app_requests: ask, action, access, feedback), in the accounts DB (data/kernel/auth/auth.db; lean 3g: the kernel is its one opener). Keyed by app name: an app that leaves
 // gate.json takes every row with it. The gate enforces only `blocked`; the app decides what other roles may do.
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 /** The kernel's pino-style log (kernel/src/auth-rules.ts Log). */
 type Log = { info: (o: object, m: string) => void; warn: (o: object, m: string) => void; error: (o: object, m: string) => void };
@@ -31,11 +31,30 @@ interface MemberAccount {
   disabled: boolean;
 }
 type RequestStatus = "open" | "done" | "declined" | "answered";
+/** ask: free text and action: a declared action, both for the app's owning agent's fast lane; access: a role request (the App
+ * builder); feedback: the app's own intake got something (its owning agent's routine, through the `app.feedback` event). */
+type RequestKind = "ask" | "action" | "access" | "feedback";
+/** An ask or action as the kernel hands it to the app's owning agent (posted on the app task as that viewer's line). */
+export interface Asked {
+  app: string;
+  id: string;
+  /** The viewer's thread on the app task (viewerOf). */
+  viewer: string;
+  email: string;
+  role: string;
+  kind: "ask" | "action";
+  text: string;
+  action?: { name: string; does: string; inputs: Record<string, string> };
+}
+/** One viewer's thread id on one app: a short hash, so a tag can carry it. */
+const viewerOf = (app: string, email: string) => createHash("sha256").update(`${app}\n${email}`).digest("hex").slice(0, 10);
+const clean = (s: string) => s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim();
 
-interface AppAccessDeps {
+export interface AppAccessDeps {
   db: DatabaseSync;
-  /** The shared apps by name (undefined: gate.json unreadable, so nothing is pruned) and whether login is password. */
-  gate: () => { password: boolean; apps?: Record<string, SharedApp> } | undefined;
+  /** The shared apps by name (undefined: gate.json unreadable, so nothing is pruned), the door apps (an admin opens them
+   * unshared) and whether login is password. */
+  gate: () => { password: boolean; apps?: Record<string, SharedApp>; door?: { apps: string[] } } | undefined;
   /** The account with this (lowercase) email, if any. */
   account: (email: string) => MemberAccount | undefined;
   /**
@@ -52,10 +71,14 @@ interface AppAccessDeps {
   manifest?: (app: string) => Promise<Manifest>;
   /** Writes accounts.json and resolves once the gate's file has every change made before the call; throws if it can't. */
   exported: () => Promise<void>;
-  /** Logs the request's `app.request` event, which wakes the app-request routine (main.ts). */
-  requested?: (app: string, id: string) => void;
-  /** Runs the app's "App feedback: <app>" routine (its registry's agent) with the count; true once it went through. */
-  feedbackWake?: (app: string, count: number) => Promise<boolean>;
+  /** Logs an access request's `app.request` event (the App builder's routine) or a feedback item's `app.feedback` (its owning agent's). */
+  requested?: (app: string, id: string, kind: "access" | "feedback") => void;
+  /** Whether the app has an owning agent with a fast lane and an app task to answer asks and actions. */
+  askable?: (app: string) => boolean;
+  /** The app's declared action by name (its registry `actions`), if it has one. */
+  actionOf?: (app: string, name: string) => Promise<{ inputs: string[]; does: string } | undefined>;
+  /** Hands an ask or action to the app's owning agent (main.ts posts it on the app task); throws when it couldn't. */
+  asked?: (a: Asked) => Promise<void>;
   log: Log;
 }
 
@@ -68,25 +91,29 @@ export class AccessError extends Error {
 }
 
 const RATE = { perHour: 20, openCap: 50 };
-/** At most one feedback wake per app in this long (so 6 an hour); what arrives meanwhile goes in the next (the minute retry fires it). */
-const FEEDBACK_GAP_MS = 10 * 60_000;
+const INPUT_MAX = 500;
+/** An ask's thread history reaches a day back (chat-lane's lane): older unanswered asks are closed. */
+const ASK_TTL_MS = 24 * 3600_000;
 
 export function createAppAccess(d: AppAccessDeps) {
   const { db, log } = d;
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_roles (app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, set_by TEXT NOT NULL, at TEXT NOT NULL, PRIMARY KEY (app, email));
     CREATE TABLE IF NOT EXISTS app_defaults (app TEXT PRIMARY KEY, role TEXT NOT NULL CHECK (role != 'admin'), set_by TEXT NOT NULL, at TEXT NOT NULL);
-    CREATE TABLE IF NOT EXISTS app_requests (id TEXT PRIMARY KEY, app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, context TEXT, at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT);
+    CREATE TABLE IF NOT EXISTS app_requests (id TEXT PRIMARY KEY, app TEXT NOT NULL, email TEXT NOT NULL, role TEXT NOT NULL, text TEXT NOT NULL, context TEXT, at TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'open', reply TEXT, kind TEXT NOT NULL DEFAULT 'access');
     CREATE TABLE IF NOT EXISTS app_access_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT NOT NULL, app TEXT NOT NULL, subject TEXT NOT NULL, before TEXT, after TEXT, by TEXT NOT NULL, asked_by TEXT, request_id TEXT);
     CREATE INDEX IF NOT EXISTS app_requests_app ON app_requests (app, status);
     DROP TABLE IF EXISTS app_access;`);
+  // Rows from before kinds were all requests to the App builder: they stay access items, answered as before.
+  if (!(db.prepare("PRAGMA table_info(app_requests)").all() as { name: string }[]).some((c) => c.name === "kind")) db.exec("ALTER TABLE app_requests ADD COLUMN kind TEXT NOT NULL DEFAULT 'access'");
 
   /** The last good manifest per app (a failed fetch keeps it; before the first, no custom role is known). */
   const manifests = new Map<string, Manifest>();
   const now = () => new Date().toISOString();
   const apps = () => d.gate()?.apps ?? {};
+  /** A shared app, or a door app (fronted by the gate for AidenHQ admins only, so it has no host or default of its own). */
   const appOf = (app: string): SharedApp => {
-    const a = Object.hasOwn(apps(), app) ? apps()[app] : undefined;
+    const a = Object.hasOwn(apps(), app) ? apps()[app] : (d.gate()?.door?.apps ?? []).includes(app) ? { host: "" } : undefined;
     if (!a) throw new AccessError(404, "no such app");
     return a;
   };
@@ -132,8 +159,9 @@ export function createAppAccess(d: AppAccessDeps) {
 
   /** Every app's rows gone when it leaves gate.json (never while gate.json is unreadable). */
   function prune() {
-    const present = d.gate()?.apps;
-    if (!present) return;
+    const g = d.gate();
+    if (!g?.apps) return;
+    const present: Record<string, unknown> = { ...Object.fromEntries((g.door?.apps ?? []).map((a) => [a, true])), ...g.apps };
     const known = new Set<string>();
     for (const t of ["app_roles", "app_defaults", "app_requests", "app_access_log"]) for (const r of db.prepare(`SELECT DISTINCT app FROM ${t}`).all() as { app: string }[]) known.add(r.app);
     for (const app of known) {
@@ -183,24 +211,23 @@ export function createAppAccess(d: AppAccessDeps) {
     }
   }
 
-  const insertRequest = (app: string, email: string, role: string, text: string, context: string | null) => {
+  const insertRequest = (app: string, email: string, role: string, kind: RequestKind, text: string, context: string | null) => {
     const id = `req_${randomBytes(6).toString("hex")}`;
-    db.prepare("INSERT INTO app_requests (id, app, email, role, text, context, at) VALUES (?, ?, ?, ?, ?, ?, ?)").run(id, app, email, role, text, context, now());
-    d.requested?.(app, id);
-    return { id, status: "open" as const };
+    db.prepare("INSERT INTO app_requests (id, app, email, role, text, context, at, kind) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(id, app, email, role, text, context, now(), kind);
+    return id;
   };
   const openCount = (app: string) => (db.prepare("SELECT count(*) AS n FROM app_requests WHERE app = ? AND status = 'open'").get(app) as { n: number }).n;
 
-  /** Feedback notices per app since its last wake (memory: a restart drops them; the agent's scheduled run is the backstop). */
-  const feedback = new Map<string, { pending: number; last: number }>();
-  /** Runs the app's feedback routine for its pending notices, at most once per FEEDBACK_GAP_MS; a failed run is retried. */
-  async function wakeFeedback(app: string) {
-    const f = feedback.get(app);
-    if (!d.feedbackWake || !f?.pending || Date.now() - f.last < FEEDBACK_GAP_MS) return;
-    const count = f.pending;
-    Object.assign(f, { pending: 0, last: Date.now() }); // before the await: notices meanwhile wait for the next one
-    const ok = await d.feedbackWake(app, count).catch((err) => (log.warn({ app, err: String(err) }, "app feedback wake failed; retried within a minute"), false));
-    if (!ok) Object.assign(f, { pending: f.pending + count, last: 0 });
+  /** An action's inputs exactly as the app declares them (names), each a short string. */
+  async function actionInputs(app: string, name: string, inputs: unknown): Promise<{ does: string; inputs: Record<string, string> }> {
+    const def = await d.actionOf?.(app, name);
+    if (!def) throw new AccessError(400, `${app} has no action ${name}`);
+    const got = inputs && typeof inputs === "object" && !Array.isArray(inputs) ? (inputs as Record<string, unknown>) : {};
+    const extra = Object.keys(got).filter((k) => !def.inputs.includes(k));
+    const missing = def.inputs.filter((k) => typeof got[k] !== "string");
+    if (extra.length || missing.length) throw new AccessError(400, `${name} takes exactly ${def.inputs.join(", ") || "no inputs"}, each a string`);
+    if (def.inputs.some((k) => String(got[k]).length > INPUT_MAX)) throw new AccessError(400, `each input is at most ${INPUT_MAX} characters`);
+    return { does: def.does, inputs: Object.fromEntries(def.inputs.map((k) => [k, String(got[k])])) };
   }
 
   /** An app's roles with meanings, its default, its assignments and the last 50 changes (the Access page, app_roles). */
@@ -293,8 +320,8 @@ export function createAppAccess(d: AppAccessDeps) {
       // Checked inside the change's transaction: the request is this app's, still open (a reply ends it, so a handled
       // request can't be reused), and its gate-verified requester is an admin of the app now.
       const check = () => {
-        const req = REQUEST_ID.test(requestId) ? (db.prepare("SELECT app, email, status FROM app_requests WHERE id = ?").get(requestId) as { app: string; email: string; status: string } | undefined) : undefined;
-        if (!req || req.app !== app) throw new AccessError(403, `refused: ${requestId} is not a request on ${app}`);
+        const req = REQUEST_ID.test(requestId) ? (db.prepare("SELECT app, email, status FROM app_requests WHERE id = ? AND kind = 'access'").get(requestId) as { app: string; email: string; status: string } | undefined) : undefined;
+        if (!req || req.app !== app) throw new AccessError(403, `refused: ${requestId} is not an access request on ${app}`);
         if (req.status !== "open") throw new AccessError(403, `refused: ${requestId} is already ${req.status}; a new request is needed`);
         if (effectiveRole(app, req.email) !== "admin") throw new AccessError(403, `refused: ${req.email} is not an admin of ${app}; only an app admin's request changes roles`);
         requester = req.email;
@@ -311,61 +338,126 @@ export function createAppAccess(d: AppAccessDeps) {
         .map(([app, a]) => ({ app, host: a.host, default: defaultOf(app), admins: (db.prepare("SELECT email FROM app_roles WHERE app = ? AND role = 'admin' ORDER BY email").all(app) as { email: string }[]).map((r) => r.email) }));
     },
 
-    /** An in-app request from the gate (identity verified there; the role is re-resolved here). */
-    request(app: string, email: string, text: string, context?: string): { id: string; status: "open" } {
+    /**
+     * One item into the app's intake from the gate (identity verified there; the role is re-resolved here). Feedback is
+     * coalesced: one open item per app, its count bumped, so its owning agent wakes once per item it closes. An ask or action
+     * goes to the app's owning agent before it is answered here; one it couldn't be handed to is closed as declined (never
+ * deleted: its line may have reached the thread).
+     */
+    async request(app: string, email: string, r: { kind: RequestKind; text?: string; context?: string; action?: string; inputs?: unknown }): Promise<{ id: string; status: "open" }> {
       const who = asEmail(email);
       const role = effectiveRole(app, who);
       if (role === "blocked") throw new AccessError(403, "this app isn't shared with you");
-      const key = `${app}|${who}`;
-      const t = Date.now();
-      const times = (recent.get(key) ?? []).filter((x) => t - x < 3_600_000);
-      if (times.length >= RATE.perHour) throw new AccessError(429, "too many requests: try again later");
-      if (openCount(app) >= RATE.openCap) throw new AccessError(429, "the app's agent has a backlog: try again later");
-      recent.set(key, [...times, t]);
-      return insertRequest(app, who, role, text, context ?? null);
-    },
-
-    /** The app's page says people sent something into its own intake (the gate names the app and the visitor; no text). */
-    notify(app: string, email: string): { ok: true } {
-      if (effectiveRole(app, asEmail(email)) === "blocked") throw new AccessError(403, "this app isn't shared with you");
-      log.info({ app, email: asEmail(email) }, "app feedback notice"); // who sent it, for abuse
-      const f = feedback.get(app) ?? feedback.set(app, { pending: 0, last: 0 }).get(app)!;
-      f.pending = Math.min(f.pending + 1, 1000);
-      void wakeFeedback(app);
-      return { ok: true };
+      // Every new ask, action or access request counts against the sender's hourly rate and the app's open-item cap.
+      const admit = () => {
+        const key = `${app}|${who}`;
+        const t = Date.now();
+        const times = (recent.get(key) ?? []).filter((x) => t - x < 3_600_000);
+        if (times.length >= RATE.perHour) throw new AccessError(429, "too many requests: try again later");
+        if (openCount(app) >= RATE.openCap) throw new AccessError(429, "the app's agent has a backlog: try again later");
+        recent.set(key, [...times, t]);
+      };
+      if (r.kind === "feedback") {
+        log.info({ app, email: who }, "app feedback notice"); // who sent it, for abuse
+        // An item its agent has already listed (context `read`) takes no more: what comes after its read opens a new one, with a new wake.
+        const cur = db.prepare("SELECT id, text FROM app_requests WHERE app = ? AND kind = 'feedback' AND status = 'open' AND context IS NULL").get(app) as { id: string; text: string } | undefined;
+        if (cur) {
+          db.prepare("UPDATE app_requests SET text = ? WHERE id = ?").run(String(Math.min((Number(cur.text) || 1) + 1, 1000)), cur.id);
+          d.requested?.(app, `${cur.id}:${crypto.randomUUID()}`, "feedback"); // each signal its own event: its routine wakes whether or not its agent lists the item
+          return { id: cur.id, status: "open" };
+        }
+        // No rate or cap here: at most one unread item per app exists, and a refused signal would be a lost wake.
+        const id = insertRequest(app, who, role, "feedback", "1", null);
+        d.requested?.(app, `${id}:${crypto.randomUUID()}`, "feedback");
+        return { id, status: "open" };
+      }
+      if ((r.kind === "ask" || r.kind === "action") && !d.askable?.(app)) throw new AccessError(409, "this app has no agent to answer in it");
+      const act = r.kind === "action" ? await actionInputs(app, String(r.action ?? ""), r.inputs) : undefined;
+      admit();
+      const text = act ? String(r.action) : String(r.text ?? "");
+      const id = insertRequest(app, who, role, r.kind, text, act ? JSON.stringify(act.inputs) : (r.context ?? null));
+      if (r.kind === "access") d.requested?.(app, id, "access");
+      else {
+        try {
+          await d.asked!({ app, id, viewer: viewerOf(app, who), email: who, role, kind: r.kind, text, ...(act ? { action: { name: text, ...act } } : {}) });
+        } catch (err) {
+          // Kept, closed: its line may have reached the thread anyway, and a later reply names it among the asks it read.
+          db.prepare("UPDATE app_requests SET status = 'declined', reply = ? WHERE id = ? AND status = 'open'").run("The app's agent couldn't be reached: ask again.", id);
+          log.warn({ app, err: String((err as Error).message ?? err).slice(0, 200) }, "an ask couldn't reach the app's agent");
+          throw new AccessError(503, "the app's agent can't be reached right now: try again");
+        }
+      }
+      return { id, status: "open" };
     },
 
     /** The owner's own words (checked by the caller) as a request on an app, for its agent. */
     ownerRequest(app: string, ownerEmail: string, text: string): { id: string; status: "open" } {
       appOf(app);
-      return insertRequest(app, asEmail(ownerEmail), "admin", text, "from the owner, through Aiden");
+      const id = insertRequest(app, asEmail(ownerEmail), "admin", "access", text, "from the owner, through Aiden");
+      d.requested?.(app, id, "access");
+      return { id, status: "open" };
     },
 
     /** The visitor's own requests on an app, newest first. */
     mine(app: string, email: string) {
       appOf(app);
-      return db.prepare("SELECT id, text, at, status, reply FROM app_requests WHERE app = ? AND email = ? ORDER BY at DESC, rowid DESC LIMIT 50").all(app, asEmail(email)) as { id: string; text: string; at: string; status: RequestStatus; reply: string | null }[];
+      return db.prepare("SELECT id, kind, text, at, status, reply FROM app_requests WHERE app = ? AND email = ? AND kind != 'feedback' ORDER BY at DESC, rowid DESC LIMIT 50").all(app, asEmail(email)) as { id: string; kind: RequestKind; text: string; at: string; status: RequestStatus; reply: string | null }[];
     },
 
-    /** The app's open requests, oldest first, for its maintaining agent. */
-    open(app: string) {
+    /** One of the visitor's own requests, by id (the app reads its viewer's reply here); anyone else's is no such request. */
+    one(app: string, email: string, id: string) {
       appOf(app);
-      return db.prepare("SELECT id, email, role, text, context, at FROM app_requests WHERE app = ? AND status = 'open' ORDER BY at, rowid LIMIT 50").all(app) as { id: string; email: string; role: string; text: string; context: string | null; at: string }[];
+      const r = REQUEST_ID.test(id) ? db.prepare("SELECT id, kind, status, reply, at FROM app_requests WHERE id = ? AND app = ? AND email = ?").get(id, app, asEmail(email)) : undefined;
+      if (!r) throw new AccessError(404, "no such request");
+      return r as { id: string; kind: RequestKind; status: RequestStatus; reply: string | null; at: string };
     },
 
-    /** The agent's answer: a status and one line the requester sees. */
-    reply(app: string, id: string, status: Exclude<RequestStatus, "open">, reply: string): { ok: true } {
-      const line = reply.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, 300);
-      if (!db.prepare("UPDATE app_requests SET status = ?, reply = ? WHERE id = ? AND app = ? AND status = 'open'").run(status, line, id, app).changes) {
+    /** The app's open access and feedback items, oldest first, for its maintaining agent (asks and actions are its lane's). */
+    open(app: string, kinds: ("access" | "feedback")[] = ["access", "feedback"]) {
+      appOf(app);
+      const rows = db.prepare(`SELECT id, kind, email, role, text, context, at FROM app_requests WHERE app = ? AND status = 'open' AND kind IN (${kinds.map(() => "?").join(", ")}) ORDER BY at, rowid LIMIT 50`).all(app, ...kinds) as { id: string; kind: RequestKind; email: string; role: string; text: string; context: string | null; at: string }[];
+      // The feedback items its agent now has in hand: a signal after this opens a new item (and wake) instead of joining them.
+      for (const r of rows) if (r.kind === "feedback") db.prepare("UPDATE app_requests SET context = 'read' WHERE id = ?").run(r.id);
+      return rows;
+    },
+
+    /** The agent's answer to an access or feedback item: a status and one line the requester sees. */
+    reply(app: string, id: string, status: Exclude<RequestStatus, "open">, reply: string, kinds: ("access" | "feedback")[] = ["access", "feedback"]): { ok: true } {
+      const line = clean(reply).slice(0, 300);
+      if (!db.prepare(`UPDATE app_requests SET status = ?, reply = ? WHERE id = ? AND app = ? AND status = 'open' AND kind IN (${kinds.map(() => "?").join(", ")})`).run(status, line, id, app, ...kinds).changes) {
         const exists = db.prepare("SELECT 1 FROM app_requests WHERE id = ? AND app = ?").get(id, app);
-        throw new AccessError(exists ? 409 : 404, exists ? `request ${id} is already answered` : `no request ${id} on ${app}`);
+        throw new AccessError(exists ? 409 : 404, exists ? `request ${id} is already answered, or isn't yours to answer (an ask is its agent's chat's, feedback its owning agent's)` : `no request ${id} on ${app}`);
       }
       return { ok: true };
     },
 
-    /** Each minute: feedback held back by the gap. */
-    async wakePending() {
-      for (const app of feedback.keys()) await wakeFeedback(app);
+    /**
+     * Every viewer thread with an open ask or action, with those asks' ids: what the owning agents' fast lanes answer. An ask a
+     * day old with no answer is closed as unanswered (its thread's history no longer reaches it), so the viewer knows to ask again.
+     */
+    threads(): { app: string; viewer: string; open: string[] }[] {
+      db.prepare("UPDATE app_requests SET status = 'declined', reply = 'No answer came in time: ask again.' WHERE status = 'open' AND kind IN ('ask', 'action') AND at < ?").run(new Date(Date.now() - ASK_TTL_MS).toISOString());
+      const out = new Map<string, { app: string; viewer: string; open: string[] }>();
+      for (const r of db.prepare("SELECT id, app, email FROM app_requests WHERE status = 'open' AND kind IN ('ask', 'action') ORDER BY rowid").all() as { id: string; app: string; email: string }[]) {
+        const viewer = viewerOf(r.app, r.email);
+        const t = out.get(`${r.app}|${viewer}`) ?? out.set(`${r.app}|${viewer}`, { app: r.app, viewer, open: [] }).get(`${r.app}|${viewer}`)!;
+        t.open.push(r.id);
+      }
+      return [...out.values()];
+    },
+
+    /**
+     * The owning agent's lane answered a viewer's thread: the asks its turn read are answered with this reply. Only requests
+     * of that thread are accepted.
+     */
+    answer(app: string, viewer: string, requests: string[], reply: string): { answered: number } {
+      let n = 0;
+      for (const request of requests) {
+        const r = REQUEST_ID.test(request) ? (db.prepare("SELECT email, kind FROM app_requests WHERE id = ? AND app = ?").get(request, app) as { email: string; kind: string } | undefined) : undefined;
+        if (!r || (r.kind !== "ask" && r.kind !== "action") || viewerOf(app, r.email) !== viewer) throw new AccessError(404, `no ask ${request} in this thread`);
+      }
+      for (const request of requests) n += Number(db.prepare("UPDATE app_requests SET status = 'answered', reply = ? WHERE id = ? AND status = 'open'").run(reply.trim().slice(0, 8000), request).changes);
+      return { answered: n };
     },
   };
 }
@@ -376,28 +468,6 @@ export function createAppAccess(d: AppAccessDeps) {
  */
 export function assertNamesApp(words: string, app: string, host: string): void {
   const named = (s: string) => new RegExp(`(^|[^a-z0-9.-])${s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}($|[^a-z0-9-])`, "i").test(words);
-  if (!named(app) && !named(host)) throw new AccessError(403, `refused: the owner's words don't name ${app}; ask them to say which app (e.g. "${app}: make ann@example.com an editor")`);
-}
-
-/**
- * Runs the app's "App feedback: <app>" routine (scripts/modules.ts makes one per shared app, for the agent its registry
- * names) with only the count: the run is tier0 by its routine, whatever started it. No active routine (not applied yet, or
- * paused): nothing to retry. A run coalesced into a live one (409) went through. `cp`: the control plane as the owner.
- */
-export function routineWake(cp: (method: string, path: string, body?: unknown) => Promise<{ status: number; json: any }>, log: Log) {
-  return async (app: string, count: number): Promise<boolean> => {
-    const companies = await cp("GET", "/api/companies");
-    let found: { id: string } | undefined;
-    for (const c of Array.isArray(companies.json) ? companies.json : []) {
-      const r = await cp("GET", `/api/companies/${encodeURIComponent(String(c.id))}/routines`);
-      found = (Array.isArray(r.json) ? r.json : []).find((x: { title?: string; status?: string }) => x.title === `App feedback: ${app}` && x.status === "active");
-      if (found) break;
-    }
-    if (found) {
-      const run = await cp("POST", `/api/routines/${encodeURIComponent(found.id)}/run`, { source: "api", variables: { count: String(count) } });
-      if (run.status >= 300 && run.status !== 409) throw new Error(`routine run answered ${run.status}`);
-    }
-    log.info({ app, count, routine: found?.id ?? null }, "app feedback wake");
-    return true;
-  };
+  // A door app has no host (""), so only its name counts.
+  if (!named(app) && !(host && named(host))) throw new AccessError(403, `refused: the owner's words don't name ${app}; ask them to say which app (e.g. "${app}: make ann@example.com an editor")`);
 }

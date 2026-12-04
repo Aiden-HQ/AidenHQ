@@ -2,7 +2,7 @@
 // kernel's checkout of it): checked, written by the code host as a commit on main's head, and filed as a kernel.apply.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
@@ -53,7 +53,7 @@ function setup() {
     credentialAccount: async (c) => ("board" in c ? (c.board === "ahqu_owner" ? "acct-1" : undefined) : c.mcp.token === "mcp_owner" && c.mcp.resource === "https://board.example.com/mcp" ? "acct-1" : undefined),
   });
   const at = (sha) => YAML.parse(git(bare, "show", `${sha}:instance.yaml`));
-  return { bare, host, apply, filed, at };
+  return { bare, host, apply, filed, at, config };
 }
 const TASK = "00000000-0000-4000-8000-000000000005";
 const OTHER = "00000000-0000-4000-8000-000000000006";
@@ -286,6 +286,26 @@ test("a leftover apps.yaml moves into modules: one reviewed apply on the kernel'
   assert.ok(await apply.moveApps({ task, filed: () => [{ state: "failed", branch: filed[0].args.branch }] }));
   assert.equal(filed.length, 2);
   assert.notEqual(filed[1].args.branch, filed[0].args.branch);
+});
+
+test("a local module's feedback_to converts in the same reviewed apply: the field goes, the named agent's app.feedback routine comes", async () => {
+  const { bare, apply, filed, config } = setup();
+  const w = join(mkdtempSync(join(tmpdir(), "feedback-to-")), "w");
+  git(tmpdir(), "clone", "-q", bare, w);
+  mkdirSync(join(w, "modules", "tracker"), { recursive: true });
+  writeFileSync(join(w, "modules", "tracker", "module.yaml"), "name: tracker\ndescription: Tracker.\n# its agents\nagents:\n  feedback:\n    name: Feedback\n    connections:\n      apps: [ app_view ]\napps:\n  - name: tracker\n    owner: app-maintainer\n    feedback_to: feedback\n    port: 8080\n");
+  git(w, "add", "-A"), git(w, "commit", "-qm", "a module"), git(w, "push", "-q", "origin", "HEAD:main");
+  const catalog = JSON.parse(readFileSync(join(config, "modules.json"), "utf8"));
+  writeFileSync(join(config, "modules.json"), JSON.stringify([...catalog, { name: "tracker", tier: "local", enabled: true, chosen: true }]));
+  assert.ok(await apply.moveApps({ task: async () => ({ id: "task-apps-move" }), filed: () => [] }));
+  const sha = filed[0].args.sha;
+  assert.deepEqual(git(bare, "diff", "--name-only", "main", sha).split("\n"), ["modules/tracker/module.yaml"]);
+  const text = git(bare, "show", `${sha}:modules/tracker/module.yaml`);
+  assert.match(text, /# its agents/);
+  const m = YAML.parse(text);
+  assert.equal(m.apps[0].feedback_to, undefined);
+  assert.deepEqual([m.routines["app-feedback-tracker"].agent, m.routines["app-feedback-tracker"].event], ["feedback", { connection: "apps", resource: "tracker", kind: "app.feedback" }]);
+  assert.deepEqual(m.agents.feedback.connections.apps, ["app_view", "app_status", "app_requests", "app_request_reply"]);
 });
 
 test("the owner's every-agent skill list: checked against the compiled skills, written to overrides.all.skills.add, emptied away", () => {

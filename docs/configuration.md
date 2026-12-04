@@ -509,12 +509,11 @@ Design: [design/access.md](design/access.md).
   requests are in [access](design/access.md#per-app-roles) and
   [In-app requests and roles](design/access.md#in-app-requests-and-roles); what an app must do is
   [What a shared app must do](design/access.md#what-a-shared-app-must-do).
-- **In-app feedback:** an app that keeps its own intake calls `notifyOwner()` (the app starter's
-  `src/lib/notify-owner.ts`) after storing a submission: a body-less `POST /.aidenhq/notify`. With `feedback_to: <agent>` on
-  its registry entry, the board runs its `App feedback: <app>` routine (tier0) with only a count: at once, then at most once
-  per 10 minutes per app. Compile requires that agent to be narrow (exactly `app_api`, `app_view` and task tools; no other app's
-  API), apps-mcp keeps it to its app, and its delegations are marked as untrusted app feedback
-  ([access](design/access.md#in-app-feedback)). `api.callers` entries may be `{agent, paths}` to narrow one caller's paths:
+- **In-app asks, actions and feedback:** one intake (`POST /.aidenhq/ask`) for every gate-fronted app: an ask or a declared
+  action (registry `actions: [{name, inputs, does}]`) goes to the app's owning agent's fast lane (it needs a `chat:` block), an
+  access request to the App builder, a feedback signal to the owning agent's routine through the `app.feedback` event
+  ([access](design/access.md#in-app-requests-and-roles)). `api.reads` (GET path prefixes) is the app's read API any agent
+  with apps read may query with `app_query`. `api.callers` entries may be `{agent, paths}` to narrow one caller's paths:
   a bare path is a prefix (any method, anything below it), and `METHOD /path` with `{name}` for one segment names one exact
   route (`GET /api/agent/intake`, `POST /api/agent/intake/{reference}/decision`). The app's own `api.paths` stay prefixes.
   `api.member_paths` (plain prefixes, empty by default) widens only an object-form caller, and only within that caller's own

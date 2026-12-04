@@ -17,7 +17,7 @@
 import { execFile, spawn, execFileSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import http from "node:http";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import path from "node:path";
 import YAML from "yaml";
 import { configDir, dataDir, env, repo, secret } from "./env.ts";
@@ -35,7 +35,7 @@ import { createOps, composeRuntime, offboardedAllows } from "./ops.ts";
 import { metricsHandler, opsEvent, opsFromFact, type MetricsSource } from "./ops-events.ts";
 import { composeRecreate, createModuleSecrets, secretFits, vaultStore, vaultWriter } from "./module-secrets.ts";
 import { doorSource, readGate } from "./accounts.ts";
-import { routineWake, type Manifest } from "../../modules/apps-platform/src/app-access.ts";
+import type { Manifest } from "../../modules/apps-platform/src/app-access.ts";
 import { createSignin } from "./signin.ts";
 import { createAsserter, loadKey } from "./assert.ts";
 import { createAnswers } from "./answers.ts";
@@ -59,6 +59,7 @@ import { createAsCaller, createBoardCp, createCp } from "./cp.ts";
 import { createIdentity, type Connection, type Grant, type Jobcap } from "./identity.ts";
 import { createAdvisories } from "./advisories.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
+import { convertFeedback } from "../../scripts/compiler/apps-move.ts";
 import { createResolver } from "./net.ts";
 import { createAppRepo } from "./app-repo.ts";
 import { CODEHOST, CODEHOSTS, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
@@ -336,7 +337,7 @@ let connectionState: ConnectionState | undefined;
 // Apps as callers (app-principal.ts): their `calls:`, owner and app task from the grants table, read on every call.
 const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
 const appPrincipal = createAppPrincipal({ db: records.db, apps: appGrants });
-const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined), connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
+const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appTasks: appGrants, appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined), connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
   notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
   live: (agent, c) => listed?.live(agent, c), served: (c) => (listed?.isServed(c, connections()[c]) ? { tools: listed.schemas(c) ?? [] } : undefined),
   shadows: (c) => Boolean(listed?.def(c) && compiledConnections()[c]) });
@@ -542,8 +543,8 @@ const settingsChange = createSettingsChanges({
     return who?.ready && who.account.role === "admin" ? who.account.id : undefined;
   },
 });
-// A leftover apps.yaml moves into modules (scripts/compiler/apps-move.ts), as one reviewed apply per apps.yaml text, once the previous
-// kernel has exited.
+// A leftover apps.yaml moves into modules, and local modules' `feedback_to` converts (scripts/compiler/apps-move.ts), as one
+// reviewed apply per change, once the previous kernel has exited.
 const moveApps = () => void settingsChange.moveApps({
   task: (t) => moduleTasks.file("kernel", t),
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).map((r) => ({ state: r.state, branch: String((r.args as { branch?: unknown } | null)?.branch ?? "") })),
@@ -551,10 +552,16 @@ const moveApps = () => void settingsChange.moveApps({
 // Once apps.yaml is gone, each tick closes the move's tasks whose apply landed, until none is open.
 let moveOpen = true;
 const closeMoved = () => void moduleTasks.list("kernel", "kernel:apps-move:").then(async ({ tasks }) => {
-  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "apps.yaml moved into modules." });
+  for (const t of tasks) if (records.list(["done"], 1, { task: t.id, kinds: ["kernel.apply"] }).length) await moduleTasks.close("kernel", t.id, { status: "done", body: "The instance's apps are upgraded." });
   moveOpen = tasks.length > 0;
 }).catch((e) => log("apps.yaml move task not closed", { err: errText(e) }));
-const moveTick = () => { if (existsSync(path.join(instanceDir, "apps.yaml"))) moveApps(); else if (moveOpen) closeMoved(); };
+// The converter itself decides (any YAML spelling), over the checkout's local modules.
+const feedbackLeft = () => {
+  const dir = path.join(instanceDir, "modules");
+  const files = existsSync(dir) ? readdirSync(dir).map((n) => path.join(dir, n, "module.yaml")).filter((f) => existsSync(f)) : [];
+  try { return convertFeedback(new Map(files.map((f) => [f, readFileSync(f, "utf8")]))).size > 0; } catch { return true; } // a module that does not parse: the move logs why
+};
+const moveTick = () => { if (existsSync(path.join(instanceDir, "apps.yaml")) || feedbackLeft()) moveApps(); else if (moveOpen) closeMoved(); };
 afterPrevious(() => { once(moveTick, 90_000); every(moveTick, 60 * 60_000); });
 
 // The routing learning loop (routing-tune.ts): the Fleet Steward's typed routing changes, written by the same code host and
@@ -649,7 +656,7 @@ const jobs = createJobs({
 // Outcomes posted on a job's task as its agent, once (outcomes.ts): the agent's own Paperclip key, setup's paperclip-agents/<id>.
 const plugin = createPluginPost({ controlUrl, agentKey: (id) => secret(`paperclip-agents/${id}`), postKey: () => secret("paperclip_post_key") });
 const latency = createLatency(records.db, log, facts);
-const outcomes = createOutcomes({ db: records.db, latency, facts, agentKey, plugin, once: onceOnly, log, relay: createReplyRelay({ owner: ownerApi, queue: notify.queue, log }), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), sawn: (id) => jobs.sawn(id), finish: (task, before) => checks.finish(task, before), snapshot: (task) => checks.snapshot(task), chatTask: (id) => { const t = grantsTable().agents?.[id]?.chat_task; return typeof t === "string" ? t : undefined; },
+const outcomes = createOutcomes({ db: records.db, latency, facts, agentKey, plugin, once: onceOnly, log, relay: createReplyRelay({ owner: ownerApi, queue: notify.queue, log }), delegates: (id) => delegateIds(grantsTable().agents, id, appOwners), sawn: (id) => jobs.sawn(id), finish: (task, before) => checks.finish(task, before), snapshot: (task) => checks.snapshot(task), listed: (id, task) => grantsTable().agents?.[id]?.chat_task === task || Object.values((grantsTable().apps ?? {}) as Record<string, { owner?: string; task?: string } | undefined>).some((a) => a?.owner === id && a.task === task),
   // A reply on a closed task is not posted or relayed (outcomes.ts): one read of the task, as the owner reads it.
   task: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); if (r.status === 404) return undefined; if (r.status !== 200) throw Object.assign(new Error(`control plane GET task ${id} → ${r.status}`), { status: r.status }); return (await r.json()) as { status?: string }; } });
 const KNOWN_REPOS = ["@agents/*", "@product", "@instance", "@orgs", "@listed"];
@@ -957,7 +964,7 @@ const codehost = createCodehost({ repos: codehostRepos, grants: codehostGrants, 
 // Check jobs (checkjobs.ts): credential-free boxes of the launcher's, snapshots from the module that provides them.
 const checkJobs = checkJobsFrom({ pool, db: records.db, secret, recipes: () => modulesFile().check_jobs ?? {}, ask: codehost.ask, call: launcherCall, ...(hosted ? { kube: hosted.computers } : {}), workDir: sandbox.workDir, gatewayUrl: `${sandbox.boxGatewayUrl}/api/v1`, spent: (runKey) => gw.spentByKey(runKey), tokens: (runKey) => gw.tokensByKey(runKey), refused: (runKey) => gw.refusedByKey(runKey), cancelModel: (runKey) => gw.cancelByKey(runKey), modelSettled: (runKey) => gw.settled(runKey), log });
 ringWakes = wakes.ring;
-const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsFile: grantsTable, facts, log, postAsAgent: lanePoster(outcomes) });
+const lane = createLane({ latency, once: outcomes.once, owner: ownerApi, grantsFile: grantsTable, intake: () => accounts?.apps, facts, log, postAsAgent: lanePoster(outcomes) });
 // The board's reads of module services that declare a board API (providers.board), through the kernel.
 const moduleBoardApi = createBoardApi({ decl: (m) => (modulesFile().modules?.[m] as { board?: { url: string; auth_secret: string } } | undefined)?.board, secret, resolver });
 // The board's Connect and setup pairing for every module (its board.signins, upstream connection or pairing flow), through the kernel.
@@ -1107,12 +1114,14 @@ const gateFile = path.join(configDir, "gate.json");
 const gateInfo = () => readGate(gateFile, path.join(dataDir, "previews", "doors.json")); // apps-mcp's doors file (compose.yaml)
 const accountLog = { info: (o: object, m: string) => log(m, o as never), warn: (o: object, m: string) => log(m, o as never), error: (o: object, m: string) => log(m, o as never) };
 // apps-mcp's internal API (the apps-platform module's service), with its internal token: a shared app's manifest.
-const appOwners = async (): Promise<string[]> => {
+/** apps-mcp's listing of every app (its owner and declared actions among the rest). */
+const appListing = async (): Promise<{ name: string; owner?: string; actions?: { name: string; inputs: string[]; does: string }[] }[]> => {
   const t = await resolver.resolve(`${env("AIDENHQ_APPS_INTERNAL_URL", "http://apps-mcp:8090")}/internal/apps`);
   const r = await fetch(`http://${t.host}:${t.port}${t.path}`, { headers: { authorization: `Bearer ${secret("apps_internal_token")}` }, signal: AbortSignal.timeout(10_000) });
   if (!r.ok) throw new Error(`apps-mcp answered ${r.status}`);
-  return ((await r.json()) as { owner?: string }[]).flatMap((a) => (a.owner ? [a.owner] : []));
+  return (await r.json()) as never;
 };
+const appOwners = async (): Promise<string[]> => (await appListing()).flatMap((a) => (a.owner ? [a.owner] : []));
 const manifest = async (app: string): Promise<Manifest> => {
   const t = await resolver.resolve(`${env("AIDENHQ_APPS_INTERNAL_URL", "http://apps-mcp:8090")}/internal/apps/${encodeURIComponent(app)}/manifest`);
   const r = await fetch(`http://${t.host}:${t.port}${t.path}`, { headers: { authorization: `Bearer ${secret("apps_internal_token")}` }, signal: AbortSignal.timeout(15_000) });
@@ -1134,19 +1143,24 @@ const accounts = await import("./accounts.ts").then((a) => a.openAccounts({
   ownerName: () => modulesFile().owner?.name,
   loginMode: () => (modulesFile().login ? "oidc" : "accounts"),
   notify: toOwner("done"), manifest,
-  // The request's `app.request` event goes straight into the log (apps connection, as its module): it wakes the app-maintainer's routine.
-  // A log still activating (503) or behind (429) is retried for about half a minute; the id makes a retry safe.
-  requested: (app, id) => void (async () => {
-    for (let wait = 1000; ; wait *= 2) {
-      try { await events.ingest("apps-platform", { events: [{ connection: "apps", kind: "app.request", resource: app, id: `request:${id}` }] }); return; }
-      catch (e) {
-        const retry = e instanceof EventsError && (e.status === 429 || e.status === 503) && wait < 16_000;
-        if (!retry) return log("app request event not logged; the maintainer finds the request on its next run", { app, id, err: String((e as Error).message).slice(0, 200) });
-        await new Promise((r) => setTimeout(r, wait));
+  // The app intake (app-access.ts): an access request's `app.request` event wakes the App builder's routine, a feedback item's
+  // `app.feedback` the app's owning agent's (its module subscribes); asks and actions go onto the app task for its owning agent's
+  // fast lane (lane.ts). A log still activating (503) or behind (429) is retried for about half a minute; the id makes a retry safe.
+  intake: {
+    requested: (app, id, kind) => void (async () => {
+      for (let wait = 1000; ; wait *= 2) {
+        try { await events.ingest("apps-platform", { events: [{ connection: "apps", kind: kind === "access" ? "app.request" : "app.feedback", resource: app, id: `request:${id}` }] }); return; }
+        catch (e) {
+          const retry = e instanceof EventsError && (e.status === 429 || e.status === 503) && wait < 16_000;
+          if (!retry) return log("app request event not logged; the agent finds the item on its next run", { app, id, err: String((e as Error).message).slice(0, 200) });
+          await new Promise((r) => setTimeout(r, wait));
+        }
       }
-    }
-  })(),
-  feedbackWake: routineWake(ownerApi, accountLog),
+    })(),
+    askable: (app) => lane.askable(app),
+    actionOf: async (app, name) => (await appListing()).find((a) => a.name === app)?.actions?.find((x) => x.name === name),
+    asked: (a) => lane.ask(a),
+  },
   // The canary sessions' task read: a task as the control plane has it now, for the mint's and check's own assignment test.
   task: async (id: string) => {
     // A task gone (404) is closed; any other failed read throws, so a control-plane blip never reads as "closed" and never

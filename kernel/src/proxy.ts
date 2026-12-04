@@ -158,7 +158,7 @@ const servedAccount = (r: unknown) => {
   return typeof v === "string" && v ? v : undefined;
 };
 
-export function createProxy({ whoami, grants = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
+export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
   /** A listed connection's tools this agent may use now; undefined: not a listed connection (its frozen grant alone decides). */
   live?: (agent: string, connection: string) => Set<string> | undefined;
@@ -166,6 +166,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
   served?: (connection: string) => { tools: Listed[] } | undefined;
   /** The grants table's agents: whom the fast chat lane may speak for (identity.ts laneCaller). */
   grants?: () => Record<string, Grant>;
+  /** The grants table's apps (owning agent id, app task): the lane on a viewer's app thread acts on that app task. */
+  appTasks?: () => Record<string, { owner?: unknown; task?: unknown } | undefined>;
   /** An app's `calls:` as the grants table holds them now (undefined: no such app): an approved app write re-checks them. */
   appCalls?: (app: string) => Record<string, string[]> | undefined;
   /** A name a compiled definition holds: a listed row under it is another connection, so its live grant never certifies this one. */
@@ -277,7 +279,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
       else {
         who = await whoami(callerToken);
         const lane = req.headers["x-aidenhq-lane-agent"];
-        if (lane !== undefined) who = laneCaller(who, String(lane), grants());
+        const app = req.headers["x-aidenhq-lane-app"];
+        if (lane !== undefined) who = laneCaller(who, String(lane), grants(), app === undefined ? undefined : String(app), appTasks());
       }
     } catch (e) {
       log("proxy", { connection, outcome: (e as { code?: string }).code ?? "denied_unknown_caller", ms: Date.now() - t0 });
