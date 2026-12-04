@@ -5,6 +5,6 @@ it("aiTools: AI co-author trailers and 'Generated with' / 'via' lines are found,
   expect(aiTools("fix x\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>\nCo-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>")).toEqual(["claude", "copilot"]);
   expect(aiTools("## Summary\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)")).toEqual(["claude"]);
   expect(aiTools("Refactor via Cursor\nCo-authored-by: devin-ai-integration[bot] <158243242+devin-ai-integration[bot]@users.noreply.github.com>")).toEqual(["cursor", "devin"]);
-  expect(aiTools("Co-authored-by: Ann Lee <ann@example.com>\nroute requests via the gateway; devin is a person")).toEqual([]);
+  expect(aiTools("Co-authored-by: Ann Lee <ann@example.com>\nroute requests via the gateway; devin is a person; move the selection via the cursor keys")).toEqual([]);
   expect(aiTools(null)).toEqual([]);
 });

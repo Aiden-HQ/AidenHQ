@@ -10,7 +10,8 @@ const AI_TOOLS: [tool: string, re: RegExp][] = [
   ["aider", /\baider\b/i],
 ];
 const TRAILER = /^\s*co-authored-by:\s*(.+)$/gim;
-const NAMED = /\b(?:(?:generated|written|created|assisted)\s+(?:with|by)|via)\s+\[?([\w][\w .-]{0,30})/gi;
+// The tool must follow the phrase directly (a vendor name may come first): "via the cursor keys" names none.
+const NAMED = /\b(?:(?:generated|written|created|assisted)\s+(?:with|by)|via)\s+\[?((?:(?:github|google|openai|anthropic)\s+)?(?:claude|copilot|codex|chatgpt|cursor|gemini|devin|aider)\b)/gi;
 
 export function aiTools(text: string | null | undefined): string[] {
   const found = new Set<string>();
