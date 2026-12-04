@@ -384,6 +384,8 @@ it("a resumed bulk-edit pass whose writes spend the budget records the range it 
     vi.useRealTimers();
   }
   expect(pass).toEqual({ total: 600, fetched: 200, finished: false });
+  // The page's id was never confirmed, so #200 stays the checkpoint: the next pass resumes inside the tie instead of its start.
+  expect(scopes.get("contacts")).toEqual({ baselined: true, cursor: `${TIE}#200` });
 });
 
 it("a fresh pass whose later retry the budget refuses records the whole scope it measured, not the later window", async () => {

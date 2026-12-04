@@ -479,8 +479,12 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     }
     // The checkpoint never moves back below the one this pass started from: a resumed pass that read only part of the overlap
     // (budget out) keeps the saved id, so the ids it re-read stay behind the cursor, not in front of it. An id belongs to its own
-    // timestamp: once the pass reached a newer time, its ids start over.
-    tieId = state.tieId && cursorId && newest === from && Number.isFinite(Number(cursorId)) ? String(Math.max(Number(state.tieId), Number(cursorId))) : state.tieId;
+    // timestamp: once the pass reached a newer time, its ids start over. A resumed pass that stops before any id page is
+    // confirmed (the budget went on writes) keeps the id it started from, or it would save the bare time and re-read the tie.
+    const resumedAt = cursorId && newest === from && Number.isFinite(Number(cursorId)) ? cursorId : undefined;
+    // Only a tie that was not read whole keeps the starting id: once `state.doneMs` advances past it, the tie is behind the pass.
+    const keepFrom = state.doneMs === undefined ? resumedAt : undefined;
+    tieId = state.tieId && resumedAt ? String(Math.max(Number(state.tieId), Number(resumedAt))) : (state.tieId ?? keepFrom);
     if (state.doneMs !== undefined && state.doneMs >= Date.parse(newest)) newest = new Date(state.doneMs + 1).toISOString();
   } finally {
     // The type is baselined only when its search ended without a shortfall; a search that ended has caught up and the next pass starts LATE_WINDOW_MS before now, for late-indexed records.
