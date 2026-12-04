@@ -12,8 +12,8 @@ export type Payload = {
 };
 
 export const MAX_BYTES = 3993;
-const SILENT = new Set(["done", "fyi", "digest", "report"]);
-const TITLES: Record<string, string> = { alert: "Needs you now", decision: "Needs you", done: "Done", fyi: "FYI", digest: "Digest" };
+const SILENT = new Set(["done", "fyi", "digest", "owner", "report"]);
+const TITLES: Record<string, string> = { alert: "Needs you now", decision: "Needs you", done: "Done", fyi: "FYI", digest: "Digest", owner: "Digest" };
 const size = (p: Payload) => Buffer.byteLength(JSON.stringify(p), "utf8");
 // A card's sentence is never run through this: it sits beside the buttons that act on exactly what it names.
 const plain = (s: string) => s.replace(/\[([^\]]*)\]\([^)]*\)/g, "$1").replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();

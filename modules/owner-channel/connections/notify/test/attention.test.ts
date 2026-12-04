@@ -25,11 +25,41 @@ it("notify attention: digest; decisions and the chief of staff pass", async () =
   await send(crew, "two", { kind: "fyi" });
   await send(crew, "three", { kind: "fyi" });
 
-  // 10:00 UTC is past the 9:00 slot: the digest goes once, then waits for the 13:00 slot.
+  // 10:00 UTC is past the one 9:00 slot: the digest goes once, then nothing more the same day.
   const send2 = async (text: string) => (dms.push(text), true);
   expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 17, 10))).toBe(true);
   expect(dms.at(-1)).toContain("Digest: 3 updates");
   expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 17, 11))).toBe(false);
+  expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 17, 20))).toBe(false);
+  queueDigest(store, { agent: "Worker", text: "late evening" }, Date.UTC(2026, 10, 17, 20));
+  // Still the same owner-local day: nothing goes, even with an item queued after the slot.
+  expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 17, 23))).toBe(false);
+  // The next owner-local day has its one slot again.
+  expect(await flushDigest(store, attention, send2, Date.UTC(2026, 10, 18, 10))).toBe(true);
+  expect(dms.at(-1)).toContain("late evening");
+});
+
+// A caller-less notice is the kernel's, the board's or the runner's: routine done/fyi/digest ones wait for the digest, never
+// ring a channel; a decision and an alert still pass. A job reply mirrored on the owner's own chat (relay) still goes to it.
+it("a caller-less kernel done/fyi/digest notice is digested, not sent; decision, alert and a report pass", async () => {
+  const store = openStore(":memory:");
+  const dms: { kind: string; text: string }[] = [];
+  const cfg: Deps = { store, transports: ["slack"], attention: { timezone: "UTC" }, send: async (_to, m) => (dms.push({ kind: m.kind, text: m.text }), { sent: true }) };
+  const at = Date.UTC(2026, 10, 17, 10);
+  expect(await notify(cfg, { kind: "done", text: "AidenHQ 2026.12.1 is available" }, undefined, at)).toMatchObject({ sent: true });
+  expect(await notify(cfg, { kind: "fyi", text: "kernel fyi" }, undefined, at)).toMatchObject({ sent: true });
+  expect(await notify(cfg, { kind: "digest", text: "Intake is behind" }, undefined, at)).toMatchObject({ sent: true });
+  expect(dms).toEqual([]); // all routine: queued, not sent
+  expect(JSON.parse(store.getKv("digest:queue") || "[]")).toHaveLength(3);
+  expect(await notify(cfg, { kind: "alert", text: "Prod is down" }, undefined, at)).toMatchObject({ sent: true });
+  expect(await notify(cfg, { kind: "decision", text: "Pick one", questions: [{ question: "Which?", options: ["A", "B"] }] }, undefined, at)).toMatchObject({ sent: true });
+  expect(dms.map((m) => m.kind)).toEqual(["alert", "decision"]); // decisions and alerts always pass
+  // The kernel's approvals digest is a report at its own time, not a routine notice: it passes straight out.
+  expect(await notify(cfg, { kind: "report", text: "Approvals digest: 2 cards were yours to decide" }, undefined, at)).toMatchObject({ sent: true });
+  expect(dms.at(-1)!.kind).toBe("report");
+  // A job's reply mirrored on the owner's chat is a reply, not a routine notice: it goes to the channel it names.
+  expect(await notify(cfg, { kind: "done", text: "the fix landed", relay: { via: "slack", agentName: "Yuki", issueId: "i1" } }, undefined, at)).toMatchObject({ sent: true });
+  expect(dms.at(-1)!.text).toBe("the fix landed");
 });
 
 // A scheduled report (a recipe's or a recurring job's) is what the owner asked to get at this time: it goes straight out from a crew
@@ -81,14 +111,14 @@ it("a long digest goes as several messages under the transport limit, each told 
 it("a digest appends the kernel's confirmed connection needs, and says so when it can't read them", async () => {
   const cfg = { timezone: "UTC" };
   const at = Date.UTC(2026, 10, 17, 9);
-  const run = async (needs: () => Promise<string[]>, queued = true) => {
+  const run = async (needs: () => Promise<({ key: string; line: string } | string)[]>, queued = true) => {
     const store = openStore(":memory:");
     if (queued) queueDigest(store, { agent: "Worker", text: "other" }, at - 1000);
     let out = "";
     await flushDigest(store, cfg, async (t) => ((out = t), true), at, needs);
     return { out, left: JSON.parse(store.getKv("digest:queue") || "[]") as unknown[] };
   };
-  const ok = await run(async () => ["GitHub isn't connected (not connected): https://board/connect/github"]);
+  const ok = await run(async () => [{ key: "github:not_connected:", line: "GitHub isn't connected (not connected): https://board/connect/github" }]);
   expect(ok.out).toContain("other");
   expect(ok.out).toContain("GitHub isn't connected");
   expect(ok.left).toEqual([]);
@@ -148,4 +178,30 @@ it("a connection decision reaches the owner whole on a channel, caveat included,
   expect(sent[0]!.text).toContain("http://localhost:3121/connect/google");
   expect(sent[0]!.text).toContain(caveat);
   expect(JSON.parse(store.getKv("digest:queue") || "[]")).toEqual([]);
+});
+
+// A connection's need line carries its state: a line already in a recent digest is not re-listed while its state is unchanged,
+// and is listed again once the state changes or a day has passed (AidenHQ#2684).
+it("an unchanged connection line is not re-listed until its state changes or a day passes", async () => {
+  const cfg = { timezone: "UTC" };
+  const need = { key: "lightdash:not_connected:", line: "Lightdash isn't connected (not connected): http://board/connect/lightdash" };
+  const changed = { key: "lightdash:expired:", line: "Lightdash isn't connected (sign-in expired): http://board/connect/lightdash" };
+  const world = () => {
+    const store = openStore(":memory:");
+    const sent: string[] = [];
+    const run = (day: number, needs: { key: string; line: string }[]) => flushDigest(store, cfg, async (t) => (sent.push(t), true), Date.UTC(2026, 10, day, 10), async () => needs);
+    return { run, sent };
+  };
+  const same = world();
+  expect(await same.run(17, [need])).toBe(true);
+  // The same need is not listed twice in a day.
+  expect(await same.run(17, [need])).toBe(false);
+  expect(same.sent.join("\n").split("Lightdash isn't connected").length - 1).toBe(1);
+  // A day after it was last told, it is listed again.
+  expect(await same.run(19, [need])).toBe(true);
+  const state = world();
+  expect(await state.run(17, [need])).toBe(true);
+  // A changed state (a different key) is a new line.
+  expect(await state.run(18, [changed])).toBe(true);
+  expect(state.sent.at(-1)).toContain("sign-in expired");
 });

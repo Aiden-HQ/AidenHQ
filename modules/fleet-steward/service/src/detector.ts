@@ -7,6 +7,9 @@ import { addDays, dayStart, ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 const MIN = 60_000;
 const DAY_MS = 24 * 60 * MIN;
 const DOWN_MS = 15 * MIN; // an app incident open this long (the app-incident loop had its chance)
+/** A dispatch stall is recovered for good only after this long healthy: a 15-minute blip inside a longer stall is the same
+ * incident, not a new one to page. */
+const DISPATCH_RECOVER_MS = 30 * MIN;
 const STALE_MS = 60 * MIN; // a source with no good pass this long
 /** Sources on their own cadence: the security scanner runs daily; the GitHub change feed records a run every 5 minutes. */
 const STALE_FOR: Record<string, number> = { security: 26 * 60 * MIN, github_feed: 15 * MIN };
@@ -203,6 +206,27 @@ export function detectorState(kv: Pick<Kv, "get">): State {
   }
 }
 
+/**
+ * The dispatch page's decide step, kept pure so it is tested apart from the kernel read: one page per stall. While the stall
+ * stands, page only if this incident has not paged yet. A healthy sample starts a recovery window; the incident is forgotten
+ * (so its next occurrence pages again) only once the fleet has been healthy for DISPATCH_RECOVER_MS, never on a blip inside a
+ * longer stall.
+ */
+export function dispatchDecision(o: { stalled: boolean; paged: boolean; healthySince?: number }, t: number): { page: boolean; healthySince?: number; forget: boolean } {
+  if (o.stalled) return { page: !o.paged, forget: false };
+  if (!o.paged) return { page: false, forget: false };
+  const since = o.healthySince ?? t;
+  if (t - since > DISPATCH_RECOVER_MS) return { page: false, forget: true };
+  return { page: false, healthySince: since, forget: false };
+}
+
+/** An open flag the owner should hear about: never filed to a task (`fired`, or a flag that names its `task`), never told, and
+ * older than a day. A flag that was filed to a task is already heard by the Steward, so it is never counted unheard. A flag that
+ * recovers leaves `open` (and its `told` with it), so a genuinely new incident is told again. */
+export function unheardFlags(open: Record<string, { at: string; fired: boolean; told?: boolean; task?: string }>, t: number, max = DAY_MS): string[] {
+  return Object.entries(open).filter(([, o]) => !o.fired && !o.told && !o.task && t - Date.parse(o.at) > max).map(([key]) => key);
+}
+
 type Check = () => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
 export const QUIET_MS = 30 * MIN;
@@ -234,11 +258,15 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     }
   }
   // The owner hears only that the Steward itself can't be reached: a flag no task has carried for a day (one fixed line, never
-  // a flag's own text), since that is the case where nobody else would act.
-  const unheard = Object.values(s.open).filter((o) => !o.fired && !o.told && Date.parse(at) - Date.parse(o.at) > DAY_MS);
+  // a flag's own text), since that is the case where nobody else would act. The line is factual: it asks the owner to do nothing.
+  const unheard = unheardFlags(s.open, Date.parse(at));
   if (unheard.length) {
-    // Marked told only once the notice went out (a kernel blip is retried on the next tick).
-    if (await notify("The Fleet Steward is unreachable: its health flags have not reached it for a day. Ask Aiden to check the fleet-steward module.").then(() => true, () => false)) for (const o of unheard) o.told = true;
+    // Marked told only once the notice went out (a kernel blip is retried on the next tick); a flag that recovers loses the mark
+    // with its open entry, so a genuinely new incident is told again.
+    // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
+    const named = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120)).join("`, `");
+    const text = `The Fleet Steward's health flags have not reached it for a day (\`${named}\`): it is being checked.`;
+    if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }
   // A jammed gate (a PR on code review, an approval card with the AI reviewer, an answered wait that never resumed) stays closed for
   // everyone while it is open, so two hours after it was raised the Steward gets its own check task naming it (the Steward didn't clear
@@ -721,9 +749,21 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     async dispatch() {
       const t = now();
       const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null }; last_started_at?: string | null };
-      if (!w.waiting?.count || age(w.waiting.oldest_at, t) <= DOWN_MS || age(w.last_started_at, t) <= DOWN_MS) return (forgetTold("dispatch-stalled", []), []);
-      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting.oldest_at, t)))} while ${w.waiting.count} wake${w.waiting.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting.oldest_cause)}).`;
-      await announce("dispatch-stalled", text, (x) => d.owner?.(x));
+      const stalled = Boolean(w.waiting?.count && age(w.waiting.oldest_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
+      const paged = told().includes("dispatch-stalled");
+      const since = Number(d.kv.get("dispatch_healthy_since") ?? "") || undefined;
+      const decide = dispatchDecision({ stalled, paged, ...(since ? { healthySince: since } : {}) }, t);
+      // A stall restarts the recovery window from its own start, so a later healthy spell is timed from then, not from a stale one.
+      if (stalled || decide.healthySince === undefined) d.kv.set("dispatch_healthy_since", "");
+      else d.kv.set("dispatch_healthy_since", String(decide.healthySince));
+      if (decide.forget) {
+        forgetTold("dispatch-stalled", []);
+        d.kv.set("dispatch_healthy_since", "");
+        return [];
+      }
+      if (!stalled) return [];
+      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)}).`;
+      if (decide.page) await announce("dispatch-stalled", text, (x) => d.owner?.(x));
       return [{ key: "stalled", critical: true, reason: text }];
     },
     // Orphaned work: the kernel's task state (nothing running, filed or waiting on the task: unpolled, orphaned, unknown or

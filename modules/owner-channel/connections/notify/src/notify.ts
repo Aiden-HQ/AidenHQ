@@ -10,10 +10,11 @@ import { clip, TOLD_MAX, type Store, type Told } from "./store.js";
 /**
  * decision: needs the owner (never held back by the limit); done: a finished result (never muted); fyi: news (the owner may
  * mute these); alert: something is wrong now (no brake, no digest; one per dedupe key an hour); digest: a routine's summary;
- * report: a report the owner scheduled to receive at this time (always delivered at once, never digested or muted).
+ * report: a report the owner scheduled to receive at this time (always delivered at once, never digested or muted); owner: the
+ * one routine digest a day (a kernel, board or runner notice with no caller, batched instead of paged).
  */
-export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "report";
-export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "report"];
+export type Kind = "decision" | "done" | "fyi" | "alert" | "digest" | "owner" | "report";
+export const KINDS: Kind[] = ["decision", "done", "fyi", "alert", "digest", "owner", "report"];
 /** A multiple-choice question: the recommended option first; the owner may always answer in their own words instead. */
 export type Question = { question: string; options: string[]; multi?: boolean | undefined };
 /** Where the owner's words came from: a channel's id (its module name minus `channel-`), or the board. */
@@ -196,8 +197,12 @@ export async function notify(d: Deps, a: NotifyArgs, caller?: Caller, now = Date
     // name heads the message, the reply lands there and goes where the owner wrote. (The kernel's, the board's and the runner's messages carry the task in their text.)
     const resolved = a.task && caller && d.resolveTask ? await d.resolveTask(a.task).catch(() => undefined) : undefined;
     const found: Found | undefined = a.relay ? { issueId: a.relay.issueId, agentId: "", agentName: a.relay.agentName, ownerVia: a.relay.via } : a.head && !caller ? { issueId: a.head.issueId, agentId: "", agentName: a.head.agentName } : resolved?.agentId === caller?.id ? resolved : undefined;
-    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A report is not listed: it always passes.
-    const att = who && d.attention && ["decision", "done", "fyi"].includes(kind) ? attend({ roles: who.roles ?? [] }, kind, { conversing: Boolean(found?.ownerVia), buttons: Boolean(a.actions?.length) }) : ({ do: "pass" } as const);
+    // Attention: a crew agent's routine done/fyi goes to the digest (and its chat). A notice with no caller (kernel, board,
+    // runner) that is done, fyi or digest (the kernel's own `owner` batch is a digest at the source) is routine too: it goes to
+    // the digest, never straight to a channel, unless it is a job's reply mirrored on the owner's own chat (relay). A report and
+    // a caller's decision/alert always pass.
+    const routine = (who ? ["done", "fyi"] : ["done", "fyi", "digest", "owner"]).includes(kind) && !a.relay;
+    const att = d.attention && routine ? attend({ roles: who?.roles ?? [] }, kind, { conversing: Boolean(found?.ownerVia), buttons: Boolean(a.actions?.length) }) : ({ do: "pass" } as const);
     // When the wait this question opens began: what a one-tap answer is bound to.
     let since: string | undefined;
     // A question reaches the owner directly only from the chief of staff, on a task the owner is talking to its agent on, or

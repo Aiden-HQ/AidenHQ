@@ -10,7 +10,9 @@ reviewer reads), then fixes why it happened and checks the fix live. It reviews 
 Agent Coach), keeps your notes, the people directory and agents' memory tidy (the Librarian), and tunes routing. Each
 evening it gives every message and card that reached you a disposition and repairs the needless ones at their source. A
 call that is truly yours goes to your chief of staff. You hear from it directly only for a sign-in or credential only you
-hold, a security signal, the Steward itself unreachable for a day, or no agent work starting at all (dispatch stalled).
+hold, a security signal, the Steward itself unreachable for a day, or no agent work starting at all (dispatch stalled: once
+per incident, never a retrigger through a short recovery). A health flag already filed to a task is heard, so the
+unreachable line names only a flag that has carried nowhere for a day; it asks you to do nothing.
 Every 6 hours it rechecks the next slice of your open tasks against their sources and closes the ones already handled,
 citing the evidence (skill `owner-triage`); you reopen any of them with one tap.
 

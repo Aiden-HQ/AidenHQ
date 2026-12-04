@@ -111,7 +111,7 @@ function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) 
   w.records = {};
   let n = 0, due = false;
   const u = createUpdates({
-    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t) => lines.push(t),
+    db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t, kind) => lines.push({ text: t, kind }),
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
     file: async (r) => { const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
@@ -152,7 +152,8 @@ test("a newer release is found and verified; by day nothing installs, and the ow
   const u = kernelSide(w, { lines });
   await u.tick(); await u.tick();
   assert.equal(lines.length, 1);
-  assert.match(lines[0], /2026\.11\.3 is available\. It installs tonight between 2:00 AM and 5:00 AM \(Asia\/Dubai\)\. To install it now/);
+  assert.match(lines[0].text, /2026\.11\.3 is available\. It installs tonight between 2:00 AM and 5:00 AM \(Asia\/Dubai\)\. To install it now/);
+  assert.equal(lines[0].kind, "owner", "a release notice is a digest item, not a page");
 });
 
 test("the state reports the running generation apart from the followed pin", async () => {
@@ -404,7 +405,7 @@ test("the night files the release as one kernel.apply, which codehost-local land
   const s = readState(w.d.dir);
   assert.deepEqual([s.last.outcome, s.current.name, s.flight], ["installed", "2026.11.3", undefined]);
   assert.equal(s.current.kernel, undefined, "no product_fork on this instance: the pin is what runs");
-  assert.equal(lines.filter((l) => /updated to 2026\.11\.3 \(from 2026\.11\.2\)\. What changed: Updates install themselves/.test(l)).length, 1);
+  assert.equal(lines.filter((l) => /updated to 2026\.11\.3 \(from 2026\.11\.2\)\. What changed: Updates install themselves/.test(l.text)).length, 1);
 });
 
 test("a failed record: the owner is told why, the night doesn't file it again, Update now does", async () => {
@@ -419,8 +420,8 @@ test("a failed record: the owner is told why, the night doesn't file it again, U
   const st = readState(w.d.dir);
   assert.deepEqual([st.current.name, st.flight, st.failed], ["2026.11.2", undefined, ["2026.11.3"]]);
   await u.tick();
-  assert.equal(lines.filter((l) => /didn't install/.test(l)).length, 1);
-  assert.ok(lines.some((l) => /2026\.11\.3 didn't install: \*\*Landed, but the apply failed\*\* \(exit-code\)\. This server stays on 2026\.11\.2: a failed apply puts the host back on it and holds it there.*The night won't file it again/.test(l)));
+  assert.equal(lines.filter((l) => /didn't install/.test(l.text)).length, 1);
+  assert.ok(lines.some((l) => /2026\.11\.3 didn't install: \*\*Landed, but the apply failed\*\* \(exit-code\)\. This server stays on 2026\.11\.2: a failed apply puts the host back on it and holds it there.*The night won't file it again/.test(l.text)));
   u.checkNow();
   await u.tick();
   assert.equal(filed.length, 1, "the night skips it");

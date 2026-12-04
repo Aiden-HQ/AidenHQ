@@ -72,9 +72,12 @@ test("a need on an org no longer configured is not in the digest, and the connec
   assert.equal((await k.v1("POST", "/v1/connections/need", { connection: "github", need: need2 }, "github-key")).status, 200);
   // A digest line only lists a row once it has lasted 10 minutes (CONFIRMED): age both, as a need reported a while ago.
   k.records.db.exec("UPDATE connection_state SET since = since - 700000");
-  assert.deepEqual((await k.v1("GET", "/v1/connections/needs", undefined, "router-key")).json.lines, [
+  const needs = (await k.v1("GET", "/v1/connections/needs", undefined, "router-key")).json;
+  assert.deepEqual(needs.lines, [
     "Github isn't connected (acme restricts outside apps): https://github.com/settings/connections/applications/cid",
   ]);
+  // Each line carries its state key too, so the digest can suppress an unchanged one.
+  assert.deepEqual(needs.needs, [{ key: "github:restricted:acme", line: needs.lines[0] }]);
   k.connectionState.tick();
   assert.deepEqual(k.records.db.prepare("SELECT key FROM connection_state ORDER BY key").all().map((r) => r.key), ["github:restricted:acme"]);
 });

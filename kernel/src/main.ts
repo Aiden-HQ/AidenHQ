@@ -350,9 +350,11 @@ const channels = createChannels({ db: records.db, records, writes, once: onceOnl
 // The owner's messages: the kernel's own (alerts, the approvals digest) and the board's and the runner's, queued for
 // owner-channel's notify (notify.ts).
 // What the kernel has for the owner at take time: each card newly waiting for them (routed once, like any decision) and the approvals digest.
-const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "digest" as const, text }))] });
+// The approvals digest is its own once-a-day report (21:00 owner-local): kind `report` so the owner channel delivers it at once,
+// never folding it into the routine morning digest (AidenHQ#2684's open call keeps it as is).
+const notify = createNotify({ db: records.db, modules: modulesFile, secret, resolver, log, pending: channels.pending, extra: () => [...channels.notices((id) => `${boardOrigins[0] ?? ""}/#/approvals/${id}`), ...[channels.digest()].filter((t): t is string => t !== null).map((text) => ({ kind: "report" as const, text }))] });
 // alert: something is wrong now (a page); done: a plain notice, never muted.
-const toOwner = (kind: "alert" | "done") => (text: string) => notify.queue({ kind, text });
+const toOwner = (kind: "alert" | "done" | "owner") => (text: string) => notify.queue({ kind, text });
 // A judgement a task can't make for itself (a parked target, an agent's wait on its delegator or the owner) reaches whoever
 // can make it, once (escalate.ts).
 // A task as the control plane has it now (undefined when gone; throws when it can't be read now): escalate and connection state.
@@ -466,7 +468,7 @@ const pumpSummons = () => void (previousGone() ? summon.pump() : Promise.resolve
 afterPrevious(() => { pumpSummons(); every(pumpSummons, 2_000); });
 const updates = createUpdates({
   db: records.db, dir: path.join(dataDir, "updates"), inst: env("AIDENHQ_INSTANCE_DIR", path.join(process.env.HOME ?? "", "aidenhq-instance")), board: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "board/updates.json"), generations: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"),
-  ownerLine: toOwner("done"), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
+  ownerLine: (text) => toOwner("owner")(text), alert: toOwner("alert"), check: runCheck(repo), main: runMain(repo), log,
   file: async (r) => {
     const task = await moduleTasks.file("kernel", updateTask(r));
     try {
