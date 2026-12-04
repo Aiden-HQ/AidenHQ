@@ -1,32 +1,24 @@
 // telegram-live: the user's own Telegram account, the only TDLib client of it. Serves the board's QR sign-in (/auth/*), keeps src_telegram current and sends routines' events (ingest.ts, backfill.ts), serves the agent tools (/mcp) and runs the telegram.* executor. Not signed in or configured, it idles (modules/AGENTS.md).
-import { timingSafeEqual } from "node:crypto";
-import { mkdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
-import pino from "pino";
 import { AuthInputError, createAuth, type Line } from "./auth.js";
 import { startBackfill } from "./backfill.js";
 import { createIngest, markAgentSend, type Ingest, type Settings } from "./ingest.js";
-import { createKernel } from "./kernel.js";
 import { buildServer } from "./mcp.js";
 import { sender } from "./send.js";
 import { createSummon } from "./summon.js";
 import { openStore } from "./store.js";
 import { openTd, TdError } from "./td.js";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
+import { channelClient } from "@aidenhq/sdk/channel-client";
+import { kernelEvents } from "@aidenhq/sdk/event-send";
 import { serveExecutor } from "@aidenhq/sdk/executor";
+import { kernelClient } from "@aidenhq/sdk/kernel-client";
+import { bearer, env, json, readJson, serviceLog } from "@aidenhq/sdk/service-kit";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 
-const log = pino({ level: process.env.LOG_LEVEL ?? "info", base: { svc: "telegram-live" }, redact: ["authorization", "*.authorization", "password", "*.password", "value", "*.value"] });
-// Secrets come from NAME_FILE (a compose secret) or NAME, read when needed: the board writes provided ones while this runs.
-const env = (name: string): string => {
-  const file = process.env[`${name}_FILE`];
-  try {
-    return (file ? readFileSync(file, "utf8") : (process.env[name] ?? "")).trim();
-  } catch {
-    return "";
-  }
-};
+const log = serviceLog("telegram-live", ["password", "value"]);
 const version = (JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")) as { version: string }).version;
 const kernelUrl = (process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130").replace(/\/$/, "");
 const dataDir = process.env.TELEGRAM_DATA_DIR ?? "/data";
@@ -41,9 +33,14 @@ const settings: Settings = {
   backfillDays: 30,
 };
 
-mkdirSync(dataDir, { recursive: true });
 const store = openStore(`${dataDir}/telegram-live.sqlite`);
-const kernel = createKernel({ url: kernelUrl, token: env("MODULE_TOKEN"), log });
+// The module's own token (telegram_token): the event log, owner notices and connection needs. Notices and needs are retried by
+// their callers, so a transient answer throws and any other refusal is logged and dropped.
+const moduleToken = env("MODULE_TOKEN");
+const kernel = {
+  events: kernelEvents(kernelUrl, moduleToken, "telegram_account"),
+  ...channelClient(kernelClient(kernelUrl, moduleToken, { timeoutMs: 15_000 }), { connection: "telegram_account", retry: "outbox", warn: (msg, f) => log.warn(f ?? {}, msg) }),
+};
 const credentials = () => {
   const apiId = Number(env("API_ID"));
   const apiHash = env("API_HASH");
@@ -94,22 +91,11 @@ const executorFor = () => (executor ??= serveExecutor(senderOnce(), { key: servi
 const summon = createSummon({ td: () => auth.td(), store, me: auth.me, settings, run: (rec, o) => senderOnce().run(rec, o) });
 const jwks = kernelJwks();
 
-const bearer = (req: IncomingMessage, token: string) => {
-  const a = Buffer.from((req.headers.authorization ?? "").replace(/^Bearer\s+/i, ""));
-  const b = Buffer.from(token);
-  return b.length > 0 && a.length === b.length && timingSafeEqual(a, b);
-};
-const json = (res: ServerResponse, status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(body));
-async function body(req: IncomingMessage): Promise<any> {
-  const chunks: Buffer[] = [];
-  let size = 0;
-  for await (const c of req) {
-    size += (c as Buffer).length;
-    if (size > 1_000_000) throw new AuthInputError("request too large");
-    chunks.push(c as Buffer);
-  }
-  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : undefined;
-}
+// An oversized body is the caller's mistake (400), as any other bad input.
+const body = (req: IncomingMessage): Promise<any> =>
+  readJson(req).catch((err) => {
+    throw (err as { status?: number }).status === 413 ? new AuthInputError("request too large") : err;
+  });
 
 async function authRoute(req: IncomingMessage, res: ServerResponse, path: string): Promise<void> {
   if (!bearer(req, authToken)) return json(res, 401, { error: "unauthorized" });

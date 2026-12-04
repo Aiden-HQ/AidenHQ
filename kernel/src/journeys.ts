@@ -17,6 +17,7 @@
 //     otherwise it is open (now).
 // Insights are computed from the items in one pass over the window the summary already loaded. Durations are seconds.
 import type { FactRow } from "./facts.ts";
+import { minOf } from "./extent.ts";
 
 export type Phase = { name: string; label: string; from: string[]; where?: Record<string, string[]> };
 export type JourneyDecl = { name: string; label: string; subject: string; phases: Phase[]; end: string[]; end_where?: Record<string, string[]> };
@@ -158,9 +159,9 @@ export function buildItems(j: Journey, c: Ctx): Built[] {
     const sorted = [...facts.values()].sort((a, b) => at(a) - at(b) || (phase.get(a.seq)! + 1 || 1e9) - (phase.get(b.seq)! + 1 || 1e9) || a.seq - b.seq);
     const isOwn = (f: FactRow) => key(f.subject) === k;
     const mine = sorted.filter(isOwn);
-    const first = Math.min(...mine.filter((f) => phase.get(f.seq)! >= 0).map((f) => phase.get(f.seq)!));
+    const first = minOf(mine.filter((f) => phase.get(f.seq)! >= 0).map((f) => phase.get(f.seq)!));
     if (!Number.isFinite(first)) continue;
-    const born = Math.min(...mine.filter((f) => phase.get(f.seq) === first).map(at));
+    const born = minOf(mine.filter((f) => phase.get(f.seq) === first).map(at));
     // the end: the subject's own newest end fact, when it is one the declaration ends at, and every deploying merge deployed
     const endFact = mine.filter((f) => j.end.includes(f.type)).at(-1);
     let ended = endFact && matches(endFact, j.end_where) ? at(endFact) : null;

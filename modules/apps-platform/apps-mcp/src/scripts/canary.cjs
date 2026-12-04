@@ -17,6 +17,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
     for (const d of ["Network", "Page"]) await dt.send(d + ".enable", {}, sessionId);
     // Every request the page makes goes to the network: an app's service worker must not answer for the gate (its own 204, or a
     // cached one), so the canary sees the real request and the gate's real answer.
+    // ignore: the page may already be gone
     await dt.send("Network.setBypassServiceWorker", { bypass: true }, sessionId).catch(() => {});
     // Every request the page itself makes, with its answer's status: the canary's own evidence, not a re-request.
     // One entry per request. A redirect reuses the request id with its own redirectResponse: keep that hop's status apart
@@ -169,6 +170,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
         const v = json && (json.reference ?? json.ref ?? json.id ?? json.ticket ?? json.submission_id ?? json.submissionId);
         if (typeof v !== "string" && typeof v !== "number") continue;
         if (shows(shown, v) && !shows(beforeShown, v)) { reference = String(v); intakeAnswer = n; break; }
+      // ignore: an answer that isn't JSON names no reference
       } catch {}
     }
     // No POST answered with a reference the page shows: the intake is that one only when there is exactly one non-notify POST

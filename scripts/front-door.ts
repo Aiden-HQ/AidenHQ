@@ -140,6 +140,7 @@ ${directory ? `			dir ${directory}\n` : ""}			disable_http_challenge
 /** Whether both sites answer over a verified certificate within `seconds`, with a real answer behind Caddy (board not a 502-504, admin /healthz ok). */
 export async function waitForCertificate(ip: string | undefined, seconds = 180) {
   const until = Date.now() + seconds * 1000;
+  // ignore: an unreachable door reads as a failed check
   const get = (url: string) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   const boardUp = async () => { const r = await get(`https://${ip}/`); return Boolean(r) && ![502, 503, 504].includes(r!.status); };
   const adminUp = async () => { const r = await get(`https://${ip}:${ADMIN_PORT}/healthz`); return r?.status === 200 && (await r.text().catch(() => "")).trim() === "ok"; };

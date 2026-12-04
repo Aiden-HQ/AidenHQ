@@ -1,7 +1,8 @@
 // Each card's two decision tokens are single-use, bound to the card's digest and this channel, and never leave this store: buttons carry random callback ids that map to the card and decision.
 // Only the owner chat reaches here (the poll checks the chat id).
 import { randomBytes } from "node:crypto";
-import type { Card, Decided, Ended, Finished, Kernel } from "./kernel.js";
+import type { Card, Decided, Ended, Finished } from "@aidenhq/sdk/channel-client";
+import type { Kernel } from "./kernel.js";
 import type { Store } from "./store.js";
 
 type Kv = Pick<Store, "getKv" | "setKv">;
@@ -167,6 +168,7 @@ export async function sendBatch(cards: Card[], store: Kv, send: (text: string, m
   const sent = await send(text, { inline_keyboard: [[button(store, `Reject all ${n}`, ids, "reject"), button(store, `Approve all ${n}`, ids, "approve")]] });
   if (!sent) return false;
   const prev = Number(store.getKv("batch:msg"));
+  // ignore: editing the old list is best effort
   if (edit && prev) await edit(prev, "Replaced by a newer list below.").catch(() => null);
   if (typeof sent === "number") store.setKv("batch:msg", String(sent));
   return true;

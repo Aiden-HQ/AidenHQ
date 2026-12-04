@@ -14,6 +14,7 @@ const marked = (id: string, text: string) => `${MARK(id)}\n\n${text}`;
 function world({ adjusted, me = "me" }: { adjusted: boolean; me?: string }) {
   const writes: Json[] = [];
   // Task ids whose single-task read fails (a transient error), so a row that had to be read whole cannot be decided on.
+  // Its Retry-After is past the client's restart wait, so the read gives up at once instead of retrying.
   const broken = new Set<string>();
   const tasks: Record<string, Json> = {
     cur: { id: "cur", identifier: "WOR-2", title: "Design it", status: "in_progress", assigneeAgentId: "me", parentId: "root", createdByAgentId: "boss" },
@@ -43,7 +44,7 @@ function world({ adjusted, me = "me" }: { adjusted: boolean; me?: string }) {
       }
       const m = /^\/api\/issues\/([^/?]+)$/.exec(url);
       if (m && req.method === "PATCH") return (writes.push({ ...json, id: m[1] }), send(Object.assign(tasks[m[1]], json)));
-      if (m) return broken.has(m[1]) ? send({ error: "unavailable" }, 503) : tasks[m[1]] ? send(tasks[m[1]]) : send({ error: "not found" }, 404);
+      if (m) return broken.has(m[1]) ? (res.setHeader("retry-after", "3600"), send({ error: "unavailable" }, 503)) : tasks[m[1]] ? send(tasks[m[1]]) : send({ error: "not found" }, 404);
       const list = /^\/api\/companies\/[^/]+\/issues\?/.exec(url);
       if (list) {
         const q = new URL(url, "http://x").searchParams;

@@ -43,6 +43,7 @@ export function receiveAlerts(kv: Kv, alerts: Alert[], notify: (text: string, ke
     const bounded = (text: string, key?: string) => until <= Date.now() ? Promise.reject(new Error("notice budget spent")) : Promise.race([notify(text, key), new Promise<void>((_, no) => setTimeout(() => no(new Error("notice timed out")), Math.max(0, until - Date.now())).unref())]);
     return applyAlerts(kv, alerts, bounded, now);
   });
+  // ignore: the lock's tail ignores a failed step; its own caller gets the error
   serial = run.catch(() => {});
   return run;
 }
@@ -71,6 +72,7 @@ async function applyAlerts(kv: Kv, alerts: Alert[], notify: (text: string, key?:
 
 /** The detector's `alert` group: one incident per firing alert, text fenced as data. Alertmanager's live list is the truth, not only its one-shot webhook: a vanished series recovers. */
 export async function alertIncidents(kv: Kv, notify: (text: string, key?: string) => Promise<void>, alertmanager = "http://alertmanager:9093", fetcher: typeof fetch = fetch): Promise<Incident[]> {
+  // ignore: an unreachable alertmanager reads as no alerts
   const res = await fetcher(`${alertmanager}/api/v2/alerts`, { signal: AbortSignal.timeout(5_000) }).catch(() => undefined);
   const live = res?.ok ? await res.json().then((j) => (Array.isArray(j) && j.length <= 500 ? j : undefined), () => undefined) : undefined;
   if (live) {

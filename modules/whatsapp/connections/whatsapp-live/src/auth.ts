@@ -104,6 +104,7 @@ export function createAuth(o: {
     attempt = undefined;
     ours = true;
     setState("idle");
+    // ignore: already closed or gone
     await old?.close().catch(() => undefined);
     ours = false;
     report(reason);
@@ -124,6 +125,7 @@ export function createAuth(o: {
           store.setKv("halt_notified", "");
         }
         const c = client;
+        // ignore: a failed read reads as none
         const who = await c?.call<{ jid: string; lid?: string; phone?: string; push_name?: string }>("me").catch(() => undefined);
         if (client !== c) return; // cancelled, replaced or halted while we asked
         if (who?.jid) {
@@ -135,6 +137,7 @@ export function createAuth(o: {
             // The new account's events wait (default branch below) until the old copy is gone, so the two never share the tables.
             purging = (o.purgeWarehouse?.() ?? Promise.resolve()).catch((err) => {
               log.warn({ err: String(err).slice(0, 200) }, "warehouse copy of the old account not cleared");
+              // ignore: the failure is logged above; the notice is best effort
               void kernel.notify("The warehouse copy of the previous WhatsApp account could not be deleted. Disconnect WhatsApp and connect again to clear it.", "whatsapp:purge-failed").catch(() => undefined);
             });
             await purging;

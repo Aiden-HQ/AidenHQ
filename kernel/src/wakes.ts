@@ -25,6 +25,7 @@ import { mentionedRepos } from "./boxes.ts";
 import { agentPaused } from "../sdk/src/agent-paused.ts";
 import { CONTINUITY_MS, decisionText, pickMember, weightsOf, type Candidate, type Weights } from "./team-routing.ts";
 import { ensureColumns } from "./schema.ts";
+import { maxOf } from "./extent.ts";
 
 /** A comment the kernel posted for a job (outcomes.ts): it never wakes anyone. */
 export const SELF_TAG = /<!-- aidenhq:job=/;
@@ -424,7 +425,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // goes on from there at once.
     const drained = read && !(prev?.comment && all.length >= 500);
     // First sight: only what came after the dispatcher joined or the agent's last word on the task.
-    const boundary = prev ? 0 : Math.max(since(agent, joined), ...all.filter((c) => c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")).map((c) => ms(c.createdAt)));
+    const boundary = prev ? 0 : maxOf(all.filter((c) => c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")).map((c) => ms(c.createdAt)), since(agent, joined));
     // Every untagged comment read is a fact (version = its id): the owner's say, an agent's. A comment the kernel wrote carries a
     // tag and is recorded by its writer (cp.ts, outcomes.ts, the owner paths), whose fact names the job: scan never races it. A
     // kernel notice (notices.ts) is posted with the owner's key but is never the owner's word, so it is no task.commented at all

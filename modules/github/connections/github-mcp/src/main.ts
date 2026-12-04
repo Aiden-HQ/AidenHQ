@@ -70,6 +70,7 @@ const githubApp = gitHubApp({ dir: join(stateDir, "github-app") });
 const access = createAccess({ auth, clientId, app: githubApp, log: (msg, f) => log.info(f, msg), onOrgOk: (org) => { needs.forget(org); reportOrgOk(kernelUrl, codehostKey(), "github", org, log); } });
 /** Whether a GitHub object (`github:<repo>#<n>[/comment/<id>]`) is in AidenHQ's records; a failed read is "no". */
 const ours = async (ref: string): Promise<boolean> => {
+  // ignore: a failed read reads as none
   const r = await fetch(`${kernelUrl}/v1/objects?ref=${encodeURIComponent(ref)}`, { headers: { authorization: `Bearer ${codehostKey()}` }, signal: AbortSignal.timeout(10_000) }).catch(() => undefined);
   return Boolean(r?.ok && ((await r.json().catch(() => ({}))) as { ours?: unknown }).ours === true);
 };
@@ -119,8 +120,10 @@ const poster = new ReviewPoster(github, access, tellOwner, githubApp);
 // Code review's watcher reads (code-review-read.ts), through /internal/code-review below. A review posts as the App where it is
 // installed on the repo with the permission, else as the owner once GitHub is connected.
 const crReader = new CodeReviewReader(github, async (owner, repo) => {
+  // ignore: a failed read reads as none
   const actor = await access.actorFor({ repo: `${owner}/${repo}` }, "pr").catch(() => undefined);
   return actor?.kind === "app" ? "app" : access.connected() ? "owner" : null;
+// ignore: a failed read reads as none
 }, async () => (await githubApp.identity().catch(() => undefined))?.login);
 // GitHub's own MCP server (connection github_official) and the board's sign-in endpoints, on their own port.
 const authKeyFile = process.env.GITHUB_AUTH_TOKEN_FILE;

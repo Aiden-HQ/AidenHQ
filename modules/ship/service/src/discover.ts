@@ -63,6 +63,7 @@ export function discover(files: Record<string, string>): Discovered {
   for (const [path, text] of Object.entries(files)) {
     const dir = dirOf(path);
     if (/^(GNU)?[Mm]akefile$/.test(base(path)) && /^generate\s*:/m.test(text)) put(dir, "make generate");
+    // ignore: a body that isn't JSON reads as none
     if (base(path) === "package.json") { try { if (JSON.parse(text)?.scripts?.generate) put(dir, "npm run generate"); } catch {} }
   }
   for (const [path, text] of Object.entries(files)) {

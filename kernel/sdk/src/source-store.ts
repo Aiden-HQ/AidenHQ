@@ -236,6 +236,12 @@ export class SourceStore {
     }
   }
 
+  /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Best effort: never throws into the caller. */
+  async gap(source: string, scope: string, why: string): Promise<void> {
+    // ignore: a gap marker is best effort; the pass it describes already failed and the next pass records its own recovery
+    await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, why]).catch(() => undefined);
+  }
+
   /**
    * A source's sync on a timer: `pass` runs `firstMs` after the start (a minute by default), then `everyMs` after each pass ends,
    * so passes never overlap. Its result is logged as `<name> done`, a failure as `<name> failed`, and the timer keeps going.

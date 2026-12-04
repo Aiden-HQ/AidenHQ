@@ -36,7 +36,7 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
   const refusals: string[] = [];
   for (const f of s.files ?? []) {
     let m: any;
-    if (f === "instance.yaml") refusals.push(...instanceRefusals(s));
+    if (f === "instance.yaml") for (const r of instanceRefusals(s)) refusals.push(r);
     else if ((f === "apps.yaml" || /^modules\/[a-z0-9][a-z0-9-]*\/module\.yaml$/.test(f)) && (parse(s.base?.[f]) === null || parse(s.head?.[f]) === null)) refusals.push(`${f} doesn't parse`);
     // agents/<key>/AGENTS.md is a module agent's handbook fork only: a new one comes with its fork in instance.yaml.
     else if ((m = /^agents\/([a-z0-9][a-z0-9-]*)\/AGENTS\.md$/.exec(f)) && s.base?.[f] === undefined && s.head?.[f] !== undefined && !forked(s, m[1])) refusals.push(`${f} is a module agent's handbook fork, without overrides.agents.${m[1]}.handbook_fork in instance.yaml`);

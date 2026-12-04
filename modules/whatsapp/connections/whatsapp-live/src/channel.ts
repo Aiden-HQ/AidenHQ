@@ -4,7 +4,10 @@ import type { Aliases, Me, Msg } from "./filter.js";
 import { memberIds, stripDevice } from "./filter.js";
 import { markAgentSend } from "./ingest.js";
 import { newId } from "./send.js";
-import type { Card, Kernel } from "./kernel.js";
+import type { Card } from "@aidenhq/sdk/channel-client";
+import { outbox } from "@aidenhq/sdk/outbox";
+import { decidedWords } from "@aidenhq/sdk/owner-chat";
+import type { Kernel } from "./kernel.js";
 import { renderWhatsapp } from "./format.js";
 import type { Store } from "./store.js";
 import type { WaClient } from "./wa.js";
@@ -21,11 +24,13 @@ type Posted =
 export type OwnerPayload =
   | { t: "message"; text: string; task?: string; forward?: { from: string; date: string }; key?: string }
   | { t: "decide"; token: string; identifier: string }
+  | { t: "notice"; text: string }
   | { t: "answer"; task: string; since: string; text: string; key?: string };
 
 const PREFIX = "Aiden: ";
 const YES = /^\s*(yes|y|approve|approved|ok|okay|👍)\s*[.!]?\s*$/i;
 const NO = /^\s*(no|n|reject|rejected|👎)\s*[.!]?\s*$/i;
+// Local, not owner-chat's: that clip counts code points, so an emoji near the cut would change the words shown.
 const clip = (s: string, n: number) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const plain = (s: string, n: number) => clip(s.replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/\s+/g, " ").trim().replace(/\b[a-z][a-z0-9+.-]*:\/\/\S+/gi, "[link removed]").replace(/[*_~`]/g, ""), n);
 
@@ -44,9 +49,6 @@ export function cardText(c: Card, url: string): string {
   ].join("\n");
 }
 
-export const decidedText = (r: { ok: boolean; reason?: string; state?: string; sentence?: string }, identifier: string): string =>
-  !r.ok ? `Not decided (${identifier}): ${r.reason}.` : r.state === "rejected" ? `Rejected: ${r.sentence} Nothing will run.` : `Approved: ${r.sentence} It runs now; the result shows on the board.`;
-
 export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaClient | undefined; aliases: Aliases; me: () => Me | undefined; log: { warn: (f: object, m: string) => void } }) {
   const { store, kernel, aliases } = o;
   const { canon } = aliases;
@@ -56,12 +58,17 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
   const threadOf = db.prepare(`SELECT issue_id FROM msg_thread WHERE id = ?`);
   const setThread = db.prepare(`INSERT OR REPLACE INTO msg_thread (id, issue_id) VALUES (?, ?)`);
   const agentSent = db.prepare(`SELECT 1 FROM agent_sent WHERE chat = ? AND id = ?`);
-  const queue = db.prepare(`INSERT INTO outbox (target, payload, created_at) VALUES ('owner', ?, ?)`);
+  const queue = outbox(db, "owner");
   const owner = (): Set<string> => {
     const me = o.me();
     return new Set([me?.jid, me?.lid].filter((j): j is string => !!j).flatMap((j) => [canon(j), stripDevice(j)]));
   };
-  const enqueue = (p: OwnerPayload) => void queue.run(JSON.stringify(p), Date.now());
+  const enqueue = (p: OwnerPayload) => queue.push(p);
+  /** Words for the owner that WhatsApp could not carry (it is down): queued again after a pause, off the drain, so the rows behind them still reach the kernel. */
+  const tell = async (text: string) => {
+    if (await post(text)) return;
+    setTimeout(() => enqueue({ t: "notice", text }), 5000).unref();
+  };
 
   async function post(text: string, meta?: Posted, issue?: string): Promise<boolean> {
     const wa = o.wa();
@@ -110,7 +117,7 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
      */
     inbound(m: Msg, aiden: string): void {
       // Keyed by the owner's message id (a decision is keyed by its token at the kernel).
-      const send = (p: OwnerPayload) => enqueue(p.t === "decide" ? p : { ...p, key: m.id });
+      const send = (p: OwnerPayload) => enqueue(p.t === "decide" || p.t === "notice" ? p : { ...p, key: m.id });
       if (agentSent.get(aiden, m.id)) return;
       if (!(m.from_me || owner().has(canon(m.sender)))) return;
       const text = (m.text ?? "").trim();
@@ -135,11 +142,11 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
     },
 
     async deliver(p: OwnerPayload): Promise<void> {
-      if (p.t === "message") return kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}), ...(p.key ? { key: p.key } : {}) });
+      if (p.t === "message") return void (await kernel.ownerMessage({ sender: "owner", text: p.text, ...(p.task ? { task: p.task } : {}), ...(p.forward ? { forward: p.forward } : {}), ...(p.key ? { key: p.key } : {}) }));
+      if (p.t === "notice") return tell(p.text);
       if (p.t === "decide") {
-        const r = await kernel.decide(p.token);
-        await post(decidedText(r, p.identifier));
-        return;
+        const r = await kernel.decide({ token: p.token, sender: "owner", reply: true });
+        return tell(decidedWords(r, p.identifier));
       }
       // The payload's key is its delivery: a retry of this very row resumes its claim, rather than being told `taken` and dropped.
       const claimed = await kernel.claimAnswer(p.task, p.since, p.key);
@@ -147,12 +154,13 @@ export function createChannel(o: { store: Store; kernel: Kernel; wa: () => WaCli
         try {
           await kernel.ownerMessage({ sender: "owner", text: p.text, task: p.task, ...(p.key ? { key: p.key } : {}) });
         } catch (err) {
-          await kernel.releaseAnswer(p.task, p.since, p.key);
+          // Best effort: the row stays and its retry resumes this claim by its delivery key, so the owner message's error is the one that counts.
+          await kernel.releaseAnswer(p.task, p.since, p.key).catch(() => undefined);
           throw err;
         }
         return;
       }
-      await post(claimed === "stale" ? "That question was already answered, or it changed." : "Another answer is being sent; try again in a moment.");
+      await tell(claimed === "stale" ? "That question was already answered, or it changed." : "Another answer is being sent; try again in a moment.");
     },
 
     async ensureChat(): Promise<void> {

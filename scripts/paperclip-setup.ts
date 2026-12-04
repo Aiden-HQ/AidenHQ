@@ -122,7 +122,7 @@ async function waitForHealth() {
   while (Date.now() - start < HEALTH_TIMEOUT_MS) {
     if (!recovered && Date.now() - start >= HEALTH_RECOVER_AFTER_MS) {
       recovered = true;
-      try { recoverStalePid({ repo, dataDir: resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), env: { ...process.env, ...dotenv } }); } catch { /* fail loudly below */ }
+      try { recoverStalePid({ repo, dataDir: resolve(repo, env("AIDENHQ_DATA_DIR", "./data")), env: { ...process.env, ...dotenv } }); } catch { /* ignore: fail loudly below */ }
     }
     // A probe never outlives the remaining wait.
     const left = HEALTH_TIMEOUT_MS - (Date.now() - start);
@@ -130,7 +130,7 @@ async function waitForHealth() {
       const { json } = await api("GET", "/api/health", undefined, { auth: "none", timeoutMs: Math.max(1, Math.min(12_000, left)) });
       if (json.status === "ok") return json;
     } catch {
-      /* not up yet, or this probe timed out (it did not outlive the budget) */
+      /* ignore: not up yet, or this probe timed out (it did not outlive the budget) */
     }
     const rest = HEALTH_TIMEOUT_MS - (Date.now() - start);
     if (rest > 0) await sleep(Math.min(2000, rest));
@@ -411,6 +411,7 @@ function appendRevs(table: Obj) {
   const instance_sha = env("AIDENHQ_INSTANCE_DIR") ? gitSha(env("AIDENHQ_INSTANCE_DIR")) : null;
   const file = join(configDir, "grants", "revs.jsonl");
   const last = new Map();
+  // ignore: an unreadable or malformed file reads as none
   if (existsSync(file)) for (const l of readFileSync(file, "utf8").split("\n")) { try { const r = JSON.parse(l); last.set(r.agentId, r); } catch {} }
   const at = new Date().toISOString();
   const lines = Object.entries<Obj>(table.agents).filter(([id, g]) => { const p = last.get(id); return !p || p.rev !== g.rev || p.product_sha !== product_sha || p.instance_sha !== instance_sha; }).map(([agentId, g]) => JSON.stringify({ at, agent: g.key, agentId, rev: g.rev, product_sha, instance_sha }) + "\n");

@@ -189,6 +189,7 @@ export async function warehouseQuery(d: WarehouseDeps, sql: string): Promise<{ r
     const got = parseRows(r.rows.slice(0, ROWS));
     return { rows: got.rows, truncated: got.cut || r.rows.length > ROWS || got.rows.some((x) => "_truncated_row" in x) };
   } finally {
+    // ignore: the rollback of a failed write; the write's own error is handled around it
     await c.query("ROLLBACK").catch(() => undefined);
     c.release(true);
   }

@@ -51,7 +51,7 @@ function registryApps(): { name: string; repo: string }[] {
     try {
       for (const a of (YAML.parse(readFileSync(f, "utf8"))?.apps ?? []) as { name?: string; repo?: string }[]) if (a?.name && a.repo && agentsOrgRepo(a.repo)) out.set(a.name, a.repo);
     } catch {
-      // a missing registry file just lists nothing
+      // ignore: a missing registry file just lists nothing
     }
   }
   return [...out].map(([name, repo]) => ({ name, repo }));
@@ -128,6 +128,7 @@ async function main(): Promise<void> {
         log("pass failed", { err: String((err as Error).message ?? err).slice(0, 500) });
         if (once) process.exitCode = 1;
       } finally {
+        // ignore: already closed or gone
         await store.pool.end().catch(() => undefined);
       }
     }

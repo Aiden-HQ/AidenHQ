@@ -27,7 +27,7 @@ export function libraryAuthority(name: string, def: Dict, origin: string | undef
     .map((c) => ({ text: n === name ? c.what : `${n}: ${c.what}`, class: c.owner ? "serious" : "plain" }));
   const lines: Line[] = diff(name, def, origin);
   // A module its requires turn on with it: named, and everything it hands out too.
-  for (const dep of deps) lines.push({ text: `Also turns on ${dep.name}`, class: "serious" }, ...diff(dep.name, dep.def));
+  for (const dep of deps) { lines.push({ text: `Also turns on ${dep.name}`, class: "serious" }); for (const l of diff(dep.name, dep.def)) lines.push(l); }
   const routines: LibraryRoutine[] = [];
   // The routines of the entry and of every module it turns on: what runs, as whom, with which tools.
   for (const key of [row, ...deps.map((x) => x.row)].flatMap((r) => (r.routines ?? []) as string[])) {

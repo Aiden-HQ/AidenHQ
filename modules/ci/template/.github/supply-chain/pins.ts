@@ -499,7 +499,7 @@ async function main() {
   if (!base || !head) throw new Error("usage: pins.ts <base-ref> <head-ref>");
   const now = scanRef(head);
   let exText = "";
-  try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* none yet */ }
+  try { exText = git("show", `${head}:.github/supply-chain-exceptions.yaml`); } catch { /* ignore: none yet */ }
   const ages = await checkAges({ pins: now.pins, basePins: scanRef(base).pins, exceptions: readExceptions(exText) });
   const problems = [...now.problems, ...ages];
   console.log(`${now.pins.length} pins; ${now.problems.length} unpinned; ${ages.length} too new`);

@@ -31,6 +31,7 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   try {
     const v = JSON.parse(Buffer.concat(chunks).toString("utf8") || "{}");
     if (v && typeof v === "object" && !Array.isArray(v)) return v;
+  // ignore: a body that isn't JSON is refused below
   } catch {}
   throw new RequestError("send a JSON object");
 }

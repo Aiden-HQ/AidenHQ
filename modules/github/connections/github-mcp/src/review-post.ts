@@ -213,6 +213,7 @@ export class ReviewPoster {
       if (recorded && made.id !== recorded) this.replaced.set(`${k}:${recorded}`, made.id);
       return made;
     });
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     this.ackTail.set(k, run.catch(() => {}));
     return run;
   }
@@ -236,6 +237,7 @@ export class ReviewPoster {
   private async ackComment(ref: Ref, w: Writer): Promise<number | undefined> {
     let last: number | undefined;
     for (let page = 1; page <= 10; page++) {
+      // ignore: a failed comment read reads as no earlier comments
       const cs = await this.gh.request<{ id: number; body?: string; user?: Author }[]>("GET", `${api(ref)}/issues/${ref.number}/comments`, { query: { per_page: 100, page } }).catch(() => undefined);
       if (!cs) return last;
       for (const c of cs) if (isWho(w.who, c.user) && ACK_HEAD.test(c.body ?? "")) last = c.id;

@@ -119,6 +119,7 @@ const OVERLAP_IDS = 100;
 const SHORT_PAGE_RETRY_MS = 2_000;
 /** A request bounded by what is left of the pass budget so a slow answer can't overrun it; `"budget"` means the deadline passed in flight. */
 const bounded = async <T>(p: Promise<T>, deadline: number): Promise<T | "budget"> => {
+  // ignore: a late rejection of a request already given up on is not an unhandled one
   void p.catch(() => undefined); // a late rejection of a request already given up on is not an unhandled one
   let timer: NodeJS.Timeout | undefined;
   const spent = new Promise<"budget">((r) => (timer = setTimeout(() => r("budget"), Math.max(0, deadline - Date.now()))));

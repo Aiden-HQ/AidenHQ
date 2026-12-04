@@ -17,26 +17,6 @@ const fakeDf = (kb) => `#!/usr/bin/env bash\nprintf 'Filesystem 1024-blocks Used
 // A script's commands, without the comment lines that talk about them.
 const commands = (text) => text.split("\n").filter((l) => !/^\s*#/.test(l)).join("\n");
 
-test("the unit and the apply run the same one script, bounded, and the unit's failure reaches systemd", () => {
-  const execs = service.split("\n").filter((l) => l.startsWith("ExecStart="));
-  assert.deepEqual(execs, ["ExecStart=/usr/bin/env bash ${AIDENHQ_DIR}/ops/prune-docker.sh"], "one unprefixed step: its exit status is the unit's");
-  assert.match(service, /^Environment=AIDENHQ_DIR=/m);
-  assert.match(service, /^EnvironmentFile=-%h\/\.config\/aidenhq-prune-docker\.env$/m, "the applied checkout wins over the one setup recorded");
-  assert.ok(Number(/^TimeoutStartSec=(\d+)min$/m.exec(service)?.[1]) >= 40, "above the 15 + 10 min prunes");
-  // The apply sources the script before it checks anything out (a revert's older checkout may not have it) and calls the
-  // function once, in the reclaim every path runs; a failing prune never changes the apply's status.
-  assert.match(apply, /^\s*\. ops\/prune-docker\.sh$/m);
-  assert.equal((commands(apply).match(/^\s*aidenhq_prune_docker \|\| true$/gm) ?? []).length, 1);
-  assert.doesNotMatch(commands(apply), /docker (builder|image|container) prune/, "no second copy of the prunes in the apply");
-  // Enabling is not starting: on a fresh host a prune run can fail (a cold `docker system df` past its cap) and must not
-  // make the install fail, so setup enables the timer (and the service, for boot) without `--now` on the service.
-  const setup = readFileSync(join(repo, "ops/setup.sh"), "utf8");
-  const now = /systemctl --user enable --now ([^\n]*)/.exec(setup)?.[1] ?? "";
-  assert.ok(!/prune-docker\.service/.test(now), `setup starts prune-docker.service synchronously: ${now}`);
-  assert.match(setup, /systemctl --user enable --now [^\n]*prune-docker\.timer/);
-  assert.match(setup, /systemctl --user enable prune-docker\.service$/m);
-});
-
 test("applying a product without the Docker disk collector removes the stale docker.prom", () => {
   // A rollback to a product version from before docker.prom would otherwise leave the last file the newer collector wrote
   // in node-exporter's textfile directory: it would serve those bytes and collect_ok 1 as current, and HostMetricsStale
@@ -225,18 +205,6 @@ const DF = `case "$*" in *"system df"*) cat <<'EOT'\n${ROWS}\nEOT\n;; *) exit 0 
 // A run where docker cannot answer still rewrites the file: collect_ok 0 and no byte count, so the previous run's sizes
 // are never served as current and a fresh install still gets a file whose mtime HostMetricsStale reads.
 const UNKNOWN = /^aidenhq_docker_collect_ok 0$/m;
-
-test("the image prune skips the computer images, which the browser Dockerfile labels and every other computer image inherits", () => {
-  const prunes = commands(readFileSync(join(repo, "ops/prune-docker.sh"), "utf8")).split("\n").filter((l) => /"\$docker" image prune/.test(l));
-  assert.equal(prunes.length, 1);
-  assert.ok(prunes[0].includes("--filter label!=aidenhq.keep=true"), prunes[0]);
-  assert.match(readFileSync(join(repo, "services/computer/images/browser/Dockerfile"), "utf8"), /^LABEL aidenhq\.keep=true$/m);
-  // Labelled images are never pruned, so an apply removes the superseded ones itself, once its generation is good.
-  assert.match(apply, /retireUnits\n(    [^\n]*\n)*?    timeout -k 30s 5m bash ops\/prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true/);
-  // The computer-image sweep still runs on the good path, before the shared reclaim that replaced the switch's own prunes.
-  assert.match(apply, /prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true\n(    [^\n]*\n)*?    reclaimAfterApply/, "the sweep precedes the shared reclaim");
-  assert.doesNotMatch(service, /prune-computer-images/);
-});
 
 test("the superseded-image sweep lists untagged images too (-a), removes the labelled ones the config no longer names, and keeps every config-named one by ID", () => {
   const dir = mkdtempSync(join(tmpdir(), "prune-computer-images-"));

@@ -26,6 +26,7 @@ export async function resolveOwnImage(docker: (args: string[]) => Promise<string
     const tag = image.slice("sha256:".length);
     await docker(["tag", image, `${HELPER_REPO}:${tag}`]);
     const old = (await docker(["image", "ls", HELPER_REPO, "--format", "{{.Tag}}"])).split("\n").map((t) => t.trim()).filter((t) => t && t !== tag);
+    // ignore: in use by a running helper: next start
     for (const t of old) await docker(["rmi", `${HELPER_REPO}:${t}`]).catch(() => undefined); // in use by a running helper: next start
     return image;
   } catch (err) {

@@ -42,6 +42,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
   const locks = new Map<string, Promise<unknown>>();
   const locked = <T>(repo: string, fn: () => Promise<T>): Promise<T> => {
     const next = (locks.get(repo.toLowerCase()) ?? Promise.resolve()).then(fn, fn);
+    // ignore: the lock's tail ignores a failed step; its own caller gets the error
     locks.set(repo.toLowerCase(), next.catch(() => {}));
     return next;
   };
@@ -120,6 +121,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
         if (clash) throw fail(409, clash);
         throw e;
       });
+      // ignore: a leftover branch ref is harmless
       await g(repo, ["update-ref", "-d", `refs/heads/${c.meta.branch}`, head]).catch(() => {});
       return sha;
     });
@@ -187,6 +189,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
         changed.push(...(await numstatOf(b.repo, mb || "4b825dc642cb6eb9a060e54bf8d69288fbee4904", b.sha, dir)));
         bases.push({ repo: b.repo, base: main ? def : "", read: (path) => g(b.repo, ["show", `${main}:${path}`]) });
         for (const f of files) {
+          // ignore: a failed read reads as none
           const text = await p(["show", `${b.sha}:${f}`]).catch(() => undefined);
           reads.push({ name: `${b.repo} ${f}`, read: async () => { if (text === undefined) throw new Error("not read"); return text; } });
         }
@@ -219,6 +222,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
       const sources = await readCardSourceExceptions(s.bases ?? [], (repo: string, base: string) => s.bases!.find((b) => b.repo === repo && b.base === base)!.read(SOURCE_EXCEPTIONS_FILE));
       if (!s.reads?.length && !s.changed?.length && !sources) return planned;
       const files = [];
+      // ignore: a failed read reads as none
       for (const f of s.reads ?? []) files.push({ name: f.name, text: await f.read().catch(() => undefined) });
       return { ...planned, review: { ...(files.length || s.changed?.length ? { files: { ...fileContext(files), ...(s.changed?.length ? { changed: s.changed } : {}) } } : {}), ...(sources ? { sources } : {}) } };
     },
@@ -249,6 +253,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
             fact({ type: "pr.checks_started", subject: `${subject(b.repo, n)}@${b.sha}`, version: `${b.sha}:1`, at, task: a.workspace, data: { head: b.sha } });
             const main = await rev(b.repo, `refs/heads/${await defaultBranch(b.repo)}`);
             // A default branch sharing no history with the head has no merge base: "" as readChange does, not a failure of the publish that already moved the refs.
+            // ignore: background work; a failure is picked up by the next pass
             if (main) void checks(b.repo, b.sha, await g(b.repo, ["merge-base", main, b.sha]).catch(() => ""), true).catch(() => {});
           } else done.push(`${b.repo} ${b.branch} at ${b.sha.slice(0, 12)}`);
         }
@@ -270,6 +275,7 @@ export function localHost({ root, sources = {}, tasksDir, scratchDir, instanceRe
             if (why) return { ok: false, text: `${evidence()}${changeUrl(p.repo, c.n)}: nothing merged${done.length ? ` after ${done.join(", ")}` : ""}; its checks on ${String(p.head).slice(0, 12)} ${why}` };
             const sha = await land(p.repo, c.n, p.head, c.base);
             fact({ type: "pr.merged", subject: subject(p.repo, c.n), version: p.head, at: new Date().toISOString(), task: (c.meta.task as string | undefined) ?? null, data: { sha, head: p.head } });
+            // ignore: churn never delays or fails a merge
             void churnLocal(p.repo).catch(() => {}); // churn never delays or fails a merge
             merged.push({ repo: p.repo, number: c.n, head: p.head, sha });
             done.push(`${changeUrl(p.repo, c.n)} as ${sha.slice(0, 12)}`);

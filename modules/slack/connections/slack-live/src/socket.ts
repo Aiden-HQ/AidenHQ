@@ -72,7 +72,9 @@ export function listen({ appToken, onEvent, onState, log }: { appToken: string; 
     async stop() {
       stopped = true;
       wake?.();
+      // ignore: the socket's own end is only awaited here
       await running.catch(() => undefined);
+      // ignore: disconnecting an already closed socket
       await (client as unknown as { disconnect?: () => Promise<unknown> }).disconnect?.().catch(() => undefined);
       onState?.("disconnected");
     },
@@ -88,10 +90,12 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
     if (ingress) (log.info(ingress, "slack event in"), onIngress?.(ingress));
     if (msg.type === "slash_commands" && bind) {
       // Acked at once (Slack allows 3 s); the answer is private to the sender, through the command's response_url.
+      // ignore: the ack is best effort; Slack redelivers an unacked event
       await msg.ack().catch(() => undefined);
       const b = msg.body as { command?: string; response_url?: string };
       if (!ownCommand(b.command) || !b.response_url) {
         // The other instance's command in a shared workspace Slack routed here by mistake: say so where the owner who sent it reads it.
+        // ignore: the slash-command answer is best effort
         if (b.command && b.response_url) await fetch(b.response_url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ response_type: "ephemeral", text: `${b.command} isn't this instance's command.` }) }).catch(() => undefined);
         return;
       }
@@ -100,6 +104,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
       return;
     }
     if (msg.type === "interactive") {
+      // ignore: the ack is best effort; Slack redelivers an unacked event
       await msg.ack().catch(() => undefined);
       await press?.(msg.body).catch((err: unknown) => log.warn({ err: String(err) }, "button press failed"));
       return;
@@ -109,6 +114,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
       const ev = (msg.body as { event?: Record<string, string> } | null)?.event;
       // A pairing code that did not pair is still a live credential: never stored or forwarded as chat. An edit carries its text under `message` and may lack channel_type, so unknown counts as possibly a DM.
       if (msg.type === "events_api" && ev?.channel_type !== "channel" && ev?.channel_type !== "group" && carriesCode(ev)) {
+        // ignore: the ack is best effort; Slack redelivers an unacked event
         await msg.ack().catch(() => undefined);
         return;
       }
@@ -117,6 +123,7 @@ export function handleEnvelope({ store, chat, pair, bind, press, route, learnDm,
       if (chat && owner?.channel && msg.type === "events_api" && ev?.type === "message" && !ev.subtype && !ev.bot_id && ev.user === owner.user && ev.channel === owner.channel && ev.text?.trim()) {
         // A redelivery while the first is still posting shares its outcome, so the owner's DM is one comment; the key keeps the old `slack_chat:<ts>` mark so an earlier delivery isn't posted again.
         await ownerDm(`slack_chat:${ev.ts}`, () => chat.deliver(ev.text!.trim()));
+        // ignore: the ack is best effort; Slack redelivers an unacked event
         await msg.ack().catch(() => undefined);
         return;
       }

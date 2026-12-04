@@ -18,6 +18,7 @@ export function makeTyping({ token, chatId, kernel, fetcher = fetch, now = Date.
   const loops = new Map<string, AbortController>();
   const action = () => {
     const chat_id = chatId();
+    // ignore: a failed Telegram call reads as no answer
     return chat_id ? fetcher(`https://api.telegram.org/bot${token}/sendChatAction`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ chat_id, action: "typing" }), signal: AbortSignal.timeout(10_000) }).catch(() => null) : null;
   };
   const live = async (task: string): Promise<boolean | undefined> => {
@@ -47,6 +48,7 @@ export function makeTyping({ token, chatId, kernel, fetcher = fetch, now = Date.
       if (!task || loops.has(task)) return;
       const ctl = new AbortController();
       loops.set(task, ctl);
+      // ignore: the typing indicator is cosmetic
       void run(task, ctl).catch(() => {}).finally(() => loops.delete(task));
     },
     stop(task: string): void { loops.get(task)?.abort(); },

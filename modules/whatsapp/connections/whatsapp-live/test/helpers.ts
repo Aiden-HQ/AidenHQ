@@ -6,7 +6,7 @@ import { createChannel } from "../src/channel.js";
 import { aliases, exclusions, type Me } from "../src/filter.js";
 import { createIngest } from "../src/ingest.js";
 import type { Kernel, SourceEvent } from "../src/kernel.js";
-import { openStore } from "../src/store.js";
+import { openStore, type Store } from "../src/store.js";
 import { openWa, type WaCall, type WaClient, type WaEvent } from "../src/wa.js";
 
 export const ME: Me = { jid: "111@s.whatsapp.net", lid: "222@lid", phone: "111", push_name: "Owner" };
@@ -44,21 +44,22 @@ export function fakeKernel() {
     },
     notify: async () => undefined,
     need: async () => undefined,
-    card: async (id) => cards.get(id),
-    decide: async (token) => (decided.push(token), { ok: true, id: "c1", identifier: "WOR-1", sentence: "Do the thing.", state: "approved" }),
+    card: async (id) => cards.get(id) ?? null,
+    decide: async ({ token }) => (decided.push(token), { ok: true, id: "c1", identifier: "WOR-1", sentence: "Do the thing.", state: "approved" }),
     claimAnswer: async () => "ok",
     releaseAnswer: async () => undefined,
-    ownerMessage: async (m) => void owner.push({ text: m.text, ...(m.task ? { task: m.task } : {}) }),
+    ownerMessage: async (m) => (owner.push({ text: m.text, ...(m.task ? { task: m.task } : {}) }), undefined),
   };
   return { kernel, events, scopes, owner, decided, cards };
 }
 
 /** The whole service wired in process: store, aliases, ingest, channel, a scripted wa and a fake kernel. */
-export function setup(o: { exclude?: string[]; clock?: { t: number }; answers?: Parameters<typeof scriptedWa>[0] } = {}) {
-  const store = openStore(join(tmpDir(), "wa.sqlite"));
+export function setup(o: { exclude?: string[]; clock?: { t: number }; answers?: Parameters<typeof scriptedWa>[0]; store?: Store; kernel?: Kernel } = {}) {
+  const store = o.store ?? openStore(join(tmpDir(), "wa.sqlite"));
   const names = aliases(store);
   const wa = scriptedWa(o.answers);
   const k = fakeKernel();
+  if (o.kernel) k.kernel = o.kernel;
   const clock = o.clock ?? { t: NOW_MS };
   const me = () => ME;
   const channel = createChannel({ store, kernel: k.kernel, wa: () => wa.client, aliases: names, me, log });

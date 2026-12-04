@@ -162,6 +162,7 @@ export function createMerges(d: {
       if (r.status >= 300 || r.body?.errors?.length || !node) throw new Error(`GitHub GraphQL: the PR's comments couldn't be read (${r.status})`);
       return node;
     }, c.since);
+    // ignore: a failed read reads as none
     const bot = String((await d.bot?.().catch(() => undefined)) ?? "").replace(/\[bot\]$/i, "");
     return openMemberComments(pr, { ...c, isMember: (login, association) => d.flow!.isMember(login, association, repo), ...(bot ? { bot } : {}) });
   }
@@ -556,6 +557,7 @@ export function createMerges(d: {
           if (earlier.length) p.mergeCalls = earlier;
           else delete p.mergeCalls;
           if (earlier.length) {
+            // ignore: a failed read reads as none
             const again = await readPr(p.repo, p.number).catch(() => undefined);
             const pr = again?.repository?.pullRequest;
             const mergedSha = String(pr?.mergeCommit?.oid ?? "");

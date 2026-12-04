@@ -32,6 +32,7 @@ const run = promisify(execFile);
 function writeAtomic(file: string, text: string): void {
   try {
     if (readFileSync(file, "utf8") === text) return;
+  // ignore: an unreadable file is simply rewritten
   } catch {}
   writeFileSync(`${file}.tmp`, text, { mode: 0o644 });
   renameSync(`${file}.tmp`, file);
@@ -250,6 +251,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     let st = await nodeStatus().catch(() => ({}) as { BackendState?: string; AuthURL?: string });
     if (needed && st.BackendState === "NeedsLogin" && !st.AuthURL) {
+      // ignore: a failed start is seen by the status read right below
       await exec(["exec", EDGE_CONTAINER, "tailscale", "--socket=/tmp/tailscaled.sock", "up", "--timeout=5s", `--hostname=${process.env.APPS_TS_HOSTNAME || "aidenhq-apps"}`]).catch(() => {});
       st = await nodeStatus().catch(() => st);
     }
@@ -315,6 +317,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const inc = store.openIncident(app.name);
     // A deploy that got nothing running reads as failed: a failed first deploy, or one whose build never ran and had nothing to fall back on.
     const state = !last ? "not deployed" : last.status === "failed" || (last.status === "build_failed" && !store.goodDeploys(app.name).length) ? "failed" : (healthy.get(app.name) ?? (await engine.containersHealthy(app).catch(() => false))) ? "healthy" : "unhealthy";
+    // ignore: a failed read reads as none
     const stats = last && last.status !== "failed" ? await engine.stats(app).catch(() => undefined) : undefined;
     const cur = store.deployed(app.name); // what runs: a failed build of a newer commit leaves it running
     return {
@@ -435,6 +438,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
       args.splice(1, 0, "--name", name);
       return await exec(args, { input: JSON.stringify(await full()), timeout });
     } catch (e) {
+      // ignore: a killed `docker run` leaves its container running
       if (!cfg.kube) await exec(["rm", "-f", name]).catch(() => undefined); // a killed `docker run` leaves its container running
       throw e;
     } finally {
@@ -557,10 +561,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
    */
   async function checkNow(app: App): Promise<ProbeResult[]> {
     const sha = store.running(app.name);
+    // ignore: a failed read reads as none
     const text = sha ? await show(cfg.git, app, sha, posix.join(app.path, MANIFEST_FILE)).catch(() => undefined) : undefined;
     let declared: Declared = {};
     try {
       declared = parseManifest(text).checks ?? {};
+    // ignore: a manifest that doesn't parse declares no checks
     } catch {}
     return engine.check(app, declared);
   }

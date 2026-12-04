@@ -70,6 +70,7 @@ export function createFlow(d: FlowDeps) {
   async function canWrite(repo: string, who: string): Promise<boolean> {
     const k = `${repo.toLowerCase()} ${who.toLowerCase()}`;
     if (!writers.has(k) || Date.now() - writers.get(k)!.at > 60 * 60_000) {
+      // ignore: a failed read reads as none
       const r = await d.gh!("GET", `/repos/${repo}/collaborators/${encodeURIComponent(who)}/permission`).catch(() => undefined);
       if (!r || r.status >= 300) return false;
       writers.set(k, { write: WRITERS.has(String(r.body?.permission)), at: Date.now() });
@@ -78,11 +79,13 @@ export function createFlow(d: FlowDeps) {
   }
   /** Whether `who` is our App's bot by its REST login (`<slug>[bot]`: no person's login has brackets). A bare GraphQL login never counts: a person may hold the slug. */
   async function isBot(who?: string | null): Promise<boolean> {
+    // ignore: a failed read reads as none
     const bot = String((await d.bot?.().catch(() => undefined)) ?? "").toLowerCase();
     return Boolean(bot.endsWith("[bot]") && String(who ?? "").toLowerCase() === bot);
   }
   async function isMember(who?: string | null, association?: string | null, repo?: string): Promise<boolean> {
     // A failed lookup is retried at the next author.
+    // ignore: a failed read reads as none
     if (!selfName) selfName = login(await d.self?.().catch(() => undefined));
     if (login(who) && login(who) === selfName) return true;
     if (await isBot(who)) return true;
@@ -343,6 +346,7 @@ export function createFlow(d: FlowDeps) {
     } else if (e.kind === "pull_request.opened") f.opened(repo, n, head, String(x.head_ref ?? ""), t, taskOf(repo, n), undefined, { title: String(e.text ?? "").split("\n")[0], author: e.author ?? "ghost", author_kind: x.author_kind });
     else if (e.kind === "pull_request.synchronize") {
       // The feed waits on this hook: a comparison held up by the rate-limit reserve is given 10 s, then the push counts as not forced.
+      // ignore: a failed read reads as none
       const cmp = d.gh ? await Promise.race([d.gh("GET", `/repos/${repo}/compare/${x.before}...${head}`).catch(() => undefined), new Promise<undefined>((r) => setTimeout(r, 10_000, undefined).unref())]) : undefined;
       f.pushed(repo, n, head, String(x.before ?? ""), cmp && cmp.status < 300 ? !["ahead", "identical"].includes(String(cmp.body?.status)) : false, e.author ?? "ghost", t);
     } else if (e.kind === "pull_request.closed") {

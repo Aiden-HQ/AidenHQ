@@ -84,17 +84,18 @@ const series = (name: string, help: string, type: "gauge" | "counter", rows: str
 
 export function renderMetrics(src: MetricsSource): string {
   const L: string[] = [];
-  L.push(...series("aidenhq_jobs_running", "Agent jobs running now.", "gauge", clean(src.running(), "agent").map((r) => `aidenhq_jobs_running{agent="${r.agent}"} ${r.n}`)));
-  L.push(...series("aidenhq_jobs_total", "Agent jobs by state.", "counter", clean(src.jobs(), "agent", "state").map((r) => `aidenhq_jobs_total{agent="${r.agent}",state="${r.state}"} ${r.n}`)));
-  L.push(...series("aidenhq_spend_usd", "Model spend in USD, by agent and period.", "gauge", clean(src.spend(), "agent").map((r) => `aidenhq_spend_usd{agent="${r.agent}",period="${r.period}"} ${r.usd}`)));
+  const put = (lines: string[]) => { for (const l of lines) L.push(l); };
+  put(series("aidenhq_jobs_running", "Agent jobs running now.", "gauge", clean(src.running(), "agent").map((r) => `aidenhq_jobs_running{agent="${r.agent}"} ${r.n}`)));
+  put(series("aidenhq_jobs_total", "Agent jobs by state.", "counter", clean(src.jobs(), "agent", "state").map((r) => `aidenhq_jobs_total{agent="${r.agent}",state="${r.state}"} ${r.n}`)));
+  put(series("aidenhq_spend_usd", "Model spend in USD, by agent and period.", "gauge", clean(src.spend(), "agent").map((r) => `aidenhq_spend_usd{agent="${r.agent}",period="${r.period}"} ${r.usd}`)));
   L.push("# HELP aidenhq_first_output_seconds Seconds from admission to a job's first output.", "# TYPE aidenhq_first_output_seconds histogram");
   BUCKETS.forEach((b, i) => L.push(`aidenhq_first_output_seconds_bucket{le="${b}"} ${first.counts[i]}`));
   L.push(`aidenhq_first_output_seconds_bucket{le="+Inf"} ${first.n}`, `aidenhq_first_output_seconds_sum ${first.sum}`, `aidenhq_first_output_seconds_count ${first.n}`);
-  L.push(...series("aidenhq_paused", "1 while the instance is paused.", "gauge", [`aidenhq_paused ${src.paused() ? 1 : 0}`]));
+  put(series("aidenhq_paused", "1 while the instance is paused.", "gauge", [`aidenhq_paused ${src.paused() ? 1 : 0}`]));
   const m = src.modelState();
-  L.push(...series("aidenhq_model_paused", "1 while model calls are paused: the key's credit or spend limit is reached (quota) or its sign-in is lost (auth).", "gauge", (["quota", "auth"] as const).map((k) => `aidenhq_model_paused{kind="${k}"} ${m === k ? 1 : 0}`)));
+  put(series("aidenhq_model_paused", "1 while model calls are paused: the key's credit or spend limit is reached (quota) or its sign-in is lost (auth).", "gauge", (["quota", "auth"] as const).map((k) => `aidenhq_model_paused{kind="${k}"} ${m === k ? 1 : 0}`)));
   const h = src.applyHealth();
-  L.push(...series("aidenhq_apply_health", "1 when the last apply generation is good.", "gauge", h === undefined ? [] : [`aidenhq_apply_health ${h}`]));
+  put(series("aidenhq_apply_health", "1 when the last apply generation is good.", "gauge", h === undefined ? [] : [`aidenhq_apply_health ${h}`]));
   return `${L.join("\n")}\n`;
 }
 

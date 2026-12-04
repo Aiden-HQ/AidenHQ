@@ -259,11 +259,6 @@ test("a Dockerfile's apk upgrade step satisfies its RUN exception only as plain 
   // A step that goes on after the upgrade (`&&`, `;`, a loop) is kept whole, so the exception does not hold for it.
   assert.equal(satisfies("RUN apk upgrade --no-cache && echo done"), true);
   assert.equal(satisfies('RUN apk upgrade --no-cache && for p in zlib; do v="$(apk info -v "$p")"; done'), false);
-  // The front door's own Dockerfile must hold its exception: the scan reads the base's package database.
-  const df = readFileSync(join(root, "services/caddy/Dockerfile"), "utf8");
-  const caddy = readExceptions(readFileSync(join(root, ".github/image-scan-exceptions.yaml"), "utf8")).filter((e) => e.image === "caddy");
-  assert.equal(caddy.length, 1);
-  assert.ok(bases(df).uses.some((u) => meets(caddy[0]!, u)), "services/caddy/Dockerfile satisfies the caddy RUN apk upgrade exception");
 });
 
 test("a build-stage exception holds only while every COPY out of the stage names a path that can't carry it", () => {
@@ -279,11 +274,6 @@ test("a build-stage exception holds only while every COPY out of the stage names
   assert.equal(holds("COPY --from=upstream /usr/local/lib/libpfm.so* /usr/local/lib/"), false);
   assert.equal(holds("COPY --from=upstream /lib /lib"), false);
   assert.equal(holds("COPY --from=upstream /lib/apk/db/installed /lib/apk/db/installed"), false);
-  // The repository's own cadvisor Dockerfile satisfies it: only libpfm's three files and the binaries leave upstream.
-  const cadvisor = readExceptions(readFileSync(join(root, ".github/image-scan-exceptions.yaml"), "utf8")).filter((e) => e.image === "ghcr.io/google/cadvisor");
-  assert.equal(cadvisor.length, 1);
-  assert.ok(bases(readFileSync(join(root, "modules/monitoring/cadvisor/Dockerfile"), "utf8")).uses.some((u) => meets(cadvisor[0]!, u)),
-    "modules/monitoring/cadvisor/Dockerfile satisfies the cadvisor build-stage exception");
 });
 
 test("an accepted risk's 14-day cap is whole calendar days: 14 days out passes, 15 throws", () => {

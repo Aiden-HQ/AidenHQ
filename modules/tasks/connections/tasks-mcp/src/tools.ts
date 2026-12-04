@@ -303,6 +303,7 @@ async function patchIssue(issue: Json, body: Json) {
     const reasons = [...(parent ? ["its own parent is not a blocking dependency"] : []), ...(cancelled.length ? ["a cancelled blocker no longer holds it"] : [])];
     await api("POST", `/api/issues/${issueRef(issue)}/comments`, {
       body: `Released ${released.map((b) => `${b.identifier ?? b.id} (${b.id === current.parentId ? "parent" : b.status})`).join(", ")}: ${reasons.join("; ")}.`,
+    // ignore: the explanatory comment is best effort; the release itself is done
     }).catch(() => undefined);
     return await api("PATCH", `/api/issues/${issueRef(issue)}`, body);
   }
@@ -488,6 +489,7 @@ async function boardApi(path: string, body?: Json, timeoutMs = 20_000) {
   let data: Json = {};
   try {
     data = text ? JSON.parse(text) : {};
+  // ignore: an error body that isn't JSON is reported as text
   } catch {}
   if (!res.ok) throw new Error(`board: ${data.error ?? text.slice(0, 300)}`);
   return data;
@@ -917,6 +919,7 @@ const TOOLS: Record<string, Tool> = {
       const i = await api("GET", `/api/issues/${issueRef(CURRENT())}`);
       // Placed beside the task that asked for it, `parentId` is the placement parent (requested-parent.ts).
       const asked = requestedParentOf(i);
+      // ignore: a failed read reads as none
       const p = asked ? await api("GET", `/api/issues/${issueRef(asked)}`).catch(() => undefined) : undefined;
       const parts = p ? await partsOf(p, i.id).catch(() => []) : [];
       const s = (await stateRows([i.id])).get(i.id);
@@ -1165,6 +1168,7 @@ const TOOLS: Record<string, Tool> = {
               if (!r.descriptionTruncated || r.assigneeAgentId || detail.has(r.id)) continue;
               // A prefetch starts only while fewer than a batch of reads are open.
               if (detail.size >= PREPARE_AT_ONCE) break;
+              // ignore: a prefetch that fails is read again when the chat opens
               readFull(r, chatUntil).catch(() => {});
             }
             // A chat deleted since the list read is skipped (404); any other failure still surfaces.
@@ -2012,6 +2016,7 @@ Object.assign(TOOLS, {
     run: async ({ action, target, quote }: Args) => {
       if (!CURRENT()) throw new Error("no current task");
       const r = await fleet("control", { action, target, quote: String(quote ?? ""), task: CURRENT() });
+      // ignore: the audit comment is best effort; the control already took effect
       await api("POST", `/api/issues/${issueRef(CURRENT())}/comments`, { body: `fleet_control: ${r.done}.` }).catch(() => {});
       return r;
     },
@@ -2076,6 +2081,7 @@ async function kernelMemory(op: string, body: Json) {
   const res = await fetch(`${KERNEL}/v1/memory/${op}`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(20_000) });
   const text = await res.text();
   let j: Json = {};
+  // ignore: a body that isn't JSON reads as none
   try { j = JSON.parse(text); } catch {}
   if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 500));
   return j;
@@ -2141,6 +2147,7 @@ Object.assign(TOOLS, {
       const res = await fetch(`${KERNEL}/v1/settings/agent`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify({ changes, why }), signal: AbortSignal.timeout(120_000) });
       const text = await res.text();
       let j: Json = {};
+      // ignore: a body that isn't JSON reads as none
       try { j = JSON.parse(text); } catch {}
       if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 1000));
       return { record: j.record, tier: j.tier, state: j.state };
@@ -2160,6 +2167,7 @@ Object.assign(TOOLS, {
         const res = await fetch(`${KERNEL}${path}`, { ...init, headers: { ...authHeaders(), ...(init?.body ? { "content-type": "application/json" } : {}) }, signal: AbortSignal.timeout(20_000) });
         const text = await res.text();
         let j: Json = {};
+        // ignore: a body that isn't JSON reads as none
         try { j = JSON.parse(text); } catch {}
         if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 500));
         return j;
@@ -2181,6 +2189,7 @@ Object.assign(TOOLS, {
       const res = await fetch(`${KERNEL}/v1/conversation/context`, { method: "POST", headers: { ...authHeaders(), "content-type": "application/json" }, body: JSON.stringify(args.n === undefined ? {} : { n: args.n }), signal: AbortSignal.timeout(30_000) });
       const text = await res.text();
       let j: Json = {};
+      // ignore: a body that isn't JSON reads as none
       try { j = JSON.parse(text); } catch {}
       if (!res.ok) throw new Error(String(j?.error?.message ?? text).slice(0, 500));
       return j;

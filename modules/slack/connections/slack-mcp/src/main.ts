@@ -31,6 +31,7 @@ const liveUrl = (process.env.SLACK_LIVE_URL ?? "http://slack-live:8089").replace
 // Hosted (slack_events: http): the app is the full one from its first day, and Connect is the v2 install with the app's client secret.
 const hosted = process.env.SLACK_EVENTS === "http";
 let advanced = hosted;
+// ignore: background work; a failure is picked up by the next pass
 const checkAdvanced = () => void fetch(`${liveUrl}/healthz`, { signal: AbortSignal.timeout(5_000) }).then(async (r) => void (advanced = ((await r.json()) as { summon_scopes?: boolean }).summon_scopes === true)).catch(() => undefined);
 if (!hosted) checkAdvanced();
 if (!hosted) setInterval(checkAdvanced, 30_000).unref();
@@ -91,6 +92,7 @@ const adopt = () =>
   );
 void adopt();
 // A workspace whose name or address a sign-in couldn't read is asked again (src_slack's permalinks need its address).
+// ignore: background work; a failure is picked up by the next pass
 setInterval(() => void slackWorkspaces.describe().catch(() => undefined), 5 * 60_000).unref();
 
 // The provenance record is read from every workspace's own file, needing no Slack sign-in: an agent's message must not be attested

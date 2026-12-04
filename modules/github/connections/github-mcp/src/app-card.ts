@@ -13,7 +13,9 @@ export function appCard(app: Pick<GitHubApp, "configured" | "identity" | "instal
     running = true;
     try {
       if (!app.configured()) { rows = [{ label: "GitHub App", value: "not set up: the fleet acts on GitHub as you", state: "ok", hint: HINT, action: { label: "Create the App", admin: "/setup/github-app" }, dismiss: "github-app" }]; return; }
+      // ignore: a failed read reads as none
       const bot = await app.identity().catch(() => undefined);
+      // ignore: a failed read reads as none
       const installs = bot ? await app.installations().catch(() => undefined) : undefined;
       const failure = app.failure();
       const slug = bot?.login.replace(/\[bot\]$/, "");

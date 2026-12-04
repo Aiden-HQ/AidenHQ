@@ -239,6 +239,7 @@ export async function scanMyReactions(plan: { emoji: string; publicOnly?: boolea
       await sleep(Math.min((Number(res.headers.get("retry-after")) || 30) * 1000, Math.max(0, deadline - now())));
     }
     if (!res.ok) return { ok: false, detail: `${method} answered HTTP ${res.status}`, method };
+    // ignore: a failed read reads as none
     const json = (await res.json().catch(() => undefined)) as Record<string, any> | undefined;
     if (!json || json.ok !== true) return { ok: false, detail: `${method} refused the read (${String(json?.error ?? "no answer")})`, method, ...(json ? { error: String(json.error ?? ""), needed: json.needed } : {}) };
     return { ok: true, json };
@@ -384,7 +385,7 @@ function peekJson(req: IncomingMessage, limit: number): Promise<Peeked> {
         try {
           if (chunks.length) req.unshift(Buffer.concat(chunks));
         } catch {
-          /* nothing read yet: the proxy reads the stream as it is */
+          /* ignore: nothing read yet: the proxy reads the stream as it is */
         }
       } else {
         // An ended stream can't take bytes back: the proxy reads its body by async iteration (readJson), so hand it the buffered bytes instead.
@@ -510,6 +511,7 @@ export async function interceptReactionSearch(req: IncomingMessage, res: ServerR
   // reactions.list reads one workspace: with several, an answer for the primary alone would pass for "none" in the others.
   if (!workspace && o.several?.()) return (json(res, 200, answer(message.id, reactionError("workspace_required", "Several Slack workspaces are connected: a reaction search reads one, so call it once per workspace with `workspace` (a team id)."))), true);
   if (!signIn && workspace) return (json(res, 200, answer(message.id, reactionError("refused", `No connected Slack workspace is ${String(workspace)}.`))), true);
+  // ignore: a failed read reads as none
   const admission = o.served ? (await o.served(readOnly, name, typeof workspace === "string" && workspace ? workspace : undefined).catch(() => undefined)) ?? { served: false, confirmed: false } : { served: true, confirmed: true };
   if (!admission.served) {
     // Signed out, the proxy lists nothing: a sign-in to fix, not an unserved tool. An `unknown` state falls through to the retryable admission error rather than telling the owner to reconnect over a transient problem.
