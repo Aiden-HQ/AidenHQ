@@ -25,9 +25,6 @@ const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(na
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
 
-// One compile cache for every apply here, kept between runs: the fakes and scripts the applies run are TypeScript, and node
-// strips their types again on every start without it. Node keys its entries by content and checks them, so runs share it.
-const NODE_COMPILE_CACHE = join(tmpdir(), "aidenhq-apply-atomic-node-cache");
 const exe = (file, text) => { mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); chmodSync(file, 0o755); };
 const git = (cwd, ...args) => execFileSync("git", args, { cwd, encoding: "utf8", env: { ...process.env, GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com" } }).trim();
 
@@ -289,7 +286,9 @@ function world({ deadline = "2" } = {}) {
   git(root, "clone", "-q", d("i.git"), "inst");
   const env = () => ({
     PATH: `${d("bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: d("home"), AIDENHQ_STATE_DIR: d("state"), AIDENHQ_INSTANCE_DIR: d("inst"),
-    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: deadline, AIDENHQ_KERNEL_DEADLINE_S: deadline, AIDENHQ_HEALTH_INTERVAL_S: "0.2", AIDENHQ_KERNEL_READ_S: "1", NODE_COMPILE_CACHE,
+    CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: deadline, AIDENHQ_KERNEL_DEADLINE_S: deadline, AIDENHQ_HEALTH_INTERVAL_S: "0.2", AIDENHQ_KERNEL_READ_S: "1",
+    // The fakes and scripts an apply runs are TypeScript, and node strips their types again on every start without a cache.
+    NODE_COMPILE_CACHE: d("node-cache"),
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
   });
   const sh = (script, ...args) => new Promise((resolve) => {
