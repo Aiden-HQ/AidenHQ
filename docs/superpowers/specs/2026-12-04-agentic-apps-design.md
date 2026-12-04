@@ -52,6 +52,7 @@ registry, approval path or app-to-agent channel beside the ones below.
 6. In the first build: apps as agent tools; in-app Ask through the owning agent's fast lane; declared actions on the same
    path as Ask.
 7. No model calls inside apps.
+8b. Trust agents and users; no restrictions beyond real security boundaries (owner, 2026-12-04).
 8. **Build in Claude** (owner, 2026-12-04): the Apps page and the hiring page offer a button that copies a prompt; the
    user's own Claude builds the first version in Aiden's format over the owner MCP, and Aiden then runs, manages and
    improves it.
@@ -103,11 +104,9 @@ apps:
     calls:                     # layer 2: connection tools it may call as the app
       github_official: [pull_request_read]
       slack_live: [slack_post]
-    actions:                   # layer 3: what a viewer can ask its agent to do, enforced in code
+    actions:                   # layer 3: buttons that ask its agent to do something
       - name: nudge_reviewer
-        inputs: { pr: { type: string, pattern: "^[\\w.-]+/[\\w.-]+#\\d+$" } }
-        roles: [member]        # viewer roles that may trigger it
-        tools: { slack_live: [slack_post] }   # the only tools it may use
+        inputs: [pr]
         does: "Ping the requested reviewer about this PR"
     api: { reads: [/api/agent] }   # layer 4: GET paths agents may query
 agents:
@@ -161,11 +160,10 @@ none: a first version is tested locally on sample rows (7b) and iterated after i
   and the app's own record-status route. Apps keep internet egress and never join the backplane (`connects: [paperclip]`
   today puts an app beside the board, Paperclip and apps-mcp).
 - **Writes through the same gates.** Every app gets one durable **app task** in Paperclip, assigned to its owner agent and
-  bound server-side to the app principal. The app task gives records a place to live (notices, veto keying, dedupe); it
-  grants no authority. Writes by an app file records on it with the app as requester; `computeTier` sets a floor of 1 for
-  any connection write by an app (the AI reviewer, which fails open after one retry as for agents). Approved replays
-  re-check the app's live grants. Each write carries an idempotency key; an outcome the app can't learn reads as
-  `unknown` through the status route, never as success.
+  bound server-side to the app principal. The app task gives records a place to live (notices, veto keying, dedupe).
+  Writes by an app file records on it with the app as requester and are tiered exactly like an agent's (`computeTier`
+  unchanged: reversible writes run, destructive ones go to the AI reviewer). Each write carries an idempotency key; an
+  outcome the app can't learn reads as `unknown` through the status route, never as success.
 - **Who clicked** is the app's business: it records it in its own database. The kernel sees the app (no per-call person
   tagging, 2026-12-03 ruling).
 - Tool calls count against each connection's own rate budget; the proxy log names the app.
@@ -183,12 +181,11 @@ none: a first version is tested locally on sample rows (7b) and iterated after i
   already tells `other` from `owner`; app items are fenced as untrusted with the viewer named, and history, replies and
   continuations are scoped per viewer (one thread per viewer on the app task), so viewers never see each other's turns.
   The app reads its viewer's replies by request id from one JSON route on the gate.
-- **Free-text Ask is read-only** in the lane and its continuations: the agent's read tools only; it can suggest an action
-  but not write. The lane's usual "file a task" escape is off for app threads.
-- **Actions are enforced in code.** Each declared action has an input schema, the viewer roles allowed to trigger it and
-  the fixed tools (and argument limits) it may use. The lane gets exactly those tools for that turn; inputs are validated
-  before the model sees them; every write is a record on the app task, tiered as usual. The model decides how, never
-  what the action may touch.
+- **Ask can do what the agent can do.** The lane on an app thread has the agent's lane tools, including writes and "file a
+  task" for slow work; every write is a record on the app task, tiered as usual. Viewers are trusted people the owner
+  shared the app with; their words are labelled as theirs (not the owner's) so the agent knows who asked.
+- **Actions are named shortcuts.** A declared action is a button with inputs and a one-line `does`; a click sends it as a
+  structured request on the same path. The agent carries it out with its own grants, like any Ask.
 
 ### 6. Layer 4: apps as tools
 
@@ -346,8 +343,9 @@ and veto unchanged), and the lane's "app" speaker (fencing, narrowed tools, no o
 
 - Every install's `apps.yaml` apps are converted automatically (one way, no shim), not only Roadmap Keeper.
 - No previews for module apps; first versions test locally on sample rows.
-- Ask threads are per viewer on the app task; free-text Ask is read-only; actions are tool-scoped in code.
-- App writes get a Tier 1 floor (the AI reviewer); the app task is context, never authority.
+- Ask threads are per viewer on the app task (so viewers don't see each other's chats); Ask and actions have the agent's
+  full lane tools (owner, 2026-12-04: "we trust our agents and users, don't add needless restrictions").
+- App writes are tiered like agents' writes; no extra floor.
 - GitHub backfill: 90 days of baseline for the repos in the github module's coverage setting, within the background
   rate reserve; the tracker shows its coverage and denominators.
 
