@@ -46,7 +46,7 @@ process.stdin.on("data", (c) => (s += c)).on("end", async () => {
       const sheets = await within(ab("eval", "JSON.stringify([...document.querySelectorAll('link[rel~=\"stylesheet\"]')].map((l) => { let applied = !!l.sheet; if (applied && new URL(l.href, location.href).origin === location.origin) { try { applied = l.sheet.cssRules.length > 0; } catch { applied = false; } } return { href: l.href, applied }; }))"), 2000, {});
       try { f.sheets = JSON.parse(sheets.result || "[]"); } catch { f.sheets = []; }
       f.read = true;
-      // The front page's desktop screenshot (app_view's size) is kept for the board's Live stage; taken after the facts are read.
+      // The front page's desktop screenshot (app_view's size) is kept for the board's Live stage; taken after the facts are read (the platform lists "/" last, so its time never eats another page's).
       if (p.path === "/" && !f.error && !f.timedOut && f.status < 400 && await within(ab("set", "viewport", "1280", "900"), 3000, null) && await within(ab("screenshot", "/tmp/check.png"), 8000, null)) f.png = readFileSync("/tmp/check.png").toString("base64");
       f.csp = cap(f.csp, 5); f.console = cap(f.console, 5); f.failed = f.failed.slice(0, 10); f.sheets = f.sheets.slice(0, 20);
     }
