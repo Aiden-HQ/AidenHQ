@@ -221,7 +221,7 @@ it("velocity: more than a page of check contexts is read to the end, and a head 
 
 it("velocity: two pull requests on one head each keep their checks, and a repo GitHub answers an error for isn't marked read", async () => {
   const { store, tables, issues } = fake();
-  const both = { 21: withContexts(21, [run("A", "COMPLETED", "SUCCESS")]), 22: withContexts(22, [run("A", "COMPLETED", "SUCCESS")]) };
+  const both: Record<number, any> = { 21: withContexts(21, [run("A", "COMPLETED", "SUCCESS")]), 22: withContexts(22, [run("A", "COMPLETED", "SUCCESS")]) };
   both[21].hc.nodes[0].commit.oid = both[22].hc.nodes[0].commit.oid = "shared";
   const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: both });
   await syncVelocity(store, gh, "o", { now: NOW });
