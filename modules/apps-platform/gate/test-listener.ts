@@ -8,9 +8,9 @@
 // - The cookie is host-only (`__Host-`) on the listener's own origin, per app: `<app>.canary.localhost`. A session for one app
 //   presented under another app's host is refused, and the cookie never reaches the app's public URL (a different host).
 // - Every request's identity is the test user as a `member` of that one app, minted per request by the gate's own signer; the
-//   page's own JavaScript runs, and its own same-origin `POST /.aidenhq/notify` is the gate's real notify handler.
+//   page's own JavaScript runs, and its own same-origin `POST /.aidenhq/ask` of a feedback signal reaches the real intake.
 // - The session's live-app mode (the kernel's, from its check) decides every request and upgrade: `read` serves GET and HEAD
-//   only (no other method, no WebSocket, no notify); `test-write` refuses DELETE and the destructive paths. A refusal is 403
+//   only (no other method, no WebSocket, no intake); `test-write` refuses DELETE and the destructive paths. A refusal is 403
 //   `blocked by live-app mode` and never reaches the app.
 //
 // The cookie is checked with the kernel's session check through the sign-in listener's gate secret (no new shared secret), and
@@ -174,20 +174,24 @@ export function createTestListener({ config, fetch: fetchImpl = fetch, log = (o)
     if (who === "other-app") return plain(res, 404, "not found");
     if (who === "down") return plain(res, 503, "unavailable: the session may still be valid; try again");
     if (!who) return plain(res, 401, "sign in first");
-    // The session's live-app mode, before anything (the gate's own notify included) is reached.
+    // The session's live-app mode, before anything (the gate's own intake included) is reached.
     if (!allowedIn(who.mode, String(req.method ?? "GET"), path)) {
       req.resume();
       log({ msg: "test request blocked by live-app mode", app, mode: who.mode, method: req.method, path });
       return plain(res, 403, BLOCKED);
     }
 
-    // The gate's own path on an app host, as the gate serves it: the page says people sent something into the app's intake.
+    // The gate's own intake on an app host: the test user's page only signals feedback (its asks would wake the app's agent).
     if (path === RESERVED || path.startsWith(`${RESERVED}/`)) {
-      if (req.method !== "POST" || path !== `${RESERVED}/notify`) return plain(res, 404, "not found");
+      if (req.method !== "POST" || path !== `${RESERVED}/ask`) return plain(res, 404, "not found");
       if (!sameOrigin(req, origin)) return plain(res, 403, "forbidden: cross-origin");
-      req.resume();
-      const r = await kernel(c, "/.auth/api/app-feedback/new", { email: who.email, app });
-      return void res.writeHead(r.status === 200 ? 204 : r.status >= 500 ? 503 : r.status, { "cache-control": "no-store" }).end();
+      let body = "";
+      for await (const chunk of req) if ((body += chunk).length > 4096) return plain(res, 400, "bad request");
+      let kind: unknown;
+      try { kind = (JSON.parse(body) as { kind?: unknown })?.kind; } catch { return plain(res, 400, "bad request"); }
+      if (kind !== "feedback") return plain(res, 403, "the test user sends feedback only");
+      const r = await kernel(c, "/.auth/api/app-request/new", { email: who.email, app, kind: "feedback" });
+      return void res.writeHead(r.status === 200 ? 200 : r.status >= 500 ? 503 : r.status, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(r.status === 200 ? r.body ?? {} : { error: "refused" }));
     }
     // A write or an upgrade needs the listener's own origin, exactly (as the gate does for an app host).
     if (req.method !== "GET" && req.method !== "HEAD" && !sameOrigin(req, origin)) return plain(res, 403, "forbidden: cross-origin");

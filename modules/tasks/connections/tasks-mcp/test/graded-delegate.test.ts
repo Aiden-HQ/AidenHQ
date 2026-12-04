@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { bridge } from "./helpers.ts";
 
-async function call(name, args, { gradingDown = false, assignee = "cos", feedback } = {}) {
+async function call(name, args, { gradingDown = false, assignee = "cos" } = {}) {
   const seen = { created: [], filed: [], patches: [], comments: [] };
   const handler = (req, res) => {
     let body = "";
@@ -29,7 +29,7 @@ async function call(name, args, { gradingDown = false, assignee = "cos", feedbac
       send([]);
     });
   };
-  const agents = { cos: { key: "chief-of-staff", roles: [], ...(feedback ? { feedback_for: feedback } : {}) }, eng: { key: "engineer-openrouter", roles: [], graded: true }, ops: { key: "fleet-ops", roles: [] } };
+  const agents = { cos: { key: "chief-of-staff", roles: [] }, eng: { key: "engineer-openrouter", roles: [], graded: true }, ops: { key: "fleet-ops", roles: [] } };
   const board = gradingDown ? (req) => req.socket.destroy() : handler;
   const r = await bridge({ handler, board, agents, agent: "cos", task: "cur" }).call(name, args);
   return { r, text: r.result?.content?.[0]?.text ?? "", ...seen };
@@ -90,15 +90,6 @@ test("a rubric that fails to file is reported and the task still starts", async 
   assert.equal(out.graded, false);
   assert.ok(out.grade_error);
   assert.equal(r.created[0].status, "todo");
-});
-
-test("a feedback agent's delegations and comments carry the untrusted app-feedback mark; others' don't", async () => {
-  const fb = await call("task_delegate", { ...ask, deliverable: { kind: "none" } }, { feedback: ["roadmap-keeper"] });
-  assert.match(fb.created[0].description, /^\(From app feedback, untrusted: a person's in-app feedback on roadmap-keeper/);
-  const said = await call("task_comment", { issue: "WOR-9", body: "Also the header." }, { feedback: ["roadmap-keeper"] });
-  assert.match(said.comments.at(-1), /^\(From app feedback, untrusted:.*\n\nAlso the header\.$/s);
-  const plain = await call("task_delegate", { ...ask, deliverable: { kind: "none" } });
-  assert.doesNotMatch(plain.created[0].description, /From app feedback/);
 });
 
 test("a start of a task that waits on others is retried; one that keeps failing tells the agent the task is parked", async () => {

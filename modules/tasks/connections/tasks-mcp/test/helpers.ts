@@ -5,7 +5,7 @@ import { generateKeyPairSync, sign, randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-const DIRECTORY = ["key", "roles", "description", "delegate_to", "review_log", "graded", "feedback_for", "profile"];
+const DIRECTORY = ["key", "roles", "description", "delegate_to", "review_log", "graded", "profile"];
 const SERVICE_KEY = "tasks-service-key";
 const { publicKey, privateKey } = generateKeyPairSync("ed25519");
 const jwks = { keys: [{ ...publicKey.export({ format: "jwk" }), kid: "k1" }] };
