@@ -153,8 +153,9 @@ type State = {
   rev?: number;
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread> };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
-  releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread> };
-  deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread> };
+  // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
+  releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean };
+  deployments?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean };
   checked?: string;
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
@@ -310,8 +311,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
    */
   const history = (r: Repo, kind: "prs" | "commits" | "releases" | "deployments", createdAt: string | null | undefined, first: boolean) => {
     const s = states.get(r.full)!;
-    // A kind whose first read was refused (a `connection` record) is still being baselined: what a later walk of its window writes is history.
-    if (kind !== "prs" && (s[kind] as { unread?: Record<string, Unread> } | undefined)?.unread?.connection) return true;
+    // A kind whose first read was refused is still being baselined: what a later walk of that window writes is history, not news.
+    if (kind !== "prs" && (s[kind] as { fresh?: boolean } | undefined)?.fresh) return true;
     const prior = s.prior?.[kind];
     return first && !(prior && createdAt && Date.parse(createdAt) > Date.parse(prior));
   };
@@ -553,9 +554,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               // there instead of a short `through` hiding the pages it never read. One that hasn't read anything, or already has a place,
               // is stepped past: the refusal is recorded and the hourly walk reads it again.
               if (!through && !newest.get(r.full)) {
-                // The first read was refused: stepped past so the repo can baseline, and `unread` (kept as news) stops the next walk
-                // writing the whole window live: `history` reads it as a baseline until that first clean read clears it.
-                s[kind] = { ...s[kind], through: iso(stop) };
+                // The first read was refused: stepped past so the repo can baseline, and a later walk of the window is history, not
+                // news, until that walk reaches the end (which clears `fresh`).
+                s[kind] = { ...s[kind], through: iso(stop), fresh: true };
               } else if (!through) {
                 // Pages were read: keep the cursor it reached (the refused page is read again) rather than claim the window is covered.
                 cut = true;
@@ -603,6 +604,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               pending.delete(r.full);
               // A page read whole clears its records; one walked past after its tries keeps them, so the skipped item stays visible.
               if (!failed) for (const x of Object.keys(unread)) if (x.startsWith(`${key}#`)) delete unread[x];
+              if (s[kind]?.fresh) delete s[kind]!.fresh; // the window was walked to its end: what comes later is live again
               const seen = newest.get(r.full);
               s[kind] = { through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)), ...(Object.keys(unread).length ? { unread } : {}) };
             } else {
