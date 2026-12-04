@@ -89,11 +89,13 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   const newest = useRef<Proposal | null | undefined>(undefined);
   const calls = useRef(0);
   const proposedSeq = useRef(0);
-  // The newest call that refused a settings draft: if it landed after the newest accepted proposal, Save must not file that
-  // earlier proposal (the page's latest edit was refused), so flush is no proof the draft is whole. Only a tool that has proposed
-  // a settings change counts: a read that fails (a run's detail while the module restarts) must not block an unrelated Save.
-  const refusedSeq = useRef(0);
-  // The page's tools that have answered with a settings change: a refusal of one of them is a refused draft.
+  // Each tool's newest refused call, by name, recorded as it lands inside the call Save awaits. If one of them landed after the
+  // newest accepted proposal, Save must not file that earlier one (the page's latest edit was refused), so flush is no proof the
+  // draft is whole. Which tools count is decided at Save, once every call has answered: only one that has proposed a settings change
+  // is a draft's tool, so a read that fails (a run's detail while the module restarts) can't block an unrelated Save. Waiting until
+  // Save is what lets a settings tool's first call be a refusal, refused before an earlier call of it reports a proposal.
+  const refused = useRef(new Map<string, number>());
+  // The page's tools that have answered with a settings change: their refusals are refused drafts.
   const proposing = useRef(new Set<string>());
   // The view's question round-trips (ui/flush): numbered apart from the calls, answered by the frame's own message listener.
   // `flushable`: this frame said at ui/initialize that its kit answers ui/flush. An older page kit says nothing, and keeps Save's
@@ -214,9 +216,10 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         const changes = (res.result as { structuredContent?: { _aidenhq?: { settings_change?: unknown } } } | undefined)?.structuredContent?._aidenhq?.settings_change;
         if (Array.isArray(changes)) proposing.current.add(name);
         // A refusal comes either as a JSON-RPC error or, from the module itself, as a result with isError. Record it here, inside the
-        // promise Save awaits, so Save can't check the old sequence before the refusal lands.
-        const refused = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
-        if (refused && proposing.current.has(name) && seq > refusedSeq.current) refusedSeq.current = seq;
+        // promise Save awaits, so Save can't check the old sequence before the refusal lands; every tool is recorded, because
+        // whether its refusal is a draft's is known only once it has answered (a first call may be the refused one).
+        const failed = !!res.error || !!(res.result as { isError?: unknown } | undefined)?.isError;
+        if (failed && (refused.current.get(name) ?? 0) < seq) refused.current.set(name, seq);
         if (live && Array.isArray(changes) && seq > proposedSeq.current) {
           proposedSeq.current = seq;
           // An explicit empty proposal (every edit put back) clears the bar.
@@ -270,7 +273,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     try {
       if (flushable.current && !(await flushView())) return setSaid("Not saved: the page didn't finish preparing its draft. Try Save again.");
       await Promise.allSettled(inflight.current);
-      if (refusedSeq.current > proposedSeq.current) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
+      if ([...refused.current].some(([name, seq]) => proposing.current.has(name) && seq > proposedSeq.current)) return setSaid("Not saved: the page's latest change was refused. Fix it and press Save again.");
       const latestProposal = newest.current === undefined ? proposal : newest.current;
       if (!latestProposal) return;
       const r = await api.viewSave(page!.id, latestProposal.changes);

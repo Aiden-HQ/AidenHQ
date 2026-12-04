@@ -288,3 +288,45 @@ test("a failed read does not block Save of an unrelated settings proposal", asyn
   await settle();
   expect(calls).toEqual(["call maintainer_configure", "call code_review_run_detail", "save"]);
 });
+
+// The settings tool's first answered call is the refused one, and it lands while an earlier call of the same tool is still in
+// flight; that earlier call then reports the older proposal. Whether a tool is a draft's is therefore decided at Save, once every
+// call has answered, not from a prior success: Save must file nothing, or it would save 1 while the field shows 14.
+test("Save saves nothing when a settings tool's first answered call is the refusal", async () => {
+  const calls: string[] = [];
+  let release1: (() => void) | undefined;
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/settings/changes") return ok({ changes: [] });
+    if (path === "/api/agents/roster") return ok({ roster: [] });
+    if (path.startsWith("/api/pages/m-test/secrets")) return ok({ maps: [] });
+    if (path === "/api/pages/m-test/call") {
+      const body = JSON.parse(init!.body!) as { arguments: { value: number } };
+      calls.push(`call ${body.arguments.value}`);
+      // 14 is refused at once, while 1 is held: 14's refusal lands before 1's older proposal ever does.
+      if (body.arguments.value === 14) return ok({ result: { isError: true, content: [{ type: "text", text: "Refused: days are 1 or more" }] } });
+      await new Promise<void>((r) => (release1 = r));
+      return ok({ result: change(body.arguments.value) });
+    }
+    if (path === "/api/pages/m-test/save") { calls.push("save"); return ok({ identifier: "chg-1" }); }
+    throw new Error(`unexpected ${path}`);
+  }));
+
+  const { el, fake, fromFrame } = await mountView();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { flush: true } } }));
+  await settle();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t0", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 1 } } }));
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 14 } } }));
+  // Nothing is debounced in this page stand-in: the flush finds the queue drained and answers at once.
+  fake.on((m: any) => { if (m.method === "ui/flush") fromFrame({ jsonrpc: "2.0", id: m.id, result: {} }); });
+  await settle();
+  // 1 lands now and its (older) proposal is what the bar shows.
+  release1?.();
+  for (let i = 0; i < 40; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 2))));
+  expect(calls).toEqual(["call 1", "call 14"]);
+  expect(el.textContent).toContain("Save");
+  const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+  await act(async () => save.click());
+  await settle();
+  expect(calls).toEqual(["call 1", "call 14"]);
+  expect(el.textContent).toContain("refused");
+});
