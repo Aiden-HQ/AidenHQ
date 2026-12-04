@@ -527,6 +527,53 @@ it("velocity: a coverage-only owner's live window starts where its baseline walk
   expect(tables.get("pr_stat")!.get("o/a/80")).toMatchObject({ source_updated_at: "2026-11-22T00:30:00Z" });
 });
 
+it("velocity: a live PR recorded after a refused sub-page stays news when its retry lands", async () => {
+  const { store, tables, issues } = fake();
+  // The repo is baselined with no PRs, then the issue sync sees PR 71 change and its later check pages fail: recorded, and its row is not written.
+  const base = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  issues.push({ repo: "o/a", number: 71, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  let broken = true;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 71: withContexts(71, [], { hasNextPage: true, endCursor: "c" }) }, queueErrors: [],
+    more: () => { if (broken) throw new Error("GitHub 502"); return { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [] } } } } } }; } });
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  // Any row this live read wrote, whole or partial, is news, never baseline history.
+  expect(tables.get("pr_stat")?.get("o/a/71")?.baseline ?? false).toBe(false);
+  broken = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7_200_000 });
+  expect(tables.get("pr_stat")!.get("o/a/71")).toMatchObject({ baseline: false });
+});
+
+it("velocity: a deployment page refused mid-walk resumes at the same cursor, not past it", async () => {
+  const { store, scopes } = fake();
+  const dep = (id: string, createdAt: string) => ({ id, environment: "production", createdAt, commit: { oid: "c1" }, latestStatus: null });
+  // Page 1 (newest) reads; page 2 is refused: the first page's place must not become `through`, or page 2 would drop out of the window.
+  let refused = true;
+  const seen: string[] = [];
+  const g = github({
+    deploys: (after) => after === "p1"
+      ? (refused ? null : { pageInfo: { hasNextPage: false }, nodes: [dep("D3", "2026-11-01T00:00:00Z")] })
+      : { pageInfo: { hasNextPage: true, endCursor: "p1" }, nodes: [dep("D1", "2026-11-21T09:10:00Z")] },
+    deployErrors: () => refused && seen.includes("p1") ? [{ type: "FORBIDDEN", path: ["r0", "deployments"], message: "Resource not accessible by integration" }] : [],
+  });
+  const gh = { account: g.gh.account, request: async (o: any, m: any, path: string, body: any) => {
+    if (path === "/graphql" && body.query.includes("deployments(")) seen.push(/after:"([^"]+)"/.exec(body.query)?.[1] ?? "start");
+    return g.gh.request(o, m, path, body);
+  } };
+  const pass: any = {};
+  await syncVelocity(store, gh as any, "o", { now: NOW, pass });
+  const first = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(first.deployments.through).toBeUndefined(); // not covered: the second page wasn't read
+  expect(first.deployments.after).toBe("p1");
+  expect(pass).toMatchObject({ finished: false });
+  refused = false;
+  await syncVelocity(store, gh as any, "o", { now: NOW + 3_600_000, pass });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.deployments.through).toBeDefined();
+  expect(state.deployments.unread).toBeUndefined();
+  expect(seen.filter((a) => a === "p1").length).toBe(2); // page 2 was read again from its own cursor
+});
+
 it("velocity: a re-baseline lands a release or deployment created while it waits as news, not as baseline", async () => {
   const { store, tables, scopes } = fake();
   const dep = (id: string, createdAt: string) => ({ id, environment: "production", createdAt, commit: { oid: "c1" }, latestStatus: { state: "SUCCESS", createdAt } });
