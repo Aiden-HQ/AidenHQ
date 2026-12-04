@@ -121,6 +121,8 @@ const VALID = new Map<string, Valid>(Object.entries({
 }));
 /** One line of data: the server instructions say once what the marker means; the closing marker inside the text is neutralised. */
 const fence = (text: string, source: string) => `${FENCE_OPEN} source="${String(source).replace(/[^\w.:/-]/g, "_").slice(0, 60)}">${text.replace(/<\/?untrusted-data/gi, (m) => m.replace("<", "&lt;"))}${FENCE_CLOSE}`;
+/** A file's exact text, fenced reversibly: the one ambiguous case (`&` before `lt;`/`amp;`, which reads back as entity) is escaped too, so an HTML-entity decode returns the file byte for byte. */
+const fenceFile = (text: string, source: string) => fence(text.replace(/&(?=(?:lt|amp);)/gi, "&amp;"), source);
 /** The whole result, with every string wrapped as data unless its key's validator proves it the board's own (so a new field is fenced until it is proven). */
 export const fenceAll = (v: unknown, c: FenceCtx = {}, key = ""): unknown =>
   typeof v === "string" ? (!v || VALID.get(key)?.(v, c) ? v : fence(v, key || "text")) : Array.isArray(v) ? v.map((x) => fenceAll(x, c, key)) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, fenceAll(x, c, k)])) : v;
@@ -520,7 +522,8 @@ export function createMcp(d: McpDeps) {
         if (!to) throw new Error(`there is no channel module ${a.transport} installed${ids.length ? `: ${ids.join(", ")}` : ": none declares providers.channel.transport"}`);
         const r = (await d.accountRoute("POST", "/api/notify/test", { transport: to }, req)) as { sent: boolean; off?: true; reason?: string; note?: string };
         const reason = r.sent ? undefined : r.off ? `${a.transport} isn't set up yet (see connect)` : (r.reason ?? "it wasn't delivered");
-        return out(r.sent ? `Sent through ${a.transport}.${r.note ? ` ${r.note}` : ""}` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}), ...(r.note ? { note: r.note } : {}) });
+        // The channel's note is its words: fenced in the summary as in its own field.
+        return out(r.sent ? `Sent through ${a.transport}.${r.note ? ` ${fence(r.note, to)}` : ""}` : `Not sent: ${reason}.`, { sent: r.sent, ...(reason ? { reason } : {}), ...(r.note ? { note: r.note } : {}) });
       },
     );
 
@@ -654,7 +657,8 @@ export function createMcp(d: McpDeps) {
           }
         }
         const i = at(a.cursor, pages.length);
-        const body = a.module ? fence(pages[i]!, `module:${a.module}`) : pages[i]!; // a local module's files are the instance's data, not the product's
+        // A local module's files are the instance's data, not the product's: fenced for reading, reversibly (fenceFile).
+        const body = a.module ? fenceFile(pages[i]!, `module:${a.module}`) : pages[i]!;
         return out(body, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
       },
     );
