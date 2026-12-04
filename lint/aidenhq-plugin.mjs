@@ -49,7 +49,7 @@ const rules = {
     create: (context) => {
       const message = "Say why this failure is expected with a `// ignore: <why>` comment on or just above it, or handle the error."
       const marked = (from, to) => context.sourceCode.getAllComments().some((c) => /^\s*ignore:\s*\S/.test(c.value) && c.loc.start.line >= from - 1 && c.loc.start.line <= to)
-      const noop = (fn) => (fn?.type === "ArrowFunctionExpression" || fn?.type === "FunctionExpression") && (fn.body.type === "BlockStatement"
+      const noop = (fn) => (fn?.type === "ArrowFunctionExpression" || fn?.type === "FunctionExpression") && fn.params.every((p) => p.type === "Identifier") && (fn.body.type === "BlockStatement"
         ? fn.body.body.every((st) => st.type === "ReturnStatement" && !st.argument)
         : (fn.body.type === "Identifier" && fn.body.name === "undefined") || (fn.body.type === "Literal" && fn.body.value === null && fn.body.raw === "null"))
       return {
