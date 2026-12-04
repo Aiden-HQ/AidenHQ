@@ -24,8 +24,21 @@ export function createJudgment(store: Store) {
   const wake = (batch: string, n: number, announce: number, at: number) =>
     store.enqueue("event", `event:jb:${batch}:${announce}`, { connection: "intake", resource: "queue", kind: "judgment", id: announce ? `jb:${batch}:${announce}` : `jb:${batch}`, data: { batch, items: n } }, at);
   /**
+   * A message's own time when its source carries it: a Slack event's id ends in the message's `ts` (its epoch), after the
+   * channel (and, from an extra workspace, its team), and a reaction's after its kind. Other sources put no send time in the
+   * event, so the log's `at` (when it was ingested) is all the queue has, and a source that lists late then compares by ingest
+   * order, the best available.
+   */
+  const messageAt = (ev: Ev): number => {
+    if (ev.connection === "slack") {
+      const ts = ev.id.split(":").reverse().find((p) => /^\d{10}(\.\d{1,6})?$/.test(p));
+      if (ts) return Math.round(Number(ts) * 1000);
+    }
+    return ev.at ? Date.parse(ev.at) : NaN;
+  };
+  /**
    * When the conversation's owner wrote after the item, from the queued rows' own refs: the answer that makes an ask stale.
-   * One ingest pass gives every event the same `at`, so the log's seq breaks the tie and orders what was drained together.
+   * One ingest pass gives every event the same time, so the log's seq breaks the tie and orders what was drained together.
    */
   const answeredAfter = (conv: string, self: { at: number; seq: number }, times: Map<string, [number, number][]>): string | undefined => {
     let list = times.get(conv);
@@ -33,7 +46,7 @@ export function createJudgment(store: Store) {
       list = [];
       for (const r of q("SELECT refs FROM pending WHERE conv = ?").all(conv) as { refs: string }[]) {
         const e = JSON.parse(r.refs) as Ev;
-        const t = e.at ? Date.parse(e.at) : NaN;
+        const t = messageAt(e);
         if (fromOwner(e) && Number.isFinite(t)) list.push([t, e.seq ?? -1]);
       }
       times.set(conv, list);
@@ -79,7 +92,7 @@ export function createJudgment(store: Store) {
       for (const row of rows) {
         const ev = JSON.parse(row.refs) as Ev;
         const m = q("SELECT task FROM markers WHERE conv = ? AND open = 1").get(row.conv) as { task: string } | undefined;
-        const own = ev.at ? Date.parse(ev.at) : NaN;
+        const own = messageAt(ev);
         const answered_at = Number.isFinite(own) ? answeredAfter(row.conv, { at: own, seq: ev.seq ?? -1 }, ownerTimes) : undefined;
         const item = { item: row.id, conversation: row.conv, connection: ev.connection, resource: ev.resource, kind: ev.kind, author: ev.author, author_name: ev.author_name, at: ev.at,
           url: ev.url, thread: ev.thread, labels: ev.labels, data: ev.data, from_owner: ev.from_owner, truncated: ev.truncated, text: ev.text, ...(answered_at ? { answered: true, answered_at } : {}), ...(m ? { open_task: m.task } : {}) };
@@ -103,15 +116,17 @@ export function createJudgment(store: Store) {
           q("UPDATE pending SET state = 'decided' WHERE id = ?").run(d.item);
           const ev = JSON.parse(row.refs) as Ev;
           // An ask the owner already answered in the thread files nothing: the routine's `owner` outcome is recorded as `nothing`.
-          const own = ev.at ? Date.parse(ev.at) : NaN;
+          const own = messageAt(ev);
           const stale = d.outcome === "owner" && Number.isFinite(own) && answeredAfter(row.conv, { at: own, seq: ev.seq ?? -1 }, ownerTimes) !== undefined;
           const kept = stale ? "nothing" as const : d.outcome;
           const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
           for (const k of keysOf(ev)) q("INSERT INTO decisions (key, outcome, at, item) VALUES (?, ?, ?, ?)").run(k.key, outcome, now, d.item);
           // A task handed to a teammate is theirs: its conversation isn't noted on (a follow-up is judged).
           if (!stale && d.task && kept !== "agent") store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, name: keysOf(ev)[0]?.name ?? null, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}) }, now);
-          // The routine files a task before it decides: one created for an ask answered since is closed, never left open untracked.
-          if (stale && d.task) store.enqueue("close", `close:${d.task}:${d.item}`, { task: d.task, status: "done", body: "Answered in its conversation before this task was filed." }, now);
+          // The routine files a task before it decides: one it created for an ask answered since is closed, never left open untracked.
+          // A task that already tracks a conversation (the one `task_create` deduplicated onto) is not ours to close: it may hold
+          // another outstanding request in the same thread.
+          if (stale && d.task && !q("SELECT 1 FROM markers WHERE task = ?").get(d.task)) store.enqueue("close", `close:${d.task}:${d.item}`, { task: d.task, status: "done", body: "Answered in its conversation before this task was filed." }, now);
           store.count(`decided:${kept}`, now);
           out.decided++;
         }
