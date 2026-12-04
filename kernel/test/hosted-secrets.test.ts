@@ -88,3 +88,22 @@ test("a pause's start can wait for the pods to be ready", async () => {
   await kubeRuntime({ kube, namespace: "ns", waitMs: 5_000 }).startWorkloads([{ kind: "deployment", name: "slack-live", replicas: 1 }], { ready: true });
   assert.deepEqual(calls, ["PATCH slack-live", "GET slack-live", "GET slack-live"]);
 });
+
+test("a put-back that fails names the original failure, the workloads left stopped and the put-back error", async () => {
+  let slackLive = 0;
+  const kube = {
+    async request(method: string, path: string) {
+      if (method === "GET" && path.includes("/deployments?")) return { status: 200, json: { items: [{ metadata: { name: "slack-live" }, spec: { replicas: 1 } }, { metadata: { name: "other-svc" }, spec: { replicas: 1 } }] } };
+      if (method === "GET") return { status: 200, json: { items: [] } };
+      // The first stop of slack-live works; its put-back is the second patch and fails too.
+      if (path.endsWith("/deployments/slack-live") && slackLive++ === 0) return { status: 200, json: {} };
+      return { status: 500, json: {} };
+    },
+  } as unknown as Kube;
+  await assert.rejects(kubeRuntime({ kube, namespace: "ns" }).stopWorkloads(), (e: Error) => {
+    assert.match(e.message, /stopping the module services failed \(deployments other-svc: 500\)/);
+    assert.match(e.message, /slack-live left stopped/);
+    assert.match(e.message, /putting them back failed \(deployments slack-live: 500\)/);
+    return true;
+  });
+});

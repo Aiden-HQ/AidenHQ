@@ -884,7 +884,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const r = records.decide(id, b.digest, b.decision, b.by, b.via, ownerReason(b.reason));
       if (typeof r === "string") return r;
       if (r.state === "approved") void run(id);
-      if (r.state === "rejected" || r.state === "stale") void toldRejected(r).catch(() => {});
+      if (r.state === "rejected" || r.state === "stale") void toldRejected(r).catch((e) => log("rejection notice not sent", { id: r.id, err: String((e as Error)?.message ?? e).slice(0, 200) }));
       return r;
     },
     /** Which records wait out a failed review's backoff (the requester skips them until then). */

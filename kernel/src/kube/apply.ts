@@ -105,7 +105,14 @@ export function kubeRuntime({ kube, namespace, waitMs }: { kube: Kube; namespace
     async stopWorkloads() {
       const changed: Workload[] = [];
       // All or nothing: a patch that fails part way puts back what this pass already stopped, so no stopped workload goes unrecorded.
-      try { return await stopAll(changed); } catch (e) { await start(changed).catch(() => {}); throw e; }
+      try { return await stopAll(changed); } catch (e) {
+        try { await start(changed); } catch (putBack) {
+          const stopped = changed.map((w) => w.name).join(", ");
+          const why = (x: unknown) => String((x as Error)?.message ?? x).slice(0, 300);
+          throw new Error(`stopping the module services failed (${why(e)}); ${stopped} left stopped, and putting them back failed (${why(putBack)})`);
+        }
+        throw e;
+      }
     },
     startWorkloads: (changed, opts) => start(changed, { ...opts, ...(waitMs === undefined ? {} : { waitMs }) }),
   };

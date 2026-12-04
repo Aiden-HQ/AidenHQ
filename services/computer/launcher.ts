@@ -22,7 +22,7 @@ import { rm } from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, engineFolder, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
+import { CLAUDE_BOX, claudeBoxArgs, claudeLoginMount, engineFolder, MAX_CHECK_MIN, WARM_MS, standingMounts,  forwardModel, forwardModelList, PROGRESS_SCRIPT, UNTAR_SCRIPT, boxOf, checkoutDest, compatKey, Jobs, loadJobs, tokenHash, JOB_HOME, JOB_ROUTES, CHECK_ROUTES, checkMounts, admit, controlAllowed, jobEnvFile, jobFolder, jobMounts, reapLapsed, builtImage, dockerRunArgs, stale, drainServers } from "./lib.ts";
 import type { Box } from "./lib.ts";
 import { BUILD_ID, BUILDER_REF, LOCAL_TAG, buildMounts, buildRunArgs } from "./builder.ts";
 import { ClaudeBox, STANDING_AGENT, Standing, dropStandingFiles } from "./standing.ts";
@@ -97,7 +97,8 @@ const boxes = new Map<string, Box>();
 // Job records (lease, task, token hash), saved 0600: a restart reloads them before it admits or reaps.
 const jobs = new Jobs();
 const jobsFile = path.join(stateDir, "jobs.json");
-try { jobs.load(readJson(jobsFile)); } catch {}
+// A missing file is a first start (nothing saved yet); an unreadable one refuses the start rather than passing for an empty one.
+try { loadJobs(jobs, jobsFile); } catch (e) { log((e as Error).message); throw fail(500, (e as Error).message); }
 // A draining launcher runs beside the next one (SIGUSR2): from then on the next owns the jobs file.
 let draining = false;
 const saveJobs = () => { if (draining) return; try { writeFileSync(`${jobsFile}.tmp`, JSON.stringify(jobs.dump()), { mode: 0o600 }); renameSync(`${jobsFile}.tmp`, jobsFile); } catch (e) { log("couldn't save jobs:", (e as Error).message); } };

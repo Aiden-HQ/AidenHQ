@@ -74,7 +74,7 @@ export async function runFollow(specFile: string, kube: Kube, { sleep = (ms: num
     if (g.json.metadata.uid !== uid) return gone("its name now holds another Job");
     note(`Job ${spec.name} reattached (${uid})`);
   }
-  const stopped = () => kube.remove(job, { uid }).catch(() => {});
+  const stopped = () => kube.remove(job, { uid }).catch((e) => note(`aborted Job ${spec.name} not removed: ${String((e as Error)?.message ?? e).slice(0, 200)}`));
   if (signal?.aborted) void stopped();
   else signal?.addEventListener("abort", () => void stopped());
 
