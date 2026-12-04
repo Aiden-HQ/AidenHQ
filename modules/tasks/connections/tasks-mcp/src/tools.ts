@@ -99,63 +99,37 @@ function authHeaders() {
 
 const kindOf = (v: Json) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 const isPlainObject = (v: Json) => v !== null && typeof v === "object" && !Array.isArray(v);
-const at = (path: string) => (path ? ` at ${path}` : "");
-function typeMatches(v: Json, type: string) {
-  switch (type) {
-    case "string": return typeof v === "string";
-    case "boolean": return typeof v === "boolean";
-    case "number": return typeof v === "number" && Number.isFinite(v);
-    case "integer": return typeof v === "number" && Number.isInteger(v);
-    case "array": return Array.isArray(v);
-    case "object": return isPlainObject(v);
-    case "null": return v === null;
-    default: return true;
-  }
-}
+const isType: Record<string, (v: Json) => boolean> = {
+  string: (v) => typeof v === "string",
+  boolean: (v) => typeof v === "boolean",
+  number: Number.isFinite,
+  integer: Number.isInteger,
+  array: Array.isArray,
+  object: isPlainObject,
+};
 /**
- * Check one value against a declared JSON-schema node: its `type` (or `anyOf`), `enum`, and, for objects, its `properties`,
- * `required` and `additionalProperties`; arrays are checked item by item. Returns the first mismatch, phrased like the GitHub
- * tool's (`expected string, received undefined at body`), or undefined when the value conforms.
+ * The first way `v` breaks its declared schema node (`type`, `enum`, one `anyOf` branch, an array's `items`, an object's `required` and
+ * closed keys), phrased like the GitHub tool's (`expected string, received undefined at body`); undefined when it conforms.
  */
-function schemaMismatch(schema: Json, value: Json, path: string): string | undefined {
-  if (!schema || typeof schema !== "object") return undefined;
-  if (Array.isArray(schema.anyOf)) {
-    // At least one branch must hold; its own object checks still run below, so a matching branch doesn't skip the rest.
-    // A branch that only states `required` takes the sibling's declared types, so its message names the field's type too (`marker` is a string).
-    const errors = schema.anyOf.map((s: Json) => schemaMismatch({ ...s, ...(s.properties ? {} : { properties: schema.properties }) }, value, path));
-    if (!errors.some((e: string | undefined) => e === undefined)) return errors[0];
+function schemaMismatch(s: Json, v: Json, path: string): string | undefined {
+  const at = (k: string | number) => (typeof k === "number" ? `${path}[${k}]` : path ? `${path}.${k}` : k);
+  if (s.anyOf) {
+    const errors: (string | undefined)[] = s.anyOf.map((b: Json) => schemaMismatch(b, v, path));
+    // A branch of the value's own type names what is wrong inside it (an array's bad item); otherwise name the types it takes.
+    if (errors.includes(undefined)) return undefined;
+    return errors.find((_, i) => isType[s.anyOf[i].type]?.(v)) ?? `expected ${s.anyOf.map((b: Json) => b.type).join(" or ")}, received ${kindOf(v)} at ${path}`;
   }
-  if (Array.isArray(schema.enum) && !schema.enum.includes(value)) return `expected one of ${schema.enum.map((e: Json) => JSON.stringify(e)).join(", ")}, received ${JSON.stringify(value)}${at(path)}`;
-  if (schema.type) {
-    const types: string[] = Array.isArray(schema.type) ? schema.type : [schema.type];
-    if (!types.some((t) => typeMatches(value, t))) return `expected ${types.join(" or ")}, received ${kindOf(value)}${at(path)}`;
-  }
-  if (isPlainObject(value)) {
-    const props: Json = schema.properties ?? {};
-    for (const [k, sub] of Object.entries(props) as [string, Json][]) {
-      if (value[k] === undefined) continue;
-      const e = schemaMismatch(sub, value[k], path ? `${path}.${k}` : k);
-      if (e) return e;
-    }
-    for (const k of Array.isArray(schema.required) ? schema.required : []) {
-      if (value[k] === undefined || value[k] === null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(value[k])}${at(path ? `${path}.${k}` : k)}`;
-    }
-    if (schema.additionalProperties === false) {
-      for (const k of Object.keys(value)) if (!Object.hasOwn(props, k)) return `unexpected key \`${k}\`${at(path ? `${path}.${k}` : k)}`;
-    }
-  }
-  if (Array.isArray(value) && schema.items) {
-    for (let i = 0; i < value.length; i++) {
-      const e = schemaMismatch(schema.items, value[i], `${path}[${i}]`);
-      if (e) return e;
-    }
+  if (s.type && !isType[s.type]!(v)) return `expected ${s.type}, received ${kindOf(v)} at ${path || "arguments"}`;
+  if (s.enum && !s.enum.includes(v)) return `expected one of ${s.enum.join(", ")}, received ${JSON.stringify(v)} at ${path}`;
+  if (Array.isArray(v) && s.items) for (const [i, x] of v.entries()) { const e = schemaMismatch(s.items, x, at(i)); if (e) return e; }
+  if (!isPlainObject(v)) return undefined;
+  const props: Json = s.properties ?? {};
+  for (const k of s.required ?? []) if (v[k] == null) return `expected ${props[k]?.type ?? "value"}, received ${kindOf(v[k])} at ${at(k)}`;
+  for (const [k, x] of Object.entries(v)) {
+    if (!Object.hasOwn(props, k)) { if (s.additionalProperties === false) return `unexpected key \`${k}\` at ${at(k)}`; }
+    else if (x !== undefined) { const e = schemaMismatch(props[k], x, at(k)); if (e) return e; }
   }
   return undefined;
-}
-/** Refuse a call whose `args` don't match the tool's declared `inputSchema`: a missing or wrong-typed field fails loudly, by name. */
-function argsMismatch(schema: Json, args: Json): string | undefined {
-  if (!isPlainObject(args)) return `expected object, received ${kindOf(args)} at arguments`;
-  return schemaMismatch(schema.type === "object" ? schema : { ...schema, type: "object" }, args, "");
 }
 
 function toolMarkup(args: Json) {
@@ -557,52 +531,6 @@ function refuseRetiredRepo(deliverable: Json, list: string[], description: Json)
   const named = [deliverable.ref ?? "", ...list, description].flatMap(reposIn);
   if (RETIRED_REPOS.some((r) => named.includes(r.toLowerCase()))) throw new Error(RETIRED_REPO_ERROR);
 }
-// The instance repo takes no PRs (kernel.apply lands commits on main), so a PR aimed at it can never pass. Judged per PR target, never the
-// whole brief: a product PR noting a follow-up pin bump still files. The repo is the one the kernel's directory names.
-const INSTANCE_REPO_ERROR = "the instance repo changes only through apply — file this as `deliverable: apply` with a rubric on the apply card and the commit on `main`, not a PR.";
-const PR_HEADER = /Rubric \(pr:([^)]*)\)/gi;
-const PR_TARGET = /\b(?:open|file|raise|submit|create|land|merge)\b[^.;\n]{0,60}?\b(?:PR|pull request)\b/i;
-function refuseInstanceRepoPr(deliverable: Json, list: string[], description: Json) {
-  const instance = cx().dir.repos?.instance?.toLowerCase();
-  if (!instance) return;
-  const text = String(description ?? "");
-  const targets: string[] = [];
-  if (deliverable?.kind === "pr") {
-    targets.push(deliverable.ref ?? "", ...list);
-    if (!String(deliverable.ref ?? "").trim()) targets.push(...text.split(/\n+|(?<=[.;])\s+/).filter((s) => PR_TARGET.test(s) && reposIn(s).includes(instance)));
-  }
-  for (const m of text.matchAll(PR_HEADER)) targets.push(m[1] ?? "");
-  if (targets.flatMap(reposIn).includes(instance)) throw new Error(INSTANCE_REPO_ERROR);
-}
-// A brief claiming part of the tree is untouched while its tests or requirements change it reads as a contradiction the reviewer rejects; flagged at filing, while it can be reworded.
-const INVARIANCE: [RegExp, string][] = [
-  [/\bthe only\b[^.\n]{0,80}?\bchang/i, "the only … change"],
-  [/\bnothing else (?:chang|is chang)/i, "nothing else changes"],
-  [/\bkeep\b[^.\n]{0,80}?\bexactly as\b/i, "keep … exactly as"],
-  [/\bkeep the rest\b/i, "keep the rest"],
-  [/\blimited to the\b/i, "limited to the"],
-];
-const asksForChange = /\b(?:remove|drop|redact|scrub|add|change|replace|delete|rename|move|fix|update|implement|strip|omit|narrow|write|send)s?\b/i;
-const askingSections = (text: string) => text.split(/^#{1,6}\s*(?:tests?|requirements?)\b.*$/im).slice(1).map((s: string) => s.split(/^#{1,6}\s/im)[0]);
-function briefWarning(description: Json) {
-  const text = String(description ?? "");
-  const asks = askingSections(text).some((s: Json) => asksForChange.test(s));
-  const hit = asks && INVARIANCE.find(([re]) => re.test(text));
-  return hit ? `The brief says "${hit[1]}" while its Tests or Requirements section asks for a change: name every change in the change section, and leave out claims that another part of the tree is untouched.` : undefined;
-}
-// A brief's numbers are measured when written (a copied disk figure once led the owner with an already-fixed problem); checked at filing, on the text alone.
-const HOST_METRIC = /\d+(?:\.\d+)?\s?%\s*(?:used|full)\b|\d+(?:\.\d+)?\s?(?:GB|GiB|MB|MiB|TB)\s+(?:free|used|left)\b|\$\s?\d|\d+(?:\.\d+)?\s+days? of runway\b/i;
-const MEASURED = /\bmeasured\s+`?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))`?/gi;
-const MEASURED_FRESH_MS = 15 * 60_000; // a figure older than this was measured before the brief, not for it
-const MEASURED_FIX = "Read the value live at brief time; quote it with the time you measured it, as `measured <ISO timestamp>`.";
-const isBrief = (description: Json, labels: Json) => /<!-- (?:merged-)?source:brief:/i.test(String(description ?? "")) || (labels ?? []).map(String).includes("daily-brief");
-const claims = (text: string) => text.split(/\n+|(?<=[.;])\s+/).map((c: string) => c.replace(/^\s*(?:#{1,6}|[-*+]|\d+\.)\s+/, "").trim()).filter(Boolean);
-function metricWarning(description: Json, ...at: Json[]) {
-  const fresh = (c: string) => [...c.matchAll(MEASURED)].map((m) => Date.parse(m[1]!)).some((t) => Number.isFinite(t) && at.some((ref) => Math.abs(t - ref) <= MEASURED_FRESH_MS));
-  const stale = claims(String(description ?? "")).filter((c: Json) => HOST_METRIC.test(c) && !fresh(c)).slice(0, 2);
-  if (!stale.length) return undefined;
-  return `This brief states a host or fleet metric with no time it was measured within 15 minutes of the brief (${stale.map((c: Json) => `"${c.slice(0, 90)}"`).join(", ")}). ${MEASURED_FIX}`;
-}
 function rubricCriteria(rubric: Json) {
   const list = (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean);
   if (list.length && (list.length < 3 || list.length > 8 || list.some((c) => c.length > 200))) throw new Error("rubric: 3-8 criteria, each at most 200 characters");
@@ -707,8 +635,6 @@ async function assignTask(me: Json, target: Json, { title, description, parent, 
       return { identifier: existing.identifier, created: false, ...refiled };
     }
   }
-  // New filings only: an existing task returned above is a retry, so the instance-repo refusal never blocks it.
-  refuseInstanceRepoPr(deliverable, (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean), description);
   const body = {
     title: String(title).slice(0, 200),
     description: `${feedbackMark()}${origin}\n\n${String(description).replace(/<!--|-->/g, "").slice(0, 60_000)}${gradedText(grade)}\n\nWhen done: comment your result, then call task_finish.${src ? `\n\n<!-- source:${src} -->` : ""}`,
@@ -847,11 +773,6 @@ const MERGE_KINDS = ["merge", "github.merge", "codehost-local.merge"];
 const READ_COMMENT_MAX = 1500;
 const SNIPPET_MAX = 300;
 
-function onlyArgs(tool: string, args: Args) {
-  const known = Object.keys(TOOLS[tool]!.inputSchema.properties);
-  const extra = Object.keys(args ?? {}).filter((k) => !known.includes(k));
-  if (extra.length) throw new Error(`${tool} takes no ${extra.map((k) => `\`${k}\``).join(", ")}${extra.includes("status") ? " (Paperclip's status is gone: filter on `state` and `attention`)" : ""}; it takes ${known.join(", ")}`);
-}
 const KINDS = ["working", "waiting", "idle", "done"];
 const ATTENTION = ["any", "owner", "agent", "reviewer"];
 const STATE_PROPS = {
@@ -979,9 +900,9 @@ const READ = { readOnlyHint: true, openWorldHint: false };
 const WRITE = { readOnlyHint: false, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const ADD = { ...WRITE, idempotentHint: false };
 /** One tool: its schema is always a closed object (`props`, `required`), and `hint` its MCP annotations. */
-const tool = (o: { description: string; props: Json; required?: string[]; anyOf?: Json[]; hint: Json; run: Tool["run"] }): Tool => ({
+const tool = (o: { description: string; props: Json; required?: string[]; hint: Json; run: Tool["run"] }): Tool => ({
   description: o.description,
-  inputSchema: { type: "object", properties: o.props, ...(o.required ? { required: o.required } : {}), ...(o.anyOf ? { anyOf: o.anyOf } : {}), additionalProperties: false },
+  inputSchema: { type: "object", properties: o.props, ...(o.required ? { required: o.required } : {}), additionalProperties: false },
   annotations: o.hint,
   run: o.run,
 });
@@ -1018,7 +939,6 @@ const TOOLS: Record<string, Tool> = {
     required: ["query"],
     hint: READ,
     run: async (args: Args) => {
-      onlyArgs("task_search", args);
       const { query, state, attention, limit } = args;
       if (!COMPANY()) throw new Error("no company for this agent");
       const { kinds, attention: one, byDefault } = stateFilter(state, attention);
@@ -1074,7 +994,6 @@ const TOOLS: Record<string, Tool> = {
     },
     hint: READ,
     run: async (args: Args) => {
-      onlyArgs("task_list", args);
       const { mine, state, attention, label, updated_since, limit, cursor } = args;
       if (!COMPANY()) throw new Error("no company for this agent");
       const { kinds, attention: one, byDefault } = stateFilter(state, attention);
@@ -1330,7 +1249,7 @@ const TOOLS: Record<string, Tool> = {
         required: ["owner_words"],
         additionalProperties: false,
       },
-      marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05 (a recurring request uses its message id instead)" },
+      marker: { type: "string", description: "stable dedup key, e.g. brief:2026-10-05; required unless `recurring` (a recurring request uses its message id instead)" },
       labels: { type: "array", items: { type: "string" } },
       priority: { type: "string", enum: PRIORITIES },
       assignee: { type: "string", description: "an agent's key or name (fleet_catalog, task_team) instead of the owner; wakes it" },
@@ -1341,9 +1260,8 @@ const TOOLS: Record<string, Tool> = {
       deliverable: { ...DELIVERABLE_INPUT, description: `with an assignee: ${DELIVERABLE_INPUT.description}` },
       rubric: RUBRIC_INPUT,
     },
-    // A recurring request's marker is its owner message id, which the run derives: it needs no `marker` of its own.
+    // `marker` is required without `recurring` (run checks it): a recurring request's marker is its owner message id.
     required: ["title", "description"],
-    anyOf: [{ required: ["marker"] }, { required: ["recurring"] }],
     hint: WRITE,
     run: async ({ title, description, marker, labels, priority, assignee, project, status, dedupe_closed, related_markers, deliverable, rubric, recurring }: Args) => {
       if (!COMPANY()) throw new Error("no company for this agent");
@@ -1361,7 +1279,6 @@ const TOOLS: Record<string, Tool> = {
         const hits = all.filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
         if (hits.length !== 1) throw new Error(hits.length ? `"${assignee}" is ambiguous: use the key from fleet_catalog` : `"${assignee}" is not an agent here (see fleet_catalog)`);
         [target] = hits;
-        if (isRunner(target)) warning = briefWarning(description);
         assigneeAgent = target.id;
         const me = await api("GET", "/api/agents/me");
         origin = `Filed by ${me.name} (agent). This is an agent request, not the owner's words.\n\n`;
@@ -1388,8 +1305,6 @@ const TOOLS: Record<string, Tool> = {
           return done({ ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) });
         }
       }
-      // New filings only: an existing task returned above is a retry, so the instance-repo refusal never blocks it.
-      refuseInstanceRepoPr(deliverable, (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean), description);
       const body: Args = {
         title: String(title).slice(0, 200),
         description: `${origin}${String(description).replace(/<!--|-->/g, "").slice(0, 60_000)}${gradedText(grade)}\n\n<!-- source:${m} -->`,
@@ -1400,7 +1315,6 @@ const TOOLS: Record<string, Tool> = {
         allowDuplicate: true,
         ...(typeof project === "string" && project.trim() ? { project: project.trim() } : {}),
       };
-      if (isBrief(`<!-- source:${m} -->`, wanted)) warning = [warning, metricWarning(description, Date.now())].filter(Boolean).join(" ") || undefined;
       if (assigneeAgent) body.assigneeAgentId = assigneeAgent;
       else {
         const owner = await ownerUserId();
@@ -1451,8 +1365,7 @@ const TOOLS: Record<string, Tool> = {
       const want = String(agent ?? "").trim().toLowerCase();
       const hits = all.filter((a: Json) => a.status !== "terminated" && a.id !== me.id && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
       if (hits.length !== 1) throw new Error(hits.length ? `"${agent}" is ambiguous: use the key from task_team` : `"${agent}" is not an agent here (see task_team, fleet_catalog)`);
-      const warning = isRunner(hits[0]) && briefWarning(description);
-      const out = { ...(await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by")), ...(warning ? { warning } : {}) };
+      const out = await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
       if (!wait) return out;
       // The current task waits on the new one: the kernel's unblock poll resumes it when the new one closes.
       const child = await api("GET", `/api/issues/${issueRef(out.identifier)}`);
@@ -1607,8 +1520,7 @@ const TOOLS: Record<string, Tool> = {
       }
       if (!Object.keys(body).length) throw new Error("nothing to update");
       const i = await brief(await api("PATCH", `/api/issues/${issueRef(issue)}`, body));
-      const warning = description !== undefined && isBrief(current?.description, []) ? metricWarning(description, Date.parse(current.createdAt) || Date.now(), Date.now()) : undefined;
-      return warning ? { ...i, warning } : i;
+      return i;
     },
   }),
   task_comments: tool({
@@ -1846,25 +1758,13 @@ const TOOLS: Record<string, Tool> = {
           // The comment goes first, on its own, so it stays posted whether or not the reopen lands.
           const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);
           await api("POST", `/api/issues/${issueRef(issue)}/comments`, { body: last });
-          const moveError = await patchIssue(issue, { status: "todo" }).then(() => undefined, (err: Error) => err);
-          // The control plane's PATCH takes no expected status or version, so a close landing around this write is not refused
-          // where it is applied (the kernel's chat reopen reads the task back for the same reason). Report what it reads as after.
-          // Its own answer is a read too: when that read fails the write may have landed, so this read decides, and a failure
-          // here is reported as unverified rather than as a failed write.
-          const moveWhy = moveError ? `the todo move failed (${String(moveError.message ?? moveError).slice(0, 200)})` : "";
-          const after = await api("GET", `/api/issues/${issueRef(issue)}`).catch((err) => {
-            const why = [moveWhy, `reading ${t.identifier ?? issue} failed (${String((err as Error).message ?? err).slice(0, 200)})`].filter(Boolean).join("; ");
-            throw new Error(`Refused: the comment is posted, but the reopen could not be verified: ${why}. Check the task's status before assuming it is open; retrying posts the comment again.`);
+          // The control plane's PATCH takes no expected status, so a close landing around it isn't refused there: the read-back decides.
+          const why = (err: Error) => String(err.message ?? err).slice(0, 200);
+          const moveError = await patchIssue(issue, { status: "todo" }).then(() => "", why);
+          const after = await api("GET", `/api/issues/${issueRef(issue)}`).catch((err: Error) => {
+            throw new Error(`Refused: the comment is posted, but the reopen could not be confirmed (${[moveError, why(err)].filter(Boolean).join("; ")}). Read the task's status before retrying: a retry posts the comment again.`);
           });
-          const status = String(after.status ?? "");
-          // The move can land and the task move on from todo before this read: its assignee wakes and picks it up
-          // (in_progress, in_review, blocked), or it goes back to backlog. It is open work, so the reopen landed;
-          // reporting a failed move there would make the caller mistake a successful reopen for a lost one.
-          if (status !== "todo" && OPEN_STATUSES.split(",").includes(status)) return { reopened: true, status, ...(await brief(after)) };
-          if (status !== "todo") {
-            const why = moveWhy ? ` (${moveWhy})` : "";
-            throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} reads ${status}, not todo: the reopen did not land${why}${["done", "cancelled"].includes(status) ? ", so the task stayed closed. File a new task for anything still wanted" : ""}.`);
-          }
+          if (["done", "cancelled"].includes(after.status)) throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} is still ${after.status}: the reopen did not land${moveError ? ` (${moveError})` : ""}. File a new task for anything still wanted.`);
           return { reopened: true, ...(await brief(after)) };
         }
       }
@@ -2306,7 +2206,7 @@ export async function callTool(caller: Caller, assertion: string, name: string, 
       ctx.company = await companyOf(caller.agent);
       const leaked = toolMarkup(args);
       if (leaked) throw new Error(`Refused: \`${leaked}\` holds raw tool-call markup, not words for people. Make that call as a real tool call, and write only the message here.`);
-      const mismatch = argsMismatch(tool.inputSchema, args ?? {});
+      const mismatch = schemaMismatch(tool.inputSchema, args ?? {}, "");
       if (mismatch) throw new Error(mismatch);
       const result = await tool.run(args ?? {});
       return { content: result?.mcpContent ?? [{ type: "text", text: JSON.stringify(result, null, 2) }] };
