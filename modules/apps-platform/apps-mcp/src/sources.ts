@@ -117,7 +117,7 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
   const f = await d.pool.query(
     `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
           fails AS (SELECT i.source, i.scope, count(*) AS n, min(i.finished_at) AS first FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) LEFT JOIN ok USING (source, scope) WHERE i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity')) GROUP BY i.source, i.scope), ${latest}
-     SELECT l.source, l.scope, left(l.error, 500) AS error, ok.last_ok AS since
+     SELECT l.source, l.scope, left(l.error, 500) AS error, ok.last_ok AS since, f.n AS passes
      FROM latest l JOIN fails f USING (source, scope) LEFT JOIN ok USING (source, scope)
      WHERE l.error IS NOT NULL AND l.finished_at > now() - interval '8 days' AND l.status IS DISTINCT FROM 'retired'
        AND f.n >= 2 AND f.first < now() - interval '24 hours'
