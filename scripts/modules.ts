@@ -1480,9 +1480,11 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
-  const everyone = new Set<string>(Array.isArray(instance.overrides?.all?.skills?.add) ? instance.overrides.all.skills.add : []);
+  // Checked once, whatever the agents: the enabled ids every runnable agent gets (a team record never runs).
+  const everyoneIds = { add: effectiveSkills("all", {}, undefined, skillCatalog, (m) => warnings.push(m), instance.overrides?.all?.skills) };
+  const everyone = new Set<string>(everyoneIds.add);
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
-    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m), instance.overrides?.all?.skills);
+    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m), a.team ? undefined : everyoneIds);
     const from: Obj = {};
     for (const id of ids) {
       const [module, name] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];

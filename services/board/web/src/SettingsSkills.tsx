@@ -15,6 +15,7 @@ export function SkillsPage({ data }: { data: SettingsData }) {
   const [error, setError] = useState("");
   const add = [...picked].filter((id) => !held.includes(id));
   const remove = held.filter((id) => !picked.has(id));
+  const locked = busy || Boolean(filed && IN_FLIGHT.includes(filed.stage));
   const send = async () => {
     setBusy(true);
     setError("");
@@ -39,7 +40,7 @@ export function SkillsPage({ data }: { data: SettingsData }) {
           {rows.map((s) => (
             <li key={s.id}>
               <label>
-                <input type="checkbox" checked={picked.has(s.id)} onChange={(e) => setWant((w) => ({ ...w, [s.id]: e.target.checked }))} /> <code>{s.id}</code>
+                <input type="checkbox" disabled={locked} checked={picked.has(s.id)} onChange={(e) => setWant((w) => ({ ...w, [s.id]: e.target.checked }))} /> <code>{s.id}</code>
               </label>
               {s.description && <span className="muted"> {s.description}</span>}
             </li>
@@ -48,7 +49,7 @@ export function SkillsPage({ data }: { data: SettingsData }) {
         {filed && <ChangeProgress f={filed} />}
         {error && <p className="st-error" role="alert">{error}</p>}
         <div className="st-preview-actions">
-          <button className="btn primary" disabled={busy || !(add.length || remove.length) || Boolean(filed && IN_FLIGHT.includes(filed.stage))} onClick={() => void send()}>Save</button>
+          <button className="btn primary" disabled={locked || !(add.length || remove.length)} onClick={() => void send()}>Save</button>
         </div>
       </Group>
     </main>
