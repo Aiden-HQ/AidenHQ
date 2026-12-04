@@ -590,3 +590,18 @@ test("a long silence bootstraps again, an old mixed-case state is kept, fixes an
   await t.look();
   assert.deepEqual(t.triaged, [1, 2, 3, 4, 5, 6, 7], "a freed slot releases the held queue oldest first, until the author is back at the cap");
 });
+
+test("a repo's triage_cap_per_author_day sets how many rejections a day hold an outside author's next issue", async () => {
+  const w = world({ repos: [repo({ triage_cap_per_author_day: 6 })] });
+  await w.look();
+  const opened = (seq, number) => ev(seq, "issues.opened", { number, author_kind: "outside", member: false, created_at: new Date().toISOString() }, { author: "ada", labels: [] });
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => opened(n, n)));
+  await w.look();
+  w.log.push(...[1, 2, 3, 4, 5].map((n) => ev(n + 10, "issues.closed", { number: n, state_reason: "not_planned" })), opened(20, 6));
+  await w.look();
+  assert.deepEqual(w.triaged, [1, 2, 3, 4, 5, 6], "five rejections are under a cap of six");
+  w.log.push(ev(21, "issues.closed", { number: 6, state_reason: "not_planned" }), opened(22, 7));
+  await w.look();
+  assert.deepEqual(w.state().repos[R.toLowerCase()].held.map((h) => h.number), [7], "the sixth rejection holds the next");
+  assert.throws(() => repo({ triage_cap_per_author_day: 0 }), /triage_cap_per_author_day/);
+});
