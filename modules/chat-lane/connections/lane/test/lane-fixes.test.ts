@@ -272,16 +272,16 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
 });
 
 describe("the lane's own notice survives an ask that quotes markup", () => {
-  it("a failed continuation quotes the ask but keeps the retry instruction whole", async () => {
+  it("a failed continuation quotes a blockquoted call in the ask but keeps the retry instruction whole", async () => {
     const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
     const store = openLaneStore(":memory:");
     const m = memChat();
     const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
-    store.owe("aria", "continue", "Why does <tool_call>search<arg_value> fail?", Date.now(), Date.now());
+    store.owe("aria", "continue", "> <tool_call>search<arg_value>query", Date.now(), Date.now());
     await lane.poke("aria");
     const line = m.texts().at(-1)!;
     expect(line).toContain("Retrying in a minute.");
-    expect(line).toContain("Why does");
+    expect(line).toContain("Couldn't finish");
   });
 });
 
@@ -307,9 +307,23 @@ describe("a background task's follow-up carries no tool markup on either path", 
     const m = memChat();
     const telegram: string[] = [];
     const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
-    await lane.followUp("aria", "Here you go\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>", "WOR-9");
+    const sent = await lane.followUp("aria", "Here you go\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>", "WOR-9");
+    expect(sent.ok).toBe(true);
     expect(m.texts().at(-1)).toBe("Here you go");
     expect(telegram.at(-1)).toBe("Here you go");
+  });
+
+  it("a follow-up that is only markup is refused, so the task is not settled on a stand-in", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    const owed = store.owe("aria", "task", "find the HR directory", Date.now() - 60_000, Date.now() - 60_000, undefined, "WOR-9");
+    const sent = await lane.followUp("aria", "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>", "WOR-9");
+    expect(sent.ok).toBe(false);
+    expect(m.texts()).toEqual([]);
+    expect(telegram).toEqual([]);
+    expect(store.due("task", Date.now() + 3600_000 * 24).some((r) => r.id === owed)).toBe(true); // still awaits a real answer
   });
 });
 

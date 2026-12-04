@@ -238,18 +238,18 @@ export function makeLane(d: LaneDeps) {
   }
 
   async function failed(agent: LaneAgent, c: Owed, reason: string): Promise<void> {
-    // The quoted ask is the owner's own words, not model output: the clip is for a reply, so it is sanitised on its own and the
-    // lane's own instruction text is never run through it (a pasted `<tool_call>` in the ask must not eat the retry notice).
+    // The quoted ask is the owner's own words, not model output: it is sanitised on its own, and the lane's own instruction
+    // text goes in `notice`, so neither a pasted `<tool_call>` in the ask nor that sanitising can eat the retry notice.
     const said = sanitizeToolText(beforeUnclosedArgument(c.ask)).trim().replace(/\s+/g, " ");
     const ask = said.length > 80 ? `${said.slice(0, 80)}…` : said;
     const key = `o${c.id}-${c.attempts}`;
     if (c.attempts + 1 < CONTINUE_TRIES) {
       d.store.retryAt(c.id, now() + RETRY_MS);
-      await send(agent, key, `Couldn't finish "${ask}" yet (${reason}). Retrying in a minute.`, true);
+      await send(agent, key, "", true, { notice: `Couldn't finish "${ask}" yet (${reason}). Retrying in a minute.` });
     } else {
       d.store.settle(c.id, now());
       // On an app thread this is the last word on the ask: it answers it, so the app stops waiting.
-      await send(agent, key, `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.`, true, { answers: agent.thread ? c.answers ?? undefined : undefined });
+      await send(agent, key, "", true, { answers: agent.thread ? c.answers ?? undefined : undefined, notice: `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.` });
     }
     d.log.warn({ agent: agent.key, owed: c.id, attempt: c.attempts + 1, reason }, "lane continuation failed");
   }
@@ -474,14 +474,18 @@ export function makeLane(d: LaneDeps) {
       void schedule(agent).catch(() => {}); // the failure reaches each queued wake through fail()
       return ran;
     },
-    async followUp(agentKey: string, text: string, task?: string): Promise<void> {
+    async followUp(agentKey: string, text: string, task?: string): Promise<{ ok: boolean; reason?: string }> {
       const agent = d.agents()[agentKey];
       if (!agent) throw new Error(`${agentKey} has no fast lane`);
       // The same normalisation as a turn's post: a background answer carrying tool-call markup never reaches the board or Telegram.
-      const body = sanitizeToolText(beforeUnclosedArgument(text)).trim() || NO_ANSWER;
+      const body = sanitizeToolText(beforeUnclosedArgument(text)).trim();
+      // `chat_send` is the background run's answer: an answer that is only markup is no answer, so the task stays open for a
+      // real one (and its stall notice) instead of settling on the stand-in line.
+      if (!body) return { ok: false, reason: "that text is only tool-call markup: send the answer in words" };
       await d.chat.reply(agent, `f${randomUUID()}`, body);
       d.store.settleTasks(agentKey, now(), task); // it is on the board: a Telegram failure below must not read as a stall
       await deliver(agent, body);
+      return { ok: true };
     },
     /** On start, turns a restart cut off (last hour): an unanswered message gets its turn again; one already told "on it" is owed as a continuation (unless one is owed). */
     async resume(): Promise<void> {
