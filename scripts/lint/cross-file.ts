@@ -17,11 +17,7 @@ const scopesIn = (path: string) => {
   return [...list.replace(/^\s*\/\/.*$/gm, "").matchAll(/"([^"]+)"/g)].map((m) => m[1]);
 };
 
-// The Google connection's scopes (src/google.ts SCOPES) are asked for in three more places.
-test("the host fallback (src/auth.ts) asks for the same scopes", () => {
-  assert.deepEqual(scopesIn(`${googleMcp}src/auth.ts`), scopesIn(`${googleMcp}src/google.ts`));
-});
-
+// The Google connection's scopes (src/google.ts SCOPES) are listed again on the setup page.
 test("the setup page's console_scopes (module.yaml) list the same scopes", () => {
   const listed = /console_scopes:\n((?:\s+- \S+\n)+)/.exec(read("modules/google/module.yaml"))![1]!;
   assert.deepEqual([...listed.matchAll(/- (\S+)/g)].map((m) => m[1]), scopesIn(`${googleMcp}src/google.ts`));

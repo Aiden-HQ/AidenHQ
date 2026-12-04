@@ -262,7 +262,7 @@ export function ciRecover(o: { gh: Gh; log(msg: string, f?: Record<string, unkno
     else delete stamps[pr.url.toLowerCase()];
     return result;
   }
-  /** A required job red at a head is re-run once before anyone is woken to fix it (a flake rarely fails the same commit twice). Called by the round only on `fix_ci`; the one re-run per head is kept in the loop's state; the red `policy` job is left to the round's own re-run. True: asked (or still being reposted), so the round waits; false: nothing to re-run, refused, or red again after it: wake. */
+  /** A required job red at a head is re-run once before anyone is woken to fix it (a flake rarely fails the same commit twice). Called by the round only on `fix_ci`; the one re-run per head is kept in the loop's state; the red `policy` job (supply chain) is deterministic, so a re-run never clears it. True: asked (or still being reposted), so the round waits; false: nothing to re-run, refused, or red again after it: wake. */
   async function rerunRed(repo: string, pr: Json, state: Json, save: () => void): Promise<boolean> {
     if (pr.isCrossRepository !== false) return false;
     const rollup = rollupOf(pr);

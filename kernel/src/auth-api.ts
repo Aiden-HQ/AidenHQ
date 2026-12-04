@@ -3,7 +3,7 @@
 //   /v1/owner/*     (board key + an MCP bearer or board session) decide cards, request a release update.
 //   /v1/accounts/*  (board key + a module UI session's admin) account admin, model and module-secret settings.
 //   /v1/apps/*      (the apps-platform module's token) in-app requests and roles for agents.
-//   /v1/operator/*  (kernel_operator_key) setup links, account resets, live origins. The key is mounted into no container,
+//   /v1/operator/*  (kernel_operator_key) setup links, account resets. The key is mounted into no container,
 //                   so a board compromise can't mint a link and isn't an account takeover.
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { AccountError, type Accounts, type Role } from "./accounts.ts";
@@ -30,7 +30,7 @@ type McpCard = { id: string; digest: string; decision: "approve" | "reject"; rea
 type Decide = (id: string, digest: string, decision: "approve" | "reject", by: string, via: string, reason?: string) => Promise<{ identifier: string; state: string }>;
 type Update = (to: string, by: string) => Promise<string>;
 
-export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate, adminOrigin = () => ({}) }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate; adminOrigin?: () => { admin?: string; board?: string } }) {
+export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelReady = () => ({ ready: true, model_state: "ready" }), modelProvider = () => ({}), modelPicks, secrets, decide, update, validate }: { accounts: () => Accounts | undefined; whoami: Whoami; boardKey: () => string; operatorKey: () => string; modelReady?: () => { ready: boolean; model_state: "ready" | "quota" | "auth"; provider?: string }; modelProvider?: () => Record<string, unknown>; modelPicks?: (want: Record<string, unknown>) => Promise<{ ok: true } | { ok: false; why: string }>; secrets?: ModuleSecrets; decide?: Decide; update?: Update; validate?: ModuleValidate }) {
   const send = (res: ServerResponse, status: number, body: unknown) => sendJson(res, status, body, { "cache-control": "no-store" });
   async function json(req: IncomingMessage): Promise<Record<string, unknown>> {
     // A saved secret entry can be at its fields' ceilings, JSON-escaped: larger than every other call's body.
@@ -52,8 +52,6 @@ export function createAuthApi({ accounts, whoami, boardKey, operatorKey, modelRe
         if (op === "setup") return send(res, 200, await a.setup(need(b, "email", EMAIL), typeof b.name === "string" ? b.name.slice(0, 100) : ""));
         if (op === "reset") { const { url } = await a.reset(need(b, "email", EMAIL)); return send(res, 200, { ok: true, url }); }
         if (op === "setup_token") return send(res, 200, typeof b.hash === "string" ? { preset: true, ...a.presetSetup(b.hash) } : a.mintSetup());
-        // Read-only: the origins the running kernel was started with (AIDENHQ_ADMIN_URL, BOARD_LAN_URL), for setup's check.
-        if (op === "admin_origin") { const o = adminOrigin(); return send(res, 200, { admin: o.admin ?? "", board: o.board ?? "" }); }
         throw fail(404, "not_found", "no such operator call");
       }
       if (group === "apps") {

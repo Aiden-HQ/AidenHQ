@@ -225,70 +225,39 @@ test("a rerun repairs the empty VAULT_FOLDERS the old installer wrote", () => {
 });
 // An unquoted value ends at ' #' as the shell ends it; a quoted one keeps the text. Either way the folder is the apply's.
 
-// Setup must not report a cloudflare switch good while the running kernel still holds the previous exposure's origins. The
-// check reads what the kernel reports (the admin_origin operator op) and, for both admin and board, fails on a mismatch; a
-// difference in the live kernel also sets KERNEL_RESTART before `phase units`, whether or not this run rewrote .env.
-test("check_admin_origin runs for cloudflare and a configured/live mismatch restarts the kernel", () => {
+// Setup must not report a cloudflare switch good while a service still holds the previous exposure's origin: the setup link's
+// origin and the board's container are each compared with the address this run wrote, and any switch restarts the kernel.
+test("check_admin_origin fails on a stale kernel or board origin, and a cloudflare switch restarts the kernel", () => {
   const src = readFileSync(setup, "utf8");
   const pick = (name: string) => src.slice(src.indexOf("\n" + name + "() {") + 1, src.indexOf("\n}\n", src.indexOf("\n" + name + "() {")) + 2);
   const dir = mkdtempSync(join(tmpdir(), "setup-admin-origin-"));
   const fn = join(dir, "fn.sh");
-  writeFileSync(fn, `set -euo pipefail\n${pick("kernel_origins")}\n${pick("check_admin_origin")}\n`);
-  const run = (probe: string, cfg: string, expectedBoard = "https://board.example.com") => {
+  writeFileSync(fn, `set -euo pipefail\n${pick("check_admin_origin")}\n`);
+  writeFileSync(join(dir, ".env"), "");
+  const run = (linkOrigin: string, boardEnv: string) => {
     try {
       return { status: 0, out: execFileSync("bash", ["-c", `
     . ${JSON.stringify(fn)}
-    ENVF=${JSON.stringify(join(dir, ".env"))}; REPO=${JSON.stringify(dir)}; LINK_ONLY=0 PUBLIC=0
-    CF_ADMIN=signin.example.com ADMIN_URL=https://signin.example.com BOARD_URL=${JSON.stringify(expectedBoard)}
-    kernel_origins() { printf '%s\\n' ${JSON.stringify(probe)}; }
-    as_user() { printf 'AIDENHQ_ADMIN_URL=%s\\n' ${JSON.stringify(cfg)}; }
+    ENVF=${JSON.stringify(join(dir, ".env"))}; REPO=${JSON.stringify(dir)}; LINK_ONLY=0 PUBLIC=0 CF_ADMIN=signin.example.com
+    as_user() { printf 'AIDENHQ_ADMIN_URL=%s\\n' ${JSON.stringify(boardEnv)}; }
     die() { echo "die: $*" >&2; exit 3; }
-    check_admin_origin "$1"
-  `, "_", "https://signin.example.com"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
+    check_admin_origin ${JSON.stringify(linkOrigin)}
+  `], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
     } catch (e) { return { status: (e as { status?: number }).status, out: String((e as { stdout?: string }).stdout ?? "") + String((e as { stderr?: string }).stderr ?? "") }; }
   };
-  writeFileSync(join(dir, ".env"), "");
-  const good = run('{"admin":"https://signin.example.com","board":"https://board.example.com"}', "https://signin.example.com");
-  assert.equal(good.status, 0, good.out);
-  // The kernel holds the previous exposure: the check fails on the admin origin, and on a board-only difference too.
-  const stale = run('{"admin":"https://203.0.113.7:8446","board":"https://203.0.113.7"}', "https://signin.example.com");
+  assert.equal(run("https://signin.example.com", "https://signin.example.com").status, 0);
+  const stale = run("https://203.0.113.7:8446", "https://signin.example.com");
   assert.equal(stale.status, 3);
   assert.match(stale.out, /the kernel says https:\/\/203\.0\.113\.7:8446/);
-  assert.match(stale.out, /the kernel's board origin is https:\/\/203\.0\.113\.7, not https:\/\/board\.example\.com/);
-  // The board container is compared as before.
-  const boardStale = run('{"admin":"https://signin.example.com","board":"https://board.example.com"}', "https://203.0.113.7");
-  assert.match(boardStale.out, /the board container says https:\/\/203\.0\.113\.7/);
-  // A cloudflare --link run (an upgraded instance has no CF_ADMIN in this run) derives its expectation from .env.
-  writeFileSync(join(dir, ".env"), "AIDENHQ_EXPOSURE=cloudflare\nAIDENHQ_ADMIN_URL=https://signin.example.com\nBOARD_LAN_URL=https://board.example.com\n");
-  const link = (probe: string) => {
-    try {
-      return { status: 0, out: execFileSync("bash", ["-c", `
-      . ${JSON.stringify(fn)}
-      ENVF=${JSON.stringify(join(dir, ".env"))}; REPO=${JSON.stringify(dir)}; LINK_ONLY=1 PUBLIC=0
-      CF_ADMIN= ADMIN_URL=https://signin.example.com BOARD_URL=https://board.example.com
-      kernel_origins() { printf '%s\\n' ${JSON.stringify(probe)}; }
-      as_user() { printf 'AIDENHQ_ADMIN_URL=https://signin.example.com\\n'; }
-      die() { echo "die: $*" >&2; exit 3; }
-      check_admin_origin "$1"
-    `, "_", "https://signin.example.com"], { cwd: dir, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }) };
-    } catch (e) { return { status: (e as { status?: number }).status, out: String((e as { stdout?: string }).stdout ?? "") + String((e as { stderr?: string }).stderr ?? "") }; }
-  };
-  assert.equal(link('{"admin":"https://signin.example.com","board":"https://board.example.com"}').status, 0);
-  const staleLink = link('{"admin":"https://203.0.113.7:8446","board":"https://board.example.com"}');
-  assert.equal(staleLink.status, 3, staleLink.out);
-  assert.match(staleLink.out, /the kernel says https:\/\/203\.0\.113\.7:8446/);
-  // `phase host` compares the kernel it finds with the addresses this run wrote, before the restart at `phase units`.
-  assert.match(src, /kernel_restart_for_origins\(\) \{[\s\S]{0,900}?KERNEL_RESTART=1[\s\S]{0,80}?\n\}/, "the live-origins comparison sets KERNEL_RESTART");
-  assert.match(src, /\nkernel_restart_for_origins\n/, "the comparison runs in the host phase");
-  // It is the cloudflare path's: public's own check is untouched (it compares the origin the setup link returned).
-  assert.match(src.slice(src.indexOf("kernel_restart_for_origins() {")), /^[\s\S]{0,240}?\[ -z "\$CF_ADMIN" \][\s\S]{0,40}?&& return 0/);
-  assert.match(src.slice(src.indexOf("check_admin_origin() { # KERNEL_ORIGIN")), /elif \[ "\$PUBLIC" = 1 \]; then expected="https:\/\/\$PUBLIC_IP:8446"; fi/);
-  assert.match(src, /\[ "\$\{KERNEL_RESTART:-0\}" = 0 \] \|\| as_user systemctl --user restart aidenhq-kernel/);
-  // A restart is not proof by itself: the switch rechecks the live kernel afterwards and stops if it still differs.
-  assert.match(src, /restart aidenhq-kernel[\s\S]{0,1200}?check_admin_origin "\$ADMIN_URL"/);
-  // The 409 path (an admin exists) still runs the check, so `--link` on an existing install diagnoses a stale origin.
+  assert.match(run("https://signin.example.com", "https://203.0.113.7").out, /the board container says https:\/\/203\.0\.113\.7/);
+  // Another exposure or another --domain sets the restart; the tunnel wait is the proof the kernel moved.
+  assert.match(src, /\[ "\$old_admin" = "\$CF_ADMIN" \] && [^\n]*= cloudflare \] \|\| CF_SWITCH=1/);
+  assert.match(src, /\[ "\$CF_SWITCH" != 1 \] \|\| KERNEL_RESTART=1/);
+  // The 409 path (an admin exists) minted no link: it checks the board only, so `--link` on a healthy install passes.
+  assert.equal(run("", "https://signin.example.com").status, 0);
+  assert.match(run("", "https://203.0.113.7").out, /the board container says https:\/\/203\.0\.113\.7/);
   const setupLink = src.slice(src.indexOf("setup_link() {"), src.indexOf("\n}\n", src.indexOf("setup_link() {")));
-  assert.match(setupLink.slice(setupLink.indexOf('elif [ "$code" = 409 ]')), /^[\s\S]{0,400}check_admin_origin "\$ADMIN_URL"/, "the existing-admin path checks the live origins");
+  assert.match(setupLink.slice(setupLink.indexOf('elif [ "$code" = 409 ]')), /^[\s\S]{0,500}check_admin_origin ""/);
 });
 
 // A switch moves the sign-in host. With settings.login oidc, a direct oidc_redirect_uri on the old sign-in host would send

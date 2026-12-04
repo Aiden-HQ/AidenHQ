@@ -65,7 +65,7 @@ const reachState = new ReachState(join(dirname(credsPath), "reach-state.json"));
 const sendLedger = new SendLedger(reachState);
 const identities = new Identities((account) => multi?.workspace(account));
 
-/** (Re)loads the accounts: at start, after a reconnect from the board, and when google-auth.sh rewrites the file. */
+/** (Re)loads the accounts: at start, and after a reconnect from the board. */
 function loadWorkspace(): Promise<void> | undefined {
   try {
     multi = new MultiWorkspace(credsPath, process.env.CALENDAR_ID ?? "primary", fetch, { ledger: sendLedger });
@@ -393,7 +393,7 @@ async function readJson(req: IncomingMessage): Promise<unknown> {
 }
 
 const ReconcileSchema = z.object({ since: z.string().min(10).max(40).refine((v) => !Number.isNaN(Date.parse(v))), run: z.string().min(1).max(100) });
-const StartSchema = z.object({ account: z.string().email().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
+const StartSchema = z.object({ account: z.string().max(320).optional(), redirect_uri: z.string().url().max(200) }).strict();
 // `error`: Google's own error from the redirect (the person refused, the project doesn't allow them), instead of a code.
 const PrimarySchema = z.object({ account: z.string().email().max(320) }).strict();
 const FinishSchema = z.object({ state: z.string().min(16).max(100), code: z.string().min(4).max(2000).optional(), error: z.string().max(100).optional() }).strict();
@@ -421,7 +421,8 @@ async function handleAuth(req: IncomingMessage, path: string): Promise<[number, 
     if (path === "/auth/finish") {
       const a = FinishSchema.parse(await readJson(req));
       if (!a.code && !a.error) throw new ReconnectError("Google sent no code");
-      const { email } = await reconnect.finish(a.state, a.code ?? "", a.error);
+      const { email, migrated } = await reconnect.finish(a.state, a.code ?? "", a.error);
+      if (migrated) reachState.rename("default", migrated); // the mailbox keeps its Gmail History id, Drive page token and start
       await loadWorkspace();
       log.info({ account: email }, "Google account connected from the board");
       return [200, { email }];

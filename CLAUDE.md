@@ -136,7 +136,7 @@ One line per pair: when the left changes, update the right in the same PR (the r
 ## Contributing flow
 
 Contributors have read access: fork, branch, open a PR against `main`, get CI green; the maintainer reviews and
-squash-merges. The PR title is a Conventional Commit (`type(scope): summary`; CI's `pr-title` check) and becomes the
+squash-merges. The PR title is a Conventional Commit (`type(scope): summary`; the `title` workflow's check) and becomes the
 commit on `main`; the body says why. Never push to `main`. Changes that must deploy together go in one PR, or merge in
 dependency order with each safe alone ([CONTRIBUTING.md](CONTRIBUTING.md) "Pull requests and commits"). Instances pin product commits that are on `main`, so a change reaches an instance only
 after it is merged and that instance's owner bumps the pin.
