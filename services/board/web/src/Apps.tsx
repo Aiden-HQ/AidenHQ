@@ -163,7 +163,7 @@ function BuildCard({ b }: { b: BuildRow }) {
 }
 
 /** A running app: what it does, whether it's live and who may open it. */
-function AppCard({ a, who }: { a: AppRow; who: string }) {
+function AppCard({ a, who }: { a: AppRow; who?: string }) {
   const s = appStatus(a);
   return (
     <div className="apps-card">
@@ -173,7 +173,7 @@ function AppCard({ a, who }: { a: AppRow; who: string }) {
         title={titleOf(a)}
         face={<Monogram name={a.name} size={40} />}
         tone={s.tone === "failed" ? "failed" : undefined}
-        status={<span className={`apps-sub apps-sub-${s.tone}`}><i aria-hidden />{s.tone === "ok" ? `Live · ${who}` : s.word}</span>}
+        status={<span className={`apps-sub apps-sub-${s.tone}`}><i aria-hidden />{s.tone === "ok" && who ? `Live · ${who}` : s.word}</span>}
       >
         {a.incident?.detail ?? a.does}
       </Tile>

@@ -259,7 +259,7 @@ const approvals = () => mock.empty ? [] : [
   approval("k-00000000000000a5", { identifier: "WOR-792", action: "push", target: "acme-agents/invoices", sentence: "Push the CSV export fix to a branch", tier: 1, reason: null, review: null, createdAt: ago(2) }),
 ];
 
-/** The sample build's request task (WOR-870): the App builder and the UI designer, as far as ?builds= has gone. */
+/** The sample build's request task: the App builder and the UI designer, as far as ?builds= has gone. */
 const velocityChat = () => {
   const at = STAGE_AT[mock.builds] ?? 0;
   const said = (id: string, agent: string, text: string, min: number) => ({ kind: "reply", id, agent, text, at: ago(min) });

@@ -13,6 +13,8 @@ it("the bar opens what its text names, by name or title, and offers a new build 
   expect(matching("ware", apps, builds)).toEqual([{ name: "warehouse", title: "Warehouse" }]);
   expect(matching("an expense tracker", apps, builds)).toEqual([]);
   expect(matching("  ", apps, builds)).toEqual([]);
+  // An exact name or title opens before a partial one, whichever list it is in.
+  expect(matching("roadmap", apps, [build("roadmap-archive", "Roadmap archive", "plan")])[0]!.name).toBe("roadmap");
   // A finished build is its app's card; a change to a running app is the build's.
   expect(openBuilds([app("velocity-tracker")], [build("velocity-tracker", "Velocity tracker", "live")])).toEqual([]);
   expect(openBuilds([app("roadmap")], [build("roadmap", "Roadmap Keeper", "plan")]).length).toBe(1);

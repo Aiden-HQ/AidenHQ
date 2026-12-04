@@ -24,11 +24,13 @@ const DEPLOY_WORD: Record<string, string> = { healthy: "Healthy", failed: "Faile
 /** The self-hosted Primer door is at the board's own host name (on its own port), and lets the board frame it; any other Primer opens in its own tab. */
 const framable = (url: string) => {
   try {
-    return new URL(url).hostname === location.hostname;
+    return new URL(url).hostname === location.hostname && signsIn(url);
   } catch {
     return false;
   }
 };
+/** A door on plain http signs in with a Secure cookie, which some browsers (Safari) drop there. */
+const signsIn = (url: string) => !url.startsWith("http:") || keepsSecureCookies();
 
 const copy = (text: string, toast: (t: string) => void, said: string) =>
   void navigator.clipboard?.writeText(text).then(() => toast(said), () => toast("Couldn't copy: your browser blocked it"));
@@ -41,8 +43,10 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
   // The stage moving on (a poll) shows the new stage.
   useEffect(() => setView(at), [at]);
   const [pick, setPick] = useState<string | undefined>();
-  // The pick sent and not yet recorded: the cards hold it until the designer records it.
+  // The pick being sent or sent and not yet recorded (kept here, so switching stages never forgets it): the cards hold it until the designer records it.
   const [sent, setSent] = useState<string | undefined>();
+  const [sending, setSending] = useState(false);
+  const sendIds = useRef<Record<string, string>>({});
   const [details, setDetails] = useState(false);
 
   if (!build && !app)
@@ -58,7 +62,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
   const title = build?.title ?? titleOf(app!);
   const s = app && appStatus(app);
   const who = whoOpens(admins);
-  const sub = at === "live" ? (s ? (s.tone === "ok" ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
+  const sub = at === "live" ? (s ? (s.tone === "ok" && who ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
   const chosen = build?.picked ?? sent ?? pick ?? build?.designs?.[0]?.name;
   return (
     <main className="studio" aria-label={title}>
@@ -72,7 +76,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
         <Stages at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={!!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
         <div className="studio-actions">
           {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
-          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} toast={thread.toast} />}
+          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} sending={sending} setSending={setSending} sendIds={sendIds.current} toast={thread.toast} />}
           {view === "live" && app?.url && (
             <>
               <Button onClick={() => copy(app.url!, thread.toast, "App link copied")}>Share</Button>
@@ -87,7 +91,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
         </section>
         <section className="studio-pane" aria-label={STAGE_WORD[view]}>
           {view === "plan" && build && <PlanPane build={build} />}
-          {view === "design" && build && <DesignPane build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent} />}
+          {view === "design" && build && <DesignPane build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent || sending} />}
           {view === "build" && build && <BuildPane build={build} />}
           {view === "live" && <LivePane name={name} app={app} who={who} admins={admins} details={details} setDetails={setDetails} />}
         </section>
@@ -144,8 +148,17 @@ function PlanPane({ build }: { build: BuildRow }) {
           {url ? (
             <div className="studio-card">
               <h2>{build.title}: the plan</h2>
-              <p>Your Primer opens in its own tab. Comment on any line there; the App builder reads every comment.</p>
-              <LinkButton variant="primary" href={url} external>Open in Primer</LinkButton>
+              {signsIn(url) ? (
+                <>
+                  <p>Your Primer opens in its own tab. Comment on any line there; the App builder reads every comment.</p>
+                  <LinkButton variant="primary" href={url} external>Open in Primer</LinkButton>
+                </>
+              ) : (
+                <>
+                  <p>This browser can't sign in to this server's Primer on plain http. Open the link in Chrome or Firefox on this Mac.</p>
+                  <Button variant="primary" onClick={() => void navigator.clipboard?.writeText(url)}>Copy link</Button>
+                </>
+              )}
             </div>
           ) : (
             <EmptyState>The App builder is writing the plan. It opens here when it's ready; the UI designer starts drawing at the same time.</EmptyState>
@@ -198,26 +211,23 @@ function DesignPane({ build, chosen, choose, locked }: { build: BuildRow; chosen
 }
 
 /** Use this design: the owner's pick, posted on the UI designer's task as the owner's own words (the answer it waits for). */
-function UseDesign({ build, pick, sent, onSent, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; toast: (t: string) => void }) {
-  const [busy, setBusy] = useState(false);
-  // One id per pick, so a retry of a send that was stored never posts it twice.
-  const sendId = useRef<Record<string, string>>({});
+function UseDesign({ build, pick, sent, onSent, sending, setSending, sendIds, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; sending: boolean; setSending: (on: boolean) => void; /** One id per pick, so a retry of a send that was stored never posts it twice. */ sendIds: Record<string, string>; toast: (t: string) => void }) {
   if (build.picked || !build.design_task || !build.designs?.length) return null;
   const go = async () => {
     if (!pick) return;
-    setBusy(true);
+    setSending(true);
     try {
-      await api.comment(build.design_task!, `Use this design: ${pick}`, false, true, (sendId.current[pick] ??= `pick-${Date.now()}`));
+      await api.comment(build.design_task!, `Use this design: ${pick}`, false, true, (sendIds[pick] ??= `pick-${Date.now()}`));
       onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
       toast(`Couldn't send your pick: ${(e as Error).message}`);
     } finally {
-      setBusy(false);
+      setSending(false);
     }
   };
   return (
-    <Button variant="primary" disabled={!pick || busy || !!sent} onClick={() => void go()}>
+    <Button variant="primary" disabled={!pick || sending || !!sent} onClick={() => void go()}>
       {sent ? "Sent" : "Use this design"}
     </Button>
   );
@@ -275,7 +285,7 @@ function doorNote(a: AppRow, secureCookies: boolean) {
   return null;
 }
 
-function LivePane({ name, app, who, admins, details, setDetails }: { name: string; app?: AppRow; who: string; admins?: AppAdmins; details: boolean; setDetails: (on: boolean) => void }) {
+function LivePane({ name, app, who, admins, details, setDetails }: { name: string; app?: AppRow; who?: string; admins?: AppAdmins; details: boolean; setDetails: (on: boolean) => void }) {
   // The address that failed (no screenshot yet): a newer screenshot has a new address, which loads again.
   const shot = `/api/apps/${name}/shot${app?.shot_at ? `?at=${app.shot_at}` : ""}`;
   const [failed, setFailed] = useState("");
@@ -285,7 +295,7 @@ function LivePane({ name, app, who, admins, details, setDetails }: { name: strin
   return (
     <>
       <PaneBar label={s && s.tone !== "ok" ? s.word : "Live"} dot={s?.tone === "ok"} link={app && toggle}>
-        {app?.url ? `${app.url.replace(/^https?:\/\//, "").replace(/\/$/, "")} · ${who}` : who}
+        {[app?.url?.replace(/^https?:\/\//, "").replace(/\/$/, ""), who].filter(Boolean).join(" · ")}
       </PaneBar>
       <div className="studio-body">
         {app?.incident && (
@@ -309,13 +319,16 @@ function LivePane({ name, app, who, admins, details, setDetails }: { name: strin
 /** The left pane: the build's request task; for an app with no build, a message to the App builder about it starts one. */
 function Thread({ name, title, task, onSignIn, reload, mobile, crew, faces, prefix, go, toast }: { name: string; title: string; task?: string; onSignIn: () => void; reload: () => Promise<unknown> } & ThreadProps) {
   const { data: builders } = useQuery(QUERIES.builders, onSignIn);
-  const [started, setStarted] = useState<string | undefined>();
+  // A chat about an app with no build record is kept for the app in this browser, so coming back continues it.
+  const kept = `studio:chat:${name}`;
+  const [started, setStarted] = useState<string | undefined>(() => localStorage.getItem(kept) ?? undefined);
   const ref = task ?? started;
   if (ref) return <Conversation key={ref} refId={ref} mobile={mobile} crew={crew} faces={faces} prefix={prefix} go={go} onSignIn={onSignIn} toast={toast} reloadList={reload} bare />;
   const builder = builders?.app;
   if (!builder) return <p className="studio-thread-hint">No agent builds apps here yet: add the App builder on Team to change this app.</p>;
   const send = async (text: string) => {
     const { identifier } = await api.newChat(`About the app “${title}” (${name}): ${text}`, builder.key);
+    localStorage.setItem(kept, identifier);
     setStarted(identifier);
   };
   return (

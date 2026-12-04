@@ -40,14 +40,14 @@ export function openBuilds(apps: AppRow[], builds: BuildRow[]): BuildRow[] {
   return builds.filter((b) => !(b.stage === "live" && apps.some((a) => a.name === b.name)));
 }
 
-/** What the bar's text opens: the apps and builds whose name or title holds it (none for empty text). */
+/** What the bar's text opens: the apps and builds whose name or title holds it, exact names and titles first (none for empty text). */
 export function matching(q: string, apps: AppRow[], builds: BuildRow[]): { name: string; title: string }[] {
   const t = q.trim().toLowerCase();
   if (!t) return [];
+  const hits = [...builds, ...apps].map((x) => ({ name: x.name, title: titleOf(x) })).filter((x) => x.name.toLowerCase().includes(t) || x.title.toLowerCase().includes(t));
+  const exact = (x: { name: string; title: string }) => (x.name.toLowerCase() === t || x.title.toLowerCase() === t ? 0 : 1);
   const seen = new Set<string>();
-  return [...builds, ...apps]
-    .filter((x) => !seen.has(x.name) && (seen.add(x.name), x.name.toLowerCase().includes(t) || titleOf(x).toLowerCase().includes(t)))
-    .map((x) => ({ name: x.name, title: titleOf(x) }));
+  return hits.sort((x, y) => exact(x) - exact(y)).filter((x) => !seen.has(x.name) && (seen.add(x.name), true));
 }
 
 export type Lately = { key: string; name: string; title: string; text: string; at: number; needs: boolean };
@@ -66,8 +66,8 @@ export function lately(apps: AppRow[], builds: BuildRow[], max = 6): Lately[] {
   return [...fromBuilds, ...fromDeploys].sort((x, y) => y.at - x.at).slice(0, max);
 }
 
-/** Who may open it, in a few words: the gate's default for it, or (not shared through the gate) only AidenHQ's admins. */
-export function whoOpens(admins?: AppAdmins) {
-  if (!admins) return "Admins only";
+/** Who may open it, in a few words, from its sign-in (the gate's default for it); nothing when it isn't shared through one. */
+export function whoOpens(admins?: AppAdmins): string | undefined {
+  if (!admins) return undefined;
   return admins.default === "blocked" ? "People its admins add" : "Everyone signed in";
 }
