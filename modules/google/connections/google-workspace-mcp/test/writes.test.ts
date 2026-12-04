@@ -307,11 +307,11 @@ describe("Gmail writes", () => {
     const list = g.calls.filter((c) => c.url.pathname === `${GM}/messages`);
     expect(list.map((c) => c.url.searchParams.get("q"))).toEqual(["thread:t1", "thread:t1"]);
     expect(list.every((c) => c.url.searchParams.get("includeSpamTrash") === "true")).toBe(true);
-    // The partial thread resource was never consulted: the search answered the whole set.
-    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1`)).toBe(false);
+    // The thread resource is a second source, never the only one: the read is the union of both, so neither can lose a message.
+    expect(g.calls.some((c) => c.url.pathname === `${GM}/threads/t1` && c.url.searchParams.get("format") === "minimal")).toBe(true);
   });
 
-  it("falls back to the thread resource's id list only when the search lists no messages", async () => {
+  it("still reads the thread resource's ids when the search lists no messages", async () => {
     const g = google({
       ...listed(),
       [`GET ${GM}/threads/t1`]: { messages: [{ id: "m1" }, { id: "m2" }] },

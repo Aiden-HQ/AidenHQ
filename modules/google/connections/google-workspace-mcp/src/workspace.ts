@@ -601,10 +601,10 @@ export class Workspace {
   }
 
   /**
-   * Every message id a thread holds, the one set both the read and the write guards use. `threads.get` cannot be trusted for it:
-   * it answered a 16-message thread with 3 (the reported partial read), and its subsets varied between calls, which the guard saw
-   * as a thread that changed. A search on `thread:<id>` lists the thread's messages instead, Trashed ones included, so it pages
-   * the whole set; only when Gmail lists none (it won't run the query, or an empty thread) does the thread resource answer.
+   * Every message id a thread holds, the one set the read and both write guards use. `threads.get` alone is not reliable: it
+   * answered a 16-message thread with 3 (the reported partial read). Gmail's search lists the thread's messages too, Trashed ones
+   * included, so the set is their union and is complete when either source is; a search Gmail won't run (400) leaves the thread
+   * resource. Rows are kept only for this thread, so a loose query can never put another thread's message in the set.
    */
   private async threadMessageIds(threadId: string): Promise<string[]> {
     const ids = new Set<string>();
@@ -613,7 +613,6 @@ export class Workspace {
       // A thread far past this many pages is not one an agent read; stopping keeps a repeated page token from looping forever.
       for (let page = 0; page < 20; page++) {
         const listed = await this.g.get<{ messages?: { id: string; threadId?: string }[]; nextPageToken?: string }>(`${GMAIL}/messages`, { q: `thread:${threadId}`, includeSpamTrash: true, maxResults: 500, pageToken });
-        // Only this thread's rows: a query Gmail answers loosely must never put another thread's message in this set.
         for (const m of listed.messages ?? []) if (m.threadId === undefined || m.threadId === threadId) ids.add(m.id);
         pageToken = listed.nextPageToken;
         if (!pageToken) break;
@@ -621,9 +620,9 @@ export class Workspace {
     } catch (err) {
       if (!(err instanceof GoogleApiError && err.status === 400)) throw err;
     }
-    if (ids.size) return [...ids];
     const { messages = [] } = await this.g.get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" });
-    return messages.map((m) => m.id);
+    for (const m of messages) ids.add(m.id);
+    return [...ids];
   }
 
   async gmailThread(id: string, maxCharsPerMessage = 6000): Promise<Record<string, unknown>> {
@@ -799,23 +798,14 @@ export class Workspace {
     return { thread_id: threadId, added: add, removed: remove };
   }
 
-  /** The thread resource's message ids, a second witness that can lag less than the search, or `undefined` when Gmail has no such thread. */
-  private async threadResourceIds(threadId: string): Promise<string[] | undefined> {
-    return this.g
-      .get<{ messages?: { id: string }[] }>(`${GMAIL}/threads/${encodeURIComponent(threadId)}`, { format: "minimal" })
-      .then((t) => (t.messages ?? []).map((m) => m.id))
-      .catch((err) => (err instanceof GoogleApiError && err.status === 404 ? undefined : Promise.reject(err)));
-  }
-
   /**
    * Refuses when the thread no longer holds exactly `messageIds`, the ids the caller read: a message gained while the
-   * write waited for review would otherwise be archived or trashed unseen. The search set settles membership, and the
-   * thread resource is a second witness: a reply it already carries but a lagging search has not indexed is a change too.
+   * write waited for review would otherwise be archived or trashed unseen. `threadMessageIds` is the same union the read
+   * used, so an unchanged thread compares equal however each source truncates it.
    */
   private async assertSameMessages(threadId: string, messageIds: string[]): Promise<void> {
-    const read = new Set(messageIds);
-    const [now, held] = await Promise.all([this.threadMessageIds(threadId), this.threadResourceIds(threadId)]);
-    if (held?.some((id) => !read.has(id)) || now.length !== read.size || now.some((id) => !read.has(id))) {
+    const now = new Set(await this.threadMessageIds(threadId));
+    if (now.size !== new Set(messageIds).size || messageIds.some((id) => !now.has(id))) {
       throw new Error("the thread changed since you read it: re-read it and ask the owner again");
     }
   }
@@ -864,8 +854,7 @@ export class Workspace {
       return Promise.reject(err);
     });
     const read = new Set(messageIds);
-    const held = (await this.threadResourceIds(threadId).catch(() => undefined)) ?? [];
-    const added = [...messages, ...held].filter((id) => !read.has(id));
+    const added = messages.filter((id) => !read.has(id));
     if (added.length) throw new Error("the thread gained a message since you read it: re-read it and ask the owner again");
     const current = new Set(messages);
     for (const id of messageIds) {
