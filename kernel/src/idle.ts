@@ -294,18 +294,19 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         if (r.subject.startsWith("issue:")) return `${ref} closed (${typeof r.reason === "string" && r.reason ? r.reason : "closed"})`;
         return r.type === "pr.closed" ? `${ref} closed without merging` : `${ref} merged`;
       }
-      const d = deployed(`pr:${on.ref}`);
+      const d = deploying ? deployed(`pr:${on.ref}`) : undefined;
       return d ? `${d.subject.slice(3)} is deployed (generation ${String(d.g)})` : undefined;
     }
     // The merge is looked for over the deploy window, not `since` (it may predate the wait), but must itself come after it (`seq > since`): an older one only links the sha to a later deploy.
     const after = new Date(now() - MERGE_WINDOW).toISOString();
     const merges = q(`SELECT subject, seq, at FROM facts WHERE type = 'pr.merged' AND at > ? AND json_extract(data, '$.sha') LIKE ? AND ${host} ORDER BY at`).all(after, `${on.sha}%`) as { subject: string; seq: number; at: string }[];
     for (const m of merges) {
-      const d = deployed(m.subject.toLowerCase());
+      const d = deploying ? deployed(m.subject.toLowerCase()) : undefined;
       if (d) return `${on.sha} (${d.subject.slice(3)}) is deployed (generation ${String(d.g)})`;
       // Its occurrence must be after the wait too: a merge at 10:00 learnt at 10:02 (wait armed 10:01) is not the outcome.
       if (!deploying && m.seq > since && m.at > armed) return `${on.sha} (${m.subject.slice(3)}) merged`;
     }
+    if (!deploying) return undefined;
     const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${on.sha}%`) as { g: unknown } | undefined;
     return g ? `generation ${String(g.g)} is deployed at ${on.sha}` : undefined;
   }
@@ -363,11 +364,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     throw fail(400, "bad_request", ON_FORMS);
   };
   // Waits armed before `on` was typed carry it as words nothing reads now: each is made due once, so its agent wakes and waits again typed.
-  // A due wake has no future `until`, so a second start finds nothing.
+  // A due wake has no future `until`, so a second start finds nothing. A wait on a connection keeps its time: Connect wakes it (connection-state.ts).
+  const connectionWait = (task: string) => { try { return Boolean(q("SELECT 1 FROM connection_waits WHERE task = ?").get(task)); } catch { return false; } };
   let untyped = 0;
   for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
     const x = waitOf(task);
-    if (x?.reason === "agent_wait" && typeof x.on === "string") { due(x.w, "waits now name what they wait for (task_wait `on`: a ref, a sha or a task), so wait again"); untyped++; }
+    if (x?.reason === "agent_wait" && typeof x.on === "string" && !connectionWait(task)) { due(x.w, "waits now name what they wait for (task_wait `on`: a ref, a sha or a task), so wait again"); untyped++; }
   }
   if (untyped) log("task wait untyped made due", { n: untyped });
   const api = {

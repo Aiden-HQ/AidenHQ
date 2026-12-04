@@ -1107,17 +1107,22 @@ test("an `on` that is not one of the typed forms is refused at once, naming them
   assert.equal(w.rows().length, 0, "nothing armed");
 });
 
-test("at start, an agent wait stored with an untyped `on` is made due once so its agent waits again; an owner wait is left alone", async (t) => {
+test("at start, an agent wait stored with an untyped `on` is made due once so its agent waits again; an owner or connection wait is left alone", async (t) => {
   const w = world(t);
   const until = w.now() + 60 * MIN;
   w.add("work.waiting", "wait:t1", "t1", { reason: "agent_wait", note: "the fix lands", until: new Date(until).toISOString(), on: "PR acme/widgets#12 merges" });
   w.wakes.open({ key: `wait:t1:${until}:${w.now()}`, task: "t1", agent: AGENT, cause: "wait: the fix lands", at: until });
   w.add("work.waiting", "wait:t2", "t2", { reason: "owner_wait", note: "q", question: "q", until: new Date(until).toISOString(), on: "the answer" });
   w.wakes.open({ key: `wait:t2:${until}:${w.now()}`, task: "t2", agent: AGENT, cause: "wait: q", at: until });
+  // Connect wakes a connection wait itself.
+  w.db.exec("CREATE TABLE connection_waits (module TEXT, account TEXT, task TEXT, agent TEXT, at INTEGER)");
+  w.db.prepare("INSERT INTO connection_waits VALUES ('google', '', 't3', ?, 0)").run(AGENT);
+  w.add("work.waiting", "wait:t3", "t3", { reason: "agent_wait", note: "waiting for the Google connection", until: new Date(until).toISOString(), on: "google connection" });
+  w.wakes.open({ key: `wait:t3:${until}:${w.now()}`, task: "t3", agent: AGENT, cause: "wait: waiting for the Google connection", at: until });
   const logs = [];
   const start = () => createIdle({ db: w.db, facts: w.facts, state: { read: () => ({ tasks: [] }) }, wakes: w.wakes, owner: async () => ({ status: 404, json: {} }), now: w.now, log: (m, d) => logs.push([m, d]) });
   start();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.task), ["t1"], "only the agent wait is due");
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => r.task), ["t1"], "only the plain agent wait is due");
   assert.deepEqual(logs.filter(([m]) => m === "task wait untyped made due"), [["task wait untyped made due", { n: 1 }]]);
   start();
   assert.equal(logs.filter(([m]) => m === "task wait untyped made due").length, 1, "a second start finds nothing");
