@@ -167,10 +167,11 @@ export function stripSentinels(text: string): string {
 
 /**
  * A complete tool-call element tag, as text: DeepSeek's DSML spelling (fullwidth bars as its separators, e.g. its invoke or
- * parameter element) or a bare `<invoke>`, `</parameter>`, `<function_calls>` (attributes allowed). One definition, so the
- * task tools' refusal and a reply's sanitizer cannot drift apart.
+ * parameter element), a bare `<invoke>`, `</parameter>`, `<function_calls>`, or the OpenAI/Nous spelling a model writes when a
+ * tool is missing (`<tool_call>`, `<tool_calls>`, `<arg_key>`, `<arg_value>`), all with attributes allowed. One definition, so
+ * the task tools' refusal and a reply's sanitizer cannot drift apart.
  */
-const TOOL_TAG = /<\/?[\uff5c|]*(?:DSML[^<>]*|invoke|parameter|function_calls)(?:\s[^<>]*|\/)?>/i;
+const TOOL_TAG = /<\/?[\uff5c|]*(?:DSML[^<>]*|tool_calls|tool_call|arg_key|arg_value|invoke|parameter|function_calls)(?:\s[^<>]*|\/)?>/i;
 /** Whether `text` carries raw tool-call markup: the task tools refuse such an argument, and a reply's body is stripped of it. */
 export const hasToolMarkup = (text: string) => TOOL_TAG.test(text);
 /** A complete tool tag at one position (sticky), so a tag at the edge is found from its `<` without scanning the text. */
@@ -183,7 +184,7 @@ const tagAt = (text: string, at: number) => {
   return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
 };
 /** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
-const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M)?)?|[\uff5c|]*DSML(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M)?)?|[\uff5c|]*DSML(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?|(?:tool_calls|tool_call|arg_key|arg_value|invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
@@ -208,7 +209,7 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     const cut = end - at <= 300 ? text.slice(at, end) : "";
     if (cut.includes("\n")) return undefined;
     const name = CUT_NAME.exec(cut)?.[1]?.toLowerCase();
-    return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls", "dsml"].some((n) => n.startsWith(name))) ? at : undefined;
+    return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls", "dsml", "tool_call", "tool_calls", "arg_key", "arg_value"].some((n) => n.startsWith(name))) ? at : undefined;
   }
   // A tag never spans a line: an unfinished tag above a prose line is prose.
   if (tag.end !== end || text.slice(at, end).includes("\n")) return undefined;

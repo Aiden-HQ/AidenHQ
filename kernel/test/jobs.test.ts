@@ -260,6 +260,16 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply(`<assistant>\n${prose}\n${tag("invoke", true)}\n${tag("function_calls", true)}`), prose, "a role tag first and a DSML tail: only the markup goes");
   assert.equal(sanitizeReply(`${tag("invoke")}${tag("parameter")}London${tag("parameter", true)}${tag("invoke", true)}`), "", "a tool-only reply is no reply");
   assert.equal(sanitizeReply(prose.replace("`<invoke name=\"x\">`", '<invoke name="x">')), prose.replace("`<invoke name=\"x\">`", '<invoke name="x">'), "a tag mid-reply leaves the prose after it");
+  // The OpenAI/Nous spelling a model falls back to when a tool it wanted is not in the lane's set.
+  const call = 'Here you go\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>';
+  assert.equal(sanitizeReply(call), "Here you go", "a trailing tool_call block goes, the prose stays");
+  assert.equal(sanitizeReply('<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>'), "", "a body of only tool_call markup is no reply");
+  assert.equal(sanitizeReply('Done.\n<tool_calls><tool_call name="glean"/></tool_calls>'), "Done.", "a self-closing tool_calls run goes too");
+  assert.ok(hasToolMarkup("<tool_call>glean</tool_call>"), "tool_call is markup");
+  assert.ok(hasToolMarkup('<arg_key>query</arg_key>'), "arg_key is markup");
+  assert.ok(hasToolMarkup("<tool_calls/>"), "a self-closing tool_calls tag is markup");
+  assert.ok(!hasToolMarkup("Press the <tool> button in the toolbar."), "a bare <tool> is prose");
+  assert.ok(!hasToolMarkup("Use <toolbar> and <tool_call_notes> in prose."), "only the call element names are markup");
   const sample = `Here is the call:\n\`\`\`\n<invoke name="x">\n\`\`\`\nThat is all.`;
   assert.equal(sanitizeReply(sample), sample, "a fenced sample followed by prose is unchanged");
   assert.equal(sanitizeReply("Quoted:\n> <invoke name=\"x\">\nDone."), "Quoted:\n> <invoke name=\"x\">\nDone.", "a blockquoted tag is unchanged");
