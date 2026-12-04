@@ -6,7 +6,7 @@ import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import YAML from "yaml";
-import { checkTyped, checkoutMain, createSettingsChanges, planFiles } from "../src/settings-change.ts";
+import { checkTyped, checkoutMain, createSettingsChanges, listsModule, planFiles } from "../src/settings-change.ts";
 import { localApply } from "../../modules/codehost-local/src/apply.ts";
 import { testGit as git } from "./git.ts";
 
@@ -358,6 +358,19 @@ test("instance.yaml's mapped module entry ({id, sha}) is matched by its bare nam
   assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true }), /notes is already listed in instance\.yaml modules:/);
   // Off: the listing is what makes it "on" to the config, so a turn-off is not "already off": it passes to be written.
   checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed: () => true });
+});
+
+test("an official listing does not answer for a third-party module of the same name", () => {
+  // instance.yaml lists the official `notes` (no @ suffix). `notes@acme` is a different module: it is not listed, so a turn-on is
+  // not refused as the stranded state, and a turn-off is not a real edit of this instance.yaml (it is already off).
+  const text = "modules:\n  - notes\n";
+  assert.equal(listsModule(text, "notes"), true);
+  assert.equal(listsModule(text, "notes", "acme"), false);
+  assert.equal(listsModule("modules:\n  - notes@acme\n", "notes"), false);
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: false }] };
+  const listed = (bare: string, mkt?: string) => listsModule(text, bare, mkt);
+  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed });
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, catalog: [{ name: "notes", marketplace: "acme", enabled: true }], listed }), /already off/);
 });
 
 test("a third-party module is matched with its marketplace: another marketplace's listing of the same name is not this module's", () => {

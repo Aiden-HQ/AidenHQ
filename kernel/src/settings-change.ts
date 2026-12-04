@@ -384,16 +384,16 @@ const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(change
 const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : isMap(item) ? item.id : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
 /** Whether instance.yaml's `modules:` lists a module (the config's own on/off, which the compiled catalog can lag): a bare name, or
- * for a third-party one `name@marketplace` (a different marketplace's listing of that name is a different module). */
-const listsModule = (text: string | undefined, bare: string, mkt?: string): boolean => {
+ * for a third-party one `name@marketplace`. The entry and the query must name the same marketplace: `notes` (official) and
+ * `notes@acme` are different modules, so neither listing answers for the other. */
+export const listsModule = (text: string | undefined, bare: string, mkt?: string): boolean => {
   if (!text) return false;
   const inst = YAML.parse(text) ?? {};
   return (Array.isArray(inst.modules) ? inst.modules : []).some((m: unknown) => {
     const [name, from = "aidenhq"] = entryId(m).split("@");
     if (name !== bare) return false;
-    // A bare name (or an official one) is the official module; a third-party listing is that module's own marketplace.
-    if (from === "aidenhq") return true;
-    return mkt !== undefined && from === mkt;
+    const query = mkt ?? "aidenhq";
+    return from === query;
   });
 };
 
