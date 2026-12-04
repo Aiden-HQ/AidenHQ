@@ -73,7 +73,7 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; deploys?: (after: string | null) => any; pushed?: string } = {}) {
+function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; pushed?: string } = {}) {
   const queries: string[] = [];
   const repos = [
     { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
@@ -91,7 +91,7 @@ function github(o: { walk?: (after: string | null) => any; queue?: Record<number
       if (o.limitOn?.(q)) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
       if (o.errorOn?.(q)) return { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"] }] };
       if (q.includes("contexts(first:100, after:")) return o.more!(q);
-      if (q.includes("pullRequests(first:")) return { data: { repository: { pullRequests: o.walk?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } } } };
+      if (q.includes("pullRequests(first:")) return { data: { repository: { pullRequests: o.walk?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } } }, ...(o.walkErrors?.length ? { errors: o.walkErrors } : {}) };
       if (q.includes("pullRequest(number:")) {
         const data: any = {};
         for (const [i, part] of q.split(/r\d+: repository/).slice(1).entries()) {
@@ -101,9 +101,8 @@ function github(o: { walk?: (after: string | null) => any; queue?: Record<number
       }
       if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
       if (q.includes("releases(first")) {
-        return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
-          releases: { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] },
-        }])) };
+        const release = { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] };
+        return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { releases: o.releases ? o.releases(/after:"([^"]+)"/.exec(q)?.[1] ?? null) : release }])) };
       }
       if (o.deploys) return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], { deployments: o.deploys!(/after:"([^"]+)"/.exec(q)?.[1] ?? null) }])) };
       return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
@@ -248,18 +247,75 @@ it("velocity: two pull requests on one head each keep their checks, and a repo G
   expect(state.commits.through).toBeUndefined();
 });
 
-it("velocity: a baseline page whose pull request couldn't be read whole stays due, and lands once it can", async () => {
+it("velocity: a baseline page where one PR's later pages fail still lands the rest and reaches done, with the item recorded", async () => {
   const { store, tables, scopes } = fake();
-  let broken = true;
   const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [withContexts(31, [run("A", "COMPLETED", "SUCCESS")], { hasNextPage: true, endCursor: "c" }), pr(32, "2026-11-21T00:00:00Z")] });
-  const { gh } = github({ walk, more: () => { if (broken) throw new Error("GitHub 502"); return { data: { repository: { object: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [run("B", "COMPLETED", "SUCCESS")] } } } } } }; } });
-  await syncVelocity(store, gh, "o", { now: NOW });
-  expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/32"]); // the rest of the page landed
+  const { gh } = github({ walk, more: () => { throw new Error("GitHub 502"); } });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { now: NOW, pass });
+  // #31's first page landed; #32 landed whole; the walk went past both and finished.
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/31", "o/a/32"]);
+  expect(tables.get("ci_check")!.get("o/a/31/head31/run:A")).toMatchObject({ conclusion: "success" });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.prs.done).toBe(true);
+  expect(state.prs.unread["31"]).toMatchObject({ error: expect.stringContaining("GitHub 502") }); // never a silent skip
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a baseline page error on one PR doesn't stall the page or the repo", async () => {
+  const { store, tables, scopes } = fake();
+  const page = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(51, "2026-11-21T09:00:00Z"), pr(52, "2026-11-21T08:00:00Z")] });
+  // GitHub refused the head checks of the first PR of the page (its other fields, its reviews and timeline are usable).
+  const { gh } = github({ walk: page, walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0, "hc", "nodes", 0, "commit", "statusCheckRollup"], message: "Resource not accessible by integration" }] });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { now: NOW, pass });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/51", "o/a/52"]); // both landed, none retried forever
+  expect(tables.get("pr_stat")!.get("o/a/51")).toMatchObject({ state: "merged", head_sha: "head51" });
+  expect(tables.get("pr_stat")!.get("o/a/52")).toMatchObject({ state: "merged" });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.prs.done).toBe(true);
+  expect(state.prs.unread["51"]).toMatchObject({ error: expect.stringContaining("Resource not accessible") });
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a repo whose releases and deployments connections are empty or null is marked through", async () => {
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] });
+  // An empty connection (no rows at all) is read and through, with nothing to retry.
+  const empty = fake();
+  const e = github({ walk, releases: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(empty.store, e.gh, "o", { now: NOW });
+  const es = JSON.parse(empty.scopes.get("velocity:o/a")!.cursor!);
+  expect(es.releases.through).toBeDefined();
+  expect(es.deployments.through).toBeDefined();
+  expect(empty.scopes.get("velocity:o/a")!.baselined).toBe(true);
+
+  // A null one (GitHub refuses that connection) counts as read too: recorded, and stepped past instead of retried forever.
+  const refused = fake();
+  const r = github({ walk, releases: () => null, deploys: () => null });
+  const pass: any = {};
+  await syncVelocity(refused.store, r.gh, "o", { now: NOW, pass });
+  const rs = JSON.parse(refused.scopes.get("velocity:o/a")!.cursor!);
+  expect(rs.releases.through).toBeDefined();
+  expect(rs.deployments.through).toBeDefined();
+  expect(rs.releases.unread).toMatchObject({ error: expect.stringContaining("NOT_FOUND") }); // recorded, not silently dropped
+  expect(rs.deployments.unread).toMatchObject({ error: expect.stringContaining("NOT_FOUND") });
+  expect(pass).toMatchObject({ total: 1, fetched: 1, finished: true });
+});
+
+it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {
+  const { store, scopes } = fake();
+  let broken = true;
+  const walk = (after: string | null) => after
+    ? { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-10T00:00:00Z")] }
+    : { pageInfo: { hasNextPage: true, endCursor: "cur1" }, nodes: [pr(1, "2026-11-21T00:00:00Z")] };
+  const { gh } = github({ walk, errorOn: (q) => broken && q.includes('after:"cur1"') });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { now: NOW, pass });
+  expect(pass).toMatchObject({ finished: false }); // a failed page is not a finished baseline
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined();
   broken = false;
-  await syncVelocity(store, gh, "o", { now: NOW + 900_000 });
-  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/31", "o/a/32"]);
-  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+  await syncVelocity(store, gh, "o", { now: NOW + 900_000, pass });
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
 });
 
 it("velocity: a named archived repo is covered, a recent push is read again, and an owner whose issues aren't synced still gets its new PRs", async () => {
