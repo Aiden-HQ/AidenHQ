@@ -139,6 +139,36 @@ it("more than a page of records at one modified time (a bulk edit) are read by i
   expect(Number(part.writes[0]!.row.contact_id)).toBe(done - 99); // one overlap reads back; every id still lands once
 });
 
+it("a resumed tie's id checkpoint does not carry into a newer bulk edit with lower ids", async () => {
+  const T1 = "2026-09-01T04:00:00.000Z", T2 = "2026-09-01T05:00:00.000Z";
+  const contact = (id: number, time: string) => ({ id, properties: { email: `c${id}@example.com`, lastmodifieddate: time } });
+  const data = [{ id: 1000, time: T1 }, ...Array.from({ length: 450 }, (_, i) => ({ id: i + 1, time: T2 }))];
+  const calls: Record<string, any>[] = [];
+  const call = searchOver(data, contact, calls);
+  const { store, scopes } = fakeStore();
+  scopes.set("contacts", { baselined: true, cursor: `${T1}#1000` });
+  // A controlled clock: the budget runs out exactly when the third T2 request is answered.
+  let clock = Date.now();
+  const now = vi.spyOn(Date, "now").mockImplementation(() => clock);
+  const deadline = clock + 1000;
+  let ties = 0;
+  const slow = async (tool: string, args: Record<string, any>) => {
+    if (args.filterGroups[0].filters[0].operator === "EQ" && Number(args.filterGroups[0].filters[0].value) === Date.parse(T2) && ties++ > 0) clock = deadline;
+    return call(tool, args);
+  };
+  try {
+    await syncObject(store, slow, "contacts", opts({ deadline }));
+  } finally {
+    now.mockRestore();
+  }
+  const [time, id] = scopes.get("contacts")!.cursor!.split("#");
+  expect(time).toBe(T2);
+  expect(Number(id)).toBeLessThan(1000); // T1's id 1000 would make the next pass skip T2's ids above it
+  calls.length = 0;
+  await syncObject(store, call, "contacts", opts());
+  expect(scopes.get("contacts")?.cursor).toBe(new Date(Date.parse(T2) + 1).toISOString()); // T2 read whole
+});
+
 it("activities: one table keyed by type and id, body capped, the setting selects types and rejects unknown words", async () => {
   const { store, writes } = fakeStore();
   const note = { id: "9", properties: { hs_timestamp: "1794000000000", hs_note_body: "x".repeat(5000), hubspot_owner_id: "77", hs_lastmodifieddate: "2026-11-16T00:00:00.000Z" } };
