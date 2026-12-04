@@ -424,6 +424,8 @@ export const api = {
   sharePreview: (b: { module: string; repo: string; ref: string }) => call<SharePreview>("POST", "/api/modules/share/preview", b),
   settingsChanges: () => call<{ changes: FiledChange[] }>("GET", "/api/settings/changes"),
   apps: () => call<{ apps: AppRow[]; builds?: BuildRow[]; error?: string; node?: { up: boolean; login_url?: string } }>("GET", "/api/apps"),
+  /** New teammates being designed or just hired: the same record as an app's build, by the agent's key. */
+  teammateBuilds: () => call<{ builds: BuildRow[] }>("GET", "/api/teammate-builds"),
   appLogs: (name: string) => call<{ logs: string }>("GET", `/api/apps/${encodeURIComponent(name)}/logs`),
   buildBuilders: () => call<{ app: { key: string; name: string } | null; teammate: { key: string; name: string } | null }>("GET", "/api/build/builders"),
   buildPrompt: () => call<{ template: string }>("GET", "/api/build/prompt"),

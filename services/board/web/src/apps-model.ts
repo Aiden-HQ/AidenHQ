@@ -35,13 +35,13 @@ export function buildWords(b: BuildRow): string {
   return "Going live";
 }
 
-/** The builds the page shows: one per app, unless its app is already listed and live (a finished build is the app's card). */
-export function openBuilds(apps: AppRow[], builds: BuildRow[]): BuildRow[] {
+/** The builds the page shows: one per app (or teammate), unless it is already listed and live (a finished build is its own card). */
+export function openBuilds(apps: { name: string }[], builds: BuildRow[]): BuildRow[] {
   return builds.filter((b) => !(b.stage === "live" && apps.some((a) => a.name === b.name)));
 }
 
 /** What the bar's text opens: the apps and builds whose name or title holds it, exact names and titles first (none for empty text). */
-export function matching(q: string, apps: AppRow[], builds: BuildRow[]): { name: string; title: string }[] {
+export function matching(q: string, apps: { name: string; title?: string }[], builds: BuildRow[]): { name: string; title: string }[] {
   const t = q.trim().toLowerCase();
   if (!t) return [];
   const hits = [...builds, ...apps].map((x) => ({ name: x.name, title: titleOf(x) })).filter((x) => x.name.toLowerCase().includes(t) || x.title.toLowerCase().includes(t));

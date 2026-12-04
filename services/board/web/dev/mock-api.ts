@@ -14,6 +14,7 @@
 // ?term=up|down|flaky sets whether a session's terminal and web view answer; ?slowSessions=<ms> delays only the Sessions list.
 // ?builds=writing|plan|third|design|build|live|none sets where the sample app build (Velocity tracker) stands: its plan being written,
 // the plan in this server's Primer (framed) or in a third-party one, designs to pick, being built, live (an app with a screenshot), or no build.
+// ?hires=writing|plan|design|build|live|none does the same for the sample teammate being hired (Security reviewer, by the Agent Architect).
 import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import YAML from "yaml";
@@ -38,7 +39,7 @@ const MODEL_CATALOG = ([
   ["z-ai/glm-5.3", "Z.ai: GLM 5.3", 25, 202752, 0.4, 1.5, 1, 1], ["z-ai/glm-5.2", "Z.ai: GLM 5.2", 80, 202752, 0.4, 1.5, 1, 1], ["moonshotai/kimi-k3.1-pro", "MoonshotAI: Kimi K3.1 Pro", 30, 262144, 0.6, 2.5, 1, 1], ["moonshotai/kimi-k3", "MoonshotAI: Kimi K3", 120, 262144, 0.6, 2.5, 1, 1],
   ["meta-llama/llama-4.5-70b-instruct", "Meta: Llama 4.5 70B Instruct", 100, 131072, 0.15, 0.4, 1, 0], ["meta-llama/llama-4.5-8b-instruct", "Meta: Llama 4.5 8B Instruct", 100, 131072, 0.03, 0.06, 0, 0], ["qwen/qwen3.6-coder", "Qwen: Qwen3.6 Coder", 50, 262144, 0.2, 0.9, 1, 0], ["mistralai/mistral-large-3", "Mistral: Mistral Large 3", 110, 131072, 2, 6, 1, 0], ["x-ai/grok-5", "xAI: Grok 5", 45, 256000, 3, 15, 1, 1], ["minimax/minimax-m3", "MiniMax: M3", 35, 1000000, 0.3, 1.2, 1, 1],
 ] as [string, string, number, number, number, number, number, number][]).map(([id, name, d, context, i, o, tools, reasoning]) => ({ id, name, provider: id.replace(/^~/, "").split("/")[0], created: Math.floor(now / 1000) - d * 86400, context, in: i, cached_in: null, out: o, tools: !!tools, reasoning: !!reasoning }));
-const mock = { builds: "design", provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0, lapsed: "one" };
+const mock = { builds: "design", hires: "plan", provider: "ready", slowSessions: 0, sessions: "full", term: "up", welcome: false, gs: "off", empty: false, slow: 0, search: "ok", email: "alex@example.com", org: false, slack: "none", reach: "full", connected: false, qr: "missing", qrStep: 0, lapsed: "one" };
 
 // The kernel's task state (src/task-state.ts) as the board reads it: one row per task, every reason somewhere below.
 const A = (who: string, why: string, ref = "x") => ({ who, why, ref });
@@ -278,6 +279,7 @@ const velocityChat = () => {
 
 const chatDetail = (ref: string) => {
   if (ref === "WOR-870") return velocityChat();
+  if (ref === "WOR-880") return securityChat();
   const mine = ["chief-of-staff", "reviewer-manager"].flatMap((k) => [...(agentChats(k, "active")?.chats ?? []), ...(agentChats(k, "settled")?.chats ?? [])]);
   const row = chatRows().find((c) => c.identifier === ref) ?? mine.find((c) => c.identifier === ref) ?? chatRows()[0] ?? { identifier: ref, title: "New chat", open: true, agent: { key: "chief-of-staff", name: "Aiden" }, state: null };
   // Max's chats talk about reviews (a hidden Engineer adds a note under him); everyone else's about scheduling.
@@ -338,6 +340,34 @@ const builds = () => {
     ...(at >= 1 ? { design_task: "WOR-871", designs: [{ name: "Overview first", does: "Every team on one screen; click a team for its detail.", image: "/api/__mock/design/overview.svg" }, { name: "Team cards", does: "One card per team with its trend; good for a weekly look.", image: "/api/__mock/design/cards.svg" }] } : {}),
     ...(at >= 2 ? { picked: "Overview first", pr: "https://github.com/acme-agents/velocity-tracker/pull/3", checks: { code: true, review: at > 2, setup: at > 2, live: at > 2 } } : {}),
   }];
+};
+const HIRE_AT = { writing: 0, plan: 0, design: 1, build: 2, live: 3 } as Record<string, number>;
+/** The sample hire (Security reviewer) at the stage ?hires= names: the same record as an app's build. */
+const hireBuilds = () => {
+  const at = HIRE_AT[mock.hires];
+  if (mock.empty || at === undefined) return [];
+  const plan = mock.hires === "writing" ? {} : { plan_url: `http://localhost:${port}/__primer/velocity-tracker` };
+  return [{
+    name: "security-reviewer", title: "Security reviewer", does: "Reads every new pull request for security problems and tells you the ones that matter.", task: "WOR-880", builder: "fleet", stage: ["plan", "design", "build", "live"][at], updated_at: now - 9 * 60_000, ...plan,
+    ...(at >= 1 ? { design_task: "WOR-881", designs: [{ name: "Quiet reviewer", does: "Comments only on what is exploitable; one weekly summary to you.", image: "/api/__mock/design/overview.svg" }, { name: "Thorough reviewer", does: "Comments on every risk it sees and posts a daily digest.", image: "/api/__mock/design/cards.svg" }] } : {}),
+    ...(at >= 2 ? { picked: "Quiet reviewer", pr: "https://github.com/acme-agents/aidenhq-instance/pull/12", checks: { code: true, review: at > 2, setup: at > 2, live: at > 2 } } : {}),
+  }];
+};
+/** The hire's request task: the Agent Architect, as far as ?hires= has gone. */
+const securityChat = () => {
+  const at = HIRE_AT[mock.hires] ?? 0;
+  const said = (id: string, text: string, min: number) => ({ kind: "reply", id, agent: "Archie", text, at: ago(min) });
+  return {
+    id: "id-WOR-880", identifier: "WOR-880", title: "New teammate: a security reviewer for pull requests", open: true, agent: { key: "architect", name: "Archie" }, state: named("WOR-880", at < 3 ? STATES.running : STATES.done),
+    messages: [
+      { kind: "owner", id: "h1", text: "I want someone who reads every new pull request for security problems and tells me only about the ones that matter.", at: ago(80) },
+      ...(mock.hires === "writing" ? [] : [said("h2", "Here's the design review. Comment on any line in the doc, or tell me here, and we'll adjust.", 50)]),
+      ...(at >= 1 ? [said("h3", "Two directions for how it works with you. Pick one and I'll build it.", 14)] : []),
+      ...(at >= 2 ? [said("h4", "Going with Quiet reviewer. It's being built and checked now.", 9)] : []),
+      ...(at >= 3 ? [said("h5", "Security reviewer is on your team. Say hello on its page.", 3)] : []),
+    ],
+    working: null, files: [], approvals: [], handedOut: [], parent: null, runs: [], asks: [],
+  };
 };
 const velocityApp = { name: "velocity-tracker", title: "Velocity tracker", does: "How fast each team ships, week by week.", healthy: true, state: "running", sha: "7d3e0a1", deployed_at: now - 5 * 60_000, deployed_by: "DevOps Engineer", auto_deploy: true, repo: "acme-agents/velocity-tracker", owner: "app-maintainer", sources: ["github"], url: "https://velocity.apps.acme.example", shot_at: now - 4 * 60_000, stats: { cpu_pct: 1.2, mem_bytes: 96e6, mem_limit_bytes: 512e6 }, deploys: [{ sha: "7d3e0a1", at: now - 5 * 60_000, by: "DevOps Engineer", status: "healthy" }] };
 const apps = () => mock.empty ? [] : [
@@ -940,6 +970,7 @@ function route(method: string, url: URL): [number, unknown] {
 
     case "/api/agents/roster": return [200, { roster: mock.empty ? roster.slice(0, 1) : roster }];
     case "/api/agents": return [200, { sessions: [{ id: "s1", agent: "Engineer", agentId: "a3", state: "working", startedAt: ago(12), said: "Running the export tests", run: { identifier: "WOR-790", title: "Ship the invoices app's export" }, tasks: [] }, { id: "s2", agent: "Nora", agentId: "a7", state: "working", startedAt: ago(3), said: "Summarising the leadership sync", run: { identifier: "WOR-840", title: "Summarise yesterday's leadership sync and file the four action items with their owners" }, tasks: [] }], finished: [], roster }];
+    case "/api/teammate-builds": return [200, { builds: hireBuilds() }];
     case "/api/apps": return [200, { apps: apps(), builds: builds() }];
     case "/api/app-admins": return [200, { apps: [] }];
     case "/api/build/builders": return [200, { app: { key: "app-maintainer", name: "Iris" }, teammate: { key: "architect", name: "Archie" } }];
@@ -1039,7 +1070,7 @@ createServer((req, res) => {
   const url = new URL(req.url!, "http://x");
   if (url.pathname === "/__mock") {
     if (url.searchParams.has("slowSessions")) mock.slowSessions = Number(url.searchParams.get("slowSessions"));
-    for (const k of ["sessions", "term", "provider", "gs", "lapsed", "builds"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
+    for (const k of ["sessions", "term", "provider", "gs", "lapsed", "builds", "hires"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) ?? mock[k];
     for (const k of ["welcome", "empty", "org", "connected"] as const) if (url.searchParams.has(k)) mock[k] = url.searchParams.get(k) === "1";
     // A fresh install starts over: nothing filed, tried, skipped or dismissed.
     if (url.searchParams.get("welcome") === "1" || url.searchParams.has("gs")) {
