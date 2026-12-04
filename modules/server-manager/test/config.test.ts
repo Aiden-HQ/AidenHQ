@@ -12,8 +12,8 @@ test("a minimal entry takes every default, and an entry's own values win over th
   assert.equal(machines.length, 1);
   assert.deepEqual(machines[0], { ...DEFAULTS, ...entry });
   assert.deepEqual([machines[0]!.port, machines[0]!.enabled, machines[0]!.security_minutes, machines[0]!.reboot_policy, machines[0]!.quiet_start, machines[0]!.quiet_end], [22, true, 60, "auto", "03:00", "05:00"]);
-  const own = readMachines(JSON.stringify([{ ...entry, port: 2222, enabled: false, reboot_policy: "ask" }])).machines[0]!;
-  assert.deepEqual([own.port, own.enabled, own.reboot_policy], [2222, false, "ask"]);
+  const own = readMachines(JSON.stringify([{ ...entry, port: 2222, enabled: false, reboot_policy: "ask", quiet_start: "23:00", quiet_end: "01:00" }])).machines[0]!;
+  assert.deepEqual([own.port, own.enabled, own.reboot_policy, own.quiet_start, own.quiet_end], [2222, false, "ask", "23:00", "01:00"]);
   assert.equal(withDefaults({ ...entry, port: 2200 }).port, 2200);
 });
 

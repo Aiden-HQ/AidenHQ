@@ -1,6 +1,6 @@
 import { expect, it, vi } from "bun:test";
 import { ownersPage } from "../src/adapter.js";
-import { selected, syncObject, syncReference } from "../src/sources.js";
+import { DDL, selected, syncObject, syncReference } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, with which baseline flag, and how the cursor moves (the SQL itself is the
@@ -323,6 +323,10 @@ it("deals: pipelines and their stages land with names, win probability and close
   expect(flags).toEqual({ a: ["3557429463", false, false], b: ["3557429463", false, false], c: ["3557429463", true, true], d: ["3557429463", true, false], e: ["p2", true, true], f: ["p2", false, false] });
 });
 
+it("the deals view names the pipeline and deals_won keeps only won stages", () => {
+  expect(DDL).toMatch(/p\.label AS pipeline_label/);
+  expect(DDL).toMatch(/VIEW src_hubspot\.deals_won AS[\s\S]*?WHERE s\.is_won;/);
+});
 
 it("a pipelines answer without a results array fails the reference pass instead of recording nothing", async () => {
   const { store } = fakeStore();

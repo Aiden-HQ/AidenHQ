@@ -373,6 +373,7 @@ test("§6 an expired or mismatched reboot consent is refused at revalidate, and 
   const mismatched = store.check("vm-one", other, granted);
   assert.match(mismatched.ok === false ? mismatched.reason : "", /another reboot/);
   assert.equal(CONSENT_MS, 12 * 3600_000, "consent lasts 12 hours");
+  assert.equal(store.decided("vm-one", id, PIN, granted) !== undefined, true, "the decision is live for its own pending id and pin");
   // Only the kernel's decision is a consent: a plan leaves none, and a re-pinned host (another identity) does not carry it.
   assert.equal(new ConsentStore(mkdtempSync(join(tmpdir(), "sm-consent-"))).get("vm-one"), undefined, "planning leaves no consent");
   assert.equal(store.decided("vm-one", id, "SHA256:" + "B".repeat(43), granted), undefined, "a re-pin does not carry the decision");

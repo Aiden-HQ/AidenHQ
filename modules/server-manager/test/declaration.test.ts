@@ -10,6 +10,17 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const YAML = createRequire(join(root, "../../scripts/package.json"))("yaml") as { parse: (s: string) => any };
 const def = YAML.parse(readFileSync(join(root, "module.yaml"), "utf8"));
 
+test("the connection is the module's own, untrusted, with the 1800 s tool timeout and check tagged named", () => {
+  const c = def.connections.server_manager;
+  assert.equal(c.url, "http://server-manager-ssh:8103/mcp");
+  assert.equal(c.auth, "server_manager_service_key");
+  assert.equal(c.returns, "untrusted");
+  assert.equal(c.tool_timeout_sec, 1800);
+  assert.deepEqual(c.tools.read, ["server_manager_config", "server_manager_status", "server_manager_check"]);
+  assert.deepEqual(c.tools.write, ["server_manager_patch", "server_manager_reboot", "server_manager_host_key_reset"]);
+  assert.deepEqual(c.tools.named, ["server_manager_check"]);
+});
+
 test("the agent's grants are exactly the spec's, and its heartbeat is the backstop", () => {
   const a = def.agents["server-manager"];
   assert.deepEqual(a.skills, ["server-manager.maintenance", "tasks.delegate-work"]);
