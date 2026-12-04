@@ -106,6 +106,9 @@ The board's `/mcp` (bearer-only, never cookies) lets an admin's own Claude or Co
   redirect to the board.
 - **Front doors.** `public` (Caddy: all of 443 to the board, all of 8446 to the admin listener) and `tailscale` (the
   same two doors) pass these paths with no change.
+- **App sessions.** `app_session` lets the admin's own Claude drive any app end to end as that admin: a token in
+  `X-AidenHQ-App-Session` on the board's `/mcp/apps/<app>/…`, relayed through the kernel to the gate, which checks it and signs the
+  identity as for any visitor ([app-sessions.md](app-sessions.md)).
 
 ## Accounts and sign-in
 

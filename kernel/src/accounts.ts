@@ -16,6 +16,7 @@ import { betterAuth } from "better-auth";
 import { getMigrations } from "better-auth/db/migration";
 import { createAppAccess, type AppAccessDeps, type Manifest, type SharedApp } from "../../modules/apps-platform/src/app-access.ts";
 import { createTestSessions } from "./test-session.ts";
+import { createAppSessions } from "./app-sessions.ts";
 import { AccountError, authCore, authSecret, forwardedProto, GATE_HEADER, inboundCookies, openAuthDb, outboundCookie, secretIs, EDGE_HEADER, type Log } from "./auth-rules.ts";
 import { readBody, safeEqual, sha256 } from "./http.ts";
 
@@ -168,6 +169,8 @@ interface AccountsOptions {
   notify: (line: string) => void;
   /** apps-mcp's manifest of one shared app at its running commit (custom roles, default). */
   manifest?: (app: string) => Promise<Manifest>;
+  /** The apps apps-mcp runs, by name (an app session's app must be one). */
+  appNames?: () => Promise<string[]>;
   /** The app intake's hooks to the rest of the kernel (app-access.ts AppAccessDeps; main.ts wires them). */
   intake?: Pick<AppAccessDeps, "requested" | "askable" | "actionOf" | "asked">;
   /** A task as the control plane has it now (the test user's own task check). */
@@ -426,6 +429,14 @@ export async function openAccounts(o: AccountsOptions) {
     secret,
     /** The test-user page canary's own store (test-session.ts): mint, redeem, check, revoke, audit. */
     test: testSessions,
+    /** The owner's own Claude's sessions on apps (app-sessions.ts), each bound to the MCP sign-in that asked for it. */
+    appSessions: createAppSessions({
+      grantLive: async (hash: string, resource: string): Promise<boolean> => !!(await accounts.mcpGrantByHash(hash, resource)),
+      apps: () => (o.appNames ?? (async () => []))(),
+      // ignore: a manifest that can't be read declares no roles of its own
+      roles: async (app) => ((await o.manifest?.(app).catch(() => undefined))?.roles ?? []).map((r) => r.name),
+      log: (msg, f) => log.info(f ?? {}, msg),
+    }),
 
     /** Whether this email is the test user's (never a board account; app-access resolves its one membership). */
     isTestAccount: (email: string) => testSessions.isTestAccount(email),
@@ -674,8 +685,13 @@ export async function openAccounts(o: AccountsOptions) {
      * expires; null when it is unknown, expired, revoked, for another resource, or its account is no longer a ready admin.
      */
     async mcpGrant(token: string, resource: string): Promise<{ account: Account; client: string; expires: string } | null> {
+      return accounts.mcpGrantByHash(createHash("sha256").update(token).digest("base64url"), resource);
+    },
+
+    /** mcpGrant by the token's hash (as the OAuth table keeps it): an app session re-checks the sign-in it came from this way. */
+    async mcpGrantByHash(hash: string, resource: string): Promise<{ account: Account; client: string; expires: string } | null> {
       const row = db.prepare("SELECT t.userId, t.clientId, t.expiresAt, t.revoked, t.resources, c.name FROM oauthAccessToken t LEFT JOIN oauthClient c ON c.clientId = t.clientId WHERE t.token = ?")
-        .get(createHash("sha256").update(token).digest("base64url")) as { userId: string | null; clientId: string; expiresAt: string | number; revoked: string | number | null; resources: string | null; name: string | null } | undefined;
+        .get(hash) as { userId: string | null; clientId: string; expiresAt: string | number; revoked: string | number | null; resources: string | null; name: string | null } | undefined;
       if (!row?.userId || row.revoked || dateOf(row.expiresAt).getTime() <= Date.now()) return null;
       if (!(JSON.parse(row.resources ?? "[]") as string[]).includes(resource)) return null;
       // ignore: an account that can't be read has no admin session

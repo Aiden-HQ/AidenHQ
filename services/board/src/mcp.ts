@@ -25,6 +25,7 @@ interface McpDeps {
   callRoute: (method: string, path: string, body: unknown, req: IncomingMessage) => Promise<any>;
   decide: KernelAuth["mcpDecide"];
   update: KernelAuth["mcpUpdate"];
+  appSession: KernelAuth["mcpAppSession"];
   flows: () => SetupFlowPoint[];
   /** Each flow's done and dismissed state as the setup page counts it (setup-flows.ts). */
   setupStates: (module?: string) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]>;
@@ -51,7 +52,7 @@ function resolveChannel(installed: string[], asked: string): string | undefined 
 const SHORT_CHANNELS: Record<string, string> = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" };
 
 /** The tools that change something: the HTTP layer asks the kernel afresh about the bearer before running one. */
-export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding", "propose_module", "app_build_update"]);
+export const WRITE_TOOLS = new Set(["app_session", "ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding", "propose_module", "app_build_update"]);
 
 const INSTRUCTIONS =
   "AidenHQ, the owner's own instance. Start with `status`: it lists what needs the owner now. Use `ask` for anything that needs " +
@@ -116,8 +117,10 @@ const VALID = new Map<string, Valid>(Object.entries({
   action: oneOf("push", "pr", "merge", "apply", "create_repo", "deploy_app", "app_run", ...UPDATES),
   holder: agentish, agent: agentish, assignee: agentish, by: agentish, requestedBy: agentish, decidedBy: agentish, owner: agentish, key: agentish, waits_on: agentish,
   module: (s, c) => Boolean(c.known?.has(s)), signin: (s, c) => Boolean(c.known?.has(s)), connection: (s, c) => Boolean(c.known?.has(s)),
-  link, connect_link: link, add_connection: link, download: link, upload: link,
-  ...Object.fromEntries(["wait_since", "scheduled_for", "lastChangeAt", "createdAt", "updatedAt", "activityAt", "decidedAt", "at", "since", "lastUsed", "expires", "nextRunAt", "nextRun", "deployed_at", "deployedAt", "lastRunAt", "checkedAt", "lastOkAt", "startedAt", "finishedAt", "opened_at"].map((k) => [k, time])),
+  link, connect_link: link, add_connection: link, download: link, upload: link, relay: link,
+  // app_session's own fields (kernel app-sessions.ts): the made-up origin, the header, the token's shape and the role.
+  app_origin: re(/^https:\/\/[a-z][a-z0-9-]{1,30}\.app-session\.invalid$/), session_header: oneOf("x-aidenhq-app-session"), session_token: re(/^ahqs_[A-Za-z0-9_-]{43}$/), session_role: re(/^[a-z][a-z0-9-]{1,30}$/),
+  ...Object.fromEntries(["wait_since", "expires_at", "scheduled_for", "lastChangeAt", "createdAt", "updatedAt", "activityAt", "decidedAt", "at", "since", "lastUsed", "expires", "nextRunAt", "nextRun", "deployed_at", "deployedAt", "lastRunAt", "checkedAt", "lastOkAt", "startedAt", "finishedAt", "opened_at"].map((k) => [k, time])),
 }));
 /** One line of data: the server instructions say once what the marker means; the closing marker inside the text is neutralised. */
 const fence = (text: string, source: string) => `${FENCE_OPEN} source="${String(source).replace(/[^\w.:/-]/g, "_").slice(0, 60)}">${text.replace(/<\/?untrusted-data/gi, (m) => m.replace("<", "&lt;"))}${FENCE_CLOSE}`;
@@ -680,6 +683,31 @@ export function createMcp(d: McpDeps) {
       const r = await call("GET", "/api/apps");
       return out(`${r.apps.length} apps.`, { apps: (r.apps as any[]).map((x) => (Array.isArray(x.deploys) && x.deploys.length > 5 ? { ...x, deploys: x.deploys.slice(0, 5), deploys_total: x.deploys.length } : x)), ...(r.error ? { error: r.error } : {}) });
     });
+
+    tool(
+      "app_session",
+      "Open any app as yourself, to drive it end to end with full read and write: a session for one app (role admin by default, or member or one of the app's own roles), at most an hour. In Playwright, route `app_origin` to `relay` with the session header (the text has the snippet), then page.goto(app_origin). curl and fetch send the same header to relay + the app's path. The token is a credential: keep it out of files and logs.",
+      { app: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/), role: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).optional() },
+      { app_origin: z.string(), relay: z.string(), session_header: z.string(), session_token: z.string(), session_role: z.string(), expires_at: z.string() },
+      "write",
+      async (a) => {
+        const s = await d.appSession(ctx.token, ctx.resource, a.app, a.role);
+        const base = `${ctx.origin}/mcp/apps/${a.app}`, header = "x-aidenhq-app-session";
+        const snippet = [
+          `const context = await browser.newContext({ serviceWorkers: "block" });`,
+          `await context.route("${s.origin}/**", async (route) => {`,
+          `  const r = route.request(), u = new URL(r.url());`,
+          `  const res = await route.fetch({ url: "${base}" + u.pathname + u.search, headers: { ...r.headers(), "${header}": TOKEN }, maxRedirects: 0 });`,
+          `  const to = res.headers().location;`,
+          `  if (to && r.isNavigationRequest()) return route.fulfill({ status: 200, headers: { ...res.headers(), "content-type": "text/html" }, body: \`<meta http-equiv="refresh" content="0;url=\${new URL(to, r.url()).href}">\` });`,
+          `  await route.fulfill({ response: res });`,
+          `});`,
+          `const page = await context.newPage();`,
+          `await page.goto("${s.origin}/");`,
+        ].join("\n");
+        return out(`A session on ${a.app} as ${s.role} until ${s.expires_at}. TOKEN is session_token. Playwright:\n${snippet}\ncurl: curl -H "${header}: $TOKEN" ${base}/<path>`, { app_origin: s.origin, relay: base, session_header: header, session_token: s.token, session_role: s.role, expires_at: s.expires_at });
+      },
+    );
 
     tool(
       "app_build_update",

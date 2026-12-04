@@ -49,6 +49,9 @@ source, shared or not. apps-mcp reconciles the exact grants on every loop tick (
 follow within a tick. A name that isn't a readable source (no such source, or one without views) fails the compile. The
 starter's `src/server/sources.ts` reads the views on the app's own pool.
 
+The owner's own Claude opens any app as the owner with the owner MCP's `app_session` and drives it in Playwright, reads and
+writes included ([app-sessions.md](../../docs/design/app-sessions.md)); the gate serves it in every exposure mode.
+
 Setting `app_login`: `access` (Cloudflare Access on every gate host), `password` (the gate signs people in with their
 AidenHQ account) or `header-jwt` (a front door's signed identity header).
 

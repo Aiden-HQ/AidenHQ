@@ -246,6 +246,8 @@ export function createKernelAuth(o: KernelAuthOptions) {
       post<{ outcomes: { id: string; ok: boolean; state?: string; identifier?: string; error?: string }[] }>("/v1/owner/decide", { board: session, cards: [card] }).then((r) => r.outcomes[0]!),
     /** The release install moved to a main commit as the bearer's account: the updater verifies it first (git and GitHub's API, so up to two minutes) and answers with what it did, or why not. */
     mcpUpdate: (token: string, resource: string, to: string) => post<{ said: string }>("/v1/owner/update", { token, resource, to }, 120_000),
+    /** A session on one app for the bearer's account (kernel app-sessions.ts): its token, the origin to name the app by, and when it ends. */
+    mcpAppSession: (token: string, resource: string, app: string, role?: string) => post<{ token: string; origin: string; role: string; expires_at: string }>("/v1/owner/app_session", { token, resource, app, ...(role ? { role } : {}) }),
     /** The MCP clients an admin has signed in, and ending one. */
     mcpGrants: (who: AccountSession) => post<{ grants: { id: string; client: string; lastUsed: string | null }[] }>("/v1/auth/mcp/grants", { token: who.token }),
     mcpRevoke: (who: AccountSession, grant: string) => post<{ ok: true }>("/v1/auth/mcp/revoke", { token: who.token, grant }),

@@ -11,6 +11,8 @@
 //   Test user:     /.auth/api/test-session/{check, redeem} (the gate's test listener, server-side, with gate_board_secret): a
 //                  canary cookie → its live session, and a one-time handoff code → that session's cookie. Both refuse with no
 //                  settings.edge.test_user; the listener itself is the gate's, never this one.
+//   App sessions:  /.auth/api/app-session/check {token, app} (the gate, with gate_board_secret): the owner's own Claude's
+//                  session on that app → who and as what (app-sessions.ts), or 401.
 //   Requests:      /.auth/api/app-request/{new, mine, one} (the gate, with the visitor's verified email): the app's intake
 //                  (an ask, an action, an access request or a feedback signal) and the visitor's own items.
 // No admin route is here: no page, no approval, no account admin.
@@ -125,6 +127,13 @@ export function createSignin(o: { accounts: Accounts; hosts: string[]; gate: () 
         }
         const f = fields(input, { code: str(16, 200), host: str(1, 253), state: STATE });
         return json(res, 200, await o.accounts.test.redeem({ code: f.code, host: f.host, state: f.state }));
+      }
+      if (path === "/.auth/api/app-session/check") {
+        if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
+        if (!o.hosts.includes(String(req.headers.host ?? "").toLowerCase()) || !o.accounts.fromGate(req)) return json(res, 403, { error: "only the gate" });
+        const f = fields(await body(req), { token: str(1, 100), app: (v) => typeof v === "string" && APP.test(v) });
+        const r = await o.accounts.appSessions.check(f.token, f.app);
+        return json(res, r ? 200 : 401, r ?? { error: "no app session" });
       }
       if (path.startsWith("/.auth/api/app-access/") || path.startsWith("/.auth/api/app-request/")) {
         if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });

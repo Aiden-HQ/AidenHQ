@@ -80,6 +80,8 @@ spec:
             - { name: AIDENHQ_KERNEL_SIGNIN, value: "0.0.0.0:3129" }
             # The gate reaches the sign-in listener at its Service name.
             - { name: AIDENHQ_SIGNIN_HOSTS, value: "kernel:3129,127.0.0.1:3129,localhost:3129" }
+            # The owner's own Claude's app sessions go on to the gate (kernel/src/app-sessions.ts).
+            - { name: AIDENHQ_GATE_URL, value: "http://gate:8080" }
             - { name: AIDENHQ_BOX_LISTEN, value: "0.0.0.0:8200" }
             # The apps' listener (kernel/src/app-principal.ts): an app's own code calls its connections here, with its app token.
             - { name: AIDENHQ_APPS_TOOLS_LISTEN, value: "0.0.0.0:3133" }
