@@ -4,7 +4,7 @@
 // as resumable baseline rows. One failing type or record never fails the others. HubSpot sends no delete signal. No LLM.
 import type { Logger } from "pino";
 import { ACTIVITY_TYPES, dealPipelines, isoOf, ownerEmails, ownersPage, OBJECTS, SEARCH_LIMIT, searchPage, searchTie, SETTING_OBJECTS, type CallHubSpot, type CrmRecord, type ObjectDef } from "./adapter.js";
-import { capText, SourceStore, tableDdl, USERS, type Pass, type Row, type Table } from "@aidenhq/sdk/source-store";
+import { capText, SourceStore, tableDdl, USERS, type Row, type Table } from "@aidenhq/sdk/source-store";
 
 const CONTACT: Table = {
   name: "contact",
@@ -409,8 +409,12 @@ async function* records(call: CallHubSpot, def: ObjectDef, from: { sinceIso: str
   }
 }
 
-/** One object type's pass. Returns rows written with a difference; `o.pass` receives the completeness (HubSpot's total against the records read) of a search that ran from its start to its end. */
-export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: Pass }): Promise<number> {
+/** The counters and completion flag a pass reports: the SDK's `Pass` shape, kept structural so the module typechecks at a pin older than the SDK that added the fields. */
+export type PassCounters = { total?: number; fetched?: number; finished?: boolean };
+
+/** One object type's pass. Returns rows written with a difference; `o.pass` receives the counters the pass measured (HubSpot's total against the records read) and whether the search reached its end. */
+
+export async function syncObject(store: SourceStore, call: CallHubSpot, kind: string, o: { days: number; deadline: number; now?: number; log?: Pick<Logger, "warn">; pass?: PassCounters }): Promise<number> {
   const def = OBJECTS[kind]!;
   const isActivity = (ACTIVITY_TYPES as readonly string[]).includes(kind);
   const scope = isActivity ? `activity:${kind}` : kind;
@@ -422,6 +426,8 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
   const st = await store.scope(scope);
   const baseline = !st.baselined;
   const [cursorTime, cursorId] = (st.cursor ?? "").split("#");
+  // A pass that resumes inside a bulk-edit tie never read the scope from its start, so it is never a comparable (finished) pass.
+  const resumedPass = Boolean(cursorId);
   let newest = cursorTime || new Date((o.now ?? Date.now()) - o.days * DAY).toISOString();
   const from = newest;
   // A saved in-tie id resumes a little behind it (the overlap behind a position, id dedupe by upsert): an id the index
@@ -473,14 +479,23 @@ export async function syncObject(store: SourceStore, call: CallHubSpot, kind: st
     await store.saveScope(scope, held, state.ended && !short && state.tieGap === undefined);
   }
   if (skipped) o.log?.warn({ kind, skipped }, "src_hubspot: records skipped");
-  // Only a search that began at its start and ran to its end is comparable with HubSpot's whole-pass total. A gap a query measured is always reported so the alert doesn't go quiet; a pass that stopped early without measuring one reports nothing.
+  // The numbers are what the pass measured, whether or not it finished: a gap a query measured is always reported so the alert doesn't go quiet, and an early stop reports what it read against the total it saw. `finished` is the search reaching its end, so only those passes are comparable with each other.
   const whole = typeof state.total === "number" ? { total: state.total, fetched: (state.windowRead?.size ?? state.seen.size) + state.dropped } : undefined;
   const wholeShort = whole !== undefined && whole.fetched < whole.total;
+  const window = state.windowTotal !== undefined ? { total: state.windowTotal, fetched: (state.windowRead?.size ?? 0) + (state.windowDropped ?? 0) } : undefined;
+  let measured: { total: number; fetched: number } | undefined;
+  if (state.shortfall) {
+    if (state.partial && (state.partialOnly || !state.ended || !wholeShort)) measured = state.partial;
+    else if (state.ended && whole) measured = whole;
+  } else if (whole) measured = whole;
+  // A resumed pass starts inside a bulk edit, so it has no whole-scope total; the newer window it ends on is what it measured.
+  else if (window) measured = window;
   if (o.pass) {
-    if (state.shortfall) {
-      if (state.partial && (state.partialOnly || !state.ended || !wholeShort)) o.pass.complete = state.partial;
-      else if (state.ended && whole) o.pass.complete = whole;
-    } else if (state.ended && whole) o.pass.complete = whole;
+    if (measured) {
+      o.pass.total = measured.total;
+      o.pass.fetched = measured.fetched;
+    }
+    o.pass.finished = state.ended && !resumedPass;
   }
   return written;
 }
@@ -524,7 +539,8 @@ export function startSync(store: SourceStore, call: CallHubSpot, kinds: string[]
     for (const kind of kinds) {
       if (Date.now() >= passEnd) break;
       try {
-        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass }));
+        // The module's SDK pin predates `Pass`'s counters: the pass object is the SDK's, read structurally until the pin moves.
+        const rows = await store.run("hubspot", kind, (pass) => syncObject(store, call, kind, { ...o, deadline: Math.min(passEnd, Date.now() + slice), log, pass: pass as unknown as PassCounters }));
         log.info({ kind, rows }, "src_hubspot sync done");
       } catch (err) {
         log.warn({ kind, err: String(err).slice(0, 300) }, "src_hubspot sync failed");

@@ -76,7 +76,13 @@ CREATE INDEX IF NOT EXISTS change_entity ON ${s}.change (entity, entity_id);`;
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 const capped = (v: unknown) => capText(asText(v)).text;
 
-export type Pass = { complete?: { total: number; fetched: number } };
+/**
+ * What a writer measured on one pass: `total` is the source's own count for the scope and `fetched` the distinct records
+ * the pass read. Both are recorded whenever the writer measured them, whether or not the pass finished. `finished` is true
+ * only when the pass ran from the scope's start to its end, so its counters are comparable with another finished pass; a
+ * pass that stopped early (budget, a resume inside a bulk edit) sets it false and still records its counters.
+ */
+export type Pass = { total?: number; fetched?: number; finished?: boolean };
 
 export class SourceStore {
   private migrated = false;
@@ -199,7 +205,14 @@ export class SourceStore {
     return "changed";
   }
 
-  /** One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the git HEAD a repo target was read at. A pass that read a scope to its end with a reliable total says so on `pass.complete` (`total`, `fetched`); the Fleet Steward flags scopes whose completed passes keep fetching fewer. Early-stopped, resumed or total-less passes leave it unset. */
+  /**
+   * One ingest pass: records src_meta.ingest_run (rows = rows written with a difference), rethrows failures. `commit`: the
+   * git HEAD a repo target was read at. The writer records the counters it measured on the pass (`pass.total`,
+   * `pass.fetched`) and sets `pass.finished` only when the pass ran from its start to the scope's end; a pass that stopped
+   * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A failed pass keeps its
+   * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
+   * passes both fetched fewer than the source's total.
+   */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null } = {}): Promise<number> {
     const started = new Date();
     let rows = 0;
@@ -213,7 +226,7 @@ export class SourceStore {
       throw err;
     } finally {
       await this.pool
-        .query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched) VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.complete?.total ?? null), error ? null : (pass.complete?.fetched ?? null)])
+        .query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, commit, total, fetched, finished) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)`, [source, scope, started, rows, error, meta.commit || null, error ? null : (pass.total ?? null), error ? null : (pass.fetched ?? null), pass.finished === true])
         .catch(() => undefined);
     }
   }
