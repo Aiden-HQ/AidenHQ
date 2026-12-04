@@ -232,13 +232,15 @@ test("day 0: once per source, an hour after its first item, at most 50 open conv
   due(s, T0 + 7200_000);
   assert.deepEqual(outbox(s).filter((o) => o.body.kind === "day0").map((o) => o.body.data), [{ connection: "google_workspace" }], "one wake per source");
 
-  const tool = intakeTools({ store: s, judgment: createJudgment(s), now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_day0")!;
+  const tool = intakeTools({ store: s, judgment: createJudgment(s), now: () => T0, ctx: () => ctx(s), status: () => ({}) }).find((t) => t.name === "intake_day0")!;
   const caller = { agent: "inbox-agent", roles: [] };
   const item = (n: number) => ({ resource: "owner@example.com", id: `owner@example.com:d${n}`, thread: `dt${n}`, author: "x@acme.com", text: "Can you approve?", at: new Date(T0 - n * 60_000).toISOString(), open: "ask" });
   s.putMarker({ conv: "gmail:dt0", task: "task-0" }, T0); // a conversation with an open task is in hand already
-  const r = await tool.run({ connection: "google_workspace", found: 80, items: Array.from({ length: 60 }, (_, i) => item(i)) }, caller) as { queued: number; skipped: number; more: number };
-  assert.deepEqual([r.queued, r.skipped, r.more], [DAY0_MAX - 1, 1, 30]);
-  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE json_extract(refs, '$.data.day0') = 'ask'").get() as { n: number }).n, DAY0_MAX - 1);
+  ownerRule(s, { key: "google_workspace|author|y@acme.com", action: "drop", source: "page:y", name: null }, T0); // the owner's "never show me" holds on day 0
+  const items = Array.from({ length: 60 }, (_, i) => ({ ...item(i), ...(i === 1 ? { author: "y@acme.com" } : {}) }));
+  const r = await tool.run({ connection: "google_workspace", found: 80, items }, caller) as { queued: number; set_aside: number; more: number };
+  assert.deepEqual([r.queued, r.set_aside, r.more], [DAY0_MAX - 2, 2, 30]);
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending WHERE json_extract(refs, '$.data.day0') = 'ask'").get() as { n: number }).n, DAY0_MAX - 2);
   assert.equal(outbox(s).filter((o) => o.op === "notify").length, 1, "one line about the rest");
   await assert.rejects(tool.run({ connection: "google_workspace", found: 1, items: [item(99)] }, caller), /already taken/);
   await assert.rejects(tool.run({ connection: "slack", found: 1, items: [item(99)] }, caller), /no day 0 waiting/);
@@ -255,7 +257,7 @@ test("day 0: once per source, an hour after its first item, at most 50 open conv
 test("intake_decide refuses missing, empty and non-array decisions instead of deciding nothing", async () => {
   const s = fresh();
   const j = createJudgment(s);
-  const tool = intakeTools({ store: s, judgment: j, now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, ctx: () => ctx(s), status: () => ({}) }).find((t) => t.name === "intake_decide")!;
   const caller = { agent: "inbox-agent", roles: [] };
   const settles = async (args: Record<string, unknown>) => {
     try { return await tool.run(args, caller); } catch (e) { return { error: (e as Error).message }; }
@@ -271,7 +273,7 @@ test("intake_decide refuses missing, empty and non-array decisions instead of de
 test("intake_decide accepts one full queue batch and refuses more than the batch ceiling", async () => {
   const s = fresh();
   const j = createJudgment(s);
-  const tool = intakeTools({ store: s, judgment: j, now: () => T0, status: () => ({}) }).find((t) => t.name === "intake_decide")!;
+  const tool = intakeTools({ store: s, judgment: j, now: () => T0, ctx: () => ctx(s), status: () => ({}) }).find((t) => t.name === "intake_decide")!;
   const caller = { agent: "inbox-agent", roles: [] };
   const schema = tool.inputSchema as { properties: { decisions: { maxItems: number } } };
   assert.equal(schema.properties.decisions.maxItems, BATCH_ITEMS, "the schema's cap is the queue's batch ceiling");

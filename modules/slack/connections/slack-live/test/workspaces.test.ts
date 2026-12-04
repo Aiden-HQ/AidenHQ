@@ -165,18 +165,19 @@ it("events from every workspace: the extra one's DMs and mentions are posted und
   const w = ws({ workspaces: [A, { ...B, name: "Globex", user_id: "UB" }, C] });
   await gapPass(store, relay, w, log, replay, undefined, NOW); // the baseline
   expect(sent).toEqual([]);
-  history.T1!.C1!.push({ ts: `${S - 300}.0`, text: "acme chatter", user: "U1" });
-  history.T2!.C1!.push({ ts: `${S - 300}.0`, text: "globex chatter", user: "U2" }, { ts: `${S - 290}.0`, text: "ping <@UB> please look", user: "U2" });
-  history.T2!.D1!.push({ ts: `${S - 280}.0`, text: "dm to you", user: "U9" });
+  // Messages arrive after the baseline was recorded (a message dated before it is history, however late Slack lists it).
+  history.T1!.C1!.push({ ts: `${S + 30}.0`, text: "acme chatter", user: "U1" });
+  history.T2!.C1!.push({ ts: `${S + 30}.0`, text: "globex chatter", user: "U2" }, { ts: `${S + 40}.0`, text: "ping <@UB> please look", user: "U2" });
+  history.T2!.D1!.push({ ts: `${S + 50}.0`, text: "dm to you", user: "U9" });
   // The owner's own reply in Globex: triage must still see it as theirs (data.from_owner), though the summon
   // path's top-level flag stays off (summoning is the bot workspace's).
-  history.T2!.D1!.push({ ts: `${S - 270}.0`, text: "my answer", user: "UB", thread_ts: `${S - 280}.0` });
+  history.T2!.D1!.push({ ts: `${S + 55}.0`, text: "my answer", user: "UB", thread_ts: `${S + 50}.0` });
   await gapPass(store, relay, w, log, replay, undefined, NOW + 60_000);
   expect(sent.map((e) => [e.id, e.resource, e.url, e.from_owner, e.to_agent, e.data])).toEqual([
-    [`C1:${S - 300}.0`, "C1", `https://slack.com/archives/C1/${p(`${S - 300}.0`)}`, false, undefined, undefined],
-    [`T2:C1:${S - 290}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S - 290}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
-    [`T2:D1:${S - 280}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 280}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
-    [`T2:D1:${S - 270}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S - 270}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", from_owner: true }],
+    [`C1:${S + 30}.0`, "C1", `https://slack.com/archives/C1/${p(`${S + 30}.0`)}`, false, undefined, undefined],
+    [`T2:C1:${S + 40}.0`, "T2:C1", `https://globex.slack.com/archives/C1/${p(`${S + 40}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", resource_name: "#general" }],
+    [`T2:D1:${S + 50}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S + 50}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex" }],
+    [`T2:D1:${S + 55}.0`, "T2:D1", `https://globex.slack.com/archives/D1/${p(`${S + 55}.0`)}`, undefined, undefined, { catch_up: true, team: "T2", workspace: "Globex", from_owner: true }],
   ]);
   // The next passes re-read the overlap: nothing is posted twice.
   sent.length = 0;

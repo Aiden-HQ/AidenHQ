@@ -1,9 +1,10 @@
 // Day 0: the first time Intake reads a source, the owner sees what is already open there, once. An hour after a connection's
 // first event (by then the source's first days have reached the warehouse), Intake posts a `day0` wake on its own connection;
 // the day-0 routine finds the conversations of the last 7 days still waiting on someone and hands them to `intake_day0`, which
-// queues at most DAY0_MAX of them, newest first, as ordinary judgment items. A connection gets it once: a second connect, a
+// settles at most DAY0_MAX of them, newest first, through the same rules as a live item (the owner's "never show me" included),
+// so most become judgment items. A connection gets it once: a second connect, a
 // re-baseline or a restart never repeats it.
-import { conv, objectOf, queueJudgment, type Ev } from "./rules.ts";
+import { apply, conv, objectOf, settle, type Ctx, type Ev } from "./rules.ts";
 import type { Store } from "./store.ts";
 
 export const DAY0_MAX = 50;
@@ -47,8 +48,8 @@ export function due(store: Store, now: number) {
 
 export type Day0Item = { resource: string; id: string; thread?: string; author?: string; author_name?: string; text: string; url?: string; at: string; open: "ask" | "waiting" };
 
-/** The routine's answer for one connection: the newest DAY0_MAX items are queued for judgment; `found` above that is told to the owner in one line. */
-export function take(store: Store, connection: string, items: Day0Item[], found: number, now: number): { queued: number; skipped: number; more: number } {
+/** The routine's answer for one connection: the newest DAY0_MAX items are settled like live ones; `found` above that is told to the owner in one line. */
+export function take(store: Store, ctx: Ctx, connection: string, items: Day0Item[], found: number, now: number): { queued: number; set_aside: number; more: number } {
   return store.tx(() => {
     const s = read(store, connection);
     if (!s?.woke) throw new Error(`Refused: Intake has no day 0 waiting for ${connection}.`);
@@ -64,13 +65,13 @@ export function take(store: Store, connection: string, items: Day0Item[], found:
       };
       // A conversation with an open task, or an item settled already, is in hand.
       if (store.processed(objectOf(ev)) || store.marker(conv(ev))?.open) continue;
-      queueJudgment(store, ev, now);
-      store.markProcessed(objectOf(ev), now);
-      queued++;
+      const out = settle(ev, ctx);
+      apply(store, ev, out, now);
+      if (out.action === "judge" || out.action === "route") queued++;
     }
     const more = Math.max(0, found - newest.length);
     if (more) store.enqueue("notify", `notify:day0:${connection}`, { kind: "digest", text: `Intake's first look at ${connection} found ${found} open conversations from the last 7 days and queued the newest ${newest.length}; the other ${more} stay in the source.`, dedupe_key: `intake:day0:${connection}` }, now);
     write(store, connection, { ...s, done: now });
-    return { queued, skipped: newest.length - queued, more };
+    return { queued, set_aside: newest.length - queued, more };
   });
 }

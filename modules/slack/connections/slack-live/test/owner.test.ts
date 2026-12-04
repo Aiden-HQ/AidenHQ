@@ -18,10 +18,10 @@ it("slack_owner returns the sign-in's user id (from slack-mcp) without a bot, th
   const client = new Client({ name: "t", version: "0" });
   await client.connect(b);
   const owner = async () => JSON.parse(((await client.callTool({ name: "slack_owner", arguments: {} })).content as { text: string }[])[0]!.text);
-  expect(await owner()).toEqual({ user_id: null });
+  expect(await owner()).toEqual({ user_id: null, bot_team: null });
   signedIn = true;
-  expect(await owner()).toEqual({ user_id: "U1" });
+  expect(await owner()).toEqual({ user_id: "U1", bot_team: null });
   expect(seen[0]).toBe("http://slack-mcp:8082/internal/owner Bearer k");
   cfg.ownerId = "U2"; // paired: the bot's owner decides (/aiden, a bound thread's "forget")
-  expect(await owner()).toEqual({ user_id: "U2" });
+  expect(await owner()).toEqual({ user_id: "U2", bot_team: null });
 });

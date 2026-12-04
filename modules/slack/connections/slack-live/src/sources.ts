@@ -387,6 +387,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   if (unnamed.length) log?.warn({ unnamed: unnamed.slice(0, 20), count: unnamed.length }, "src_slack couldn't name some channels");
   const chan = `${T}:channel:`;
   const synced = await store.scopesByPrefix(chan);
+  // When each channel's baseline was recorded: a message dated before it is history even when Slack lists it late, inside the overlap.
+  const baselinedAt = new Map(((await store.pool.query(`SELECT scope, extract(epoch FROM baselined_at) AS at FROM src_slack.scope WHERE starts_with(scope, $1) AND baselined_at IS NOT NULL`, [chan])).rows as { scope: string; at: string }[]).map((r) => [r.scope, Number(r.at)]));
   const at = (id: string) => synced.get(`${chan}${id}`)?.syncedAt ?? -1; // never synced sorts first
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
@@ -416,7 +418,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   };
 
   // Threads an earlier pass couldn't read are retried every pass, whether or not their channel is due; a thread that still fails stays listed.
-  const cursorFloor = (cursor: string | null | undefined) => cursor ? Number(cursor) - LATE_WINDOW_MS / 1000 : Infinity; // a channel never synced has no position: nothing of it is news yet
+  const cursorFloor = (scope: string, cursor: string | null | undefined) => cursor ? Math.max(Number(cursor) - LATE_WINDOW_MS / 1000, baselinedAt.get(scope) ?? 0) : Infinity; // a channel never synced has no position: nothing of it is news yet
   const due = new Set(todo.map((c) => c.id));
   const typeById = new Map(convs.map((c) => [c.id, c.type]));
   let retriedChannels = 0;
@@ -428,7 +430,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const left: string[] = [];
     for (const ts of st.cursor.split(",").filter(Boolean)) {
       try {
-        await readThread(id, typeById.get(id), ts, undefined, { floor: cursorFloor(synced.get(`${chan}${id}`)?.cursor), baselineBefore: 0 }, new Set());
+        await readThread(id, typeById.get(id), ts, undefined, { floor: cursorFloor(`${chan}${id}`, synced.get(`${chan}${id}`)?.cursor), baselineBefore: 0 }, new Set());
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (PERMANENT.test(msg)) { // the channel is unreadable for good (left, archived): its pending threads are dropped, not retried forever
@@ -459,7 +461,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const threads = new Set<string>();
     const readFrom = tsAt(Date.now()); // messages newer than the reads began (live arrivals) aren't in `seen`, and aren't tombstoned
     // A first pass is the baseline of what existed when it began: a message after that is news (new to the store, past readFrom), not history, and the cursor saved below is read from again next pass.
-    const pos: Pos = { floor: st.cursor ? cursorFloor(st.cursor) : Number(readFrom), baselineBefore: baseline ? Number(readFrom) : 0 };
+    const pos: Pos = { floor: st.cursor ? cursorFloor(scope, st.cursor) : Number(readFrom), baselineBefore: baseline ? Number(readFrom) : 0 };
     for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
       seen.add(m.ts);
       const w = messageWrite(team, id, m, type);

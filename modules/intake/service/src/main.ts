@@ -39,10 +39,11 @@ store.tx(() => {
   const contributed = (existsSync(points) ? JSON.parse(readFileSync(points, "utf8")).rules ?? [] : []) as { module: string; match: Match; action: string }[];
   const sources = contributed.map((r, i) => { const source = `module:${r.module}:${i}`; store.putRule({ origin: "module", match: r.match, action: r.action, source }, now()); return source; });
   store.keepRules("module", sources);
-  // One release: history a look-back or a source backfill queued before the log carried only news leaves the queue (delete next release).
-  for (const r of store.db.prepare("SELECT id, refs FROM pending WHERE state = 'queued' AND (json_extract(refs, '$.replay') IS NOT NULL OR json_extract(refs, '$.data.backfill') = 1)").all() as { id: string; refs: string }[]) {
+  // One release: history a look-back or a source backfill queued before the log carried only news leaves the queue, an offered
+  // batch's too (its judge then gets `already`); delete next release.
+  for (const r of store.db.prepare("SELECT id, refs FROM pending WHERE state IN ('queued', 'offered') AND (json_extract(refs, '$.replay') IS NOT NULL OR json_extract(refs, '$.data.backfill') = 1)").all() as { id: string; refs: string }[]) {
     store.markProcessed(objectOf(JSON.parse(r.refs) as Ev), now());
-    store.db.prepare("DELETE FROM pending WHERE id = ?").run(r.id);
+    store.db.prepare("UPDATE pending SET state = 'decided' WHERE id = ?").run(r.id);
     store.count("leave", now());
   }
 });
@@ -124,7 +125,7 @@ void (async () => {
 })();
 
 const jwks = kernelJwks(`${kernelUrl}/v1/jwks`);
-const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, status }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
+const mcp = serveMcp(createMcp("intake", intakeTools({ store, judgment, now, ctx, status }), [{ uri: "ui://intake/page", html: pageHtml(new URL("./", import.meta.url)) }]),
   () => file(env.INTAKE_SERVICE_KEY_FILE), (req) => verifyCaller(req, jwks, "intake"));
 const executor = serveExecutor(ruleExecutor(store, now), { key: file(env.INTAKE_SERVICE_KEY_FILE), kernelUrl, log });
 

@@ -128,7 +128,11 @@ if (!fixturesDir && moduleToken()) {
   // A gap is a failed ingest_run: the Fleet Steward reads those.
   // ignore: run() records the gap it is given; its rethrow is the expected signal
   const gap = async (account: string, why: string) => { log.warn({ account, why }, "mail feed gap"); await sources?.run("gmail_feed", account, async () => { throw new Error(why); }).catch(() => undefined); };
-  feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), gap, link: gmailLink, log });
+  // The retired inbox feed's cursors ({ agent: { account: ms } }), read once: a mailbox's first poll lists from the latest.
+  const retired = join(dirname(credsPath), "inbox-cursors.json");
+  const inboxCursors = existsSync(retired) ? (JSON.parse(readFileSync(retired, "utf8")) as Record<string, Record<string, number>>) : {};
+  const legacyInbox = (account: string) => { const ms = Object.values(inboxCursors).map((c) => c[account]).filter((x): x is number => typeof x === "number"); return ms.length ? Math.max(...ms) : undefined; };
+  feed = new MailFeed({ mail: () => multi, addresses: agentAddresses, state: reachState, identities, post, scope: (resources) => kernelLog.scope(resources), legacyInbox, gap, link: gmailLink, log });
   feed.start();
   log.info({ addresses: agentAddresses.map((a) => a.address) }, "mail feed on");
   // Drive files, every account: the one reader of the Changes feed; `drive_file` events through the same outbox and gap record.

@@ -45,6 +45,9 @@ type Deps = {
   post: (events: FeedEvent[]) => Promise<void>;
   /** States the resources the feed covers (every connected account, and each agent address it reads as `<account>:<address>`). */
   scope?: (resources: string[]) => Promise<boolean>;
+  /** Where the retired inbox feed (gmail_inbox_new) had read this mailbox to, when it had: a saved position, so the first poll
+   *  lists from there and the mail since reaches Intake as news. */
+  legacyInbox?: (account: string) => number | undefined;
   /** Records a gap: mail the feed may have missed (a failed src_meta.ingest_run named gmail_feed). */
   gap: (account: string, why: string) => Promise<void>;
   link: (thread: string, account: string) => string;
@@ -208,6 +211,12 @@ export class MailFeed {
       const r = await this.listed(account, ws, Math.min(...since) - OVERLAP_MS, { agents: true, mine, unknown }, ` ${agentQuery(mine.map((a) => a.address))}${before}`);
       events.push(...r.events);
       if (!r.complete) gaps.push(`agent-address mail since ${isoAt(Math.min(...since) - OVERLAP_MS)}`);
+    }
+    const inbox = this.o.legacyInbox?.(account);
+    if (inbox !== undefined) {
+      const r = await this.listed(account, ws, inbox - OVERLAP_MS, { agents: false, mine: [], unknown: new Set() }, `${mine.length ? ` -${agentQuery(mine.map((a) => a.address))}` : ""}${before}`);
+      events.push(...r.events);
+      if (!r.complete) gaps.push(`the mailbox since ${isoAt(inbox - OVERLAP_MS)}`);
     }
     await this.commit(account, events, profile.historyId, now, gaps.length ? () => this.o.gap(account, `The first Gmail poll of ${account} listed ${gaps.join(" and ")} only in part: older mail in that window was not read`) : undefined);
   }

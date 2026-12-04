@@ -316,7 +316,7 @@ const http = createServer(async (req, res) => {
         return json(res, 200, Array.isArray(body) ? msgs.map(refusal) : refusal(msgs[0]!));
       }
     }
-    const server = buildServer(store, cfg, owner, caller && { key: caller.key });
+    const server = buildServer(store, cfg, owner, caller && { key: caller.key }, () => botIdentity.team);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();

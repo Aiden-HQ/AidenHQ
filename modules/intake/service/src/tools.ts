@@ -4,12 +4,13 @@ import type { Tool } from "@aidenhq/sdk/module-mcp";
 import { BATCH_ITEMS, OUTCOMES, type Decision, type Judgment } from "./judgment.ts";
 import { DAY0_MAX, take, type Day0Item } from "./day0.ts";
 import { ownerRule } from "./learn.ts";
+import type { Ctx } from "./rules.ts";
 import type { Store } from "./store.ts";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ownerOnly = (caller: { kind?: string }, name: string) => { if (caller.kind !== "owner") throw new Error(`Refused: ${name} is the owner's, from Intake's page.`); };
 
-export function intakeTools(o: { store: Store; judgment: Judgment; now: () => number; status: () => Record<string, unknown> }): Tool[] {
+export function intakeTools(o: { store: Store; judgment: Judgment; now: () => number; ctx: () => Ctx; status: () => Record<string, unknown> }): Tool[] {
   const { store, judgment, now } = o;
   return [
     {
@@ -46,7 +47,7 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
     },
     {
       name: "intake_day0",
-      description: `Day 0 for one source (the day0 event's data.connection): the conversations of its last 7 days still waiting on someone, one item per conversation (its latest message), as your day-0 skill finds them. Intake queues the newest ${DAY0_MAX} for judgment and tells the owner how many more were found; once per source.`,
+      description: `Day 0 for one source (the day0 event's data.connection): the conversations of its last 7 days still waiting on someone, one item per conversation (its latest message), as your day-0 skill finds them. Intake settles the newest ${DAY0_MAX} like new items and tells the owner how many more were found; once per source.`,
       inputSchema: {
         type: "object", required: ["connection", "items", "found"], additionalProperties: false,
         properties: {
@@ -60,7 +61,7 @@ export function intakeTools(o: { store: Store; judgment: Judgment; now: () => nu
       run: async (a) => {
         const items = a.items as Day0Item[];
         if (items.some((i) => !Number.isFinite(Date.parse(i.at)))) throw new Error("each item's `at` is an ISO time");
-        return take(store, String(a.connection), items, Math.max(Number(a.found) || 0, items.length), now());
+        return take(store, o.ctx(), String(a.connection), items, Math.max(Number(a.found) || 0, items.length), now());
       },
     },
     {
