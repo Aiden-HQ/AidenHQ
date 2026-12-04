@@ -202,6 +202,6 @@ test("setup's cloudflare domain: board, sign-in, My apps and the module door exa
   // The fallback to local keeps the tunnel's My apps and the module door (the gate's own port), with no domain routes.
   const local = edgeConfig({ ...cf, exposure: "local", domain: undefined, board_hostname: undefined, admin_hostname: undefined }, [primer])!;
   assert.deepEqual(local.cloudflared!.ingress, [{ hostname: "apps.acme.com", service: GATE_SOCKET_URL }, { service: "http_status:404" }]);
-  assert.deepEqual(local.gate.hosts, { localhost: { app: "primer", port: 3141, door: true, origin: `http://localhost:${GATE_PORT}` } });
+  assert.deepEqual(local.gate.hosts, { localhost: { app: "primer", port: 3141, door: true, origin: `http://localhost:${GATE_PORT}`, frame: ["http://localhost:3121"] } });
   assert.equal(local.gate.doors, undefined); // local app doors' http origin would be every shared host's too
 });

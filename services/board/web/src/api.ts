@@ -1,5 +1,5 @@
 import type { AuthorKind, FlowSummary, IdleList, JourneyInfo, JourneyList, JourneySort, Waterfall } from "../../src/flow";
-import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, AppRow, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
+import type { SecretMapView, AgentProfile, TaskRow, FeatureCost, Features, Advisory, Agents, AsideMessage, Lineage, Home, AppRow, BuildRow, Approval, Board, Bucket, ChatAgent, ChatDetail, LaneAgent, LaneMessage, ChatRow, CostLedger, CostTop, IssueView, Models, ModuleDetail, ModuleRow, NeedsYou, PageRow, RecurringView, RosterAgent, RunTrace, Scorecard, SettingChange, SharePreview, FiledChange, SettingsData, Update, SessionRow } from "./types";
 import type { ConnectionsData } from "./connections";
 import type { ListedData, RefreshResult, SaveBody, TestBody, TestResult as ListedTestResult } from "../../src/listed-connections";
 import type { TimelineEntry } from "../../src/timeline";
@@ -338,6 +338,8 @@ export const api = {
   agents: () => call<Agents>("GET", "/api/agents"),
   /** The fleet without run history: the Agents page's first paint. */
   roster: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster"),
+  /** Not the server's cached list: a teammate that was just added is in it. */
+  rosterFresh: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster?fresh"),
   agentProfile: (key: string) => call<{ profile: AgentProfile }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}`),
   /** Lane B: pause or resume an agent now; `stop` also cancels its live runs. */
   pauseAgent: (key: string, body: { paused: boolean; stop?: boolean }) => call<{ status: string }>("POST", `/api/agents/by-key/${encodeURIComponent(key)}/pause`, body),
@@ -423,7 +425,9 @@ export const api = {
   changeSettings: (changes: SettingChange[]) => call<{ identifier: string }>("POST", "/api/settings/change", { changes }),
   sharePreview: (b: { module: string; repo: string; ref: string }) => call<SharePreview>("POST", "/api/modules/share/preview", b),
   settingsChanges: () => call<{ changes: FiledChange[] }>("GET", "/api/settings/changes"),
-  apps: () => call<{ apps: AppRow[]; error?: string; node?: { up: boolean; login_url?: string } }>("GET", "/api/apps"),
+  apps: () => call<{ apps: AppRow[]; builds?: BuildRow[]; error?: string; node?: { up: boolean; login_url?: string } }>("GET", "/api/apps"),
+  /** New teammates being designed or just hired: the same record as an app's build, by the agent's key. */
+  teammateBuilds: () => call<{ builds: BuildRow[] }>("GET", "/api/teammate-builds"),
   appLogs: (name: string) => call<{ logs: string }>("GET", `/api/apps/${encodeURIComponent(name)}/logs`),
   buildBuilders: () => call<{ app: { key: string; name: string } | null; teammate: { key: string; name: string } | null }>("GET", "/api/build/builders"),
   buildPrompt: () => call<{ template: string }>("GET", "/api/build/prompt"),

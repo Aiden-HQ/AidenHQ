@@ -1,16 +1,20 @@
-# Build in Claude, and New app
+# Build in Claude, and asking for an app
 
 Two ways to ask for an app or a teammate; both end as the same thing, a local module (`modules/<name>/` in the instance repo) that lands
 through one `kernel.apply` card the AI reviewer decides, and that the App builder (apps) or the hiring agent's normal ownership (teammates)
 keeps afterwards.
 
-- **New app** (Apps page) and **+ New agent** (hiring page) open the builder's page with the composer ready. The board finds the builder
+- **The Apps page's bar** (`#/apps`, `web/src/Apps.tsx`): text that names no app offers **Build "<text>"**, which starts a chat with the
+  App builder, and **Build it in Claude Code instead**. **+ New agent** (Team) opens the Architect's page. The board finds the builder
   by role, never by key (`/api/build/builders`: grants role `app-requests` for apps, `kernel.architect` for teammates). The App builder
-  writes a one-page plan (Primer when connected), gets the owner's one wireframe pick from the Designer, then delegates the module to
-  the Engineer.
-- **Build in Claude** (same two pages; an app's page has **Improve in Claude**) copies a short prompt the owner pastes into Claude Code
-  or Codex. The template is `modules/apps-platform/prompts/build-in-claude.md`; the board fills the owner's words (fenced, their
-  closing fence neutralised), the connect commands Settings › Connect your Claude shows (`web/src/build-in-claude.tsx`) and the kind.
+  writes a one-page plan (Primer), keeps the build record apps-mcp holds, gets the owner's one design pick, then delegates the module
+  to the Engineer. Each app opens into its Studio (`#/apps/<name>`, `web/src/Studio.tsx`): the build's stages (Plan, Design, Build,
+  Live) from that record, the request task's thread beside them, and **Use this design**, which posts the pick on the designer's task.
+- **Build in Claude** (the bar's second row; **Build in Claude** on Team) copies a short prompt the owner pastes into Claude Code or
+  Codex and shows its three steps in place (connect once, paste, it lands here). The template is
+  `modules/apps-platform/prompts/build-in-claude.md`; the board fills the owner's words (fenced, their closing fence neutralised), the
+  connect commands Settings › Connect your Claude shows (`web/src/build-in-claude.tsx`) and the kind. Claude reports its stages on the
+  same build record, so the Studio shows its build too. The board never opens a browser dialog (`board/no-browser-dialog`).
   claude.ai can design with the owner but not build: the served guide tells it to hand the plan to the agent that builds that kind (the App builder for an app, the teammate builder `teammates` names) with `ask`.
 
 ## The owner MCP's build tools
@@ -46,5 +50,6 @@ through the code host's `head` and `snapshot` read ops under apps-platform's `co
 
 ## New installs
 
-Nothing is configured: the buttons need no module but the builders (the App builder is in `apps-platform`, the Architect in
-`agent-builder`); with none on the team, New app and New agent are not shown and Build in Claude is the one primary action.
+Nothing is configured: the bar and the buttons need no module but the builders (the App builder is in `apps-platform`, the Architect
+in `agent-builder`); with none on the team, the bar offers only Build it in Claude Code, New agent is not shown and Build in Claude is
+Team's one primary action. A fresh Apps page says there are no apps yet and offers the ideas under the bar.

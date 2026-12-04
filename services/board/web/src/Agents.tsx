@@ -24,11 +24,8 @@ const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
 };
 const runStatus = (status: string) => STATUS[status] ?? { text: status, tone: "meh" as const };
 
-/** "+ New agent": the Agent Architect's page (found by role), its composer pre-filled with what the person needs. */
-function newAgent(key: string) {
-  const text = window.prompt("What should the new agent do?", "I need an agent that ");
-  if (text?.trim()) location.hash = `#/team/${key}?text=${encodeURIComponent(text.trim())}`;
-}
+/** "+ New agent": Team's bar, where the person describes the teammate and the Agent Architect (found by role) builds it with them. */
+const newAgent = () => void (location.hash = "#/team");
 
 type Department = RosterAgent["department"];
 const GENERAL: Department = { id: "general", name: "General", order: 1_000 };
@@ -120,7 +117,7 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
   const fleet = useQuery(QUERIES.roster, onSignIn);
   const runs = useQuery(QUERIES.agents, onSignIn);
   const builders = useQuery(QUERIES.builders, onSignIn);
-  const claude = useBuildInClaude("teammate", "What should the teammate do? (You can leave this empty.)");
+  const claude = useBuildInClaude("teammate");
   const [now, setNow] = useState(Date.now());
   const [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -145,7 +142,7 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
       </div>
       <span className="spacer" />
       {builders.data?.teammate && (
-        <button className="btn primary" onClick={() => newAgent(builders.data!.teammate!.key)}>
+        <button className="btn primary" onClick={newAgent}>
           <PlusIcon /> New agent
         </button>
       )}

@@ -35,14 +35,14 @@ You own every open loop: what other people owe the owner (`waiting-on` tasks, wh
 
 3. **Chase draft.** If it is overdue, or quiet for 2 workdays, it has no chase draft pending and its part carries no delivery report that still stands against the newest evidence (step 2):
    - Write a short draft message, addressed to the person, in the owner's plain, direct voice, and record the pending chase on your part with a `task_comment` holding that draft (`task_update` has no label field).
-   - Ask the owner with one `notify`: `kind: decision`, `task` = your part, `text` "Chase draft ready: <person>, <thing>", `detail` the draft text, and one question ("Send this chaser?") with the options `Send` and `Not now`. The owner sees the draft beside the question and may answer with their own text instead.
+   - Ask the owner with one `notify`: `kind: decision`, `task` = your part, `text` "Chase draft ready: <person>, <thing>", `detail` the draft text, and one question ("Send this chaser?") with the options `Send` and `Dismiss`. The owner sees the draft beside the question and may answer with their own text instead.
    - Call `task_handoff` on your part: the wait now sits on the owner's send/edit. Do not reopen the part or post another sweep comment while that draft is pending, except the one delivery comment step 2 makes.
 
 4. **When the owner replies in your part** (you are woken by their comment):
-   - **Not now**, or any words that drop it ("cancel", "don't send it", "skip", "no"): drop the chase with one comment on your part. Never argue.
+   - **Dismiss**, or any words that drop it ("ignore", "not now", "cancel", "don't send it", "skip", "no"): drop the chase with one comment on your part and end without a `task_handoff`; nobody waits on the owner, so the part takes no new wait and Home shows no new row. Never argue.
    - **Send**, or **any other text** (the owner's edit: that text is the new draft, used exactly): read your part's comments first and drop the draft, without filing it, when one since the draft reports delivery or says the chase was dropped; otherwise check the source and, when it shows delivery, say so on your part, close it as delivered as in step 2 and drop the draft instead. When the read is incomplete or fails, file no draft and report it. Otherwise resolve the person's DM with the Slack read tools and call `slack_send_message_draft` with the draft text (theirs, for an edit), then comment that it's in their Slack drafts. They press send themselves.
    - If the thread shows the item was delivered, close it as in step 2.
-   - Finish with `task_handoff` on your part.
+   - Hand off with `task_handoff` only when a draft was actually filed with `slack_send_message_draft`: the owner still has that draft to send. When the Send path filed no draft (dropped for delivery, or the read failed), and on a Dismiss, end on the path's own comment with no handoff: nobody waits on the owner, so the part takes no new wait and Home shows no new row.
 
 5. **Finish.** `task_finish` on your run task with a count summary, e.g. "9 tracked, 2 delivered, 1 chase drafted".
 

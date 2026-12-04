@@ -110,8 +110,8 @@ const lostSends = (draftKey: string): [string, string][] => {
 type Ask = ChatDetail["asks"][number];
 type Item = { at: string; key: string } & ({ type: "message"; m: ChatMessage } | { type: "approval"; a: Approval } | { type: "ask"; q: Ask });
 
-/** One chat. `crew`: who the composer offers for @-mentions (teammates only); `faces`: every agent, so each message shows its speaker's own face. `compact` (Ask Aiden): the header drops the agent's face and name. */
-export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSignIn, toast, reloadList, compact, intercept }: { refId: string; row?: ChatRow; mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void; reloadList: () => Promise<unknown>; compact?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" starts a chat with Max); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean> }) {
+/** One chat. `crew`: who the composer offers for @-mentions (teammates only); `faces`: every agent, so each message shows its speaker's own face. `compact` (Ask Aiden): the header drops the agent's face and name; `bare` (an app's Studio): no header or strips, only the conversation and its composer. */
+export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSignIn, toast, reloadList, compact, bare, intercept }: { refId: string; row?: ChatRow; mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; onSignIn: () => void; toast: (t: string) => void; reloadList: () => Promise<unknown>; compact?: boolean; bare?: boolean; /** A message the caller takes instead (Ask Aiden: "@Max …" starts a chat with Max); true when it did. */ intercept?: (text: string, files: File[]) => Promise<boolean> }) {
   // From the cache (queries.ts): a chat opened before (or warmed by a hover) paints at once, then refreshes.
   const query = useQuery(chatQuery(refId), onSignIn);
   const chat = query.data ?? null;
@@ -346,7 +346,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
       <div className="chatpane">
       <section className="ws-main conv">
         {/* The chat's header comes from its row in the list, so only the messages wait. */}
-        {row && (
+        {row && !bare && (
           <header className="conv-head">
             {!compact && <AgentFace crew={faces} agent={row.agent.key} name={row.agent.name} size={32} />}
             <span className="conv-who">
@@ -387,6 +387,7 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
           if (e.dataTransfer.types.includes("Files")) e.preventDefault();
         }}
       >
+        {!bare && (
         <header className="conv-head">
           {!compact && <AgentFace crew={faces} agent={chat.agent.key} name={chat.agent.name} size={32} state={chat.state?.kind === "working" ? "working" : needsOwner(chat.state) ? "needs" : "idle"} />}
           <span className="conv-who">
@@ -424,7 +425,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
             )}
           </button>
         </header>
-        {chat.parent && (
+        )}
+        {chat.parent && !bare && (
           <div className="conv-from muted small">
             Handed out from{" "}
             <a href={`#/t/${chat.parent.identifier}`} onClick={(e) => (e.preventDefault(), go(`#/t/${chat.parent!.identifier}`))}>
@@ -432,8 +434,8 @@ export function Conversation({ refId, row, mobile, crew, faces, prefix, go, onSi
             </a>
           </div>
         )}
-        <LineageStrip data={lineage} refId={chat.identifier} title={chat.title} agent={chat.agent.name} crew={faces} prefix={prefix} href={(id) => `#/t/${id}`} onSignIn={onSignIn} />
-        <FeatureCostStrip refId={chat.identifier} />
+        {!bare && <LineageStrip data={lineage} refId={chat.identifier} title={chat.title} agent={chat.agent.name} crew={faces} prefix={prefix} href={(id) => `#/t/${id}`} onSignIn={onSignIn} />}
+        {!bare && <FeatureCostStrip refId={chat.identifier} />}
         <div
           className="conv-scroll"
           ref={scroller}
