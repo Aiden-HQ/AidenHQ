@@ -63,6 +63,11 @@ export class ReachState {
   /** An account's saved Gmail History id and when it was saved. */
   history(account: string): { id: string; at: number } | undefined { return this.d.history[account]; }
   setHistory(account: string, id: string, at: number) { this.d.history[account] = { id, at }; this.save(); }
+  /** Moves everything saved for an account to its new name (a legacy sign-in saved under its email). */
+  rename(from: string, to: string) {
+    for (const m of [this.d.history, this.d.drive ?? {}] as Record<string, unknown>[]) if (from in m) { m[to] = m[from]; delete m[from]; }
+    this.save();
+  }
   /** An account's Drive Changes page token (drivefeed.ts). */
   driveToken(account: string): string | undefined { return this.d.drive?.[account]; }
   setDriveToken(account: string, token: string) { (this.d.drive ??= {})[account] = token; this.save(); }
