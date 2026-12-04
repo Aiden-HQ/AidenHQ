@@ -55,8 +55,8 @@ const ISSUE_CHANGE: Table = {
   tracked: [],
   scope: "project",
 };
-/** Per issue: the updated time its changelog was read at (the queue in syncChangelogs: stale or missing means read it). */
-const CHANGELOG_SYNC: Table = { name: "issue_changelog_sync", key: ["issue_key"], cols: { issue_key: "text", synced_for: "timestamptz" }, tracked: [] };
+/** Per issue: the updated time its changelog was read at and the field ids it was read with (the queue in syncChangelogs: stale, read with other ids, or missing means read it). */
+const CHANGELOG_SYNC: Table = { name: "issue_changelog_sync", key: ["issue_key"], cols: { issue_key: "text", synced_for: "timestamptz", fields_key: "text" }, tracked: [] };
 
 export const PAGE_T: Table = {
   name: "confluence_page",
@@ -147,6 +147,7 @@ function customOf(f: Record<string, any>, ...ids: (string | undefined)[]): unkno
   return undefined;
 }
 
+const isPoints = (label: string) => /^story points?( estimate)?$/i.test(label.trim());
 const isSprints = (v: unknown): v is any[] => Array.isArray(v) && v.length > 0 && v.every((s) => s && typeof s === "object" && "id" in s && "boardId" in s && "state" in s);
 
 function issueRow(i: any, site: string, ids: FieldIds): Row {
@@ -177,26 +178,26 @@ const discovered = new WeakMap<CallJira, { at: number; ids: FieldIds }>();
 
 /**
  * Field ids from a sample of recent sprint issues read with every field (Jira's field list is not offered through the MCP): the sprint field is the custom field holding sprint objects, the story-point field the one labelled
- * "Story Points" or "Story point estimate". Kept a day. A site without Jira Software has no sprint field: kept as no sprints. Any other failed lookup (a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
+ * "Story Points" or "Story point estimate". Kept a day. A field a site lacks (no Jira Software) is kept as none. Any other failed lookup (a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
  */
 async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logger, "warn">): Promise<FieldIds> {
   const hit = discovered.get(call);
   if (hit && now - hit.at < FIELD_TTL_MS) return hit.ids;
   const ids: FieldIds = { points: [] };
-  try {
-    const sample = searchPage(await call("searchJiraIssuesUsingJql", { jql: "sprint is not EMPTY ORDER BY updated DESC", fields: ["*all"], maxResults: 25, view: "evidence" })).issues;
-    for (const i of sample)
+  const sample = async (jql: string) => searchPage(await call("searchJiraIssuesUsingJql", { jql, fields: ["*all"], maxResults: 25, view: "evidence" })).issues;
+  const learn = (issues: any[]) => {
+    for (const i of issues)
       for (const [label, c] of Object.entries(i.fields?.customFields ?? {}) as [string, { id?: string; value?: unknown }][]) {
         if (typeof c?.id !== "string") continue;
         if (!ids.sprint && isSprints(c.value)) ids.sprint = c.id;
-        if (/^story points?( estimate)?$/i.test(label.trim()) && !ids.points.includes(c.id)) ids.points.push(c.id); // company- and team-managed projects can use different fields
+        if (isPoints(label) && !ids.points.includes(c.id)) ids.points.push(c.id); // company- and team-managed projects can use different fields
       }
+  };
+  try {
+    // The sprint field and Atlassian's two built-in story-point names (points on projects without sprints, e.g. kanban). A site without Jira Software answers that the field does not exist: an answer (none), kept; any other failure (a throttled call) is not.
+    for (const jql of ["sprint is not EMPTY", '"Story Points" is not EMPTY', '"Story point estimate" is not EMPTY'])
+      learn(await sample(`${jql} ORDER BY updated DESC`).catch((err) => (/does not exist/i.test(String(err)) ? [] : Promise.reject(err))));
   } catch (err) {
-    // A site without Jira Software has no sprint field: JQL answers that the field does not exist. That is an answer (no sprints), kept; any other failure is not.
-    if (/field 'sprint' does not exist|sprint.{0,40}(does not exist|is not a valid field)/i.test(String(err))) {
-      discovered.set(call, { at: now, ids });
-      return ids;
-    }
     log?.warn({ err: String(err).slice(0, 200) }, "src_jira: sprint and story-point fields not found, issues are read without them and the changelog waits");
     return { points: [], failed: true };
   }
@@ -204,6 +205,7 @@ async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logge
   return ids;
 }
 
+const fieldsKey = (ids: FieldIds) => [ids.sprint ?? "", ...[...ids.points].sort()].join(",");
 const fieldsFor = (ids: FieldIds) => [...ISSUE_FIELDS, ...(ids.sprint ? [ids.sprint] : []), ...ids.points];
 
 async function* search(call: CallJira, jql: string, fields: string[], view: "compact" | "full" = "compact"): AsyncGenerator<any> {
@@ -479,9 +481,9 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
   while (Date.now() - started < budgetMs) {
     const { rows } = await store.pool.query(
       `SELECT i.key, i.source_updated_at FROM src_jira.issue i LEFT JOIN src_jira.issue_changelog_sync s ON s.issue_key = i.key
-       WHERE NOT i.deleted AND (s.issue_key IS NULL OR s.synced_for IS DISTINCT FROM i.source_updated_at) AND i.key <> ALL($1::text[])
+       WHERE NOT i.deleted AND (s.issue_key IS NULL OR s.synced_for IS DISTINCT FROM i.source_updated_at OR s.fields_key IS DISTINCT FROM $2) AND i.key <> ALL($1::text[])
        ORDER BY i.source_updated_at DESC NULLS LAST LIMIT ${CHANGELOG_BATCH}`,
-      [skipped],
+      [skipped, fieldsKey(ids)],
     );
     if (!rows.length) break;
     const batch = rows as { key: string; source_updated_at: Date | null }[];
@@ -503,7 +505,7 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
           continue;
         }
       }
-      await put(CHANGELOG_SYNC, { issue_key: r.key, synced_for: r.source_updated_at }, true);
+      await put(CHANGELOG_SYNC, { issue_key: r.key, synced_for: r.source_updated_at, fields_key: fieldsKey(ids) }, true);
       if (paceMs) await new Promise((res) => setTimeout(res, paceMs));
     }
   }

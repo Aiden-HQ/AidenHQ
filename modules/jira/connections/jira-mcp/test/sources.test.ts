@@ -164,7 +164,7 @@ it("src_jira changelog: the queue re-reads each issue in full, stores status and
   const store = {
     migrate: async () => undefined,
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
-    pool: { query: async (_sql: string, [skip]: [string[]]) => ({ rows: queue.filter((q) => !skip.includes(q.key) && !writes.some((w) => w.table === "issue_changelog_sync" && w.row.issue_key === q.key)) }) },
+    pool: { query: async (_sql: string, [skip, key]: [string[], string]) => ({ rows: queue.filter((q) => !skip.includes(q.key) && !writes.some((w) => w.table === "issue_changelog_sync" && w.row.issue_key === q.key)) }) },
   } as unknown as SourceStore;
   const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
   const author = { accountId: "a1", displayName: "Ann" };
