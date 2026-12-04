@@ -116,6 +116,13 @@ runs the apps). The precedence is the same live and on a gap replay: the owner's
 mention of the bot there goes to the bound agent, 30 an hour per channel), an addressed bot (a DM, or a mention), else a plain event.
 `message` and `app_mention` for one message are one event (`reach_seen`).
 
+A person's channel message that @mentions another bot of the workspace (one not ours, so it never becomes `to_agent`) and does not
+mention the owner is that bot's ask, not the owner's: the event carries `data.addressed_away_bot: true`, and Intake leaves it
+before its learned and module rules instead of filing an owner task. Whether a mentioned id is a bot comes from `src_slack.users`
+(`is_bot`), read once per workspace per day and kept in memory (`src/bot-users.ts`); an id the table has no row for is unknown and
+suppresses nothing. A mention of one of our bots keeps today's `to_agent`/`held` unchanged, and a message that names the owner as
+well is the owner's.
+
 - **The instance bot (the default).** Anyone's DM or @mention is `to_agent: "*"`, `entry: slack:bot`: a name in the message picks
   the agent, otherwise Aiden hands it on. The reply (`reply_as: agent`) is posted by the bot with `username` set to the agent's name
   (bot scope `chat:write.customize`, in the advanced manifest; an app made before needs "Update your bot app" and a reinstall).

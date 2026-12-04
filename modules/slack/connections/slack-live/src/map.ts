@@ -11,7 +11,7 @@ export function permalink(channel: string, ts: string, domain?: string): string 
 }
 
 /** An event for the kernel's log (POST /v1/events). `to_agent`/`entry`: the reach path's: an agent key or "*" (the instance bot: route by name, else the chief of staff) and the connector-owned entry-point id (`slack:bot`, `slack:app:<app id>`). `author_name` names the sender; `data.resource_name` the channel, so a reader shows names, never ids; `data.catch_up` marks a DM or a mention of the owner that no bot of ours is addressed in (what Slack Catch-up selects); `data.team`/`data.workspace` name an extra workspace's events (sources.ts `messageEvent`), whose own message from the owner carries `data.from_owner` (triage's authorship signal; the top-level flag stays for the bot workspace's summon path). */
-export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
+export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; addressed_away_bot?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
 
 export type Target = { to: string; entry: string };
 /** What classification needs to know, read at the call so a pairing, a binding or a new app applies at once. */
@@ -19,6 +19,8 @@ export type Route = {
   /** The app whose socket carried the event: a DM to it is addressed to it, and so is its app_mention. */
   receiver?: Target;
   bots?: Record<string, Target>;
+  /** Whether a mentioned user id is a bot of this workspace that isn't ours, from src_slack.users: an id with no row is unknown and answers false. */
+  awayBot?: (id: string) => boolean;
   bound?: (channel: string) => string | undefined;
   /** The owner's command DM with the instance bot: Aiden's chat, never an addressed message. */
   ownerChannel?: string;
@@ -58,6 +60,15 @@ function addressedTo(ev: Record<string, unknown>, channel: string, text: string,
   return undefined;
 }
 
+/** A person's plain channel message that names another bot and not the owner is that bot's ask: true when one of its mentions is a workspace bot outside `route.bots`. A message naming the owner is the owner's, whatever else it names. */
+function addressedAway(ev: Record<string, unknown>, text: string, dm: boolean, owner: string | undefined, route: Route | undefined): boolean {
+  if (!route?.awayBot || dm || str(ev.subtype) || str(ev.bot_id) || str(ev.app_id) || !HUMAN.test(str(ev.user) ?? "")) return false;
+  const ids = new Set([...text.matchAll(MENTION)].map((m) => m[1]!));
+  if (owner && ids.has(owner)) return false;
+  for (const id of ids) if (!route.bots?.[id] && route.awayBot(id)) return true;
+  return false;
+}
+
 export function toSourceEvent(body: unknown, owner?: string, route?: Route): SourceEvent | null {
   const ev = rec(rec(body)?.event);
   const reaction = reactionEvent(ev, owner);
@@ -81,8 +92,11 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;
   const catchUp = !target && (dm ? channel !== route?.ownerChannel : Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(text));
+  // Only a message not addressed to one of ours can be another bot's ask: a mention of our bot keeps today's `to_agent`/`held`.
+  const away = !target && addressedAway(ev, text, dm, owner, route);
   const fromOwner = Boolean(owner) && author === owner && !bot && (!subtype || OWN_SUBTYPES.has(subtype));
-  return { connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true as const } : {}), ...(catchUp ? { data: { catch_up: true as const } } : {}) };
+  const data = { ...(catchUp ? { catch_up: true as const } : {}), ...(away ? { addressed_away_bot: true as const } : {}) };
+  return { connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true as const } : {}), ...(Object.keys(data).length ? { data } : {}) };
 }
 
 // The owner's task emoji added or removed on a message (kind reaction_added / reaction_removed, the message's permalink); anyone else's reaction or another emoji is no event. The id carries event_ts so a re-pin is a new event.

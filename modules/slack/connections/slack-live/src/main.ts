@@ -6,6 +6,7 @@
 import { createServer } from "node:http";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { admit, bindings, binder, slashCommand } from "./bind.js";
+import { botsOf } from "./bot-users.js";
 import { healthBody } from "./health.js";
 import { buildServer } from "./mcp.js";
 import { memoryWriter } from "./memory.js";
@@ -95,6 +96,7 @@ const botIdentity = identity(cfg.botToken);
 // no bot, slack-mcp is told so too: it clears the bot flag, and the last workspace isn't held as the bot's forever.
 let primarySent: string | undefined;
 const retryIdentity = () => void botIdentity.load().then(async () => {
+  workspaceBots.warm([botIdentity.team]);
   if (!relayKey) return;
   const team = botIdentity.team;
   const wanted = cfg.botToken ? team : ""; // no bot: nothing to hold the primary for
@@ -140,6 +142,8 @@ const route = (): Route => ({
   peers,
   receiver: { to: "*", entry: BOT_ENTRY },
   bots: { ...(botIdentity.user ? { [botIdentity.user]: { to: "*", entry: BOT_ENTRY } } : {}), ...agentApps.bots() },
+  // A message naming a workspace bot that isn't ours is that bot's ask (map.ts), not the owner's: src_slack.users says who is one.
+  awayBot: (id) => workspaceBots.isBot(botIdentity.team, id),
   bound: (channel) => bindings(store).get(channel)?.agent,
   ...(pairing.owner()?.channel ? { ownerChannel: pairing.owner()!.channel } : {}),
 });
@@ -355,6 +359,8 @@ const pair = (body: unknown, ack?: () => Promise<void>) =>
 // src_slack (shared sources): every event teed to the warehouse, and a gap sync read as the owner through slack-mcp's relay.
 // Off until the warehouse password (WAREHOUSE_PASSWORD_FILE) is there.
 const sources = SourceStore.fromEnv("slack");
+/** Which members of the workspace are bots (src_slack.users.is_bot), for a message naming one that isn't ours. */
+const workspaceBots = botsOf(sources, log);
 // The bot's own workspace (auth.test with its token: team and domain), for its live rows and for rows from before workspaces.
 const botTeam = async () => {
   // ignore: the identity is loaded again on next use

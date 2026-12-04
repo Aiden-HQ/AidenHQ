@@ -59,6 +59,19 @@ test("a held Slack item is left before an owner rule that matches its author", (
   assert.deepEqual([settle(slack(), ctx(s)).action, settle(slack(), ctx(s)).target], ["route", "owner"]);
 });
 
+// A person's message naming another bot, not the owner, is that bot's ask: a learned (or module) route:owner cannot file it,
+// while the same sender's genuine ask of the owner still routes.
+test("a learned route:owner leaves a message naming another bot; the same sender's owner ask still routes", () => {
+  const s = fresh();
+  s.putRule({ origin: "learned", match: { connection: "slack", author: ["U123"] }, action: "route:owner", source: "learned:slack|author|U123" }, T0);
+  const slack = (over: Partial<Ev> = {}): Ev => ({ connection: "slack", resource: "C9", id: "C9:1.2", kind: "message", author: "U123", ...over });
+  assert.equal(settle(slack({ text: "<@U999> can you check?", data: { addressed_away_bot: true } }), ctx(s)).action, "leave");
+  assert.deepEqual([settle(slack({ text: "can you approve this?" }), ctx(s)).action, settle(slack(), ctx(s)).target], ["route", "owner"]);
+  // An explicit owner rule keeps acting ahead of the guard.
+  ownerRule(s, { key: "slack|author|U123", action: "drop", source: "page:U123" }, T0);
+  assert.equal(settle(slack({ data: { addressed_away_bot: true } }), ctx(s)).action, "drop");
+});
+
 test("an owner reply in a conversation with an open task is noted and judged", () => {
   const s = fresh();
   s.putMarker({ conv: "gmail:t1", task: "task-1", author: "dana@acme.com" }, T0);
@@ -384,6 +397,29 @@ test("a root ask the owner answered in its thread is marked answered and files n
   assert.equal(s.marker("slack:C9:1796229458.000100"), undefined, "and no marker for a task never filed");
   const decided = s.db.prepare("SELECT outcome FROM decisions WHERE item = ?").all(rootItem) as { outcome: string }[];
   assert.deepEqual(decided.map((d) => d.outcome), ["nothing", "nothing"], "each narrow key records the settled outcome");
+});
+
+// A foreign bot's reply is an ordinary `bot: true` event the builtin drop sets aside, but it is kept per conversation: a later
+// ask in that same thread is marked answered, while a bot reply in another thread, another conversation, or before the ask is not.
+test("a bot's in-thread reply marks the ask answered; a bot message elsewhere does not", () => {
+  const s = fresh();
+  const root: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U_BOT> can you check?", at: "2026-12-02T16:37:38Z" };
+  const botReply: Ev = { connection: "slack", resource: "C13", id: "C13:1796305163.000200", kind: "message", author: "U_BOT", thread: "1796229458.000100", bot: true, text: "Checked: it is fine.", at: "2026-12-03T13:39:23Z" };
+  const open: Ev = { connection: "slack", resource: "C13", id: "C13:1796230800.000300", kind: "message", author: "U_LEE", text: "Sign this off?", at: "2026-12-02T17:00:00Z" };
+  const earlier: Ev = { connection: "slack", resource: "C13", id: "C13:1796200000.000050", kind: "message", author: "U_LEE", text: "Before the bot?", at: "2026-12-02T09:00:00Z" };
+  const elsewhere: Ev = { connection: "slack", resource: "C14", id: "C14:1796230800.000400", kind: "message", author: "U_LEE", text: "Other channel?", at: "2026-12-02T17:00:00Z" };
+  const botElsewhere: Ev = { connection: "slack", resource: "C14", id: "C14:1796305163.000500", kind: "message", author: "U_BOT", bot: true, text: "A top-level bot note.", at: "2026-12-03T13:39:23Z" };
+  const botBefore: Ev = { connection: "slack", resource: "C13", id: "C13:1796200000.000060", kind: "message", author: "U_BOT", thread: "1796200000.000050", bot: true, text: "Earlier.", at: "2026-12-02T09:01:00Z" };
+  settlePage(s, [root, open, earlier, elsewhere, botReply, botElsewhere, botBefore], 7, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${root.id}`)!.answered, true, "the bot's reply in its thread answers it");
+  assert.equal(items.get(`slack:${root.id}`)!.answered_at, "2026-12-03T13:39:23.000Z");
+  assert.equal(items.get(`slack:${open.id}`)!.answered, undefined, "a top-level ask in the same channel is a different conversation");
+  assert.equal(items.get(`slack:${earlier.id}`)!.answered, undefined, "a bot reply sent before the ask is not its answer");
+  assert.equal(items.get(`slack:${elsewhere.id}`)!.answered, undefined, "a bot message in another conversation answers nothing here");
+  // The bot's messages never became judgment items themselves.
+  assert.equal(items.has(`slack:${botReply.id}`), false, "the bot reply stays out of the queue");
 });
 
 // A source may list a message late: an owner message that was sent before the ask must not mark it answered just because it

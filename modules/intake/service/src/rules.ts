@@ -140,6 +140,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   const m = ctx.marker(c);
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
   if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
+  // A person's ask of another bot, not the owner, is that bot's: neither a module rule nor a learned one files it for the owner.
+  if (ev.connection === "slack" && ev.data?.addressed_away_bot === true) return { action: "leave", why: "addressed to another bot" };
 
   for (const o of ["module", "learned", "builtin"] as const) for (const r of byOrigin(o)) if (hit(r.match, ev)) { const s = act(r, ev, ctx, c); if (s) return s; }
   return { action: "judge", why: "needs judgment" };
@@ -162,6 +164,8 @@ export const objectOf = (ev: Ev) => `${ev.connection}:${ev.object ?? ev.id}`;
 export function apply(store: Store, ev: Ev, s: Settled, now: number) {
   const c = conv(ev);
   store.markProcessed(objectOf(ev), now);
+  // A bot's message stays out of the queue, but its conversation keeps it: a later ask in that thread is answered by it.
+  if (ev.connection === "slack" && ev.bot === true) store.putReply({ id: `${ev.connection}:${ev.id}`, conv: c, refs: JSON.stringify(ev), at: now });
   if (s.rule !== undefined) store.hit(s.rule);
   store.count(s.action === "note" && s.judge ? "note+judge" : s.action, now);
   if (s.action === "route") {

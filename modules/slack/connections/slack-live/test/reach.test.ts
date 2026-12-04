@@ -80,6 +80,24 @@ describe("classification", () => {
     expect(toSourceEvent(env({ type: "message", bot_id: "B0X", channel: "C0OTHER01", ts: "8.2", text: `<@${BOT}> hi` }), OWNER, route)?.to_agent).toBeUndefined();
     expect(toSourceEvent(env({ type: "message", subtype: "message_changed", user: GUEST, channel: "C0OTHER01", ts: "8.3", text: `<@${BOT}> hi` }), OWNER, route)?.to_agent).toBeUndefined();
   });
+  it("a channel message naming another workspace bot and not the owner is marked as that bot's ask; naming ours or the owner leaves today's flags", () => {
+    const OTHER = "U0OTHERBT";
+    const away = { ...route, awayBot: (id: string) => id === OTHER };
+    const msg = (text: string, ts: string) => toSourceEvent(env({ type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts, text }), OWNER, away);
+    expect(msg(`<@${OTHER}> can you check?`, "1.1")).toMatchObject({ data: { addressed_away_bot: true } });
+    expect(msg(`<@${OTHER}> can you check?`, "1.2")?.to_agent).toBeUndefined();
+    // The owner is named too: this is the owner's, whatever else it names.
+    expect(msg(`<@${OTHER}> and <@${OWNER}> can you check?`, "1.3")?.data?.addressed_away_bot).toBeUndefined();
+    // One of our bots: exactly today's behaviour, no flag (a held item), even when another bot is named too.
+    expect(msg(`<@${BOT}> status?`, "1.4")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
+    expect(msg(`<@${BOT}> status?`, "1.4")?.data?.addressed_away_bot).toBeUndefined();
+    expect(msg(`<@${BOT}> and <@${OTHER}> status?`, "1.4b")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
+    // An id the table has no row for is unknown, never a suppression.
+    expect(msg(`<@U0UNKNOWN> look`, "1.5")?.data?.addressed_away_bot).toBeUndefined();
+    // A bot's own post and a DM are never a person's ask of another bot.
+    expect(toSourceEvent(env({ type: "message", bot_id: "B0X", channel: "C0OTHER01", ts: "1.6", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
+    expect(toSourceEvent(env({ type: "message", channel_type: "im", user: GUEST, channel: "D0GUEST01", ts: "1.7", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
+  });
 });
 
 const log = { info() {}, warn() {}, error() {} };
