@@ -30,21 +30,49 @@ const kernel = new Proxy({} as ReturnType<typeof kernelClient>, { get: (_, k) =>
 // The recipes as the active model provider runs them (a combo it can't run is swapped for its default, config.ts): re-read from the
 // kernel each tick, so a switch from Settings takes effect without restarting this service.
 let provider = "openrouter";
-let config = readConfig(env.CODE_REVIEW_SETTINGS, provider);
-for (const e of config.errors) log("WARNING: settings.code_review", { error: e });
+let configured = readConfig(env.CODE_REVIEW_SETTINGS, provider);
+for (const e of configured.errors) log("WARNING: settings.code_review", { error: e });
 async function refreshProvider() {
   try {
     const p = ((await kernel.call("GET", "/v1/provider")) as { provider?: string }).provider;
-    if (p && p !== provider) { provider = p; config = readConfig(env.CODE_REVIEW_SETTINGS, p); log("model provider changed: recipes re-fitted", { provider: p, swaps: config.swaps.length }); }
+    if (p && p !== provider) { provider = p; configured = readConfig(env.CODE_REVIEW_SETTINGS, p); log("model provider changed: recipes re-fitted", { provider: p, swaps: configured.swaps.length }); }
   } catch (e) { log("WARNING: couldn't read the model provider; recipes stay as they were", { err: String((e as Error).message).slice(0, 200) }); }
 }
+// The fleet's scope (the agents org) is reviewed with no entry of its own: the default entry (config.ts) for each fleet repo a feed
+// event names, and for every one the code host lists at the feed's start and after a gap. A listed entry in settings.code_review
+// overrides the default for its repo. Kept in memory: the start lists them again.
+const fleetOrg = (env.CODE_REVIEW_FLEET_ORG ?? "").toLowerCase();
+const fleetRepos = new Set<string>();
+let merged: { from: unknown; size: number; config: ReturnType<typeof readConfig> } | undefined;
+const config = (): ReturnType<typeof readConfig> => {
+  if (merged?.from === configured && merged.size === fleetRepos.size) return merged.config;
+  const listed = new Set(configured.repos.map((r) => r.repo));
+  const extra = [...fleetRepos].filter((r) => !listed.has(r));
+  const defaults = readConfig(JSON.stringify({ repos: extra.map((repo) => ({ repo })) }), provider);
+  const config = { ...configured, repos: [...configured.repos, ...defaults.repos], swaps: [...configured.swaps, ...defaults.swaps] };
+  merged = { from: configured, size: fleetRepos.size, config };
+  return config;
+};
+const inFleet = (repo: string) => !!fleetOrg && repo.startsWith(`${fleetOrg}/`);
+const fleetUrl = (env.CODE_REVIEW_FLEET_URL ?? "http://github:8100").replace(/\/+$/, "");
+const fleet = {
+  admit: (repo: string) => { if (!inFleet(repo) || fleetRepos.has(repo)) return false; fleetRepos.add(repo); log("reviewing a new fleet repo", { repo }); return true; },
+  discover: async () => {
+    try {
+      const r = await fetch(`${fleetUrl}/internal/fleet`, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(30_000) });
+      if (!r.ok) throw new Error(`github /internal/fleet: ${r.status}`);
+      for (const x of (await r.json() as { repos: string[] }).repos) fleet.admit(x.toLowerCase());
+    } catch (e) { log("the fleet's repos not listed; the feed's events still admit them", { err: String((e as Error).message).slice(0, 200) }); }
+  },
+};
 const facts = factEmitter(kernel, log);
 const dbFile = env.CODE_REVIEW_DB ?? "/data/code-review.sqlite";
 const engine = createEngine({
   db: new DatabaseSync(dbFile),
   // deepsec's records per repo, beside the database (never in the repo).
   deepsec: deepsecStore(join(dirname(dbFile), "deepsec")),
-  config: () => config,
+  config,
+  fleet,
   source: githubSource(env.CODE_REVIEW_GITHUB_URL ?? "http://github:8086", token),
   runner: kernelRunner(kernel),
   poster: kernelPoster(kernel, log),
@@ -81,7 +109,7 @@ const raw = () => { try { const v = JSON.parse(env.CODE_REVIEW_SETTINGS || "{}")
 const mcp = serveMcp(createMcp("code-review", configTools({
   raw, repos: () => engine.repos(), needs: () => engine.needs(), runs: (q) => engine.runs(q), oneoff: (b, asker) => engine.oneoff(b, asker), resolve: (b) => engine.resolve(b), findings: (r, n) => engine.openFindings(r, n), repoReview: (b) => engine.repoReview(b),
   batches: (q) => engine.batches(q), detail: (id) => engine.run(id) ?? (() => { throw new Error(`no review ${id}`); })(), report: (b) => engine.report(b), catalog: (q) => engine.catalogFor(q), available: (q) => engine.available(q), dismiss: (b) => engine.dismiss(b), provider: () => provider,
-  entry: (repo) => config.repos.find((r) => r.repo === repo) ?? readConfig(JSON.stringify({ repos: [{ repo }] }), provider).repos[0]!,
+  entry: (repo) => config().repos.find((r) => r.repo === repo) ?? readConfig(JSON.stringify({ repos: [{ repo }] }), provider).repos[0]!,
   file: async (changes, assertion) => {
     const r = await kernel.raw("POST", "/v1/settings/agent", { changes }, { "x-aidenhq-caller": assertion });
     if (r.status >= 300) throw new Error(`Refused: ${String(r.json?.error?.message ?? r.json?.error ?? r.status).slice(0, 1000)}`);
@@ -97,5 +125,5 @@ createServer(async (req, res) => {
   if (await serving.handle(req, res)) return;
   if (await mcp(req, res)) return;
   await api(req, res);
-}).listen(8098, "0.0.0.0", () => log("code-review listening", { port: 8098, repos: config.repos.length }));
+}).listen(8098, "0.0.0.0", () => log("code-review listening", { port: 8098, repos: config().repos.length }));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => void facts.flush().finally(() => process.exit(0)));

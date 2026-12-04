@@ -9,12 +9,14 @@ export type ReviewGate = (repo: string, number: number, head: string, live?: { b
 const ACTIONS = new Set(["failed", "not_posted", "spend_limit", "not_reviewed", "backlog"]);
 
 export function createReviewGate(o: { gated: string[]; url: string; key: () => string; fetchFn?: typeof fetch }): ReviewGate {
+  // `owner/name`, `owner/*` (every repo of an org) and `!owner/name` (a repo of such an org that code review doesn't gate).
   const gated = new Set(o.gated.map((r) => r.toLowerCase()));
+  const isGated = (repo: string) => !gated.has(`!${repo}`) && (gated.has(repo) || gated.has(`${repo.split("/")[0]}/*`));
   const fetchFn = o.fetchFn ?? fetch;
   // The same words for every failure, so a wait reported each pass reads (and keys) the same until code review answers.
   const unreachable = () => ({ wait: "code review can't be reached: the merge waits until it answers" });
   return async (repo, number, head, live = {}) => {
-    if (!gated.has(repo.toLowerCase())) return undefined;
+    if (!isGated(repo.toLowerCase())) return undefined;
     let r: Response;
     try {
       // The caller's live read of the PR (base branch, author association), where it has one: code review answers pending when its

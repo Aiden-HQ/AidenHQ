@@ -936,7 +936,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   settings.agents_org = fleetOrg;
   settings.github_sync_orgs = [...new Set([...[settings.github_orgs ?? []].flat(), fleetOrg].filter(Boolean))].join(",");
   // Derived: the repos whose merges ask code review's verdict, for the github module's merge queue.
-  settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review).join(",") : "";
+  settings.code_review_gated = enabled.includes("code-review") ? codeReviewGated(settings.code_review, fleetOrg).join(",") : "";
   // Derived: whether the ship module is on, for the github module's adopted-PR writes (absent: every write naming an adoption is refused).
   settings.ship_enabled = enabled.includes("ship") ? "1" : "";
   // Derived: listed repos where fleet work may merge, close and push outside the agents org and product repo: the Maintainer's (maintainer_repos) and Ship's (ship.repos keys), each while its module is on. Code review's list isn't one: it never merges.
@@ -1642,11 +1642,13 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 }
 
 /** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),
- * whose merges need its `aidenhq/review` status. An entry that doesn't parse fails the compile, never dropped. */
-export function codeReviewGated(cr: unknown): string[] {
+ * whose merges need its `aidenhq/review` status. An entry that doesn't parse fails the compile, never dropped. The fleet org's repos
+ * are reviewed with the default entry, which gates: `<org>/*`, minus (`!<repo>`) a listed repo whose own entry doesn't. */
+export function codeReviewGated(cr: unknown, fleetOrg = ""): string[] {
   const c = readCodeReview(JSON.stringify(cr ?? {}));
   if (c.errors.length) fail(`settings.code_review: ${c.errors.join("; ")}`);
-  return c.repos.filter(gatesAny).map((e) => e.repo);
+  const org = fleetOrg.toLowerCase();
+  return [...c.repos.filter(gatesAny).map((e) => e.repo), ...(org ? [`${org}/*`, ...c.repos.filter((e) => !gatesAny(e) && e.repo.startsWith(`${org}/`)).map((e) => `!${e.repo}`)] : [])];
 }
 
 /** Modules' setup fields: provided secrets with `setup: { label, pattern, help?, required?, address?, suggest? }` the owner gives in the board's setup flows; each is written to the vault once it matches its anchored pattern (`required` ones while the vault has none). Never a generated secret; each asked for by one module. */

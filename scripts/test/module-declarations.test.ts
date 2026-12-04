@@ -171,6 +171,7 @@ test("code review: a repo with a mandatory reviewer in any tier is gated (its st
   const c = (mandatory?: boolean) => ({ engine: "codex", model: "~a/b", effort: "low", ...(mandatory ? { mandatory } : {}) });
   const advice = { on_open: [c()], on_push: [] };
   assert.deepEqual(codeReviewGated({ repos: [{ repo: "Acme/App" }, { repo: "acme/lib", by_tier: { trivial: advice } }, { repo: "acme/docs", by_tier: { trivial: advice, standard: advice, sensitive: advice } }] }), ["acme/app", "acme/lib"]);
+  assert.deepEqual(codeReviewGated({ repos: [{ repo: "Fleet/quiet", by_tier: { trivial: advice, standard: advice, sensitive: advice } }] }, "Fleet"), ["fleet/*", "!fleet/quiet"], "the fleet org is gated by default; a listed repo of it that is not stays out");
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", on_open: [c(true)] }] }), /per tier now: by_tier/);
   assert.throws(() => codeReviewGated({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [c()], on_push: [c(true)] } } }] }), /needs a mandatory on_open one/);
 });

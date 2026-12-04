@@ -1,5 +1,5 @@
 name: code-review
-description: "Code Review: reviews pull requests on the repos you list, or one PR on request, and reviews a whole repository at a commit on request. Each moment (a PR opens, each push) runs a list of combos (engine: Codex, Claude Code or Codegenie; model; effort) in a credential-free box; each combo posts its own GitHub review, a write the AI reviewer approves, and its cost and findings are kept for later analysis. A repo review runs the ready-made options you pick (tools, upstream skills, deepsec) and publishes a report to Primer, private to you. Idle until a repo is added or a review is asked for: nothing runs or spends by itself."
+description: "Code Review: reviews pull requests on the fleet's own repos (the agents org, new ones included) and the repos you list, or one PR on request, and reviews a whole repository at a commit on request. Each moment (a PR opens, each push) runs a list of combos (engine: Codex, Claude Code or Codegenie; model; effort) in a credential-free box; each combo posts its own GitHub review, a write the AI reviewer approves, and its cost and findings are kept for later analysis. A repo review runs the ready-made options you pick (tools, upstream skills, deepsec) and publishes a report to Primer, private to you. Nothing runs or spends by itself beyond the PRs of those repos."
 license: MIT
 # Design: docs/design/code-review.md. The state service (service/) reads the listed repos' PRs from the github change feed and
 # github-mcp's internal read (as this module, never /mcp), runs each review as the kernel check job `code-review` (no credentials
@@ -76,11 +76,12 @@ check_jobs:
     spec: { base: sha, run: text, option: text, model: text, effort: text, ui: input }
     model: true
     result: true
-# The declaration is the grant: the event log answers only these kinds and the repos settings.code_review lists.
+# The declaration is the grant: the event log answers only these kinds. "*": the fleet's repos (the agents org) are reviewed with no entry of
+# their own, so an event for any repo reaches the service, which takes only the fleet's and the listed ones.
 subscribes:
   github:
     kind: [ pull_request.opened, pull_request.synchronize, pull_request.ready_for_review, pull_request.converted_to_draft, pull_request.edited, pull_request.closed, pull_request.reopened, issue_comment.created, pull_request_review_comment.created, github.resync ]
-    resource: { setting: code_review, path: "repos[].repo" }
+    resource: "*"
 facts:
   review.started: { subject: pr }
   review.ended: { subject: pr }
@@ -196,6 +197,8 @@ services:
         CODE_REVIEW_DB: /data/code-review.sqlite
         OWNER_TIMEZONE: "${settings.timezone}"
         CODE_REVIEW_SETTINGS: "${settings.code_review}"
+        CODE_REVIEW_FLEET_ORG: "${settings.github_fleet_org}"
+        CODE_REVIEW_FLEET_URL: http://github:8100
         CODE_REVIEW_TOKEN_FILE: ${secrets.code_review_token}
         CODE_REVIEW_SERVICE_KEY_FILE: ${secrets.code_review_service_key}
         AIDENHQ_KERNEL_URL: http://10.231.0.1:3130

@@ -16,7 +16,7 @@
 // ship module's (modules/ship): it reaches GitHub, code review's verdict and pr-tasks.json through /internal/ship/* here
 // (ship-routes.ts), with its own module token.
 import { existsSync, readFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { mergeable } from "./git-auth.ts";
 // github-mcp's built entry (the image builds it beside this tree): it starts both connections and hands back the owner's access.
 import { startGithubMcp } from "../../connections/github-mcp/dist/src/main.js";
@@ -101,7 +101,17 @@ const routeCaller = (url = "") => {
   const op = /^\/ops\/(\w+)/.exec(url)?.[1];
   return url.startsWith("/internal/ship/") ? "ship" : op ? `ops:${op}` : url.startsWith("/aidenhq/v1/apply/") ? "apply" : "codehost";
 };
-const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), () => ship(req, res).then((done) => done || handle(req, res))));
+// The fleet's repos (the agents org, the product and instance repos) for the modules that watch them by default (ship, code review): read at their
+// start and after a gap in the feed, never on a timer. A repo created later reaches them as a feed event.
+async function fleet(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
+  if (req.method !== "GET" || new URL(req.url ?? "/", "http://x").pathname !== "/internal/fleet") return false;
+  const auth = String(req.headers.authorization ?? "");
+  const ok = (await isModuleToken(kernelUrl, auth, "ship")) || (await isModuleToken(kernelUrl, auth, "code-review"));
+  if (!ok) return void res.writeHead(401).end(), true;
+  try { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ repos: await handle.managedRepos() })); } catch { res.writeHead(502).end(); }
+  return true;
+}
+const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), async () => (await fleet(req, res)) || (await ship(req, res)) || handle(req, res)));
 server.listen(Number(env.PORT ?? 8100), "0.0.0.0");
 // Queued Flow facts go to the kernel before exit (a hung kernel never blocks the shutdown past 5 s).
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => {
