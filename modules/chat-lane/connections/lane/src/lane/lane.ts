@@ -34,18 +34,47 @@ export const ACK = "On it: this needs a little longer. I'll follow up here.";
 /** Posted when the model's whole reply was model-format markup and nothing else, so a lane post is never empty or raw markup. */
 const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
 /** A call cut off by the output limit stops inside the argument it was writing: that payload is not the reply's words. */
-const CALL_OPEN = /<(?:tool_calls?|invoke|function_calls)\b[^<>]*>|(?:\uff5c|\|)DSML(?:\uff5c|\|)tool_calls\b[^<>]*>/i;
-const PAYLOAD_TAG = /<(arg_key|arg_value|parameter)\b[^<>]*>/gi;
-function beforeUnclosedArgument(text: string): string {
-  const call = CALL_OPEN.exec(text);
-  if (!call) return text; // a tag named in prose ("Wrap it in <parameter> tags.") is not a call
-  const from = call.index + call[0].length;
-  for (const m of text.slice(from).matchAll(PAYLOAD_TAG)) {
-    const at = from + m.index!;
-    const name = m[1]!.toLowerCase();
-    if (!new RegExp(`</${name}\\s*>`, "i").test(text.slice(at + m[0].length))) return text.slice(0, at);
+const CALL_OPEN = /<(?:tool_calls?|invoke|function_calls)\b[^<>]*>|(?:\uff5c|\|)?DSML(?:\uff5c|\|)?(?:tool_calls|function_calls)\b[^<>]*>/i;
+const ARG = /<(\/)?(?:[\uff5c|]*DSML[\uff5c|]*)?(arg_key|arg_value|parameter)\b[^<>]*>/iy;
+/** Fences the text closes: a fenced example is the reply's own words about a call, whatever it contains. */
+function fenceSpans(text: string): [number, number][] {
+  const spans: [number, number][] = [];
+  let from = -1;
+  for (const m of text.matchAll(/^[ \t]*(```|~~~)[^\n]*$/gm)) {
+    if (from < 0) from = m.index!;
+    else { spans.push([from, m.index! + m[0].length]); from = -1; }
   }
-  return text;
+  if (from >= 0) spans.push([from, text.length]);
+  return spans;
+}
+/** A tag the reply writes about rather than calls: escaped, fenced, in an inline code span, or on a quoted line. */
+function literalTag(text: string, at: number, fenced: [number, number][]): boolean {
+  if (/(^|[^\\])(\\\\)*\\$/.test(text.slice(Math.max(0, at - 32), at))) return true;
+  if (fenced.some(([a, b]) => at >= a && at < b)) return true;
+  const start = text.lastIndexOf("\n", at - 1) + 1;
+  const line = text.slice(start, at);
+  if (/^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*>/.test(line)) return true;
+  return (line.match(/`/g)?.length ?? 0) % 2 === 1;
+}
+/** The reply up to the argument a call was still writing when it was cut off. */
+function beforeUnclosedArgument(raw: string): string {
+  const call = CALL_OPEN.exec(raw);
+  if (!call) return raw; // a tag named in prose ("Wrap it in <parameter> tags.") is not a call
+  const fenced = fenceSpans(raw);
+  const open: { name: string; at: number }[] = [];
+  for (let at = raw.indexOf("<", call.index + call[0].length); at >= 0; at = raw.indexOf("<", at + 1)) {
+    if (literalTag(raw, at, fenced)) continue;
+    ARG.lastIndex = at;
+    const m = ARG.exec(raw);
+    if (!m) continue;
+    if (!m[1] && /\/\s*>$/.test(m[0])) continue; // self-closing: a complete argument
+    const name = m[2]!.toLowerCase();
+    if (m[1]) {
+      const i = open.findLastIndex((t) => t.name === name);
+      if (i >= 0) open.splice(i, 1);
+    } else open.push({ name, at });
+  }
+  return open.length ? raw.slice(0, open[0]!.at) : raw;
 }
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
@@ -283,21 +312,21 @@ export function makeLane(d: LaneDeps) {
         return;
       }
       if (wake !== undefined && /^skip\.?$/i.test(r.text)) return done("ok");
-      // The reply the owner would see: markup is not an answer, so the checks and the promise verdict read this, not the raw text.
-      const answer = sanitizeToolText(r.text).trim();
+      // The reply the owner would see: markup is not an answer, so the checks, the promise verdict and the post read this body.
+      const body = beforeUnclosedArgument(r.text);
+      const answer = sanitizeToolText(body).trim();
       // A continuation's reply is checked before it is sent: another promise is a failure, not a message.
       const promise = !tasked && !woke && Boolean(answer) && wake === undefined;
       if (c && (!answer || (promise && (await deferred(agent, ask, answer))))) {
         done("error", answer ? "promised again" : "no answer");
         return await failed(agent, c, answer ? "I only got as far as saying I was on it" : "no answer came out of it");
       }
-      const text = answer || NO_ANSWER;
       if (!first) d.store.firstSent(turnId, now());
       first = true;
       await ackPost; // a late "on it" never lands after the answer
       // On an app thread a reply that only promises leaves the viewer's ask open: the continuation's answer closes it.
       const interim = Boolean(agent.thread) && !c && promise && (await deferred(agent, ask, answer));
-      await send(agent, base, text, telegram, { answers: interim ? undefined : answered });
+      await send(agent, base, body || NO_ANSWER, telegram, { answers: interim ? undefined : answered });
       done("ok");
       d.log.info({ agent: agent.key, ms: now() - (c ? c.due_at : wake !== undefined ? now() : lastOwner!.at), steps: r.steps, tools: r.tools, ...(c ? { continued: c.id } : {}) }, "lane turn done");
       if (interrupted) d.store.setKv(`interrupted:${agent.key}`, "");

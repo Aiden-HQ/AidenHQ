@@ -165,6 +165,28 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
     expect(telegram.at(-1)).toBe(line);
   });
 
+  it("a fenced example with a self-closing parameter is the reply's own words and keeps its text", async () => {
+    const text = "Write it like this:\n```xml\n<tool_call>search<parameter name=\"query\"/>\n```\nand then save.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe(text);
+  });
+
+  it("a DSML argument cut off mid-payload never posts the payload", async () => {
+    const text = "Searching now.\n<｜DSML｜function_calls>\n<｜DSML｜invoke name=\"search\">\n<｜DSML｜parameter name=\"query\" string=\"true\">unfinished search query";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Searching now.");
+  });
+
   it("a <parameter> tag the reply names in prose keeps the words after it", async () => {
     const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "Wrap it in <parameter> tags." }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
     const store = openLaneStore(":memory:");
