@@ -4,6 +4,8 @@
 
 The fast chat lane: an agent with a `chat:` block answers its chat in seconds with a light model, one task per agent,
 whether you write on the board or to that agent's own Telegram bot. It also lets agents wake themselves later.
+An agent that owns an app also answers the people asking in that app (its asks and actions), one thread per person on the
+app's task, their words fenced as theirs and never the owner's ([access](../../docs/design/access.md#in-app-requests-and-roles)).
 
 ## Connect
 
