@@ -410,7 +410,9 @@ export function createService(o: Options) {
       const files: { path: string; text: string }[] = Array.isArray(a.files) ? a.files : [];
       const shown = [...files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`), ...(Array.isArray(a.delete) ? a.delete.map((p: string) => `--- ${p} (deleted)`) : [])].join("\n");
       const paths = [...files.map((f) => f.path), ...(Array.isArray(a.delete) ? a.delete.map(String) : [])];
-      return { state: { ...base, repo: s.slug, ref: String(a.branch), paths }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
+      const seeded = a.seed ? ` (created when absent, with the app starter${o.ci ? " and CI" : ""} on its default branch)` : "";
+      const sentence = paths.length ? `Publish the app's code to ${s.slug}${seeded} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}` : `Create ${s.slug} with the app starter${o.ci ? " and CI" : ""} on its default branch; nothing of the app's own yet.`;
+      return { state: { ...base, repo: s.slug, ref: String(a.branch), paths }, facts: { target: `${s.slug} ${a.branch}`, sentence, diff: shown } };
     }
     if (kind.endsWith(".create_repo")) {
       const repo = slugOf(a.repo).slug;

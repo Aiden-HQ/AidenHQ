@@ -13,8 +13,8 @@ const BRANCH = "main";
 const MODULE = "apps-platform";
 /** One file's bound in a proposal (module-proposal.ts PROPOSAL_LIMITS.file). */
 const FILE_MAX = 400_000;
-/** A file whose name says it holds a secret (an env file, a key, a credentials file), whatever its text looks like. */
-const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials[^/]*|[^/]*secrets?\.[^/]+)$/i;
+/** A credential file by its name (an env file, a key, a netrc), whatever its text looks like; source is judged by its text. */
+const SECRET_FILE = /(^|\/)(\.env[^/]*|[^/]*\.env|\.npmrc|\.netrc|\.git-credentials|[^/]*\.(pem|key|p12|pfx|jks)|id_(rsa|dsa|ecdsa|ed25519)|credentials\.json)$/i;
 
 /** `product`: the kernel's product checkout (the applied product), whose app starter a new app starts from and is seeded with. */
 export function createAppRepo(ask: Ask, product: string) {
