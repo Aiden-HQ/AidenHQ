@@ -78,6 +78,7 @@ export interface PageFacts {
   console?: string[];
   failed?: { type: string; url: string; why: string }[];
   sheets?: { href: string; applied: boolean }[];
+  png?: string; // the front page's desktop screenshot (base64), when it loaded
 }
 
 /** One page's facts → its findings. Hard only for a 5xx and a declared page that is missing or not HTML; what the render shows is a warning. */

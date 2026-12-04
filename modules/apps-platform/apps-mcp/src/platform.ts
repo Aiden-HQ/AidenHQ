@@ -503,6 +503,9 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
         const v = await viewTarget(app, t.service);
         const raw = await renderWith(v.network, CHECK_SCRIPT, { pages: p.render.map((x) => ({ path: x.path, url: at(v.host) + x.path })) }, CHECK_TIMEOUT_MS + 10_000, headers);
         facts = JSON.parse(secret ? raw.replaceAll(secret, "***") : raw);
+        // The newest desktop screenshot of the front page, as app_view keeps it (mcp.ts), for the board's Live stage.
+        const png = facts.pages.find((g) => g.path === "/")?.png;
+        if (png) store.putShot(app.name, Buffer.from(png, "base64"));
       } catch (e) {
         facts = { pages: [], error: String((e as Error).message ?? e) };
       }
