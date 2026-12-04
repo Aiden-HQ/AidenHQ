@@ -76,12 +76,12 @@ settings:
   github_fleet_org:
     title: Fleet's GitHub org
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}$'
-  # Orgs/users besides the fleet org the owner trusts: the apps platform builds apps from their repos and create_repo may create in them.
   # What the warehouse's velocity data (PR reviews, timeline, size, checks, releases, deployments, default-branch commits) covers: an org or user (all its repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of github_orgs and the fleet org. A newly covered repo gets 90 days of history within the background rate reserve (src_github.velocity_coverage shows progress).
   github_warehouse_coverage:
     title: Warehouse coverage
     default: []
     pattern: '^[A-Za-z0-9][A-Za-z0-9-]{0,38}(/[A-Za-z0-9._-]{1,100})?$'
+  # Orgs/users besides the fleet org the owner trusts: the apps platform builds apps from their repos and create_repo may create in them.
   github_orgs:
     title: Trusted GitHub orgs
     default: []

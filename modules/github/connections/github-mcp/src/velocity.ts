@@ -17,7 +17,7 @@ export const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
 });
 export const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
 export const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
-export const CI_CHECK = t("ci_check", ["repo", "head_sha", "check_id"], {
+export const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
   repo: "text", head_sha: "text", check_id: "text", pr_number: "integer", kind: "text", name: "text", app: "text", status: "text", conclusion: "text", started_at: "timestamptz", completed_at: "timestamptz",
 });
 export const RELEASE = t("gh_release", ["repo", "release_id"], { repo: "text", release_id: "text", tag: "text", name: "text", draft: "boolean", prerelease: "boolean", target_sha: "text", created_at_src: "timestamptz", published_at: "timestamptz", url: "text" });
@@ -35,15 +35,16 @@ const DAY = 86_400_000;
 export const BASELINE_DAYS = 90;
 /** A pass's time: its repos not reached stay due (their place is saved), so a slow pass never holds the sync open. */
 const BUDGET_MS = 10 * 60_000;
-/** Re-read behind a saved position: commits and checks lag a little; a draft release is published later; a deployment's status settles within a day. */
+/** Re-read behind a saved position: commits and checks lag a little; a deployment's status settles within a day. Releases are read back the whole baseline window each time (a draft can be published long after it was created; there are few). */
 const COMMIT_OVERLAP = 2 * 3_600_000;
-const RELEASE_OVERLAP = 7 * DAY;
 const DEPLOYMENT_OVERLAP = DAY;
 const RELDEP_EVERY = 3_600_000;
 const PR_BATCH = 20;
 const REPO_BATCH = 10;
 const WALK_PAGE = 25;
 const QUEUE_LIMIT = 400;
+const RUNNING_LIMIT = 100;
+const RUNNING_DAYS = 3;
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 const iso = (ms: number) => new Date(ms).toISOString().replace(/\.\d{3}Z$/, "Z");
 const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) && !/no-?reply/i.test(e) ? e.toLowerCase() : null);
@@ -51,17 +52,22 @@ const lower = (s: unknown) => (typeof s === "string" ? s.toLowerCase() : null);
 /** A rate limit the pass can't wait out (its deadline): the pass ends here and resumes next time, it isn't a failure. */
 const limited = (e: unknown) => (e as { need?: { cause?: string } })?.need?.cause === "rate_limited";
 
+// Node ids, not databaseId: GraphQL's Int is 32-bit and GitHub's check run, review and deployment ids no longer fit it.
+const REVIEW = `id state submittedAt author{login __typename ... on User{databaseId}} commit{oid}`;
+const ITEM_TYPES = `itemTypes:[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]`;
+const TIMELINE = `__typename
+    ... on ReviewRequestedEvent{id createdAt actor{login} requestedReviewer{__typename ... on User{login} ... on Team{slug}}}
+    ... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}}
+    ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}`;
+const CONTEXT = `__typename ... on CheckRun{id name status conclusion startedAt completedAt checkSuite{app{name}}} ... on StatusContext{context state createdAt}`;
+const PAGE = `pageInfo{hasNextPage endCursor}`;
 const PR_FIELDS = `number url title state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
   author{login __typename ... on User{databaseId}} mergedBy{login} labels(first:20){nodes{name}}
   fc: commits(first:1){totalCount nodes{commit{authoredDate committedDate}}}
-  hc: commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){nodes{__typename
-    ... on CheckRun{databaseId name status conclusion startedAt completedAt checkSuite{app{name}}} ... on StatusContext{context state createdAt}}}}}}}
-  reviews(first:100){nodes{databaseId state submittedAt author{login __typename ... on User{databaseId}} commit{oid}}}
-  timelineItems(first:100, itemTypes:[REVIEW_REQUESTED_EVENT, READY_FOR_REVIEW_EVENT, CONVERT_TO_DRAFT_EVENT, MERGED_EVENT, CLOSED_EVENT, REOPENED_EVENT]){nodes{__typename
-    ... on ReviewRequestedEvent{id createdAt actor{login} requestedReviewer{__typename ... on User{login} ... on Team{slug}}}
-    ... on ReadyForReviewEvent{id createdAt actor{login}} ... on ConvertToDraftEvent{id createdAt actor{login}}
-    ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}}}`;
-const PR_FRAGMENT = `fragment PR on PullRequest{${PR_FIELDS}} rateLimit{cost remaining}`;
+  hc: commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){${PAGE} nodes{${CONTEXT}}}}}}}
+  reviews(first:100){${PAGE} nodes{${REVIEW}}}
+  timelineItems(first:100, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}`;
+const PR_FRAGMENT = `fragment PR on PullRequest{${PR_FIELDS}}`;
 
 type Out = { table: Table; row: Row };
 
@@ -87,8 +93,8 @@ export function prRows(repo: string, n: any): Out[] {
     },
   });
   for (const r of n.reviews?.nodes ?? []) {
-    if (!r?.databaseId || !r.submittedAt) continue; // a pending review isn't submitted yet
-    out.push({ table: PR_REVIEW, row: { repo, pr_number: number, review_id: String(r.databaseId), reviewer: person(r.author), state: lower(r.state), submitted_at: r.submittedAt, commit_sha: r.commit?.oid ?? null } });
+    if (!r?.id || !r.submittedAt) continue; // a pending review isn't submitted yet
+    out.push({ table: PR_REVIEW, row: { repo, pr_number: number, review_id: String(r.id), reviewer: person(r.author), state: lower(r.state), submitted_at: r.submittedAt, commit_sha: r.commit?.oid ?? null } });
   }
   const kinds: Record<string, string> = { ReviewRequestedEvent: "review_requested", ReadyForReviewEvent: "ready_for_review", ConvertToDraftEvent: "convert_to_draft", MergedEvent: "merged", ClosedEvent: "closed", ReopenedEvent: "reopened" };
   for (const e of n.timelineItems?.nodes ?? []) {
@@ -99,8 +105,8 @@ export function prRows(repo: string, n: any): Out[] {
   const sha = head?.oid ?? n.headRefOid;
   for (const c of head?.statusCheckRollup?.contexts?.nodes ?? []) {
     if (!sha || !c) continue;
-    if (c.__typename === "CheckRun" && c.databaseId) {
-      out.push({ table: CI_CHECK, row: { repo, head_sha: sha, check_id: `run:${c.databaseId}`, pr_number: number, kind: "check_run", name: c.name ?? null, app: c.checkSuite?.app?.name ?? null, status: lower(c.status), conclusion: lower(c.conclusion), started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null } });
+    if (c.__typename === "CheckRun" && c.id) {
+      out.push({ table: CI_CHECK, row: { repo, head_sha: sha, check_id: `run:${c.id}`, pr_number: number, kind: "check_run", name: c.name ?? null, app: c.checkSuite?.app?.name ?? null, status: lower(c.status), conclusion: lower(c.conclusion), started_at: c.startedAt ?? null, completed_at: c.completedAt ?? null } });
     } else if (c.__typename === "StatusContext" && c.context) {
       const pending = c.state === "PENDING" || c.state === "EXPECTED";
       out.push({ table: CI_CHECK, row: { repo, head_sha: sha, check_id: `status:${c.context}`, pr_number: number, kind: "status", name: c.context, app: null, status: pending ? "pending" : "completed", conclusion: lower(c.state), started_at: null, completed_at: pending ? null : (c.createdAt ?? null) } });
@@ -120,12 +126,12 @@ export function commitRow(repo: string, c: any): Row {
 }
 
 export const releaseRow = (repo: string, r: any): Row => {
-  if (!r?.databaseId || !r.createdAt) throw new Error("malformed release");
-  return { repo, release_id: String(r.databaseId), tag: r.tagName ?? null, name: capText(r.name ?? null, 400).text, draft: !!r.isDraft, prerelease: !!r.isPrerelease, target_sha: r.tagCommit?.oid ?? null, created_at_src: r.createdAt, published_at: r.publishedAt ?? null, url: r.url ?? null };
+  if (!r?.id || !r.createdAt) throw new Error("malformed release");
+  return { repo, release_id: String(r.id), tag: r.tagName ?? null, name: capText(r.name ?? null, 400).text, draft: !!r.isDraft, prerelease: !!r.isPrerelease, target_sha: r.tagCommit?.oid ?? null, created_at_src: r.createdAt, published_at: r.publishedAt ?? null, url: r.url ?? null };
 };
 export const deploymentRow = (repo: string, d: any): Row => {
-  if (!d?.databaseId || !d.createdAt) throw new Error("malformed deployment");
-  return { repo, deployment_id: String(d.databaseId), environment: d.environment ?? null, sha: d.commit?.oid ?? null, created_at_src: d.createdAt, state: lower(d.latestStatus?.state), state_at: d.latestStatus?.createdAt ?? null };
+  if (!d?.id || !d.createdAt) throw new Error("malformed deployment");
+  return { repo, deployment_id: String(d.id), environment: d.environment ?? null, sha: d.commit?.oid ?? null, created_at_src: d.createdAt, state: lower(d.latestStatus?.state), state_at: d.latestStatus?.createdAt ?? null };
 };
 
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
@@ -143,8 +149,13 @@ const coverageName = (e: string) => e.toLowerCase();
 /** The coverage setting's entries (`org` or `owner/repo`), as the env carries them. */
 export const parseCoverage = (raw: string | undefined): string[] => (raw ?? "").split(",").map((s) => s.trim()).filter(Boolean);
 
-/** The repos of `org` the warehouse covers: no entry for it (or an empty setting) means all of its repos (forks and archived ones apart); named `org/repo` entries only those. */
-async function coveredRepos(gh: Gh, org: string, coverage: string[], log?: Pick<Logger, "info" | "warn">): Promise<Repo[]> {
+/**
+ * The repos of `org` the warehouse covers: no entry for it (or an empty setting) means all of its repos (forks and archived ones apart); named `org/repo` entries only those.
+ * `complete` is false when a named repo couldn't be read this time (a transient error): the caller then keeps every saved place instead of reading the gap as a removal.
+ */
+async function coveredRepos(gh: Gh, org: string, coverage: string[], deadline: number, log?: Pick<Logger, "info" | "warn">): Promise<{ repos: Repo[]; complete: boolean }> {
+  let complete = true;
+  const read = (path: string) => gh.request(org, "GET", path, undefined, { deadline });
   const mine = coverage.map(coverageName).filter((e) => e === org.toLowerCase() || e.startsWith(`${org.toLowerCase()}/`));
   const whole = !coverage.length || mine.includes(org.toLowerCase());
   const repos = new Map<string, Repo>();
@@ -155,40 +166,54 @@ async function coveredRepos(gh: Gh, org: string, coverage: string[], log?: Pick<
   };
   if (whole) {
     const acct = await gh.account(org);
-    for (let page = 1; page <= 30; page++) {
-      const list = await gh.request(org, "GET", `${acct.user ? `/users/${org}/repos?type=owner` : `/orgs/${org}/repos?type=all`}&per_page=100&page=${page}`);
-      const items: any[] = Array.isArray(list) ? list : [];
-      for (const r of items) if (!r.fork) add(r);
-      if (items.length < 100) break;
-    }
+    const list = async (path: string, only?: (r: any) => boolean) => {
+      let found = 0;
+      for (let page = 1; page <= 30; page++) {
+        const items: any[] = ((await read(`${path}&per_page=100&page=${page}`)) as any[] | undefined) ?? [];
+        for (const r of Array.isArray(items) ? items : []) if (!r.fork && (!only || only(r))) { add(r); found++; }
+        if (!Array.isArray(items) || items.length < 100) break;
+      }
+      return found;
+    };
+    if (!acct.user) await list(`/orgs/${org}/repos?type=all`);
+    // /users/<login>/repos shows a user's public repos only, even to that user: the signed-in user's own account lists through /user/repos, any other user publicly.
+    else if (!(await list(`/user/repos?affiliation=owner`, (r) => String(r.owner?.login).toLowerCase() === org.toLowerCase()))) await list(`/users/${org}/repos?type=owner`);
   }
   for (const e of mine) {
     if (e === org.toLowerCase() || repos.has(e)) continue;
-    try { add(await gh.request(org, "GET", `/repos/${e}`)); } catch (err) {
+    try { add(await read(`/repos/${e}`)); } catch (err) {
       if (limited(err)) throw err;
+      if (!/failed \(404\)/.test(String(err))) complete = false;
       log?.warn({ repo: e, err: String(err).slice(0, 200) }, "src_github velocity: a covered repo can't be read");
     }
   }
-  return [...repos.values()];
+  return { repos: [...repos.values()], complete };
 }
 
-type Opts = { now?: number; log?: Pick<Logger, "info" | "warn">; deadline?: number; pass?: { total?: number; fetched?: number; finished?: boolean } };
+type Opts = { coverage?: string[]; now?: number; log?: Pick<Logger, "info" | "warn">; deadline?: number; pass?: { total?: number; fetched?: number; finished?: boolean } };
 
 /**
  * One org's velocity pass. In order, each resumable from the repo's saved place: pull requests the issue sync saw change (a batched GraphQL
  * read of reviews, timeline, size and the head's checks), default-branch commits of repos that were pushed to, releases and deployments (hourly,
  * several repos per query), then the 90-day baseline walk of pull requests for repos still without one. Every write is an upsert keyed by GitHub's ids.
  */
-export async function syncVelocity(store: SourceStore, gh: Gh, org: string, coverage: string[], o: Opts = {}): Promise<number> {
+export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: Opts = {}): Promise<number> {
   const now = o.now ?? Date.now();
   const deadline = o.deadline ?? Date.now() + BUDGET_MS;
   const log = o.log;
-  const repos = await coveredRepos(gh, org, coverage, log);
+  let found;
+  try { found = await coveredRepos(gh, org, o.coverage ?? [], deadline, log); } catch (err) {
+    if (!limited(err)) throw err;
+    if (o.pass) Object.assign(o.pass, { finished: false });
+    log?.info({ org }, "src_github velocity: the rate reserve held back the repo list; the pass resumes next time");
+    return 0;
+  }
+  const { repos } = found;
   const scopeOf = (r: Repo) => `velocity:${r.full.toLowerCase()}`;
   const known = await store.scopesByPrefix(`velocity:${org.toLowerCase()}/`);
   const covered = new Set(repos.map(scopeOf));
   // A repo that left the coverage drops its place and coverage row; its data rows stay.
-  for (const scope of known.keys()) if (!covered.has(scope)) {
+  for (const scope of found.complete ? known.keys() : []) if (!covered.has(scope)) {
     await store.pool.query(`DELETE FROM src_github.scope WHERE scope = $1`, [scope]);
     await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(repo) = $1`, [scope.slice("velocity:".length)]);
   }
@@ -198,10 +223,30 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
   const over = () => Date.now() >= deadline;
   let cut = false;
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
-  const gql = async (query: string): Promise<any> => {
+  // `strict`: a read of one repo whose error would look like an empty answer (a null history or page) fails instead, so its place isn't saved past it.
+  const gql = async (query: string, strict = false): Promise<any> => {
     const res = await gh.request(org, "POST", "/graphql", { query }, { deadline, partial: true });
-    if (Array.isArray(res?.errors) && res.errors.length) log?.warn({ org, error: JSON.stringify(res.errors[0]).slice(0, 300) }, "src_github velocity: GitHub answered with errors");
+    if (Array.isArray(res?.errors) && res.errors.length) {
+      const error = JSON.stringify(res.errors[0]).slice(0, 300);
+      if (strict) throw new Error(`GitHub answered with errors: ${error}`);
+      log?.warn({ org, error }, "src_github velocity: GitHub answered with errors");
+    }
     return res;
+  };
+  /** The rest of a pull request's reviews, timeline events and head check contexts when GitHub paged them (each read gives 100). */
+  const complete = async (r: Repo, n: any) => {
+    const head = (conn: any) => conn?.pageInfo?.hasNextPage;
+    const more = async (conn: any, select: (after: string) => string, pick: (data: any) => any) => {
+      for (let pages = 0; head(conn) && pages < 20; pages++) {
+        const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequest(number:${Number(n.number)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } } rateLimit{cost remaining} }`, true)).data?.repository?.pullRequest);
+        if (!next) throw new Error("a pull request page was refused");
+        conn.nodes.push(...(next.nodes ?? []));
+        conn.pageInfo = next.pageInfo;
+      }
+    };
+    await more(n.reviews, (a) => `reviews(first:100, after:${a}){${PAGE} nodes{${REVIEW}}}`, (pr) => pr?.reviews);
+    await more(n.timelineItems, (a) => `timelineItems(first:100, after:${a}, ${ITEM_TYPES}){${PAGE} nodes{${TIMELINE}}}`, (pr) => pr?.timelineItems);
+    await more(n.hc?.nodes?.[0]?.commit?.statusCheckRollup?.contexts, (a) => `commits(last:1){nodes{commit{statusCheckRollup{contexts(first:100, after:${a}){${PAGE} nodes{${CONTEXT}}}}}}}`, (pr) => pr?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts);
   };
 
   const save = async (r: Repo) => {
@@ -215,7 +260,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
   /** A pull request's rows into the store; one that doesn't map is skipped (logged), never failing the rest. */
   const writePr = async (r: Repo, n: any, baseline: boolean): Promise<boolean> => {
     let rows: Out[];
-    try { rows = prRows(r.full, n); } catch (err) {
+    try {
+      if (n) await complete(r, n);
+      rows = prRows(r.full, n);
+    } catch (err) {
+      if (limited(err)) throw err;
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request was skipped");
       return false;
     }
@@ -228,10 +277,17 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
     const ready = repos.filter((r) => states.get(r.full)?.prs?.done);
     if (ready.length) {
       const byName = new Map(ready.map((r) => [r.full.toLowerCase(), r]));
+      const names = [...byName.keys()];
       const queue = (await store.pool.query(
         `SELECT i.repo, i.number FROM src_github.issue i LEFT JOIN src_github.pr_stat s ON s.repo = i.repo AND s.pr_number = i.number
          WHERE i.kind = 'pr' AND lower(i.repo) = ANY($1) AND i.source_updated_at >= $2 AND (s.pr_number IS NULL OR s.source_updated_at < i.source_updated_at)
-         ORDER BY i.source_updated_at DESC LIMIT ${QUEUE_LIMIT}`, [[...byName.keys()], new Date(now - BASELINE_DAYS * DAY).toISOString()])).rows as { repo: string; number: number }[];
+         ORDER BY i.source_updated_at DESC LIMIT ${QUEUE_LIMIT}`, [names, new Date(now - BASELINE_DAYS * DAY).toISOString()])).rows as { repo: string; number: number }[];
+      // A recent PR whose head still has a check running is read again (GitHub doesn't always touch the PR when CI finishes), until its checks have settled.
+      const running = (await store.pool.query(
+        `SELECT s.repo, s.pr_number AS number FROM src_github.pr_stat s WHERE lower(s.repo) = ANY($1) AND s.source_updated_at >= $2
+         AND EXISTS (SELECT 1 FROM src_github.ci_check c WHERE c.repo = s.repo AND c.pr_number = s.pr_number AND c.head_sha = s.head_sha AND c.status <> 'completed')
+         ORDER BY s.source_updated_at DESC LIMIT ${RUNNING_LIMIT}`, [names, new Date(now - RUNNING_DAYS * DAY).toISOString()])).rows as { repo: string; number: number }[];
+      for (const q of running) if (!queue.some((x) => x.repo.toLowerCase() === q.repo.toLowerCase() && x.number === q.number)) queue.push(q);
       for (let i = 0; i < queue.length && !over(); i += PR_BATCH) {
         const batch = queue.slice(i, i + PR_BATCH).filter((q) => byName.has(q.repo.toLowerCase()));
         const byRepo = new Map<string, number[]>();
@@ -240,7 +296,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
           const r = byName.get(name)!;
           return `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${nums.map((n) => `p${n}: pullRequest(number:${Number(n)}){...PR}`).join(" ")} }`;
         }).join("\n");
-        const res = await gql(`query{ ${body} } ${PR_FRAGMENT}`);
+        const res = await gql(`query{ ${body} rateLimit{cost remaining} } ${PR_FRAGMENT}`);
         for (const [k, [name, nums]] of [...byRepo].entries()) {
           for (const n of nums) await writePr(byName.get(name)!, res.data?.[`r${k}`]?.[`p${n}`] ?? null, false);
         }
@@ -262,7 +318,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
         for (;;) {
           const res = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ defaultBranchRef{ target{ ... on Commit{
               history(first:100, since:${JSON.stringify(since)}${after ? `, after:${JSON.stringify(after)}` : ""}){ pageInfo{hasNextPage endCursor}
-                nodes{ oid message messageHeadline authoredDate committedDate author{ email user{login} } associatedPullRequests(first:1){nodes{number}} } } } } } } rateLimit{cost remaining} }`);
+                nodes{ oid message messageHeadline authoredDate committedDate author{ email user{login} } associatedPullRequests(first:1){nodes{number}} } } } } } } rateLimit{cost remaining} }`, true);
           const hist = res.data?.repository?.defaultBranchRef?.target?.history;
           for (const node of hist?.nodes ?? []) {
             try { await put(COMMIT, commitRow(r.full, node), first); if (!top || node.committedDate > top) top = node.committedDate; } catch (err) {
@@ -293,8 +349,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
       if (over()) { cut = true; break; }
       const batch = due.slice(i, i + REPO_BATCH);
       const page = (kind: "releases" | "deployments") => kind === "releases"
-        ? `releases(first:50, orderBy:{field:CREATED_AT, direction:DESC}, after:$AFTER){pageInfo{hasNextPage endCursor} nodes{databaseId tagName name isDraft isPrerelease createdAt publishedAt url tagCommit{oid}}}`
-        : `deployments(first:50, orderBy:{field:CREATED_AT, direction:DESC}, after:$AFTER){pageInfo{hasNextPage endCursor} nodes{databaseId environment createdAt commit{oid} latestStatus{state createdAt}}}`;
+        ? `releases(first:50, orderBy:{field:CREATED_AT, direction:DESC}, after:$AFTER){pageInfo{hasNextPage endCursor} nodes{id tagName name isDraft isPrerelease createdAt publishedAt url tagCommit{oid}}}`
+        : `deployments(first:50, orderBy:{field:CREATED_AT, direction:DESC}, after:$AFTER){pageInfo{hasNextPage endCursor} nodes{id environment createdAt commit{oid} latestStatus{state createdAt}}}`;
       const fetchPage = async (rs: Repo[], kind: "releases" | "deployments", afters: Map<string, string | null>) => {
         const q = rs.map((r, k) => `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${page(kind).replace("$AFTER", afters.get(r.full) ? JSON.stringify(afters.get(r.full)) : "null")} }`).join("\n");
         const res = await gql(`query{ ${q} rateLimit{cost remaining} }`);
@@ -314,7 +370,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
           for (const { r, conn } of results) {
             const s = states.get(r.full)!;
             const through = s[kind]?.through;
-            const stop = through ? Date.parse(through) - (kind === "releases" ? RELEASE_OVERLAP : DEPLOYMENT_OVERLAP) : now - BASELINE_DAYS * DAY;
+            const stop = through && kind === "deployments" ? Date.parse(through) - DEPLOYMENT_OVERLAP : now - BASELINE_DAYS * DAY;
             if (!conn) { pending.delete(r.full); continue; } // a repo GitHub wouldn't answer for: left as it was, tried again next hour
             let reachedOld = false;
             for (const node of conn?.nodes ?? []) {
@@ -350,7 +406,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, cove
         let res;
         try {
           res = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${WALK_PAGE}, orderBy:{field:UPDATED_AT, direction:DESC}${walk.after ? `, after:${JSON.stringify(walk.after)}` : ""}){
-              pageInfo{hasNextPage endCursor} nodes{...PR} } } } ${PR_FRAGMENT}`);
+              pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`, true);
         } catch (err) {
           if (limited(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");

@@ -53,7 +53,7 @@ rate-limit wait or a restart resumes where it stopped. `src_github.velocity_cove
 | `pr_stats` | pull request | `repo`, `pr_number`, `url`, `title`, `labels`, `author`, `state` (open, closed, merged), `draft`, `created_at_src`, `merged_at`, `closed_at`, `merged_by`, size `additions`, `deletions`, `changed_files`, `commit_count`, `first_commit_authored_at` / `first_commit_committed_at` (git's dates of the PR's first commit), `head_sha`, `base_ref`, `merge_commit_sha`, `source_updated_at`. Times are the PR's GitHub timestamps. |
 | `pr_reviews` | submitted review | `repo`, `pr_number`, `review_id`, `reviewer` (login), `state` (approved, changes_requested, commented, dismissed), `submitted_at`, `commit_sha`. Pending reviews aren't here. |
 | `pr_timeline` | PR event | `kind` review_requested (`subject` = reviewer login or team slug), ready_for_review, convert_to_draft, merged, closed, reopened; `actor`; `at` (GitHub's). |
-| `checks` | check run or status on a PR head | `repo`, `head_sha`, `check_id`, `pr_number`, `kind` (check_run, status), `name`, `app`, `status`, `conclusion`, `started_at`, `completed_at` (GitHub's: CI time = completed_at - started_at). The head as last read; a rerun is a new `check_id`. |
+| `checks` | check run or status on a PR head | `repo`, `head_sha`, `check_id`, `pr_number`, `kind` (check_run, status), `name`, `app`, `status`, `conclusion`, `started_at`, `completed_at` (GitHub's: CI time = completed_at - started_at). The head as last read (a PR whose check is still running is read again for up to 3 days until it settles); a rerun is a new `check_id`; two PRs on one head each have their rows. |
 | `releases` | release | `tag`, `name`, `draft`, `prerelease`, `target_sha`, `created_at_src`, `published_at`, `url`. |
 | `deployments` | GitHub deployment | `environment`, `sha`, `created_at_src`, `state` (the latest status) and `state_at` (its time). |
 | `commits` | default-branch commit | `sha`, `author_login`, `author_email` (the commit's address as given, null for a noreply one), `authored_at`, `committed_at`, `pr_number` (GitHub's association), `is_revert` (message starts `Revert "` or says `This reverts commit`), `message_line`. Read by `committed_at`: a commit merged in with an older date than the last read is only in `pr_stats`. |
@@ -61,6 +61,8 @@ rate-limit wait or a restart resumes where it stopped. `src_github.velocity_cove
 
 Every view also carries `baseline`, `first_seen_at`, `ingested_at` (ours) and `seq`. People are matched by login and by an email the
 source gave (`commits.author_email`, `users.email`); an address is never guessed.
+
+Ids are GitHub's node ids (review, check, release, deployment). Reads go as the owner's sign-in, like the rest of `src_github` (GraphQL reads can't go as the App), so a repo only the App can read isn't covered.
 
 **Rate cost.** A PR's reviews, timeline, size and head checks are one GraphQL read, 20 PRs per query (about 1 point each query: GraphQL
 cost counts connections, not nodes). Commits are one query per pushed-to repo per read (up to 2 points per 100 commits); releases and

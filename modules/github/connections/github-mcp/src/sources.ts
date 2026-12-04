@@ -321,6 +321,7 @@ async function retireOrg(store: SourceStore, org: string, scopes: string[], log:
     // Org names are case-insensitive and a config's spelling can change: passes may be recorded under either, so mark both (folded).
     const spellings = [...new Set([org, org.toLowerCase()])];
     for (const name of spellings) for (const kind of ["org", "velocity"]) await store.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, now(), 0, NULL, 'retired')`, ["github", `${kind}:${name}`]);
+    await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(split_part(repo, '/', 1)) = $1`, [org.toLowerCase()]); // its data rows stay; it just isn't covered any more
     for (const scope of scopes) await store.pool.query(`DELETE FROM src_github.scope WHERE scope = $1`, [scope]);
   } catch (err) {
     // The next tick sees the scope rows still there and retires the org then; one org never stops the others' passes.
@@ -354,7 +355,7 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
       }
       // The velocity data (velocity.ts) after the org's issues and PRs, its own recorded pass: a failure here never costs the next org its sync.
       try {
-        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, coverage, { log, pass }));
+        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, { coverage, log, pass }));
       } catch (err) {
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github velocity failed");
       }
