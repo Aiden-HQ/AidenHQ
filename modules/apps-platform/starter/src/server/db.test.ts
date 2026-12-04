@@ -31,7 +31,7 @@ test("migrations run once, in file order, and a second start applies nothing", a
   writeFileSync(join(dir, "003_more.sql"), "INSERT INTO items VALUES (2, 'second');")
   expect(await migrate(on(pg), dir)).toEqual(["003_more.sql"]) // only the new file
   expect((await pg.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => (r as { name: string }).name)).toEqual(["001_create_items.sql", "002_add_note.sql", "003_more.sql"])
-})
+}, 30_000) // the file's first PGlite boot loads its WASM: about 7 s on a busy CI runner
 
 test("a failing migration leaves nothing behind and is retried at the next start; no folder is no migrations", async () => {
   const pg = new PGlite()
