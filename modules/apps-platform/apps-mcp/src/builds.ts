@@ -34,6 +34,7 @@ export function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.
   const u = BuildUpdate.parse(raw);
   // A finished build is history: a request for the same app under another task, or after it left the list, starts a new record.
   if (prev?.stage === "live" && ((u.task && u.task !== prev.task) || now - prev.updated_at > LIVE_KEPT_MS)) prev = undefined;
+  if (prev && prev.stage !== "live" && u.task && u.task !== prev.task) throw new Error(`${u.name} is already being built under ${prev.task}: one active build per app`);
   if (prev?.builder && u.builder && u.builder !== prev.builder) throw new Error(`${u.name} is already being built by ${prev.builder === "claude" ? "the owner's Claude" : "the fleet"}: one builder per app`);
   const next = { ...prev, ...Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined)), ...(u.checks || prev?.checks ? { checks: { code: false, review: false, setup: false, live: false, ...prev?.checks, ...u.checks } } : {}), updated_at: now } as Partial<BuildRow> & { name: string };
   for (const k of ["title", "task", "builder"] as const) if (!next[k]) throw new Error(`${k} is required on the first update of ${u.name}`);

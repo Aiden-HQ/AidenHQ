@@ -43,6 +43,7 @@ describe("app_build_update", () => {
     // One builder per name; a pick must be one of the designs; others can't write; the first update names its builder.
     expect((await as("app-maintainer", "app_build_update", { ...start, builder: "claude" })).json).toMatch(/one builder per app/);
     expect((await as("ui-designer", "app_build_update", { name: "velocity", picked: "Nope" })).json).toMatch(/not one of the designs/);
+    expect((await as("app-maintainer", "app_build_update", { ...start, task: "WOR-99" })).json).toMatch(/one active build per app/);
     expect((await as("intruder", "app_build_update", { name: "velocity", stage: "live" })).error).toBe(true);
     expect((await as("app-maintainer", "app_build_update", { name: "fresh", title: "Fresh" })).json).toMatch(/task is required/);
 
