@@ -33,8 +33,9 @@ export interface Pin { kind: string; name: string; package: string; version?: st
 // What the `# apt-source:` lines above the next apt install hold: `sources` are the repositories (`url suite component`) its
 // pins are dated from, in order; `repo` is whether a third-party repository is among them (an unpinned install beside it is a problem).
 // `hint` is the declaration a pin without one is told to add; `apt` collects the file's declaration problems (see `scanFile`).
-interface State { sources: string[]; repo: boolean; hint: string; apt: string[] }
-const emptyState = (apt: string[], hint = suggestion()): State => ({ sources: [], repo: false, hint, apt });
+// `added` is whether an earlier command of the stage (or file) wrote a repository: it outlives the install that reads it.
+interface State { sources: string[]; repo: boolean; added: boolean; hint: string; apt: string[] }
+const emptyState = (apt: string[], hint = suggestion()): State => ({ sources: [], repo: false, added: false, hint, apt });
 
 const DOCKERFILE = /(^|\/)(Dockerfile|Containerfile)[^/]*$|\.dockerfile$/i;
 const COMPOSE = /(^|\/)(docker-)?compose[^/]*\.ya?ml$/;
@@ -205,7 +206,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
     installs = true;
     for (const a of args.filter((x) => !x.startsWith("-") && !x.startsWith("./") && !x.startsWith("/") && !x.startsWith("$"))) {
       const [pkg, ver] = a.split("=") as [string, string | undefined];
-      if (!ver) { if (state.repo || m.index! > added) state.apt.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
+      if (!ver) { if (state.repo || state.added || m.index! > added) state.apt.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
       else if (!state.sources.length) {
         // One report per line: every pin on it needs the same declaration.
         if (!undeclared) state.apt.push(`${at}: apt pin ${pkg}=${ver} declares no source: add a line above it, \`${state.hint}\` (its distro's own pockets) or \`# apt-source: <repository url> <suite> <component>\``);
@@ -216,6 +217,8 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   }
   // The declarations belong to the install they sit above.
   if (installs) { state.sources = []; state.repo = false; }
+  if (added !== Infinity) state.added = true;
+  if (/\brm\b[^;&|]*\/etc\/apt\/sources\.list\.d\/|add-apt-repository\s+(?:-r\b|--remove\b)/.test(cmd)) state.added = false;
   for (const m of cmd.matchAll(/https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/([^/\s"'$]+)\//g)) {
     pins.push({ kind: "github-release", name: m[1]!, package: m[1]!, version: m[2], at });
   }
@@ -396,10 +399,22 @@ export function scanFile(path: string, text: string): { pins: Pin[]; problems: s
           else pins.push({ kind: "github-action", name: action.split("/").slice(0, 2).join("/"), package: action.split("/").slice(0, 2).join("/"), version: uses[2], sha: ref, at: at(i + 1) });
         }
       }
-      if (WORKFLOW.test(path)) { declareSource(l, at(i + 1), state); commands(l, at(i + 1), state, pins, problems); }
     });
-  } else if (SHELL.test(path)) {
+  }
+  if (SHELL.test(path)) {
     for (const { n, text: l } of logical(text)) { declareSource(l, at(n), state); commands(l, at(n), state, pins, problems); }
+  } else if (WORKFLOW.test(path)) {
+    // A workflow's lines one by one (a `run:` block is indented YAML, so no here-document delimiter matches), joined across
+    // `\` continuations. A job is a fresh runner: a repository added in one step is not a later job's.
+    const lines = text.split("\n");
+    for (let i = 0; i < lines.length; i++) {
+      let l = lines[i]!;
+      const n = i + 1;
+      while (/\\\s*$/.test(l) && i + 1 < lines.length) l = l.replace(/\\\s*$/, " ") + lines[++i]!.trim();
+      declareSource(l, at(n), state);
+      commands(l, at(n), state, pins, problems);
+      if (/^\s{0,4}[\w-]+:\s*$/.test(l)) state.added = false;
+    }
   }
   if (SHELL.test(path) || CODE.test(path)) {
     // Digest-pinned images named in scripts and code (e.g. a scanner or renderer image): dated when they change.
@@ -459,7 +474,8 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt) 
     try {
       return await lookup("apt", p.name, { version: p.version, source });
     } catch (e) {
-      if (!(e as FetchError).notListed && (e as FetchError).noIndex !== true) throw e;
+      // A 404 index is a suite the host doesn't carry; a 403 or any other failure is an unreadable source, which fails.
+      if (!(e as FetchError).notListed && !((e as FetchError).noIndex && (e as FetchError).status === 404)) throw e;
     }
   }
   throw new Error(`${p.name}=${p.version}: no declared apt source lists it`);

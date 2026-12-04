@@ -225,6 +225,19 @@ test("pins: apt sources are declared per Docker stage, distro pockets or a repos
   assert.match(added("echo 'deb https://v.example/apt s main' > \"/etc/apt/sources.list.d/v.list\" && apt-get install -y tool")[0], /apt install tool after/);
   assert.deepEqual(added("echo 'add-apt-repository later' && apt-get install -y tool"), []);
   assert.deepEqual(added("add-apt-repository --remove ppa:x/y && apt-get install -y tool"), []);
+  // A repository written by an earlier RUN of the stage still makes a later unpinned install a problem.
+  assert.match(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt[0], /apt install tool after/);
+  // A workflow's `run:` text is read across `\` continuations.
+  const wf = scanFile(".github/workflows/a.yml", "    steps:\n      - run: |\n          # apt-source: ubuntu noble\n          sudo apt-get install -y \\\n            jq=1.6-2.1\n");
+  assert.deepEqual([wf.apt, wf.pins.map((p) => p.name)], [[], ["jq"]]);
+  // An indented `cat <<EOF` in a run block doesn't swallow the rest of the workflow; removing the repository ends the requirement.
+  assert.equal(scanFile(".github/workflows/a.yml", "      - run: |\n          cat <<EOF > f\n          x\n          EOF\n          npm i -g a@1.0.0\n").pins.length, 1);
+  assert.deepEqual(scanFile("Dockerfile", "RUN echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list\nRUN rm /etc/apt/sources.list.d/v.list\nRUN apt-get install -y tool\n").apt, []);
+  // A 404 index is skipped, a 403 is an unreadable source and fails.
+  const idx = (status: number) => async () => { throw Object.assign(new Error("x"), { noIndex: true, status }); };
+  const two = { kind: "apt", name: "t", package: "t", version: "1", at: "x", sources: ["a", "b"] };
+  await assert.rejects(dateApt(two, idx(403)));
+  await assert.rejects(dateApt(two, idx(404)), /no declared apt source/);
   // A declaration inside a shell heredoc is read like any other.
   const heredoc = scanFile("Dockerfile", "RUN bash <<'EOF'\n# apt-source: debian bookworm\napt-get install -y tool=1.0\nEOF\n");
   assert.deepEqual([heredoc.apt, heredoc.pins.map((p) => p.name)], [[], ["tool"]]);
