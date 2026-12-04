@@ -25,10 +25,14 @@ export function staleSources(rows: SourceRow[], t: number): { key: string; reaso
 }
 /** Sources whose scope is one scanned target and whose error column carries that target's finding ("image not inventoried"), not a failed pass. */
 const PER_TARGET_ERRORS = new Set(["security"]);
-type FailingScope = { source: string; scope: string; error: string; since: string | null };
-/** Scopes still running whose every pass for a day has failed: a source with one working scope looks fine to staleSources, so a scope failing alone would go unnoticed. The error is the ingest's own text (it can quote GitHub or a site), so it reaches the Steward only fenced. */
-export function failingScopes(rows: FailingScope[]): { key: string; reason: string }[] {
-  return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, reason: `source src_${x.source}, scope ${x.scope}: every pass has failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
+type FailingScope = { source: string; scope: string; error: string; since: string | null; passes?: number };
+/** Scopes still running whose last `passes` have all failed (at least two, and every one for a day): a source with one working
+ * scope looks fine to staleSources, so a scope failing alone would go unnoticed. `passes` is the true count, so a scope that
+ * stopped being sync'd after a couple of failures does not read as "every pass has failed" forever. The error is the ingest's
+ * own text (it can quote GitHub or a site), so it reaches the Steward only fenced. */
+export function failingScopes(rows: FailingScope[]): { key: string; reason: string; refresh?: boolean }[] {
+  // `refresh`: the failed-pass count grows while the scope keeps failing, so an already-open incident takes the new reason.
+  return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, refresh: true, reason: `source src_${x.source}, scope ${x.scope}: ${x.passes ? `its last ${x.passes} passes have` : "every pass has"} failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
 type Reader = { reader: string; connection: string; routine?: string; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };
@@ -532,6 +536,26 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i && exempt(i) ? undefined : i?.identifier ?? id;
     };
   };
+  /** Task ids the control plane answered 404 for, and when: a deleted task's state row can outlive it until the kernel's
+   * reconcile confirms it gone, so remembering the verdict (for an hour) keeps the next tick from re-opening the key the read
+   * just retired. */
+  const taskGone = new Map<string, number>();
+  const GONE_MS = HOUR_MS;
+  /** The incidents a check still finds, minus an already-open one whose task is definitively gone: its own read answers 404 (or
+   * an empty body). Any other failure is unknown, so the incident stays. At most MAX_LOOKUPS reads a pass, rotating through the
+   * tasks across passes so a backlog larger than one pass still reaches every one. */
+  const stillFound = (group: string, taskOf: (key: string) => string) => async (found: Incident[]): Promise<Incident[]> => {
+    const t = now();
+    for (const [id, when] of taskGone) if (t - when > GONE_MS) taskGone.delete(id);
+    const kept = found.filter((i) => !taskGone.has(taskOf(i.key)));
+    const tasks = [...new Set(kept.map((i) => taskOf(i.key)))];
+    const start = tasks.length ? (taskReadsAt.get(group) ?? 0) % tasks.length : 0;
+    taskReadsAt.set(group, start + MAX_LOOKUPS);
+    const checked = tasks.length ? Array.from({ length: Math.min(MAX_LOOKUPS, tasks.length) }, (_, n) => tasks[(start + n) % tasks.length]!) : [];
+    const verdicts = await Promise.all(checked.map(async (id) => [id, await d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404)] as const));
+    for (const [id, g] of verdicts) if (g) taskGone.set(id, t);
+    return kept.filter((i) => !taskGone.has(taskOf(i.key)));
+  };
   const routines = async () => everyCompany<RoutineRow>(d.kernel, "routines");
   // Whether a task an agent made (its creator never changes): kept across passes, so each pass reads at most MAX_LOOKUPS new
   // handbacks and every one is reached in turn. A failed read is not kept.
@@ -539,6 +563,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   /** Handbacks whose task couldn't be read, until when they are raised unread (a failed read backs off, so later ones get read). */
   const unreadUntil = new Map<string, number>();
   let unresumedAt = 0; // where the next `unresumed` pass starts in its list, so a bounded pass reaches every eligible wait
+  const taskReadsAt = new Map<string, number>(); // per check, where its next gone-task lookup starts: a backlog past a pass's budget still reaches every task
   let jobCache = new Map<string, JobRow[]>(); // one check run's job reads, shared by `component` and `run`
   const jobsOf = async (agent: string) => {
     let jobs = jobCache.get(agent);
@@ -692,7 +717,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         else if (i.reason === "failed") out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task}: its last run failed ${mins(age(i.since, t))} ago and nothing has run, been filed or waited on it since` });
         else out.push({ key: keyOf(i), reason: `task ${i.identifier ?? i.task} idle for ${mins(age(i.since, t))} with nothing running, filed or waiting on it (${slug(i.reason)})` });
       }
-      return out;
+      return stillFound("stuck", (key) => key.split(":")[0]!)(out);
     },
     async gate() {
       return reviewGateStalls((await openStates()).filter((i) => !exempt({ identifier: i.identifier, originKind: i.origin })), now());
@@ -762,7 +787,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         if (why === "handback" && agentMade.get(i.task) === false) continue;
         out.push({ key: i.task, reason: `task ${i.identifier ?? i.task} has ${JUDGEMENTS[why]} for ${mins(age(since, t))} (${why})` });
       }
-      return out;
+      return stillFound("judgement", (key) => key)(out);
     },
     async unstarted() {
       const t = now();
