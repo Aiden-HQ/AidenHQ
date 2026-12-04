@@ -30,8 +30,9 @@ type FailingScope = { source: string; scope: string; error: string; since: strin
  * scope looks fine to staleSources, so a scope failing alone would go unnoticed. `passes` is the true count, so a scope that
  * stopped being sync'd after a couple of failures does not read as "every pass has failed" forever. The error is the ingest's
  * own text (it can quote GitHub or a site), so it reaches the Steward only fenced. */
-export function failingScopes(rows: FailingScope[]): { key: string; reason: string }[] {
-  return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, reason: `source src_${x.source}, scope ${x.scope}: ${x.passes ? `its last ${x.passes} passes have` : "every pass has"} failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
+export function failingScopes(rows: FailingScope[]): { key: string; reason: string; refresh?: boolean }[] {
+  // `refresh`: the failed-pass count grows while the scope keeps failing, so an already-open incident takes the new reason.
+  return rows.filter((x) => !PER_TARGET_ERRORS.has(x.source)).map((x) => ({ key: `${x.source}:${x.scope}`, refresh: true, reason: `source src_${x.source}, scope ${x.scope}: ${x.passes ? `its last ${x.passes} passes have` : "every pass has"} failed since ${x.since ? `its last good pass at ${x.since}` : "it started"}; the latest error:\n${fence(x.error, "ingest.error")}` }));
 }
 
 type Reader = { reader: string; connection: string; routine?: string; seen_at?: string; after: number | null; read_at: string | null; read?: boolean; unknown?: boolean; waiting: number; oldest: string | null; skipped?: number; gap?: { at: string; why: string } };

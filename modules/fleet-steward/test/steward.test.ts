@@ -589,6 +589,20 @@ test("spend: today above twice the prior days' average names its top components 
   assert.deepEqual(spendSpike({ usage: [...["2026-11-20", "2026-11-21", "2026-11-22"].map((d) => day(d, 1)), day("2026-11-23", 9)] }, t), [], "below the floor");
 });
 
+test("an open failing-scope incident takes the new failed-pass count on the next poll", async () => {
+  const kv = kvOf();
+  const t = Date.parse("2026-11-23T12:00:00Z");
+  const scope = (passes) => [{ source: "github", scope: "org:acme", error: "boom", since: null, passes }];
+  let passes = 2;
+  const source = async () => failingScopes(scope(passes));
+  await tick(kv, { source }, async () => true, async () => {}, new Date(t));
+  assert.match(detectorState(kv).open["source:github:org:acme"].reason, /its last 2 passes have failed/);
+  passes = 5;
+  await tick(kv, { source }, async () => true, async () => {}, new Date(t + 300_000));
+  assert.match(detectorState(kv).open["source:github:org:acme"].reason, /its last 5 passes have failed/);
+  assert.equal(detectorState(kv).recovered.length, 0);
+});
+
 test("a scope short in its last two completed passes is one finding naming its counts", () => {
   const [f, ...rest] = shortScopes([{ source: "hubspot", scope: "contacts", total: 5000, fetched: 200 }]);
   assert.equal(rest.length, 0);
