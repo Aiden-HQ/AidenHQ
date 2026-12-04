@@ -51,5 +51,8 @@ describe("app_build_update", () => {
     const live = store.build("velocity")!;
     expect(store.builds(live.updated_at + 6 * 24 * 3600_000).map((b) => b.name)).toEqual(["velocity"]);
     expect(store.builds(live.updated_at + 8 * 24 * 3600_000)).toEqual([]);
+    // A later request for the same app (another task, even by another builder) starts a fresh record.
+    expect((await as("app-maintainer", "app_build_update", { ...start, task: "WOR-9", builder: "claude" })).json).toMatchObject({ stage: "plan", builder: "claude", task: "WOR-9" });
+    expect(store.build("velocity")!.pr).toBeUndefined();
   });
 });

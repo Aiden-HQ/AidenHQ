@@ -10,7 +10,7 @@ You are the owner's own Claude, building a first version in AidenHQ's format. It
 
 Phases:
 
-1. **Understand.** Create the build record that the Apps page shows: `app_build_update` with `name`, `title`, `does`, `task` (create one with `create_task`); keep it current with each phase below (`stage`: plan, design, build, live). Brainstorm: who it is for, what they do in it, what "done" looks like. Write the plan's outline back to the owner, publish it as a Primer document the owner can comment on, and send `plan_url`. Set `stage` as you move: design while the owner picks a wireframe, build while you build (`pr` once opened), live once it runs.
+1. **Understand.** Brainstorm: who it is for, what they do in it, what "done" looks like. Write the plan's outline back to the owner.
 2. **Look first.** The facts pages (the last pages of this guide) list the instance's existing apps and teammates. If one fits, propose extending it instead and stop unless the owner still wants a new one.
 3. **Research.** Prior art, and the data available: the sources' columns, `source_sample` rows, the connection tools it would call (read or write).
 4. **Design.** Write the plan (below), then wireframes the owner can see (HTML mockups rendered locally, or as an artifact), checked against the design-system guidelines and checklist in this guide. The owner picks one.
@@ -25,6 +25,8 @@ The plan is one page: what it is for, screens, its own data, sources, calls (rea
 An app is a module (manifest, owning agent, routines) plus its code in its own repository. Put the module's files in `files` with an `apps:` entry naming `own_repo: <fleet org>/<name>` (the kit's app template shows the shape), and the app's code in `app_files`, by path in that repository (start from the kit's `starter/…` files; its `bun.lock` and config dotfiles are part of it). `propose_module` then files the module card and opens a pull request on the app's repository (created when absent) that CI, code review and ship take from there; it returns both. A newer proposal closes the earlier open one. The module card holds only the module.
 
 To improve an existing app or module, read its current files with `build_kit` and `module: <name>` (the module's as `module/…`, its repository's as `app/…`, with the head to send as `app_base`), change them, and propose again: `files` replaces the module's files; for the app, `app_files` holds the added or changed files, `app_delete` the paths to remove, and `app_base` the head you read (a moved head is refused: read it again).
+
+When you build it yourself, report to the Apps page: once the plan's outline exists, create the build record with `app_build_update` (`name`, `title`, `does`, and `task`, made with `create_task`), publish the plan as a Primer document the owner can comment on and send its `plan_url`. Keep `stage` current: design while the owner picks a wireframe, build while you build (`pr` once opened), live once the module lands and the app runs.
 
 Without a local build (claude.ai), do phases 1 to 4 with the owner and send the plan to the App builder with `ask`; it builds the module.
 

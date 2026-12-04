@@ -705,7 +705,7 @@ export function createMcp(d: McpDeps) {
       "write",
       async (a) => {
         const b = await call("POST", "/api/apps/builds", a);
-        return out(`${b.title}: ${b.stage}.`, { build: b });
+        return out(`Recorded ${a.name} at stage ${b.stage}.`, { build: b });
       },
     );
 
