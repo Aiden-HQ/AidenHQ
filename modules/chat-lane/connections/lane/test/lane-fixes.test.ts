@@ -92,7 +92,14 @@ describe("a turn's own send never carries tool-call markup", () => {
       "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>",
     ];
     let n = 0;
-    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: bodies[n++] }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    // The promise judge is its own request (`JUDGE` is the system message): answer FINAL without consuming a turn's body, so
+    // each turn really gets the markup-only reply it is meant to test.
+    const gw = await serve((req, res) => { let body = ""; req.on("data", (c) => (body += c)).on("end", () => {
+      const judge = body.includes("You check one chat reply");
+      const text = judge ? "FINAL" : bodies[n++]!;
+      res.writeHead(200, { "content-type": "text/event-stream" });
+      res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`);
+    }); });
     const store = openLaneStore(":memory:");
     const m = memChat();
     const telegram: string[] = [];
@@ -209,6 +216,61 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
     expect(m.texts().at(-1)).toBe("Use `<tool_call>` to start. The tag takes a name attribute.");
   });
 
+  it("a call cut off inside its JSON payload after the tool name never posts the payload", async () => {
+    const text = "Here you go\n<tool_call>glean{\"query\":\"unfinished search";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Here you go");
+  });
+
+  it("a call cut off inside a <tool_calls> wrapper's nested call never posts the payload", async () => {
+    const text = "Here you go\n<tool_calls>\n<tool_call>glean{\"query\":\"unfinished search query";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Here you go");
+  });
+
+  it("a four-backtick fence keeps a three-backtick line and a call-looking example inside it", async () => {
+    const text = "Write it like this:\n````md\n```xml\n<tool_call>search<arg_value>example\n```\n````\nand then save.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe(text);
+  });
+
+  it("a complete JSON call with no closing tag keeps the answer written after it", async () => {
+    const text = "Here you go\n<tool_call>search{\"query\":\"HR\"}\nI couldn't find the directory.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Here you go\nI couldn't find the directory.");
+  });
+
+  it("a tool tag quoted with double backticks is not a call, so a later named <parameter> keeps its words", async () => {
+    const text = "Use ``<tool_call>`` to start. The <parameter> tag takes a name attribute.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Use ``<tool_call>`` to start. The tag takes a name attribute.");
+  });
+
   it("a <parameter> tag the reply names in prose keeps the words after it", async () => {
     const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "Wrap it in <parameter> tags." }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
     const store = openLaneStore(":memory:");
@@ -217,6 +279,105 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
     m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
     await lane.poke("aria");
     expect(m.texts().at(-1)).toBe("Wrap it in tags.");
+  });
+});
+
+describe("the lane's own notice survives an ask that quotes markup", () => {
+  it("a failed continuation quotes a blockquoted call in the ask but keeps the retry instruction whole", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    store.owe("aria", "continue", "> <tool_call>search<arg_value>query", Date.now(), Date.now());
+    await lane.poke("aria");
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("Retrying in a minute.");
+    expect(line).toContain("Couldn't finish");
+  });
+});
+
+describe("a notice quotes an ask in its final context, the same on the board and in Telegram", () => {
+  it("a retry notice for a blockquoted call carries the same text to both channels, with no markup in either", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}\n\n`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    store.owe("aria", "continue", "> <tool_call>search<arg_value>query", Date.now(), Date.now());
+    await lane.poke("aria");
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("Couldn't finish");
+    expect(line).toContain("Retrying in a minute.");
+    expect(line).not.toContain("<tool_call>");
+    expect(line).not.toContain("<arg_value>");
+    expect(telegram.at(-1)).toBe(line);
+  });
+
+  it("a stall notice for a blockquoted call carries the same text to both channels", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    store.owe("aria", "task", "> <tool_call>search<arg_value>query", Date.now() - 3600_000, Date.now() - 3600_000, undefined, "WOR-9");
+    await lane.tick();
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("it may have stalled");
+    expect(line).not.toContain("<tool_call>");
+    expect(line).not.toContain("<arg_value>");
+    expect(telegram.at(-1)).toBe(line);
+  });
+});
+
+describe("the lane's own stall notice quotes the ask but survives markup in it", () => {
+  it("a stalled task's notice keeps its text when the ask quotes a bare <tool_call>{", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    store.owe("aria", "task", "What does <tool_call>{ mean?", Date.now() - 3600_000, Date.now() - 3600_000, undefined, "WOR-9");
+    await lane.tick();
+    const line = m.texts().at(-1)!;
+    expect(line).toContain("No result yet on");
+    expect(line).toContain("it may have stalled");
+    expect(line).not.toContain("<tool_call>");
+    expect(telegram.at(-1)).toBe(line);
+  });
+});
+
+describe("a background task's follow-up carries no tool markup on either path", () => {
+  it("chat_send's Telegram copy is sanitised like its board copy", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    const sent = await lane.followUp("aria", "Here you go\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>", "WOR-9");
+    expect(sent.ok).toBe(true);
+    expect(m.texts().at(-1)).toBe("Here you go");
+    expect(telegram.at(-1)).toBe("Here you go");
+  });
+
+  it("a follow-up that is only markup is refused, so the task is not settled on a stand-in", async () => {
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const telegram: string[] = [];
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: { ...agent, telegramToken: "tok" } }), gatewayUrl: "http://127.0.0.1:1", laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async (_a, text) => void telegram.push(text) });
+    const owed = store.owe("aria", "task", "find the HR directory", Date.now() - 60_000, Date.now() - 60_000, undefined, "WOR-9");
+    const sent = await lane.followUp("aria", "<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>", "WOR-9");
+    expect(sent.ok).toBe(false);
+    expect(m.texts()).toEqual([]);
+    expect(telegram).toEqual([]);
+    expect(store.due("task", Date.now() + 3600_000 * 24).some((r) => r.id === owed)).toBe(true); // still awaits a real answer
+  });
+});
+
+describe("a wake whose reply is SKIP plus a stray call stays silent", () => {
+  it("no board post for a SKIP the sanitiser would leave alone", async () => {
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "SKIP\n<tool_call>glean<arg_key>query</arg_key><arg_value>{}</arg_value></tool_call>" }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    await lane.wake("aria", "the offsite moved", "42");
+    expect(m.texts()).toEqual([]);
   });
 });
 

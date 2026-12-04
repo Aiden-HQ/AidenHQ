@@ -38,15 +38,23 @@ const CALL_ROOT = new Set(["tool_call", "tool_calls", "function_calls", "invoke"
 const CALL_ARG = new Set(["arg_key", "arg_value", "parameter"]);
 /** Any call element tag, DSML spelling included, attributes or a self-closing slash allowed. */
 const CALL_TAG = /<(\/)?(?:[\uff5c|]*DSML[\uff5c|]*)?([a-z_]+)\b[^<>]*?(\/)?>/giy;
-/** Fences the text closes: a fenced example is the reply's own words about a call, whatever it contains. */
+/**
+ * Fences the text closes: a fenced example is the reply's own words about a call, whatever it contains. A fence closes only on a
+ * line of its own marker character, at least as long as the opening run, so a four-backtick fence keeps a three-backtick line
+ * inside it (and an unclosed fence runs to the end).
+ */
 function fenceSpans(text: string): [number, number][] {
   const spans: [number, number][] = [];
-  let from = -1;
-  for (const m of text.matchAll(/^[ \t]*(```|~~~)[^\n]*$/gm)) {
-    if (from < 0) from = m.index!;
-    else { spans.push([from, m.index! + m[0].length]); from = -1; }
+  let open: { at: number; mark: string; len: number } | undefined;
+  for (const m of text.matchAll(/^[ \t]*(`{3,}|~{3,})[^\n]*$/gm)) {
+    const run = m[1]!;
+    if (!open) { open = { at: m.index!, mark: run[0]!, len: run.length }; continue; }
+    if (run[0] === open.mark && run.length >= open.len && m[0].trim() === run) {
+      spans.push([open.at, m.index! + m[0].length]);
+      open = undefined;
+    }
   }
-  if (from >= 0) spans.push([from, text.length]);
+  if (open) spans.push([open.at, text.length]);
   return spans;
 }
 /** A tag the reply writes about rather than calls: escaped, fenced, in an inline code span, or on a quoted line. */
@@ -56,7 +64,10 @@ function literalTag(text: string, at: number, fenced: [number, number][]): boole
   const start = text.lastIndexOf("\n", at - 1) + 1;
   const line = text.slice(start, at);
   if (/^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*>/.test(line)) return true;
-  return (line.match(/`/g)?.length ?? 0) % 2 === 1;
+  // A code span opens with a backtick run and closes with the next run of the same length, so ``<tool_call>`` is literal too.
+  let span: number | undefined;
+  for (const m of line.matchAll(/(?<!\\)`+/g)) span = span === undefined ? m[0].length : span === m[0].length ? undefined : span;
+  return span !== undefined;
 }
 /**
  * The reply up to the argument a call was still writing when it was cut off.
@@ -85,7 +96,46 @@ function beforeUnclosedArgument(raw: string): string {
   const call = open.findIndex((t) => CALL_ROOT.has(t.name));
   if (call < 0) return raw; // no call open at the end: nothing was cut off mid-call
   const arg = open.findIndex((t, i) => i > call && CALL_ARG.has(t.name));
-  return arg >= 0 ? raw.slice(0, open[arg]!.at) : raw;
+  if (arg >= 0) return raw.slice(0, open[arg]!.at);
+  // The OpenAI/Nous spelling carries its arguments as JSON after the tool's name (`<tool_call>glean{"query":…`) with no
+  // argument tags. The innermost open call is the one whose payload is being written, so a `<tool_calls>` wrapper does not hide
+  // it. A balanced payload is a whole call: only it goes, and the prose after it is the reply's own words. An unbalanced one
+  // was cut off by the output limit, so the rest of the text is its payload and the call's tag is where the reply ends.
+  for (let i = open.length - 1; i >= call; i--) {
+    if (!CALL_ROOT.has(open[i]!.name)) continue;
+    const from = raw.indexOf(">", open[i]!.at) + 1;
+    const json = jsonPayload(raw, from);
+    if (json === undefined) continue; // no JSON payload after this call: it is not the spelling that writes one
+    // The call goes whole: the line break the reply put before it goes too, and the prose after it keeps its own break, so
+    // "Here you go\n<call>{…}\nThe answer." reads as "Here you go\nThe answer.".
+    const head = raw.slice(0, open[i]!.at).replace(/[ \t]*\r?\n$/, "");
+    const tail = raw.slice(json).replace(/^[ \t]+/, "");
+    return head + (head && tail && !tail.startsWith("\n") ? "\n" : "") + tail;
+  }
+  return raw;
+}
+/** Where a call's JSON payload ends (just past the balanced value), or the reply's length when it was cut off, or undefined
+ * when no JSON payload follows. Strings and escapes are respected, so a `}` inside an argument value never closes it early. */
+function jsonPayload(raw: string, from: number): number | undefined {
+  const lead = /^[ \t]*[\w.:-]*[ \t]*/.exec(raw.slice(from, from + 200))?.[0];
+  if (lead === undefined) return undefined;
+  const at = from + lead.length;
+  if (raw[at] !== "{" && raw[at] !== "[") return undefined;
+  const closing: Record<string, string> = { "{": "}", "[": "]" };
+  const stack: string[] = [];
+  let quoted = false;
+  for (let i = at; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === "{" || ch === "[") stack.push(closing[ch]!);
+    else if (ch === stack.at(-1)) { stack.pop(); if (!stack.length) return i + 1; }
+  }
+  return raw.length; // cut off inside the payload: everything after the call's tag is its unfinished arguments
 }
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
@@ -165,7 +215,10 @@ export function makeLane(d: LaneDeps) {
     // A notice the lane adds to a cut-off partial is its own prose, kept after the model text's sanitised edge; a body of only markup
     // becomes a plain line, never an empty one.
     const own = sanitizeToolText(beforeUnclosedArgument(text)).trim();
-    const body = [own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n");
+    // The body is sanitised once more as the whole text that will be posted, so the board's copy (the kernel sanitises it again)
+    // and Telegram's copy carry the same words: an ask quoted after its leading ">" loses the quote context the first pass
+    // relied on, and a tag that survived there would otherwise reach Telegram raw.
+    const body = sanitizeToolText([own || (text.trim() ? NO_ANSWER : ""), x.notice].filter(Boolean).join("\n\n")).trim();
     await d.chat.reply(agent, key, body, x.answers, x.firstFor);
     if (agent.thread && x.answers) answeredLines.add(x.answers);
     if (telegram) await deliver(agent, body);
@@ -218,15 +271,18 @@ export function makeLane(d: LaneDeps) {
   }
 
   async function failed(agent: LaneAgent, c: Owed, reason: string): Promise<void> {
-    const ask = c.ask.length > 80 ? `${c.ask.slice(0, 80)}…` : c.ask;
+    // The quoted ask is the owner's own words, not model output: it is sanitised on its own, and the lane's own instruction
+    // text goes in `notice`, so neither a pasted `<tool_call>` in the ask nor that sanitising can eat the retry notice.
+    const said = sanitizeToolText(beforeUnclosedArgument(c.ask)).trim().replace(/\s+/g, " ");
+    const ask = said.length > 80 ? `${said.slice(0, 80)}…` : said;
     const key = `o${c.id}-${c.attempts}`;
     if (c.attempts + 1 < CONTINUE_TRIES) {
       d.store.retryAt(c.id, now() + RETRY_MS);
-      await send(agent, key, `Couldn't finish "${ask}" yet (${reason}). Retrying in a minute.`, true);
+      await send(agent, key, "", true, { notice: `Couldn't finish "${ask}" yet (${reason}). Retrying in a minute.` });
     } else {
       d.store.settle(c.id, now());
       // On an app thread this is the last word on the ask: it answers it, so the app stops waiting.
-      await send(agent, key, `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.`, true, { answers: agent.thread ? c.answers ?? undefined : undefined });
+      await send(agent, key, "", true, { answers: agent.thread ? c.answers ?? undefined : undefined, notice: `Couldn't finish "${ask}" (${reason}). Ask me again, or ask me to make it a background task.` });
     }
     d.log.warn({ agent: agent.key, owed: c.id, attempt: c.attempts + 1, reason }, "lane continuation failed");
   }
@@ -310,7 +366,9 @@ export function makeLane(d: LaneDeps) {
       });
       clearTimeout(ack);
       const done = (status: "ok" | "error", error?: string) => d.store.endTurn(turnId, { steps: r.steps, tools: r.tools, status, ...(error ? { error } : {}) }, now());
-      if (r.incomplete && !(wake !== undefined && /^skip\.?$/i.test(r.text))) {
+      // A wake's SKIP is judged on what would be posted: `SKIP` followed by a stray call is still a silent wake.
+      const answer = sanitizeToolText(beforeUnclosedArgument(r.text)).trim();
+      if (r.incomplete && !(wake !== undefined && /^skip\.?$/i.test(answer))) {
         done("error", `incomplete: ${r.incomplete}`);
         if (tasked) return await settleFiled({ agent, c, wake, ask, turnId, telegram, answered, filed, first });
         if (c) return await failed(agent, c, `the answer was cut off (${r.incomplete})`);
@@ -322,10 +380,9 @@ export function makeLane(d: LaneDeps) {
         d.log.warn({ agent: agent.key, incomplete: r.incomplete }, "lane turn cut off");
         return;
       }
-      if (wake !== undefined && /^skip\.?$/i.test(r.text)) return done("ok");
+      if (wake !== undefined && /^skip\.?$/i.test(answer)) return done("ok");
       // The reply the owner would see: markup is not an answer, so the checks, the promise verdict and the post read this body.
       const body = beforeUnclosedArgument(r.text);
-      const answer = sanitizeToolText(body).trim();
       // A continuation's reply is checked before it is sent: another promise is a failure, not a message.
       const promise = !tasked && !woke && Boolean(answer) && wake === undefined;
       if (c && (!answer || (promise && (await deferred(agent, ask, answer))))) {
@@ -450,12 +507,18 @@ export function makeLane(d: LaneDeps) {
       void schedule(agent).catch(() => {}); // the failure reaches each queued wake through fail()
       return ran;
     },
-    async followUp(agentKey: string, text: string, task?: string): Promise<void> {
+    async followUp(agentKey: string, text: string, task?: string): Promise<{ ok: boolean; reason?: string }> {
       const agent = d.agents()[agentKey];
       if (!agent) throw new Error(`${agentKey} has no fast lane`);
-      await d.chat.reply(agent, `f${randomUUID()}`, text);
+      // The same normalisation as a turn's post: a background answer carrying tool-call markup never reaches the board or Telegram.
+      const body = sanitizeToolText(beforeUnclosedArgument(text)).trim();
+      // `chat_send` is the background run's answer: an answer that is only markup is no answer, so the task stays open for a
+      // real one (and its stall notice) instead of settling on the stand-in line.
+      if (!body) return { ok: false, reason: "that text is only tool-call markup: send the answer in words" };
+      await d.chat.reply(agent, `f${randomUUID()}`, body);
       d.store.settleTasks(agentKey, now(), task); // it is on the board: a Telegram failure below must not read as a stall
-      await deliver(agent, text);
+      await deliver(agent, body);
+      return { ok: true };
     },
     /** On start, turns a restart cut off (last hour): an unanswered message gets its turn again; one already told "on it" is owed as a continuation (unless one is owed). */
     async resume(): Promise<void> {
@@ -488,9 +551,11 @@ export function makeLane(d: LaneDeps) {
           d.store.settle(t.id, now());
           continue;
         }
-        const ask = t.ask.length > 80 ? `${t.ask.slice(0, 80)}…` : t.ask;
+        const ask = sanitizeToolText(beforeUnclosedArgument(t.ask)).trim().replace(/\s+/g, " ");
+        const said = ask.length > 80 ? `${ask.slice(0, 80)}…` : ask;
         try {
-          await send(agent, `s${t.id}`, `No result yet on "${ask}" from my background task; it may have stalled. I'll post here if it finishes.`, true);
+          // The notice is the lane's own words, so it goes in `notice` and is never run through the model-text clipper.
+          await send(agent, `s${t.id}`, "", true, { notice: `No result yet on "${said}" from my background task; it may have stalled. I'll post here if it finishes.` });
           d.store.settle(t.id, now());
         } catch (e) {
           d.log.warn({ agent: t.agent, err: (e as Error).message }, "lane stall notice failed; retried next tick");

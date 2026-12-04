@@ -129,8 +129,8 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
       const key = Object.values(lane.agents()).find((x) => x.id === caller.id)?.key ?? "";
       if (!key) return json({ ok: false, reason: "you have no fast-lane chats" });
       // Always the caller's own chat: there is no other to name. The caller's task (its assertion) is the task this answers.
-      await lane.lane.followUp(key, a.text, caller.task);
-      return json({ ok: true });
+      const sent = await lane.lane.followUp(key, a.text, caller.task);
+      return json(sent.ok ? { ok: true } : { ok: false, reason: sent.reason });
     },
   );
   return server;
