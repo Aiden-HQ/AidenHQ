@@ -712,13 +712,24 @@ export class MeetingService {
     const edited = new Set(candidates.filter((c) => fits(eventsById.get(c.event_id)!, ev.endMs!, false)).map((c) => c.event_id));
     const titleDate = ev.dateHint;
     const editDate = localParts(ev.endMs, this.cfg.timezone).date;
+    const explicit = candidates.filter((c) => c.explicit_link);
+    const soleExplicit = explicit.length === 1 ? explicit[0]! : undefined;
+    // A file attached to an event is that meeting's document however much later it was written, but
+    // only while no other occurrence of the same series fits the edit time: then the edit belongs to
+    // the later occurrence and last week's note must not be overwritten.
+    const attached = (id: string): boolean => {
+      if (!soleExplicit || id !== soleExplicit.event_id) return false;
+      const series = eventsById.get(id)?.series_id;
+      return series === undefined || ![...edited].some((other) => other !== id && eventsById.get(other)?.series_id === series);
+    };
+    const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
     // even when that is none of the offered ones (a window centred on the stale title offers only last
     // week). Otherwise last week's event would auto-match and its note be overwritten.
-    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter((c) => edited.has(c.event_id));
-    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id));
+    if (titleDate !== undefined && titleDate !== editDate) return candidates.filter(keep);
+    const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached(id));
     if (!contradicts) return candidates;
-    return candidates.filter((c) => edited.has(c.event_id));
+    return candidates.filter(keep);
   }
 
   private carryForward(s: SourceRow): Record<string, unknown> | undefined {

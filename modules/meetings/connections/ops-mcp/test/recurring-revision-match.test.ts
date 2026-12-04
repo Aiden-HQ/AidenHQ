@@ -778,4 +778,94 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const decision = env.app.db.prepare("SELECT explanation FROM match_decisions WHERE source_id = ?").get(second) as { explanation: string };
     expect(decision.explanation).toContain("Carried forward");
   });
+
+  it("keeps an attached event when the note is edited a day later (AidenHQ#2746)", async () => {
+    const env = makeEnv({ cfg: { timezone: "America/Los_Angeles" } });
+    env.now.ms = Date.parse("2025-10-24T20:00:00Z");
+    const notes = env.app.meetings.storeDriveDocument({
+      file_id: "drive_notes_1",
+      title: "Internal Cascade working session - 2025/10/23 14:57 PDT - Notes by Gemini",
+      modified_time: "2025-10-24T11:26:00-07:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const session = event({
+      id: "evt_cascade",
+      title: "Internal Cascade working session",
+      start: "2025-10-23T15:00:00-07:00",
+      end: "2025-10-23T16:00:00-07:00",
+      attendees: people("Alex", "Dana Example"),
+      attachments: [
+        {
+          title: "Internal Cascade working session - Notes by Gemini",
+          file_id: "drive_notes_1",
+          url: "https://docs.google.com/document/d/drive_notes_1",
+        },
+      ],
+    });
+    const other = event({
+      id: "evt_other",
+      title: "Something else",
+      start: "2025-10-24T11:00:00-07:00",
+      end: "2025-10-24T12:00:00-07:00",
+      attendees: people("Alex"),
+    });
+
+    const m = (await env.app.meetings.match({
+      source_id: notes.source_id,
+      calendar_status: "ok",
+      events: [session, other],
+      hints: { title_guesses: ["Internal Cascade working session"], people: ["Dana Example"] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.status).toBe("matched");
+    expect(m.event_id).toBe("evt_cascade");
+  });
+
+  it("does not let the attachment win when a later occurrence of the same series fits the edit", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-08T16:00:00+01:00");
+    const week1 = event({
+      id: "evt_series_w1",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_series_1", url: "https://docs.google.com/document/d/drive_series_1" },
+      ],
+    });
+    const week2 = event({
+      id: "evt_series_w2",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [week1, week2],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_series_w1");
+    const onWeek1 = env.app.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
+         WHERE src.id = ? AND ms.meeting_id IN (SELECT id FROM meetings WHERE calendar_event_id = 'evt_series_w1')`,
+      )
+      .get(doc.source_id) as { n: number };
+    expect(onWeek1.n).toBe(0);
+  });
 });
