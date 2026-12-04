@@ -187,6 +187,28 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
     expect(m.texts().at(-1)).toBe("Searching now.");
   });
 
+  it("a bare DSML invoke cut off inside its parameter never posts the payload", async () => {
+    const text = "Searching now.\n<｜DSML｜invoke name=\"search\">\n<｜DSML｜parameter name=\"query\" string=\"true\">unfinished search query";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Searching now.");
+  });
+
+  it("a tool tag the reply quotes in inline code is not a call, so a later named <parameter> keeps its words", async () => {
+    const text = "Use `<tool_call>` to start. The <parameter> tag takes a name attribute.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "how do I write the call?", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Use `<tool_call>` to start. The tag takes a name attribute.");
+  });
+
   it("a <parameter> tag the reply names in prose keeps the words after it", async () => {
     const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text: "Wrap it in <parameter> tags." }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
     const store = openLaneStore(":memory:");

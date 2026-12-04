@@ -33,9 +33,11 @@ const TASK_GRACE_MS = 30 * 60_000;
 export const ACK = "On it: this needs a little longer. I'll follow up here.";
 /** Posted when the model's whole reply was model-format markup and nothing else, so a lane post is never empty or raw markup. */
 const NO_ANSWER = "I couldn't get to an answer on that one. Could you rephrase, or shall I look into it properly?";
-/** A call cut off by the output limit stops inside the argument it was writing: that payload is not the reply's words. */
-const CALL_OPEN = /<(?:tool_calls?|invoke|function_calls)\b[^<>]*>|(?:\uff5c|\|)?DSML(?:\uff5c|\|)?(?:tool_calls|function_calls)\b[^<>]*>/i;
-const ARG = /<(\/)?(?:[\uff5c|]*DSML[\uff5c|]*)?(arg_key|arg_value|parameter)\b[^<>]*>/iy;
+/** The element names a model writes as a tool call, and the argument elements that carry its payload (the SDK's own spellings). */
+const CALL_ROOT = new Set(["tool_call", "tool_calls", "function_calls", "invoke"]);
+const CALL_ARG = new Set(["arg_key", "arg_value", "parameter"]);
+/** Any call element tag, DSML spelling included, attributes or a self-closing slash allowed. */
+const CALL_TAG = /<(\/)?(?:[\uff5c|]*DSML[\uff5c|]*)?([a-z_]+)\b[^<>]*?(\/)?>/giy;
 /** Fences the text closes: a fenced example is the reply's own words about a call, whatever it contains. */
 function fenceSpans(text: string): [number, number][] {
   const spans: [number, number][] = [];
@@ -56,25 +58,34 @@ function literalTag(text: string, at: number, fenced: [number, number][]): boole
   if (/^[ \t]*(?:[-*+]|\d+[.)])?[ \t]*>/.test(line)) return true;
   return (line.match(/`/g)?.length ?? 0) % 2 === 1;
 }
-/** The reply up to the argument a call was still writing when it was cut off. */
+/**
+ * The reply up to the argument a call was still writing when it was cut off.
+ * Only tags inside an actual call element count: a tag the reply writes about (escaped, fenced, inline code, a blockquote) is
+ * skipped, and an argument element on its own is prose, so "Use `<tool_call>` to start. The <parameter> tag…" keeps its words.
+ * A standalone DSML `invoke` is a call root too, with or without the `function_calls` wrapper.
+ */
 function beforeUnclosedArgument(raw: string): string {
-  const call = CALL_OPEN.exec(raw);
-  if (!call) return raw; // a tag named in prose ("Wrap it in <parameter> tags.") is not a call
   const fenced = fenceSpans(raw);
   const open: { name: string; at: number }[] = [];
-  for (let at = raw.indexOf("<", call.index + call[0].length); at >= 0; at = raw.indexOf("<", at + 1)) {
+  for (let at = raw.indexOf("<"); at >= 0; at = raw.indexOf("<", at + 1)) {
     if (literalTag(raw, at, fenced)) continue;
-    ARG.lastIndex = at;
-    const m = ARG.exec(raw);
+    CALL_TAG.lastIndex = at;
+    const m = CALL_TAG.exec(raw);
     if (!m) continue;
-    if (!m[1] && /\/\s*>$/.test(m[0])) continue; // self-closing: a complete argument
     const name = m[2]!.toLowerCase();
+    if (!CALL_ROOT.has(name) && !CALL_ARG.has(name)) continue;
+    if (m[3]) continue; // self-closing: a complete element
     if (m[1]) {
       const i = open.findLastIndex((t) => t.name === name);
       if (i >= 0) open.splice(i, 1);
-    } else open.push({ name, at });
+      continue;
+    }
+    open.push({ name, at });
   }
-  return open.length ? raw.slice(0, open[0]!.at) : raw;
+  const call = open.findIndex((t) => CALL_ROOT.has(t.name));
+  if (call < 0) return raw; // no call open at the end: nothing was cut off mid-call
+  const arg = open.findIndex((t, i) => i > call && CALL_ARG.has(t.name));
+  return arg >= 0 ? raw.slice(0, open[arg]!.at) : raw;
 }
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";
