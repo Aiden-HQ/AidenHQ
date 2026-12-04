@@ -271,7 +271,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   /** What happened to what `on` names, recorded after fact `since` (the wait's own: what the kernel learnt after it, whatever time the event carries), as one line, else undefined. A terminal state ends the wait; `until: "deployed"` keeps requiring the deploy after a merge. */
   function happened(task: string, on: WaitOn, since: number, armed: string): string | undefined {
     if ("task" in on) {
-      const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ?").get(on.task) as { task: string } | undefined)?.task ?? on.task;
+      const id = (q("SELECT task FROM task_facts_seen WHERE identifier = ? COLLATE NOCASE").get(on.task) as { task: string } | undefined)?.task ?? on.task;
       if (id === task) return undefined;
       // Any closure after the wait counts, not only the latest status: a task closed and reopened between settle passes still closed.
       const s = q("SELECT json_extract(data, '$.to') AS to_ FROM facts WHERE subject = ? AND type = 'task.status_changed' AND json_extract(data, '$.to') IN ('done', 'cancelled') AND seq > ? ORDER BY seq DESC LIMIT 1").get(`task:${id}`, since) as { to_?: string } | undefined;

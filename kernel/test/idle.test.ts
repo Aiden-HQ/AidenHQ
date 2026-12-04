@@ -818,13 +818,13 @@ test("a wait whose `on` names a task is due once that task closes after the wait
   seen.run("t8", "ACME-8", "done");
   w.add("task.status_changed", "task:t8", "t8", { from: "todo", to: "done" });
   w.tick(MIN);
-  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { task: "ACME-9" } });
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "the fix lands", on: { task: "acme-9" } });
   await w.idle.settle();
   assert.deepEqual(w.wakes.claim("dispatch"), [], "ACME-8 closed before the wait, ACME-9 is open: not due");
   w.tick(MIN);
   w.add("task.status_changed", "task:t9", "t9", { from: "todo", to: "done" });
   await w.idle.settle();
-  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: ACME-9 closed (done). You waited: the fix lands"]]);
+  assert.deepEqual(w.wakes.claim("dispatch").map((r) => [r.task, r.cause]), [["t1", "wait: acme-9 closed (done). You waited: the fix lands"]]);
 });
 
 test("a wait is due for a task that closed and was reopened between settle passes", async (t) => {
