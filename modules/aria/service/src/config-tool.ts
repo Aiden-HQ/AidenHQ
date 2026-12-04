@@ -40,23 +40,21 @@ export function configTools(d: Deps): Tool[] {
     },
     {
       name: "aria_configure", roles: ["aria-admin"],
-      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. A field the service can't hold is left out of the proposal and named, so it never refuses the page's other edits; an agent's change must be wholly valid.`,
+      description: `Propose changes to Aria's settings, in one settings change: { changes: { <setting>: <value> | null } }, null putting the default back. Settings: ${KEYS.join(", ")}. A map setting takes only the fields you name (the rest stay); a list inside it is replaced whole. A saved value the service can't hold is left out of the proposal and named, so it never blocks the page's other edits; a value this change alters must be valid.`,
       inputSchema: { type: "object", properties: { changes: { type: "object" } }, required: ["changes"], additionalProperties: false },
       run: async (a, caller) => {
         if (!isMap(a.changes) || !Object.keys(a.changes).length) throw new Error("say what to change: { changes: { <setting>: <value> } }");
-        // The page proposes every setting at once, so one the service can't hold must not make the others unsavable: for the
-        // owner it is left out and reported (the bar then holds exactly what Save would write), and the owner fixes that field.
-        // An agent asked for its change whole, so it gets the refusal rather than a silent partial.
+        // The page proposes every setting at once. A saved value the service can't hold (an instance.yaml edit compile let through)
+        // must not make the others unsavable: the owner did not touch it, so it is left out of the change and named back for them
+        // to fix. A value this change alters has to be valid: refusing it whole keeps the page from partly saving and then dropping
+        // the rest of the draft on reload. An agent's change must be valid too, or it gets the refusal.
         const now = current(), out: Dict[] = [], summary: string[] = [], invalid: Partial<Record<Key, string>> = {};
         for (const [k, v] of Object.entries(a.changes)) {
           if (!(KEYS as readonly string[]).includes(k)) throw new Error(`there is no setting ${k.slice(0, 40)} (${KEYS.join(", ")})`);
           const key = k as Key, next = applyChange(now[key], v, key), same = JSON.stringify(next) === JSON.stringify(now[key]);
           const bad = problem(key, next);
-          if (bad) {
-            if (caller.kind !== "owner") throw new Error(`that wouldn't work: ${bad}`);
-            invalid[key] = bad;
-            continue;
-          }
+          if (bad && caller.kind === "owner" && same) { invalid[key] = bad; continue; }
+          if (bad) throw new Error(`that wouldn't work: ${bad}`);
           if (same) continue;
           out.push({ kind: "setting", key, value: next });
           summary.push(`${key} changed`);

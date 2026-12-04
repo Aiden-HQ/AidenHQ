@@ -67,7 +67,7 @@
   // The proposal: every setting's draft, whole; the tool leaves out what equals the saved value, so the board's bar holds exactly what differs.
   // Every edit is sent at once (the board numbers them and keeps the newest, and its Save waits for them all), never queued behind an answer.
   function propose() {
-    const sent = structuredClone(draft), rev = ++sentRev, changed = Object.keys(sent).some((k) => !eq(sent[k], cfg.settings[k]));
+    const sent = structuredClone(draft), rev = ++sentRev;
     tool("aria_configure", { changes: sent }).then(
       (out) => {
         if (rev !== sentRev) return;
@@ -75,7 +75,8 @@
         // owner correcting that field, never this edit vanishing.
         const bad = Object.values(out?.problems ?? {});
         const why = bad.length ? `Not saved: ${bad.join("; ")}` : "";
-        say(changed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
+        const proposed = Array.isArray(out?._aidenhq?.settings_change) && out._aidenhq.settings_change.length > 0;
+        say(proposed ? `Changes are proposed: Save in the bar above applies them.${why ? ` ${why}` : ""}` : why, bad.length > 0);
       },
       // A draft the tool refuses is not proposed; the page keeps what the owner typed so the field to fix stays visible (it says why).
       (e) => say(e.message, true));
