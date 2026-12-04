@@ -1,6 +1,6 @@
 // The launcher's Docker-free logic (testable): job boxes, Codex config, the `docker run` line, the model call's hand-off to the gateway. launcher.ts wires it up.
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import path from "node:path";
 import { MODEL_BODY_MAX } from "../../kernel/src/gateway/token.ts";
@@ -231,7 +231,26 @@ export class Jobs {
     return i < 0 ? undefined : r!.leases!.splice(i, 1)[0];
   }
   dump() { return [...this.#by.values()]; }
-  load(rows: JobRec[] | undefined) { for (const r of rows ?? []) if (r?.container && (r.issueId || r.standing)) this.#by.set(r.container, r); }
+  /** A saved snapshot: a missing file is a first start (loadJobs never calls it), but any parsed value that isn't the array the
+   * launcher writes (null included) is corrupt and throws rather than passing for empty, which drops every saved record. */
+  load(rows: unknown) {
+    if (rows === undefined) return;
+    if (!Array.isArray(rows)) throw new Error(`jobs.json holds ${rows === null ? "null" : typeof rows}, not the array the launcher writes`);
+    for (const r of rows as JobRec[]) if (r?.container && (r.issueId || r.standing)) this.#by.set(r.container, r);
+  }
+}
+
+/**
+ * A restarted launcher's saved job records. A missing file is a first start; an unreadable one throws (naming the path and the
+ * parse error) rather than passing for an empty file, which would drop every saved job record.
+ */
+export function loadJobs(jobs: Jobs, file: string) {
+  if (!existsSync(file)) return;
+  try {
+    jobs.load(JSON.parse(readFileSync(file, "utf8")));
+  } catch (e) {
+    throw Object.assign(new Error(`jobs.json isn't readable, refusing to start with no job records: ${file}: ${String((e as Error)?.message ?? e).slice(0, 300)}`), { status: 500 });
+  }
 }
 
 /** A folder the kernel asks to mount, checked: exactly `<root>/<name>`, an existing directory, no symlink below the root. `name` is the task's own, never the caller's choice. */

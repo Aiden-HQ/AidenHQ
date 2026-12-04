@@ -93,6 +93,27 @@ describe("the board's sign-in through the kernel's handoff", () => {
     expect((await get("/api/accounts", { cookie: session })).status).toBe(401);
   });
 
+  it("sign-out ends the session only once the kernel confirms it, and keeps the cookie so a failed one can be retried", async () => {
+    const session = `aidenhq-board=${kernel.session(ANN)}`;
+    // The kernel refuses to end the session: sign-out fails, the cookie stays, and the board says so.
+    kernel.refuseSignOut(500);
+    const refused = await get("/api/sign-out", { cookie: session, "content-type": "application/json", "x-aidenhq-board": "1" }, "POST", {});
+    expect(refused.status).toBe(503);
+    expect(refused.json.error).toMatch(/refused the sign-out/);
+    expect(refused.cookies.some((c) => c.startsWith("aidenhq-board="))).toBe(false); // no clearing set-cookie on a failed sign-out
+    // Still signed in: the session is checked with the kernel afresh (the cache was dropped).
+    clock += 6_000;
+    expect((await get("/api/session", { cookie: session })).json.account).toMatchObject({ id: "u-ann" });
+    // A kernel it can't reach is a 503 "try again", never a reported sign-out.
+    kernel.refuseSignOut("drop");
+    expect((await get("/api/sign-out", { cookie: session, "content-type": "application/json", "x-aidenhq-board": "1" }, "POST", {})).status).toBe(503);
+    // Once the kernel confirms, the cookie is cleared.
+    kernel.refuseSignOut(null);
+    const done = await get("/api/sign-out", { cookie: session, "content-type": "application/json", "x-aidenhq-board": "1" }, "POST", {});
+    expect(done.status).toBe(200);
+    expect(done.cookies.find((c) => c.startsWith("aidenhq-board="))).toMatch(/Max-Age=0/);
+  });
+
   it("uses __Host- cookies on https", async () => {
     const start = await get("/auth/start", { "x-forwarded-proto": "https" });
     expect(start.cookies[0]).toMatch(/^__Host-aidenhq-board-state=.*; Path=\/; HttpOnly; SameSite=Lax; Secure/);

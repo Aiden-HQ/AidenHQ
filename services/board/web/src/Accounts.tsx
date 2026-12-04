@@ -135,7 +135,16 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
             <a className="link-btn" href={`${session.adminUrl ?? ""}/auth/password`}>
               Password
             </a>{" "}
-            <button className="link-btn" onClick={() => void api.signOut().then(() => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* ignore: the kernel session stays: the button is one click */ } })(), location.reload()))}>
+            <button
+              className="link-btn"
+              onClick={() =>
+                // The session ends only once the kernel confirmed it: a failed sign-out says so here, leaving the button to retry.
+                void api.signOut().then(
+                  () => (clearCache(), (() => { try { localStorage.setItem(SIGNED_OUT, "1"); } catch { /* ignore: the kernel session stays: the button is one click */ } })(), location.reload()),
+                  (e: Error) => setError(`Sign-out didn't finish: ${e.message}. Try again.`),
+                )
+              }
+            >
               Sign out of the board
             </button>
           </p>
