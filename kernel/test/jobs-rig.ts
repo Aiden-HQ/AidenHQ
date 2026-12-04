@@ -59,7 +59,7 @@ export function sandbox() {
   // A session's three turns, once released: each a reply with its turn's bounds (epoch ms from 1.7e12, a second apart).
   const turns = engine("turns.mjs", `while (!existsSync(join(dir, "..", "..", "..", "state", "logs", "release"))) await new Promise((r) => setTimeout(r, 50));\nfor (const i of [0, 1, 2]) emit({ t: "reply", id: "prt_" + i, text: "turn " + i, start: 1.7e12 + i * 1000, end: 1.7e12 + (i + 1) * 1000, reads: i === 1 ? ["c-1", "not a comment id!"] : [] });\nemit({ t: "final", text: "" });`);
   // A session engine that reports its own turn boundary: not busy while it waits, busy while it answers.
-  const boundary = engine("boundary.mjs", `emit({ t: "session", id: "live-1" });\nemit({ t: "turn", busy: false });\nawait new Promise((r) => setTimeout(r, 600));\nemit({ t: "turn", busy: true });\nawait new Promise((r) => setTimeout(r, 800));\nemit({ t: "turn", busy: false });\nemit({ t: "final", text: "done" });`);
+  const boundary = engine("boundary.mjs", `emit({ t: "session", id: "live-1" });\nemit({ t: "turn", busy: false });\nawait new Promise((r) => setTimeout(r, 1200));\nemit({ t: "turn", busy: true });\nawait new Promise((r) => setTimeout(r, 2000));\nemit({ t: "turn", busy: false });\nemit({ t: "final", text: "done" });`);
   const engines = {
     boundary: { module: "test", dir: join(dir, "engines"), bin: boundary, kind: "boundary", box: true },
     turns: { module: "test", dir: join(dir, "engines"), bin: turns, kind: "turns", box: true },

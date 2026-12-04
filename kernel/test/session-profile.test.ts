@@ -65,8 +65,8 @@ test("a session job ignores the hard deadline; a crew job in the same setup time
   const run = (profile) => {
     const id = `j-${randomBytes(8).toString("hex")}`, container = `box-${id}`, outDir = join(dir, "boxes", container), envFile = join(dir, "boxes", `${container}.env`);
     mkdirSync(outDir);
-    // The echo engine idles 0.8 s for input, then answers: far past the deadline (60 ms).
-    writeFileSync(envFile, "AIDENHQ_RUN_TOKEN=ahqj_x.sig\nECHO_IDLE_MS=800\n");
+    // The echo engine idles 3 s for input, then answers: far past the deadline (60 ms).
+    writeFileSync(envFile, "AIDENHQ_RUN_TOKEN=ahqj_x.sig\nECHO_IDLE_MS=3000\n");
     writeFileSync(join(dir, "boxes", `${container}.box.json`), JSON.stringify({ workspace: join(cfg.workDir, "sessions", "PEN-1"), outDir, engineDir: "fixtures/engine-echo" }));
     db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state, profile, authority, identifier) VALUES (?, 'acme-dispatch', 'ag', ?, 'echo', 0, '', '', ?, '[]', 0, 0, 'admitted', ?, ?, 'PEN-1')")
       .run(id, `task-${profile}`, Date.now(), profile, JSON.stringify({ engine: "echo", model: "", effort: "", web: true }));
