@@ -45,7 +45,7 @@ export function LaunchBar({ label, placeholder, value, onChange, sections, input
           onFocus={() => setOpen(true)}
           onKeyDown={(e) => {
             // An input method's Enter commits its candidate, never a row.
-            if (e.nativeEvent.isComposing) return;
+            if (e.nativeEvent.isComposing || e.keyCode === 229) return;
             if (e.key === "Escape") return value ? onChange("") : e.currentTarget.blur();
             if (!shown || !rows.length) return;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {

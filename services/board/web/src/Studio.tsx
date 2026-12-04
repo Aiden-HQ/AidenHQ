@@ -41,6 +41,8 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
   // The stage moving on (a poll) shows the new stage.
   useEffect(() => setView(at), [at]);
   const [pick, setPick] = useState<string | undefined>();
+  // The pick sent and not yet recorded: the cards hold it until the designer records it.
+  const [sent, setSent] = useState<string | undefined>();
   const [details, setDetails] = useState(false);
 
   if (!build && !app)
@@ -57,7 +59,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
   const s = app && appStatus(app);
   const who = whoOpens(admins);
   const sub = at === "live" ? (s ? (s.tone === "ok" ? `Live · ${who}` : s.word) : "Going live") : buildWords(build!);
-  const chosen = pick ?? build?.picked ?? build?.designs?.[0]?.name;
+  const chosen = build?.picked ?? sent ?? pick ?? build?.designs?.[0]?.name;
   return (
     <main className="studio" aria-label={title}>
       <header className="studio-head">
@@ -70,7 +72,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
         <Stages at={STAGES.indexOf(at)} view={STAGES.indexOf(view)} live={!!app} onView={(i) => (setView(STAGES[i]!), setDetails(false))} />
         <div className="studio-actions">
           {view === "plan" && build?.plan_url && <Button onClick={() => copy(build.plan_url!, thread.toast, "Plan link copied: whoever you share it with can comment in Primer")}>Share for comments</Button>}
-          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} toast={thread.toast} />}
+          {view === "design" && at === "design" && build && <UseDesign build={build} pick={chosen} sent={sent} onSent={setSent} toast={thread.toast} />}
           {view === "live" && app?.url && (
             <>
               <Button onClick={() => copy(app.url!, thread.toast, "App link copied")}>Share</Button>
@@ -85,7 +87,7 @@ export function Studio({ name, data, error, admins, onSignIn, reload, ...thread 
         </section>
         <section className="studio-pane" aria-label={STAGE_WORD[view]}>
           {view === "plan" && build && <PlanPane build={build} />}
-          {view === "design" && build && <DesignPane build={build} chosen={chosen} choose={setPick} />}
+          {view === "design" && build && <DesignPane build={build} chosen={chosen} choose={setPick} locked={!!build.picked || !!sent} />}
           {view === "build" && build && <BuildPane build={build} />}
           {view === "live" && <LivePane name={name} app={app} who={who} admins={admins} details={details} setDetails={setDetails} />}
         </section>
@@ -164,7 +166,7 @@ const imageSrc = (src: string) => {
   }
 };
 
-function DesignPane({ build, chosen, choose }: { build: BuildRow; chosen?: string; choose: (n: string) => void }) {
+function DesignPane({ build, chosen, choose, locked }: { build: BuildRow; chosen?: string; choose: (n: string) => void; locked: boolean }) {
   const designs = build.designs ?? [];
   const n = designs.length;
   return (
@@ -176,11 +178,11 @@ function DesignPane({ build, chosen, choose }: { build: BuildRow; chosen?: strin
             {designs.map((d) => {
               const on = d.name === chosen;
               return (
-                <button key={d.name} type="button" role="radio" aria-checked={on} className={`studio-design${on ? " on" : ""}`} onClick={() => choose(d.name)} disabled={!!build.picked}>
+                <button key={d.name} type="button" role="radio" aria-checked={on} className={`studio-design${on ? " on" : ""}`} onClick={() => choose(d.name)} disabled={locked}>
                   <span className="studio-shot">{imageSrc(d.image) ? <img src={imageSrc(d.image)} alt="" /> : null}</span>
                   <span className="studio-design-name">
                     <b>{d.name}</b>
-                    {on && <span className="studio-pill">{build.picked ? "Picked" : "Selected"}</span>}
+                    {on && <span className="studio-pill">{locked ? "Picked" : "Selected"}</span>}
                   </span>
                   <span className="studio-design-does">{d.does}</span>
                 </button>
@@ -196,8 +198,7 @@ function DesignPane({ build, chosen, choose }: { build: BuildRow; chosen?: strin
 }
 
 /** Use this design: the owner's pick, posted on the UI designer's task as the owner's own words (the answer it waits for). */
-function UseDesign({ build, pick, toast }: { build: BuildRow; pick?: string; toast: (t: string) => void }) {
-  const [sent, setSent] = useState<string | null>(null);
+function UseDesign({ build, pick, sent, onSent, toast }: { build: BuildRow; pick?: string; sent?: string; onSent: (n: string) => void; toast: (t: string) => void }) {
   const [busy, setBusy] = useState(false);
   // One id per pick, so a retry of a send that was stored never posts it twice.
   const sendId = useRef<Record<string, string>>({});
@@ -207,7 +208,7 @@ function UseDesign({ build, pick, toast }: { build: BuildRow; pick?: string; toa
     setBusy(true);
     try {
       await api.comment(build.design_task!, `Use this design: ${pick}`, false, true, (sendId.current[pick] ??= `pick-${Date.now()}`));
-      setSent(pick);
+      onSent(pick);
       toast(`Sent: the UI designer hands “${pick}” to the engineer`);
     } catch (e) {
       toast(`Couldn't send your pick: ${(e as Error).message}`);
@@ -215,7 +216,6 @@ function UseDesign({ build, pick, toast }: { build: BuildRow; pick?: string; toa
       setBusy(false);
     }
   };
-  // One decision: once a pick is sent the button stays done until the designer records it.
   return (
     <Button variant="primary" disabled={!pick || busy || !!sent} onClick={() => void go()}>
       {sent ? "Sent" : "Use this design"}
