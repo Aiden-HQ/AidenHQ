@@ -111,7 +111,9 @@ version); each target to fix gets one task for the whole briefing, marker `secur
 **Finish inside the run.** Judge exploited and critical groups first; when most of the run's steps are used, stop recording
 verdicts, post the day's posture line (step 6) and close with counts and the rows left. Unjudged rows stay new for the next
 pass; closing the run never claims the backlog is clear. File the fix tasks and send the alerts for every group you already
-judged before you close, so a confirmed finding never ends a run without its handoff.
+judged before you close, so a confirmed finding never ends a run without its handoff. Reserve that handoff before the
+verdict: record `confirmed` only for a group whose target fits step 5's ten-new-task budget, so a group over the budget
+stays unjudged and new for the next pass — a verdict without its task also drops the row from the exploited sweep.
 5. **File a fix task** for each `confirmed` (or `owner`) finding: `task_create` with
    - marker `security:target:<target>`, `related_markers` `security:finding:<finding_id>` for each finding it covers (so
      step 2 finds it), and **no `dedupe_closed`**: that flag makes the finished task's `security:target:<target>` marker
