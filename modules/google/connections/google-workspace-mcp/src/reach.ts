@@ -31,7 +31,7 @@ export function parseAddresses(json: string | undefined): Address[] {
 // ------------------------------------------------------------------------------------------------ durable state
 
 type Send = { at: number; account: string; token: string; state: "pending" | "sent"; message_id?: string; thread_id?: string };
-type Data = { cursors: Record<string, number>; history: Record<string, { id: string; at: number }>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send>; drive?: Record<string, string> };
+type Data = { cursors: Record<string, number>; history: Record<string, { id: string; at: number }>; starts: Record<string, number>; seen: Record<string, number>; sends: Record<string, Send>; drive?: Record<string, string>; feed?: Record<string, { at?: number; gap?: true }> };
 const SEEN_KEEP_MS = 14 * 86_400_000, SENDS_KEEP_MS = 30 * 86_400_000;
 
 /** The mail feed's checkpoint per account (its Gmail History id and when it was saved), when each agent address was first covered, the
@@ -66,6 +66,12 @@ export class ReachState {
   /** An account's Drive Changes page token (drivefeed.ts). */
   driveToken(account: string): string | undefined { return this.d.drive?.[account]; }
   setDriveToken(account: string, token: string) { (this.d.drive ??= {})[account] = token; this.save(); }
+  /** A feed's health rows (feedhealth.ts), keyed `<source>\0<account>`: when its last normal pass row was written, and whether a
+   *  gap marker is still open (the next healthy poll writes the pass that clears it, whatever the interval). */
+  lastPass(key: string): number | undefined { return this.d.feed?.[key]?.at; }
+  gapOpen(key: string): boolean { return this.d.feed?.[key]?.gap === true; }
+  markGap(key: string) { ((this.d.feed ??= {})[key] ??= {}).gap = true; this.save(); }
+  markPass(key: string, at: number) { const e = ((this.d.feed ??= {})[key] ??= {}); e.at = at; delete e.gap; this.save(); }
   /** When an address was first covered: mail from before it is never handed to the agent. */
   start(address: string): number | undefined { return this.d.starts[address]; }
   setStart(address: string, ms: number) { this.d.starts[address] = ms; this.save(); }

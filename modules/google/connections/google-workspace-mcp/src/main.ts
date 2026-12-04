@@ -22,6 +22,7 @@ import { type FeedEvent, MailFeed } from "./mailfeed.js";
 import { summon, SummonError } from "./summon.js";
 import { DriveFeed } from "./drivefeed.js";
 import { docsSink, startSync } from "./sources.js";
+import { feedHealth } from "./feedhealth.js";
 import { calendarToday } from "./today.js";
 import { dayBounds } from "./zones.js";
 
@@ -128,9 +129,9 @@ if (!fixturesDir && moduleToken()) {
     drain.kick();
   };
   // A gap is a src_meta.ingest_run marker (status 'gap', no error), never a failed pass; the feed's next normal pass row clears it.
-  // With no warehouse store both no-op, as every sources call does.
-  const gap = async (source: string, account: string, why: string) => { log.warn({ source, account, why }, "feed gap"); await sources?.gap(source, account, why); };
-  const pass = async (source: string, account: string) => { await sources?.run(source, account, async () => 0); };
+  // Pass rows are bounded to one per 5 minutes per account (a poll of 20 s/60 s would add over a million rows a day). Both no-op
+  // with no warehouse store.
+  const { gap, pass } = feedHealth({ sources, state: reachState, log });
   // The retired inbox feed's cursors ({ agent: { account: ms } }), read once: a mailbox's first poll lists from the latest.
   const retired = join(dirname(credsPath), "inbox-cursors.json");
   const inboxCursors = existsSync(retired) ? (JSON.parse(readFileSync(retired, "utf8")) as Record<string, Record<string, number>>) : {};
