@@ -190,8 +190,8 @@ The board renders every flow with one component: instructions, then paste fields
   vendor's warning screen, a page that won't load and the address to paste back) open above Connect, on both a flow's
   one-press organisation path and its ordinary Connect step; only the rest (which step to redo on an error) stays under
   "Having trouble?". `{callback_note}` becomes what the sign-in's return does on this board: a loopback page whose address
-  is pasted back, or the board itself when the board is that loopback address (`localhost:3121`), where there is nothing
-  to paste. The paste field itself stays in Connect's dialog, not on the step.
+  is pasted back, or the board itself when the person's browser is at that loopback address (`localhost:3121`, the address they
+  opened, not the configured one), where there is nothing to paste. The paste field itself stays in Connect's dialog, not on the step.
 - **Completion** comes from the module's real connection status (the board already reads it). The board stores only
   "dismissed".
 - **Triggering.** Any flow opens at a stable board route, `/setup/<module>`, and the board exposes which installed

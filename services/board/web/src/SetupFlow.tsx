@@ -151,7 +151,7 @@ function FlowBody({ flow, change, board, reload, onDone, onSignIn, inline, path 
     text
       .split("{board_url}").join(board.url)
       .split("{redirect_url}").join(flow.redirect_url ?? "")
-      .split("{callback_note}").join(signinLoopback(board.url) ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE)
+      .split("{callback_note}").join(signinLoopback(location.host) ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE)
       .split("{scopes}").join((flow.console_scopes ?? []).map((s) => `\`${s}\``).join("\n   "));
   // What happens after Allow, in the open before Connect: its first paragraph; error repairs stay under "Having trouble?".
   const before = flow.before_connect ? beforeConnect(flow.before_connect) : null;
@@ -448,16 +448,12 @@ function copy(el: HTMLElement, text: string, button: HTMLButtonElement) {
 const requestedStep = () => new URLSearchParams(location.hash.split("?")[1] ?? "").get("step");
 
 /**
- * Whether the board is itself at the sign-in loopback (`localhost:3121`, the board's `loopbackPort` check): then the
- * consent tab returns to the board and loads, so the text must not say the page can't load.
+ * Whether this browser is at the sign-in loopback (`localhost:3121`, the board's `loopbackPort` check): then the consent
+ * tab returns to the board and loads, so the text must not say the page can't load. The board's configured `board_url` can
+ * be its https address while the person opened it through the tunnel, so this reads the address they actually opened.
  */
-function signinLoopback(board: string): boolean {
-  try {
-    const u = new URL(board);
-    return u.protocol === "http:" && ["localhost", "127.0.0.1"].includes(u.hostname) && u.port === "3121";
-  } catch {
-    return false;
-  }
+function signinLoopback(host: string): boolean {
+  return /^(?:localhost|127\.0\.0\.1):3121$/i.test(host);
 }
 
 /** A sign-in's loopback tab, after Allow: what the person sees and does next, on this board. */

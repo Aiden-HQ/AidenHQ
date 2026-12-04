@@ -43,6 +43,7 @@ afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
   document.body.innerHTML = "";
+  (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("http://board.acme.example.com/");
   unstubAllGlobals();
   vi.restoreAllMocks();
 });
@@ -104,8 +105,10 @@ describe("the Google step's loopback instruction before Connect", () => {
     expect(shown).toContain("paste it into the box");
   });
 
-  it("says the tab comes back to the board when the board itself is the loopback", async () => {
-    const el = await mount(googleFlow(), "http://localhost:3121", noApp);
+  it("says the tab comes back to this browser's loopback, even when the board's own url is its https address", async () => {
+    // The person opened the board through the tunnel; the API's board_url is still the configured https name.
+    (window as unknown as { happyDOM: { setURL(url: string): void } }).happyDOM.setURL("http://localhost:3121/");
+    const el = await mount(googleFlow(), "https://board.acme.example.com", noApp);
     const connect = card(el, "Connect");
     const shown = visible(connect!);
     expect(shown).toContain("comes back to this board");
