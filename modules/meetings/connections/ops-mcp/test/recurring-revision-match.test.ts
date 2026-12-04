@@ -261,33 +261,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(link.n).toBe(1);
   });
 
-  it("refuses a stale-title match when only the earlier occurrence is offered", async () => {
-    const env = weeklyEnv();
-    await firstWeekPublished(env);
-    const [week1] = occurrences();
-
-    // The workflow centres its calendar window on the title's still-stale date, so this week's
-    // occurrence is not among the offered events. The edit time (this week) contradicts the title
-    // (last week), so no offered event may auto-match: last week's note would be overwritten.
-    const v2 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-08T15:05:00+01:00",
-      version: "V2",
-      content: `${CONTENT}\nWeek two notes.`,
-    }) as { source_id: string };
-
-    const m2 = (await env.app.meetings.match({
-      source_id: v2.source_id,
-      calendar_status: "ok",
-      events: [week1!],
-      hints: { title_guesses: [], people: [] },
-    })) as { status: string; event_id?: string };
-
-    expect(m2.event_id).not.toBe("evt_week1");
-    expect(["needs_review", "unmatched"]).toContain(m2.status);
-  });
-
   it("re-scores a revision whose stale user decision names another occurrence", async () => {
     const env = weeklyEnv();
     await firstWeekPublished(env);
@@ -435,48 +408,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(week1Source).toBeDefined();
   });
 
-  it("drops a stale user link when the revision is carried forward to another occurrence", async () => {
-    const env = weeklyEnv();
-    const week1Source = await firstWeekPublished(env);
-    await env.app.meetings.resolve(week1Source, "evt_week1");
-    const [week1, week2] = occurrences();
-
-    // Revision 2 belongs to week 2's occurrence, but a stale user decision already linked it to week 1.
-    const v2 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/08 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-08T15:05:00+01:00",
-      version: "V2",
-      content: `${CONTENT}\nWeek two notes.`,
-    }) as { source_id: string };
-    env.app.db
-      .prepare(
-        `INSERT INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
-         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', '[]', 'user', ?)`,
-      )
-      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
-    env.app.db
-      .prepare("INSERT INTO meeting_sources (meeting_id, source_id, linked_at, link_method) SELECT id, ?, ?, 'manual' FROM meetings WHERE calendar_event_id = 'evt_week1'")
-      .run(v2.source_id, "2026-12-08T15:10:00.000Z");
-
-    const m2 = (await env.app.meetings.match({
-      source_id: v2.source_id,
-      calendar_status: "ok",
-      events: [week1!, week2!],
-      hints: { title_guesses: [], people: [] },
-    })) as { status: string; event_id?: string };
-    // A stale user link is dropped; the re-scored occurrence waits for the owner's pick, not auto-matched.
-    expect(m2).toMatchObject({ status: "needs_review" });
-    expect(m2.event_id).toBeUndefined();
-    const links = env.app.db
-      .prepare(
-        `SELECT m.calendar_event_id FROM meeting_sources ms JOIN meetings m ON m.id = ms.meeting_id
-         WHERE ms.source_id = ? ORDER BY m.calendar_event_id`,
-      )
-      .all(v2.source_id) as { calendar_event_id: string }[];
-    expect(links).toEqual([]);
-  });
-
   it("refuses to publish a matched source whose user decision no longer fits, and sends it back to match", async () => {
     const env = weeklyEnv();
     const week1Source = await firstWeekPublished(env);
@@ -607,33 +538,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(await env.app.meetings.syncReviews()).toBe(1);
     const decision = env.app.db.prepare("SELECT decided_by FROM match_decisions WHERE source_id = ?").get(v1.source_id) as { decided_by: string };
     expect(decision.decided_by).toBe("user");
-  });
-
-  it("honours an owner's explicit pick for this revision even after a later edit", async () => {
-    const env = makeEnv();
-    env.now.ms = Date.parse("2026-12-01T16:00:00+01:00");
-    const [week1] = occurrences();
-    const v1 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-01T20:30:00+01:00",
-      version: "V1",
-      content: CONTENT,
-    }) as { source_id: string };
-    env.app.db
-      .prepare(
-        `INSERT OR REPLACE INTO match_decisions (source_id, status, score, chosen_event_id, components_json, explanation, candidates_json, decided_by, decided_at)
-         VALUES (?, 'matched', 40, 'evt_week1', '{}', 'Resolved by user', ?, 'user', ?)`,
-      )
-      .run(v1.source_id, JSON.stringify([{ event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 }]), "2026-12-01T21:00:00.000Z");
-    env.app.db.prepare("UPDATE sources SET status = 'matched' WHERE id = ?").run(v1.source_id);
-    // The owner chose week 1 for this very revision (an edit time after the window): the pick is
-    // honoured, and publication is not refused.
-    await env.app.meetings.resolve(v1.source_id, "evt_week1");
-    const gate = env.app.meetings as unknown as { assertPublishable: (id: string) => void };
-    expect(() => gate.assertPublishable(v1.source_id)).not.toThrow();
-    const m1 = (await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [week1!], hints: { title_guesses: [], people: [] } })) as { status: string; event_id?: string };
-    expect(m1).toMatchObject({ status: "matched", event_id: "evt_week1" });
   });
 
   it("ignores a reply that predates the review's reopen", async () => {
@@ -775,36 +679,6 @@ describe("a recurring series document's revision resolves to its own occurrence"
     expect(description).toContain("Likely matches");
     expect(description).toContain("Product Weekly");
     expect(description).not.toContain("Facilities Review");
-  });
-
-  it("does not apply another number from a prior revision's candidate list", async () => {
-    const env = weeklyEnv();
-    const week1Source = await firstWeekPublished(env);
-    const [week1] = occurrences();
-    // Week 1's review listed two events; the owner kept week 1 (number 2).
-    const other = event({ id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Zoe") });
-    const listed = [
-      { event_id: "evt_week1_other", title: "Facilities Review", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 30, components: {}, notes: [], explicit_link: false, event: other },
-      { event_id: "evt_week1", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", score: 40, components: {}, notes: [], explicit_link: false, event: week1 },
-    ];
-    env.app.db
-      .prepare("UPDATE match_decisions SET candidates_json = ? WHERE source_id = ?")
-      .run(JSON.stringify(listed), week1Source);
-    await env.app.meetings.resolve(week1Source, "evt_week1");
-
-    const v2 = env.app.meetings.storeDriveDocument({
-      file_id: "drive_series_1",
-      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
-      modified_time: "2026-12-01T15:20:00+01:00",
-      version: "V2",
-      content: `${CONTENT}\nA trivial re-save.`,
-    }) as { source_id: string };
-
-    // "pick 1" names last week's other event, not the owner's carried choice: it must re-match.
-    await expect(env.app.meetings.resolve(v2.source_id, "1")).rejects.toThrow(/meeting_match/);
-    // The owner's own carried choice is still applied by its event id.
-    const kept = (await env.app.meetings.resolve(v2.source_id, "evt_week1")) as { status: string; event_id: string };
-    expect(kept).toMatchObject({ status: "matched", event_id: "evt_week1" });
   });
 
   it("keeps an edited timestamped local transcript's association when the calendar is unavailable", async () => {

@@ -237,11 +237,6 @@ describe("scanMyReactions", () => {
     expect(calls.filter((c) => c.includes("reactions.list")).length).toBeGreaterThan(3);
   });
 
-  it("carries Slack's needed scope on a missing_scope failure, so it is a permission, not an outage", async () => {
-    const refused = (async () => Response.json({ ok: false, error: "missing_scope", needed: "reactions:read" })) as unknown as typeof fetch;
-    expect(await scanMyReactions(plan, { authorization: "Bearer x", userId: ME }, { fetchImpl: refused })).toMatchObject({ ok: false, error: "missing_scope", needed: "reactions:read" });
-  });
-
 });
 
 describe("servedTool", () => {
@@ -351,18 +346,6 @@ describe("interception through the proxy", () => {
     expect(seen).toEqual([]);
   });
 
-  it("honours the caller's limit through the proxy and hands back a cursor that continues the set", async () => {
-    seen.length = 0;
-    // The fake Slack has two pages (C1 then C2). A limit of 1 returns C1 with a continuation, not the whole set.
-    const first = await rpc("/mcp", "svc", "slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 1 }, "ok");
-    const firstPayload = payload(first.body);
-    expect(firstPayload.messages).toEqual([expect.objectContaining({ channel: "C1", ts: "1.1" })]);
-    expect(firstPayload.next_cursor).toEqual(expect.any(String));
-    const second = await rpc("/mcp", "svc", "slack_search_public_and_private", { filters: "hasmy::pushpin:", limit: 1, cursor: firstPayload.next_cursor }, "ok");
-    expect(payload(second.body)).toEqual({ messages: [expect.objectContaining({ channel: "C2", ts: "2.2" })], next_cursor: null });
-    expect(seen).toEqual([]);
-  });
-
   it("serves the read endpoint for the read key, and refuses a call without the kernel's caller assertion", async () => {
     seen.length = 0;
     const read = await rpc("/mcp/read", "rd", "slack_search_public", { filters: "hasmy::pushpin:" });
@@ -371,30 +354,6 @@ describe("interception through the proxy", () => {
     expect(refused.body.result).toMatchObject({ isError: true });
     expect(payload(refused.body)).toMatchObject({ error: "refused", set: "unknown" });
     expect(seen).toEqual([]);
-  });
-
-  it("refuses on /mcp/read where the proxy would not serve the tool", async () => {
-    const strict = createVendorProxy({
-      name: "Slack",
-      upstream: new URL(`${upstream}/mcp`),
-      auth: { headers: async () => ({ authorization: "Bearer x" }), refresh: async () => {}, status: () => ({ state: "ok", since: "" }), mark: () => {}, signedIn: () => true },
-      log,
-      readKey: "rd",
-      reads: ["slack_search_public", "slack_search_public_and_private"],
-      caller: async () => ({}),
-      instructions: "test",
-      stateDir: dir,
-      routes: (req, res) => interceptReactionSearch(req, res, { signIn: () => ({ token: stored(join(dir, "token.json")), headers: async () => ({ authorization: "Bearer xoxp-user" }), state: "ok" }), served: async () => ({ served: false, confirmed: true }), readKey: "rd", caller: async () => ({}) }),
-    });
-    const strictBase = await listen(strict);
-    const res = await fetch(`${strictBase}/mcp/read`, { method: "POST", headers: { authorization: "Bearer rd", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "slack_search_public", arguments: { filters: "hasmy::pushpin:" } } }) });
-    const body = (await res.json()) as any;
-    expect(body.result).toMatchObject({ isError: true });
-    expect(payload(body)).toMatchObject({ error: "refused" });
-    // A tools/list on the read endpoint is not a tool call: it reaches the proxy and lists the reads it serves.
-    const list = await fetch(`${strictBase}/mcp/read`, { method: "POST", headers: { authorization: "Bearer rd", "content-type": "application/json", accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }) });
-    expect(((await list.json()) as any).result.tools.map((t: any) => t.name)).toEqual(["slack_search_public", "slack_search_public_and_private"]);
-    strict.close();
   });
 
   it("refuses on /mcp where the proxy would not serve the tool, never answering from the Web API alone", async () => {

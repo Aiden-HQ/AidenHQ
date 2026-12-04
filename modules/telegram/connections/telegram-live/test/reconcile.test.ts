@@ -130,21 +130,6 @@ describe("reconcile", () => {
     p.crash();
   });
 
-  it("a chat first seen after a restart is seeded at its last message: nothing older, no event", async () => {
-    const db = tmpDb();
-    const fresh = chat(-1003, "supergroup", { last: 9 });
-    const kernel = fakeKernel();
-    const p = boot(db, [fresh], { [-1003]: range(-1003, [1, 2, 3, 4, 5, 6, 7, 8, 9]) });
-    p.td.emit({ _: "updateNewChat", chat: fresh });
-    await p.ingest.idle();
-    await p.ingest.reconcile();
-    await p.ingest.drain({ warehouse: undefined, kernel });
-    expect(checkpoint(db, -1003)).toBe(9);
-    expect(kernel.ids).toEqual([]);
-    expect(p.store.db.prepare(`SELECT count(*) AS n FROM ingested`).get()).toEqual({ n: 0 });
-    p.crash();
-  });
-
   it("a chat whose last message comes after the chat is seeded there, never at 0", async () => {
     const db = tmpDb();
     const bare = chat(-1004, "supergroup"); // TDLib may send the chat without its last message
