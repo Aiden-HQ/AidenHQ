@@ -548,6 +548,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               s[kind] = { through: seen && (!through || seen > through) ? seen : (through ?? iso(stop)), ...(Object.keys(unread).length ? { unread } : {}) };
             } else {
               afters.set(r.full, conn.pageInfo.endCursor ?? null);
+              // This page read cleanly, so an earlier connection refusal is done with.
+              for (const x of Object.keys(unread)) if (!x.startsWith("page:")) delete unread[x];
               s[kind] = { ...(through ? { through } : {}), after: conn.pageInfo.endCursor ?? null, top: newest.get(r.full), ...(Object.keys(unread).length ? { unread } : {}) };
               await save(r);
             }

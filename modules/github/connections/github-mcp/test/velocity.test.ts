@@ -340,6 +340,23 @@ it("velocity: a refused release/deployment node is recorded and the page replays
   expect(state.deployments.unread).toBeUndefined();
 });
 
+it("velocity: a connection refusal clears once a later page of the walk reads cleanly", async () => {
+  const { store, scopes } = fake();
+  let refused = true;
+  const dep = (id: string) => ({ id, environment: "production", createdAt: "2026-11-21T09:10:00Z", commit: { oid: "c1" }, latestStatus: null });
+  const { gh } = github({
+    deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [dep("D1")] }),
+    deployErrors: () => refused ? [{ type: "FORBIDDEN", path: ["r0", "deployments"], message: "Resource not accessible by integration" }] : [],
+  });
+  await syncVelocity(store, gh, "o", { now: NOW });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).deployments.unread.connection).toBeDefined();
+  refused = false;
+  await syncVelocity(store, gh, "o", { now: NOW + 3_600_000 });
+  const state = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(state.deployments.unread).toBeUndefined(); // read whole this time: nothing left unread
+  expect(state.deployments.through).toBeDefined();
+});
+
 it("velocity: a repo whose releases and deployments connections are empty or null is marked through", async () => {
   const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] });
   // An empty connection (no rows at all) is read and through, with nothing to retry.
