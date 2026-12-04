@@ -920,6 +920,8 @@ function route(method: string, url: URL): [number, unknown] {
     if (items.length) settingMock.filed.push({ at: Date.now(), n: 910 + settingMock.filed.length, items });
     return [200, { identifier: "WOR-900" }];
   }
+  // Team's hire bar files its request to the Architect; the hire Studio opens on this identifier.
+  if (method === "POST" && p === "/api/chats" && lastBody.agent === "architect") return [200, { identifier: "WOR-860" }];
   if (method === "POST" && p === "/api/chats") { const to = /^@(\w+)/.exec(String(lastBody.text ?? ""))?.[1]?.toLowerCase(); const mate = lastBody.agent === "reviewer-manager" || (to && roster.find((r) => r.teammate && r.name.toLowerCase() === to)); return [200, { identifier: mate ? "WOR-830" : "WOR-820" }]; }
   if (method !== "GET") return [200, { ok: true, identifier: "WOR-900", id: "id-900" }];
   if (p.startsWith("/api/models/")) return [200, { default: "openrouter/~deepseek/deepseek-flash-latest", models: ["openrouter/~deepseek/deepseek-flash-latest", "openrouter/~openai/gpt-luna-latest", "openrouter/z-ai/glm-5.3"], efforts: ["low", "medium", "high"] }];
