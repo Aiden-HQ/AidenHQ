@@ -34,6 +34,19 @@ describe("workspace bots", () => {
     await tick();
     await tick();
     expect(calls).toBe(2);
+    // A set with no bots may be a read before the people sync filled the table: it is read again shortly, not kept for a day.
+    let members: string[] = [], reads = 0, t = 0;
+    const syncing = { pool: { query: async () => { reads++; return { rows: members.map((user_id) => ({ user_id })) }; } } } as unknown as SourceStore;
+    const early = botsOf(syncing, log, () => t);
+    early.warm(["T1"]);
+    await tick();
+    expect(early.isBot("T1", "U_BOT")).toBe(false);
+    t += 60_000 + 1;
+    members = ["U_BOT"];
+    expect(early.isBot("T1", "U_BOT")).toBe(false); // still the stale answer while the next read runs
+    await tick();
+    expect(early.isBot("T1", "U_BOT")).toBe(true);
+    expect(reads).toBe(2);
     const broken = botsOf({ pool: { query: async () => Promise.reject(new Error("warehouse down")) } } as unknown as SourceStore, log, () => at);
     broken.warm(["T1"]);
     await tick();

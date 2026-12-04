@@ -94,6 +94,8 @@ describe("classification", () => {
     expect(msg(`<@${BOT}> and <@${OTHER}> status?`, "1.4b")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
     // An id the table has no row for is unknown, never a suppression.
     expect(msg(`<@U0UNKNOWN> look`, "1.5")?.data?.addressed_away_bot).toBeUndefined();
+    // The owner's own message is never "another bot's ask": that bot gets no work, and a promise of theirs is still the owner's.
+    expect(toSourceEvent(env({ type: "message", channel_type: "channel", user: OWNER, channel: "C0OTHER01", ts: "1.8", text: `<@${OTHER}> I'll send it tomorrow` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
     // A bot's own post and a DM are never a person's ask of another bot.
     expect(toSourceEvent(env({ type: "message", bot_id: "B0X", channel: "C0OTHER01", ts: "1.6", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
     expect(toSourceEvent(env({ type: "message", channel_type: "im", user: GUEST, channel: "D0GUEST01", ts: "1.7", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();

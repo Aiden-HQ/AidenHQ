@@ -60,9 +60,10 @@ function addressedTo(ev: Record<string, unknown>, channel: string, text: string,
   return undefined;
 }
 
-/** A person's plain channel message that names another bot and not the owner is that bot's ask: true when one of its mentions is a workspace bot outside `route.bots`. A message naming the owner is the owner's, whatever else it names. */
+/** Another person's plain channel message that names another bot and not the owner is that bot's ask: true when one of its mentions is a workspace bot outside `route.bots`. A message the owner wrote, or one naming the owner, is the owner's, whatever else it names. */
 function addressedAway(ev: Record<string, unknown>, text: string, dm: boolean, owner: string | undefined, route: Route | undefined): boolean {
   if (!route?.awayBot || dm || str(ev.subtype) || str(ev.bot_id) || str(ev.app_id) || !HUMAN.test(str(ev.user) ?? "")) return false;
+  if (owner && str(ev.user) === owner) return false;
   const ids = new Set([...text.matchAll(MENTION)].map((m) => m[1]!));
   if (owner && ids.has(owner)) return false;
   for (const id of ids) if (!route.bots?.[id] && route.awayBot(id)) return true;
