@@ -280,8 +280,14 @@ export function createIngest(o: {
     const pass = box.kernel.events(kernel.events.post, (x) => log.error({ id: x.id, why: x.why.slice(0, 200) }, "the kernel's log refused an event; set aside"));
     return async () => {
       // The chats stored and not excluded now are the scope the owner approved; each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
-      if (stopped || !(await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon))))) return { sent: 0, left: box.kernel.left() };
       if (stopped) return { sent: 0, left: box.kernel.left() };
+      const held = await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon)));
+      if (stopped) return { sent: 0, left: box.kernel.left() };
+      if (!held) {
+        const left = box.kernel.left();
+        if (left) log.warn({ target: "kernel", left }, "the kernel did not take the chat scope yet; events wait");
+        return { sent: 0, left };
+      }
       const r = await pass();
       // drainLoop backs off quietly on a pass that moved nothing: say why events are waiting.
       if (!r.sent && r.left) log.warn({ target: "kernel", left: r.left }, "the kernel did not take the events yet; retrying");

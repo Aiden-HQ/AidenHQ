@@ -510,7 +510,12 @@ export function createIngest(o: { td: TdClient; store: Store; me: () => Me | und
     // holds, stated afresh first (a chat that arrived meanwhile is in it); when it isn't held nothing is sent and the pass backs off.
     return async () => {
       const held = await events.scope((q.cps.all() as { id: number }[]).filter((r) => !settings.exclude.has(r.id)).map((r) => String(r.id)));
-      if (!held || stopped) return { sent: 0, left: box.kernel.left() };
+      if (stopped) return { sent: 0, left: box.kernel.left() };
+      if (!held) {
+        const left = box.kernel.left();
+        if (left) log.warn({ target: "kernel", left }, "the kernel did not take the chat scope yet; events wait");
+        return { sent: 0, left };
+      }
       const r = await send();
       // drainLoop backs off quietly on a pass that moved nothing: say why events are waiting.
       if (!r.sent && r.left) log.warn({ target: "kernel", left: r.left }, "the kernel did not take the events yet; retrying");
