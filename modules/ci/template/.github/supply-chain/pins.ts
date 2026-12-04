@@ -83,8 +83,8 @@ function declareSource(text: string, at: string, state: State): void {
 // The line to add for a Dockerfile stage: its base image's distro when the FROM tag names a suite (`debian:bookworm-slim`,
 // `node:24-bookworm`, `ubuntu:noble`), else a template to fill in.
 // A command that writes a repository file or runs add-apt-repository adds a repository, declared or not: an unpinned install
-// after it, in the same command, is a problem.
-const ADDS_REPO = /(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\/etc\/apt\/sources\.list\.d\/|\badd-apt-repository\b/;
+// after it, in the same command, is an apt problem.
+const ADDS_REPO = /(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\/etc\/apt\/sources\.list\.d\/|\badd-apt-repository\b(?!\s+(?:-r\b|--remove\b))/;
 const SUITES: Record<string, string> = { sid: "debian", forky: "debian", trixie: "debian", bookworm: "debian", bullseye: "debian", buster: "debian", resolute: "ubuntu", questing: "ubuntu", plucky: "ubuntu", oracular: "ubuntu", noble: "ubuntu", jammy: "ubuntu", focal: "ubuntu" };
 const suggestion = (from?: string) => {
   const suite = from?.split(/[:@-]/).find((p) => SUITES[p]);
@@ -150,7 +150,7 @@ const unquoted = (s: string) => s.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, 
 /**
  * One line's npm, npx, pip and apt commands and its release downloads. An apt pin is dated from the `# apt-source:`
  * declarations directly above its command; one with none is a problem, and an unpinned install in a command that
- * declares a repository is too. Distro packages installed unpinned ride on the base image's digest.
+ * declares or adds a repository is too. Distro packages installed unpinned ride on the base image's digest.
  */
 function commands(text: string, at: string, state: State, pins: Pin[], problems: string[]): void {
   // The line's commands (a here-document's body is content, not commands).
@@ -159,7 +159,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   const body = nl < 0 ? undefined : text.slice(nl + 1);
   // When the command runs a shell and feeds it a here-document, the body is shell code: it is checked as its own lines.
   if (body !== undefined && /(?:^|[\s;&|])(?:sudo\s+)?(?:ba|z|da)?sh(?:\s|$)/.test(unquoted(cmd))) {
-    for (const line of body.split("\n")) { declareSource(line, at, state); if (line.trim()) commands(line, at, state, pins, problems); }
+    for (const { text: line } of logical(body)) { declareSource(line, at, state); if (line.trim()) commands(line, at, state, pins, problems); }
   }
   if (/\b(curl|wget)\b[^|;&]*\|\s*(sudo\s+)?(\S*\/)?(ba|z|da)?sh\b/.test(cmd)) problems.push(`${at}: piping a download into a shell installs whatever is served: download a pinned version and check its sha256`);
   for (const m of cmd.matchAll(/\bnpm\s+(?:i|install|add)\s+([^;&|]*)/g)) {
@@ -192,7 +192,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   }
   let installs = false;
   // The argument list runs to the next `&`/`|`/`;`, but `2>&1` is a redirect, not the end of the command.
-  const added = ADDS_REPO.exec(cmd)?.index ?? Infinity;
+  const added = ADDS_REPO.exec(unquoted(cmd))?.index ?? Infinity;
   for (const m of cmd.replace(/\d*>&\d+/g, (d) => " ".repeat(d.length)).matchAll(/\bapt(?:-get)?\s+(?:-\S+\s+)*install\s+([^;&|]*)/g)) {
     // A redirect is its own token (`> /dev/null`, `2>&1`), and one glued to the last argument is still one, but the
     // digits of `pkg=1.2.3>/dev/null` belong to the version, not to a file descriptor.
@@ -203,7 +203,7 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
     installs = true;
     for (const a of args.filter((x) => !x.startsWith("-") && !x.startsWith("./") && !x.startsWith("/") && !x.startsWith("$"))) {
       const [pkg, ver] = a.split("=") as [string, string | undefined];
-      if (!ver) { if (state.repo || m.index! > added) problems.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
+      if (!ver) { if (state.repo || m.index! > added) state.apt.push(`${at}: apt install ${pkg} after an apt repository is declared or added: pin it (${pkg}=<version>) or install it before the repository`); }
       else if (!state.sources.length) {
         // One report per line: every pin on it needs the same declaration.
         if (!undeclared) state.apt.push(`${at}: apt pin ${pkg}=${ver} declares no source: add a line above it, \`${state.hint}\` (its distro's own pockets) or \`# apt-source: <repository url> <suite> <component>\``);
@@ -343,8 +343,9 @@ function hostPins(path: string, text: string): { pins: Pin[]; problems: string[]
 }
 
 /**
- * One file's pins and its unpinned problems. `apt` are the apt pins that declare no source (and declarations that can't be
- * read): CI fails on them, while a module's image build (which also runs this) judges digests, not apt sources.
+ * One file's pins and its unpinned problems. `apt` are the apt problems (a pin that declares no source, a declaration that can't be
+ * read, an unpinned install beside a repository): CI fails on them, while a module's image build (which also runs this) judges
+ * digests, not apt sources.
  */
 export function scanFile(path: string, text: string): { pins: Pin[]; problems: string[]; apt: string[] } {
   if (HOST_PINS.test(path)) return { ...hostPins(path, text), apt: [] };
