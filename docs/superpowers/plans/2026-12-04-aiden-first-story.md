@@ -17,7 +17,7 @@ distro CLAUDE.md cross-repo rule.
 - Plain words, short sentences, no internal ids, neutral examples (`acme`, `example.com`), no real names.
 - Codex pre-push review per the product CLAUDE.md; Conventional Commit PR titles; PR against `main`, ready only when final.
 
-## Review Focus
+## Builder checklist
 
 1. A fact removed from the README that no longer exists anywhere in docs/ (lane A lists each removal and its destination).
 2. A stale claim surviving in a twin, partial, meta/OG tag, FAQ structured data, `prompt.md` or `llms.txt`.

@@ -53,7 +53,7 @@ goes through approval gates that code enforces, below the model ([details](docs/
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
 - **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it.
-- **Your data stays on your server,** and your secrets sit in an encrypted vault; agents are never handed your sign-ins. The
+- **Your data stays on your server,** and your secrets sit in an encrypted vault. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
   connect sensitive accounts.
 - **Everything in git.** Agents, handbooks and settings live in your private instance repo, so every change can be read and
