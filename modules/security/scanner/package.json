@@ -19,7 +19,7 @@
     "yaml": "2.9.1"
   },
   "devDependencies": {
-    "@types/node": "24.19.2",
+    "@types/node": "26.6.11",
     "@types/pg": "8.23.1",
     "bun-types": "1.4.5",
     "typescript": "7.0.2"
