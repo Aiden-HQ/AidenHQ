@@ -9,23 +9,23 @@ import type { Projects } from "./projects.js";
 type Gh = Pick<Projects, "request" | "account">;
 
 const t = (name: string, key: string[], cols: Record<string, string>): Table => ({ name, key, cols, tracked: [] });
-export const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
+const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",
   created_at_src: "timestamptz", merged_at: "timestamptz", closed_at: "timestamptz", merged_by: "text", additions: "integer", deletions: "integer",
   changed_files: "integer", commit_count: "integer", first_commit_authored_at: "timestamptz", first_commit_committed_at: "timestamptz",
   head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz",
 });
-export const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
-export const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
-export const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
+const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
+const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
+const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
   repo: "text", head_sha: "text", check_id: "text", pr_number: "integer", kind: "text", name: "text", app: "text", status: "text", conclusion: "text", started_at: "timestamptz", completed_at: "timestamptz",
 });
 export const RELEASE = t("gh_release", ["repo", "release_id"], { repo: "text", release_id: "text", tag: "text", name: "text", draft: "boolean", prerelease: "boolean", target_sha: "text", created_at_src: "timestamptz", published_at: "timestamptz", url: "text" });
-export const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
+const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
 export const COMMIT = t("repo_commit", ["repo", "sha"], {
   repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text",
 });
-export const COVERAGE = t("coverage_repo", ["repo"], {
+const COVERAGE = t("coverage_repo", ["repo"], {
   repo: "text", default_branch: "text", pushed_at: "timestamptz", prs_from: "timestamptz", prs_done: "boolean", commits_through: "timestamptz", releases_through: "timestamptz", deployments_through: "timestamptz", baselined: "boolean",
 });
 export const TABLES = [PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, COVERAGE];
@@ -72,7 +72,7 @@ const PR_FRAGMENT = `fragment PR on PullRequest{${PR_FIELDS}}`;
 type Out = { table: Table; row: Row };
 
 /** One pull request's rows: pure, so a malformed one throws before any of it is written. Timestamps are GitHub's. */
-export function prRows(repo: string, n: any): Out[] {
+function prRows(repo: string, n: any): Out[] {
   if (!n || !Number.isInteger(n.number) || !n.updatedAt || !n.createdAt) throw new Error("malformed pull request");
   const number: number = n.number;
   const out: Out[] = [];
@@ -115,7 +115,7 @@ export function prRows(repo: string, n: any): Out[] {
   return out;
 }
 
-export function commitRow(repo: string, c: any): Row {
+function commitRow(repo: string, c: any): Row {
   if (!c?.oid || !c.committedDate) throw new Error("malformed commit");
   const message: string = c.message ?? "";
   return {
@@ -125,11 +125,11 @@ export function commitRow(repo: string, c: any): Row {
   };
 }
 
-export const releaseRow = (repo: string, r: any): Row => {
+const releaseRow = (repo: string, r: any): Row => {
   if (!r?.id || !r.createdAt) throw new Error("malformed release");
   return { repo, release_id: String(r.id), tag: r.tagName ?? null, name: capText(r.name ?? null, 400).text, draft: !!r.isDraft, prerelease: !!r.isPrerelease, target_sha: r.tagCommit?.oid ?? null, created_at_src: r.createdAt, published_at: r.publishedAt ?? null, url: r.url ?? null };
 };
-export const deploymentRow = (repo: string, d: any): Row => {
+const deploymentRow = (repo: string, d: any): Row => {
   if (!d?.id || !d.createdAt) throw new Error("malformed deployment");
   return { repo, deployment_id: String(d.id), environment: d.environment ?? null, sha: d.commit?.oid ?? null, created_at_src: d.createdAt, state: lower(d.latestStatus?.state), state_at: d.latestStatus?.createdAt ?? null };
 };
