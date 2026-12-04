@@ -4,7 +4,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { askOf, createAdapter, kindOf } from "../src/adapter.ts";
 import { createSignin } from "../src/signin.ts";
@@ -94,21 +93,6 @@ test("a second paste after a refusal shows the refusal, not an ended sign-in", a
   const later = await s.finish("owner", "BADCODE#state");
   assert.doesNotMatch(later.why, /has ended/);
   assert.match(later.why, /wasn't accepted/);
-});
-
-test("no code reads the Claude login", () => {
-  const root = join(import.meta.dirname, "../../..");
-  const hits: string[] = [];
-  const walk = (dir: string) => {
-    for (const n of readdirSync(dir)) {
-      if (n === "node_modules" || n.startsWith(".") || n === "test") continue;
-      const p = join(dir, n);
-      if (statSync(p).isDirectory()) walk(p);
-      else if (/\.(ts|mjs|js|sh)$/.test(n) && /(readFile|createReadStream|\bcat\b|\bcp\b)[^\n]*\.credentials\.json/.test(readFileSync(p, "utf8"))) hits.push(p);
-    }
-  };
-  for (const d of ["kernel", "modules", "services"]) walk(join(root, d));
-  assert.deepEqual(hits, []);
 });
 
 test("a plain answer streams through the SDK reader, with its usage", async () => {

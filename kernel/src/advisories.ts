@@ -85,10 +85,10 @@ export function createAdvisories({ db, repo, catalog, ownerLine, log = () => {},
     }
     const official = rows.filter((m) => (m.marketplace ?? OFFICIAL) === OFFICIAL);
     const open: Open[] = [];
-    try { open.push(...await openIn((a) => git(repo, a), text, listed, Object.fromEntries(official.map((m) => [m.name, m.revision!])))); } catch (e) { log("advisories: the file is malformed; ignored", { err: (e as Error).message }); return undefined; }
+    try { for (const o of await openIn((a) => git(repo, a), text, listed, Object.fromEntries(official.map((m) => [m.name, m.revision!])))) open.push(o); } catch (e) { log("advisories: the file is malformed; ignored", { err: (e as Error).message }); return undefined; }
     // Third-party marketplaces: each one's head, for the modules installed from it only (A16). No file there is no advisory.
     // A marketplace that couldn't be read this pass keeps its stored rows, so a failed read never shows as clear.
-    const kept = (name: string, modules: string[]) => { open.push(...(db.prepare("SELECT data FROM advisories WHERE substr(id, 1, ?) = ?").all(name.length + 1, `${name}:`) as { data: string }[]).map((r) => JSON.parse(r.data) as Open).filter((o) => modules.includes(o.module))); };
+    const kept = (name: string, modules: string[]) => { for (const o of (db.prepare("SELECT data FROM advisories WHERE substr(id, 1, ?) = ?").all(name.length + 1, `${name}:`) as { data: string }[]).map((r) => JSON.parse(r.data) as Open).filter((o) => modules.includes(o.module))) open.push(o); };
     for (const name of new Set(rows.filter((m) => (m.marketplace ?? OFFICIAL) !== OFFICIAL).map((m) => m.marketplace!))) {
       const mine = rows.filter((m) => m.marketplace === name);
       const modules = mine.map((m) => m.name);
@@ -105,7 +105,7 @@ export function createAdvisories({ db, repo, catalog, ownerLine, log = () => {},
         continue;
       }
       // Ids are namespaced by marketplace, so one can't shadow another's (or an official) advisory or its notice.
-      try { open.push(...(await openIn(g, t, mine.map((m) => m.name), Object.fromEntries(mine.map((m) => [m.name, m.revision!])))).map((o) => ({ ...o, id: `${name}:${o.id}` }))); } catch (e) { log(`advisories: ${name}: the file is malformed; ignored`, { err: (e as Error).message }); kept(name, modules); }
+      try { for (const o of await openIn(g, t, mine.map((m) => m.name), Object.fromEntries(mine.map((m) => [m.name, m.revision!])))) open.push({ ...o, id: `${name}:${o.id}` }); } catch (e) { log(`advisories: ${name}: the file is malformed; ignored`, { err: (e as Error).message }); kept(name, modules); }
     }
     db.exec("BEGIN");
     try {

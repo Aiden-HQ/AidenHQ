@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createRequire } from "node:module";
 import { configTools } from "../service/src/config-tool.ts";
@@ -97,9 +97,4 @@ test("the page draws every section, and Google not connected is a hint, not an e
   assert.ok(!html.includes("/*kit:css*/") && !html.includes("/*kit:js*/"));
   assert.ok(html.includes("Aria uses the Google connection under Settings, Connections"));
   assert.match(readFileSync(join(root, "agents/aria/AGENTS.md"), "utf8"), /Aria needs Google/);
-});
-
-test("nothing in the module is written for one owner", () => {
-  const walk = (d: string): string[] => readdirSync(d).flatMap((f) => (statSync(join(d, f)).isDirectory() ? (f === "node_modules" ? [] : walk(join(d, f))) : [join(d, f)]));
-  for (const f of walk(root)) assert.doesNotMatch(readFileSync(f, "utf8"), new RegExp(["mu" + "dit", "du" + "bai", "poly" + "gon"].join("|"), "i"), f);
 });

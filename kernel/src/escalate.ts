@@ -31,6 +31,7 @@ import { requestedParentOf } from "../sdk/src/requested-parent.ts";
 import type { Notice } from "./notify.ts";
 import type { StateRow } from "../sdk/src/task-state-types.ts";
 import { MARKER, fenced } from "./writes.ts";
+import { maxOf } from "./extent.ts";
 
 type Issue = { id: string; identifier?: string; title?: string; status?: string; parentId?: string | null; description?: string | null; assigneeAgentId?: string | null; assigneeUserId?: string | null; createdByAgentId?: string | null };
 const CLOSED = ["done", "cancelled"];
@@ -69,7 +70,7 @@ export function ownerChat(t: { description?: unknown; createdByUserId?: unknown;
 export function ownerWroteAt(t: { description?: unknown; createdAt?: unknown; createdByUserId?: unknown; createdByAgentId?: unknown }, comments: Comment[]): number | undefined {
   const at = comments.filter((c) => !c.deletedAt && !c.authorAgentId && c.authorUserId && String(c.body ?? "").trim() && !String(c.body).includes("<!-- aidenhq")).map((c) => Date.parse(String(c.createdAt)));
   if (ownerChat(t)) at.push(Date.parse(String(t.createdAt)));
-  const n = Math.max(...at.filter(Number.isFinite));
+  const n = maxOf(at.filter(Number.isFinite));
   return Number.isFinite(n) ? n : undefined;
 }
 

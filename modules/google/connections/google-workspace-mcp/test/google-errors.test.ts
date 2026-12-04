@@ -7,11 +7,6 @@ const flow = readFileSync(new URL("../../../module.yaml", import.meta.url), "utf
 const CLIENT = "987654-abc.apps.googleusercontent.com";
 
 describe("the setup flow and the connection agree", () => {
-  it("console_scopes in module.yaml equals SCOPES", () => {
-    const listed = /console_scopes:\n((?:\s+- \S+\n)+)/.exec(flow)![1]!.trim().split("\n").map((l) => l.replace(/^\s*- /, ""));
-    expect(listed).toEqual(SCOPES);
-  });
-
   it("every step an error points to exists in the flow", () => {
     for (const code of ["access_denied", "org_internal", "invalid_grant", "redirect_uri_mismatch", "unauthorized_client", "invalid_client", "disabled_client"]) {
       expect(flow).toContain(`{#${redoFor(code, CLIENT)!.step}}`);

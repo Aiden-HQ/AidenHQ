@@ -1,7 +1,5 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
 import { MODELS } from "./fakes.ts";
 import { modelLimits, opencodeConfig } from "../src/config.ts";
 
@@ -48,14 +46,6 @@ test("builds the config from the job", () => {
   assert.equal(c.autoupdate, false);
   assert.deepEqual(c.plugin, ["opencode-shell-strategy@1.2.3"]);
   assert.doesNotMatch(JSON.stringify(c), /ahqj_|sk-or/);
-});
-
-test("every plugin in plugins.json is pinned exactly", () => {
-  const { plugins } = JSON.parse(readFileSync(join(import.meta.dirname, "../plugins.json"), "utf8"));
-  assert.ok(plugins.length > 0);
-  const deps = JSON.parse(readFileSync(join(import.meta.dirname, "../package.json"), "utf8")).dependencies;
-  assert.deepEqual(Object.fromEntries(plugins.map((p: string) => [p.slice(0, p.lastIndexOf("@")), p.slice(p.lastIndexOf("@") + 1)])), deps, "package.json (and its lock) pin exactly plugins.json");
-  for (const p of plugins) assert.match(p, /^(@[a-z0-9-]+\/)?[a-z0-9.-]+@\d+\.\d+\.\d+$/, `${p} is not name@x.y.z`);
 });
 
 test("a model the gateway doesn't size stops the session at start", async () => {

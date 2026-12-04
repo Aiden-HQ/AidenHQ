@@ -19,6 +19,7 @@ import { NOT_UPDATED, type FactRow } from "./facts.ts";
 import type { Stage } from "./flow-stages.ts";
 import { link, type Change, type Text } from "../sdk/src/quality.ts";
 import { buildItems, insights, listItems, type AuthorKind, type Built, type Dora, type Journey, type Sort } from "./journeys.ts";
+import { minOf } from "./extent.ts";
 
 export type Occurrence = { name: string; label: string; module: string; from: string; start: string; end: string | null; actor: string; task: string; subject: string; module_fact: boolean };
 export type Idle = { task: string; start: string; end: string | null; reason: string; blocked_on?: string; note?: string; holder: string };
@@ -125,7 +126,7 @@ function reasoner(x: Index, task: string, stale: Occurrence[]) {
   for (const f of fs) if (f.type === "wake.opened") {
     const due = ms(f.at);
     const s = ms(f.seen_at);
-    const close = Math.min(agesOut(x, fs, f), ...(x.bySubject.get(f.subject) ?? []).filter((g) => g.type === "wake.bound" || g.type === "wake.dropped").map((g) => ms(g.at)), ...queued.filter((q) => q >= due));
+    const close = minOf([...(x.bySubject.get(f.subject) ?? []).filter((g) => g.type === "wake.bound" || g.type === "wake.dropped").map((g) => ms(g.at)), ...queued.filter((q) => q >= due)], agesOut(x, fs, f));
     if (s < close) { edges.push([s, 1, 0], [close, -1, 0]); if (s < Math.min(due, close)) edges.push([s, 0, 1], [Math.min(due, close), 0, -1]); }
   }
   edges.sort((a, b) => a[0] - b[0]);
@@ -285,13 +286,15 @@ function spans(fs: FactRow[], type: string, ends: string[], now: number) {
   return out;
 }
 
-export function createFlow({ db, file, stages, journeys = () => [], now = () => new Date(), incident = () => false, cacheMs = 60_000 }: {
+export function createFlow({ db, file, stages, journeys = () => [], now = () => new Date(), incident = () => false, cacheMs = 60_000, rows: maxRows = ROWS }: {
   /** The kernel's db (tests), or its file, opened here read-only (the kernel: reads never block the approval path). */
   db?: DatabaseSync; file?: string; stages: () => Stage[]; journeys?: () => Journey[]; now?: () => Date;
   /** Whether a `task.created` fact files an incident (the incident module's marker), for DORA's failure and restore. */
   incident?: (f: FactRow) => boolean;
   /** How long a summary is reused for the same minute-rounded window, by and scope. */
   cacheMs?: number;
+  /** The most facts one summary loads (tests lower it). */
+  rows?: number;
 }) {
   const conn = db ?? new DatabaseSync(file!, { readOnly: true });
   if (!db) conn.exec("PRAGMA busy_timeout = 5000");
@@ -333,8 +336,8 @@ export function createFlow({ db, file, stages, journeys = () => [], now = () => 
    * `task:` facts of every task they touch whatever their age (whether it is open).
    */
   const window = (from: number, to: number) => {
-    const rows = all(`SELECT * FROM facts WHERE ${NOT_UPDATED} AND ((at >= ? AND at < ?) OR (type = 'wake.opened' AND at >= ? AND seen_at < ?)) ORDER BY at DESC, seq DESC LIMIT ${ROWS + 1}`, iso(from), iso(to), iso(to), iso(to));
-    const truncated = rows.length > ROWS, kept = new Map(rows.slice(0, ROWS).map((r) => [r.seq, r]));
+    const rows = all(`SELECT * FROM facts WHERE ${NOT_UPDATED} AND ((at >= ? AND at < ?) OR (type = 'wake.opened' AND at >= ? AND seen_at < ?)) ORDER BY at DESC, seq DESC LIMIT ${maxRows + 1}`, iso(from), iso(to), iso(to), iso(to));
+    const truncated = rows.length > maxRows, kept = new Map(rows.slice(0, maxRows).map((r) => [r.seq, r]));
     const tasks = [...new Set([...kept.values()].map(taskOf).filter((t): t is string => Boolean(t)))];
     for (const r of chunked((m) => `SELECT * FROM facts WHERE ${NOT_UPDATED} AND subject IN (${m}) AND at < ?`, tasks.map((t) => `task:${t}`), iso(to))) kept.set(r.seq, r);
     // and their ancestors' (a piece of work is its root's: journeys.ts), however long ago they were last touched
