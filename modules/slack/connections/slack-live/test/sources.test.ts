@@ -61,7 +61,7 @@ describe("src_slack", () => {
     const { store, writes, scopes } = fakeStore();
     const history: Record<string, any[]> = { C1: [{ ts: "100.0", text: "old", user: "U1" }] };
     const api: Api = async (method, p) => {
-      if (method === "users.list") return { ok: true, members: [{ id: "U1", name: "al", profile: { display_name: "Al" } }] };
+      if (method === "users.list") return { ok: true, members: [{ id: "U1", name: "al", tz: "Asia/Dubai", tz_offset: 14400, deleted: false, profile: { display_name: "Al", title: "Engineer" } }] };
       if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
       if (method === "conversations.history") return { ok: true, messages: history[p.channel!]!.filter((m) => Number(m.ts) > Number(p.oldest)) };
       return { ok: true, messages: [] };
@@ -70,7 +70,7 @@ describe("src_slack", () => {
     await gapSync(store, api, A, now);
     expect(writes.filter((w) => w.table === MESSAGE.name)).toEqual([{ table: "message", row: expect.objectContaining({ ts: "100.0", channel_type: "public" }), baseline: true }]);
     expect(scopes.get("T1:channel:C1")).toMatchObject({ baselined: true, cursor: "100.0" });
-    expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "U1", display_name: "Al" });
+    expect(writes.find((w) => w.table === "users")?.row).toMatchObject({ user_id: "U1", display_name: "Al", tz: "Asia/Dubai", tz_offset: 14400, title: "Engineer", deleted: false });
 
     writes.length = 0;
     history.C1!.push({ ts: "150.0", text: "new", user: "U1" });

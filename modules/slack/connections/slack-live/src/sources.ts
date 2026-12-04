@@ -39,12 +39,19 @@ export const MESSAGE: Table = {
 // A delete blanks the text without logging it: the tombstone keeps no copy.
 const TOMBSTONE: Table = { ...MESSAGE, tracked: ["deleted"] };
 export const CHANNEL: Table = { name: "channel", key: ["team_id", "channel_id"], cols: { team_id: "text", channel_id: "text", name: "text", channel_type: "text" }, tracked: [] };
-export const USERS: Table = { name: "users", key: ["team_id", "user_id"], cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean" }, tracked: [] };
+export const USERS: Table = { name: "users", key: ["team_id", "user_id"], cols: { team_id: "text", user_id: "text", handle: "text", display_name: "text", email: "text", is_bot: "boolean", tz: "text", tz_offset: "integer", title: "text", deleted: "boolean" }, tracked: ["tz", "title", "deleted"] };
 
 // One view per shape, readable by every warehouse reader (DMs and private channels included); channel_type is Slack's own, kept so a gate can be added later.
 export const DDL = `${tableDdl("src_slack", MESSAGE)}
 ${tableDdl("src_slack", CHANNEL)}
 ${tableDdl("src_slack", USERS)}
+-- Columns added to users after the first release: a table still without them gets its people refresh reset (cleared scope), so the next pass re-reads every user as a baseline and backfills them without logging the new values as changes.
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'src_slack' AND table_name = 'users' AND column_name = 'tz') THEN
+    DELETE FROM src_slack.scope WHERE scope LIKE '%:users';
+  END IF;
+END $$;
+ALTER TABLE src_slack.users ADD COLUMN IF NOT EXISTS tz text, ADD COLUMN IF NOT EXISTS tz_offset integer, ADD COLUMN IF NOT EXISTS title text, ADD COLUMN IF NOT EXISTS deleted boolean;
 CREATE OR REPLACE VIEW src_slack.messages AS
   SELECT m.team_id, m.channel_id, c.name AS channel_name, COALESCE(m.channel_type, c.channel_type, 'unknown') AS channel_type, m.ts, m.thread_ts,
     m.user_id, m.bot_id, m.subtype, m.text, m.text_truncated, m.deleted, m.edited_at, m.source_ts, m.permalink,
@@ -63,7 +70,7 @@ COMMENT ON VIEW src_slack.threads IS 'One row per Slack thread (team_id, channel
 CREATE OR REPLACE VIEW src_slack.changes AS
   SELECT seq, entity, entity_id, split_part(entity_id, '/', 1) AS team_id, scope AS channel_id, field, old_value, new_value, url, observed_at, false AS baseline FROM src_slack.change;
 COMMENT ON VIEW src_slack.changes IS 'Edits (field text: old_value is the previous revision) and deletes of Slack messages, with observed_at. entity_id is team_id/channel_id/ts.';
-COMMENT ON TABLE src_slack.users IS 'Slack people per workspace, by (team_id, user_id): handle, display name, email (when the token may read it), bots.';
+COMMENT ON TABLE src_slack.users IS 'Slack people per workspace, by (team_id, user_id): handle, display name, email (when the token may read it), bots, and each person''s own timezone (tz = IANA name, tz_offset = seconds from UTC now, so it moves with daylight saving), job title and deleted (deactivated). A changed tz, title or deleted is logged in src_slack.changes; refreshed daily.';
 GRANT SELECT ON src_slack.messages, src_slack.threads, src_slack.changes, src_slack.users TO agents_open;`;
 
 const str = (v: unknown): string | undefined => (typeof v === "string" && v.length > 0 ? v : undefined);
@@ -349,7 +356,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const people = await store.scope(`${T}:users`);
   if (!people.cursor || now - Number(people.cursor) > DAY) {
     for await (const u of pages(api, "users.list", {}, "members"))
-      await put(USERS, { team_id: T, user_id: u.id, handle: u.name ?? null, display_name: u.profile?.display_name || u.real_name || null, email: u.profile?.email ?? null, is_bot: !!u.is_bot }, !people.baselined);
+      await put(USERS, { team_id: T, user_id: u.id, handle: u.name ?? null, display_name: u.profile?.display_name || u.real_name || null, email: u.profile?.email ?? null, is_bot: !!u.is_bot, tz: str(u.tz) ?? null, tz_offset: Number.isInteger(u.tz_offset) ? u.tz_offset : null, title: str(u.profile?.title) ?? null, deleted: !!u.deleted }, !people.baselined);
     await store.saveScope(`${T}:users`, String(now), true);
   }
 
