@@ -10,21 +10,20 @@ export const MODES = ["read", "test-write", "any"] as const;
 export type Mode = (typeof MODES)[number];
 export const DEPTHS = ["scan", "signed-in", "tester"] as const;
 export type Depth = (typeof DEPTHS)[number];
-export const SCHEDULES = ["on-request", "after-deploy", "always"] as const;
+const SCHEDULES = ["on-request", "after-deploy", "always"] as const;
 export type Schedule = (typeof SCHEDULES)[number];
-export const SPEND = {
+const SPEND = {
   scan: { depth: "scan", fixes: 0, clicking: 0, design: undefined },
   standard: { depth: "tester", fixes: 3, clicking: 1, design: undefined },
   thorough: { depth: "tester", fixes: 5, clicking: 2, design: "role:advisor" },
 } as const satisfies Record<string, { depth: Depth; fixes: number; clicking: number; design: string | undefined }>;
 export type Spend = keyof typeof SPEND;
-export const MODEL_ROLES = ["design", "fixes", "clicking"] as const;
-export const DAY_CAP_MAX = 100;
+const MODEL_ROLES = ["design", "fixes", "clicking"] as const;
+const DAY_CAP_MAX = 100;
 export interface App {
   name: string; url: string; repo?: string; aidenhq_app: boolean; live_mode: Mode;
   schedule: Schedule; day_cap_usd: number; spend: Spend; models: Partial<Record<(typeof MODEL_ROLES)[number], string>>; recording: boolean;
 }
-export type UiApp = App;
 export type Login = { login_url: string; username: string; password: string; totp_secret?: string };
 export type Trigger = "request" | "deploy" | "always";
 
@@ -109,7 +108,7 @@ export interface PassKernel {
   spend: (prefix: string, day: string) => Promise<{ task: string; source: string; cost_usd: number }[]>;
 }
 
-export interface PassDeps {
+interface PassDeps {
   store: Store;
   apps: () => App[];
   logins: () => Record<string, Login>;
@@ -117,7 +116,7 @@ export interface PassDeps {
   now?: () => number;
 }
 
-export type PassStart = { run: string; task: string } | { refused: "already running"; run: string } | { refused: "cap reached today" | "unknown app" | string; /** a transient failure: the trigger may be tried again */ retry?: true };
+type PassStart = { run: string; task: string } | { refused: "already running"; run: string } | { refused: "cap reached today" | "unknown app" | string; /** a transient failure: the trigger may be tried again */ retry?: true };
 
 export const ownerToday = (t: number) => ownerDay(t, ownerZone());
 export const ownerDayStart = (t: number) => new Date(dayStart(ownerToday(t), ownerZone())).toISOString();
