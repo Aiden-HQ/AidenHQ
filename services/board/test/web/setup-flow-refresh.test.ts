@@ -106,11 +106,12 @@ describe("a setup page open while its flow changes", () => {
       secrets: ["hub_client_id"], fields: [], present: { hub_client_id: true }, signedIn, scopes: false, paired: false, done: signedIn, dismissed: false, signin: "hub",
     });
     const state = { signedIn: false };
-    const reads = { flows: 0 };
+    const reads = { flows: 0, fresh: [] as string[] };
     const fetchMock = vi.fn(async (path: string) => {
       const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
-      if (path === "/api/setup-flows") {
+      if (path.startsWith("/api/setup-flows")) {
         reads.flows++;
+        reads.fresh.push(new URL(path, "http://x").searchParams.get("fresh") ?? "");
         return json({ flows: [signin(state.signedIn)], board_url: "http://localhost:3121" });
       }
       if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
@@ -146,6 +147,8 @@ describe("a setup page open while its flow changes", () => {
     await settle();
     expect(el.textContent).toContain("Finishing connection…");
     expect(buttons()).not.toContain("Connect");
+    // Its own event makes the read live for this flow, so the board doesn't answer from a cache a read before the sign-in wrote back.
+    expect(reads.fresh.at(-1)).toBe("channel-hub");
 
     // The next read shows the sign-in: the pending step becomes Connected.
     state.signedIn = true;
@@ -165,7 +168,7 @@ describe("a setup page open while its flow changes", () => {
     const state = { signedIn: false };
     const fetchMock = vi.fn(async (path: string) => {
       const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
-      if (path === "/api/setup-flows") return json({ flows: [twoPath(state.signedIn)], board_url: "http://localhost:3121" });
+      if (path.startsWith("/api/setup-flows")) return json({ flows: [twoPath(state.signedIn)], board_url: "http://localhost:3121" });
       if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
       if (path === "/api/session") return json({ account: { email: "a@example.com" } });
       return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
@@ -193,7 +196,7 @@ describe("a setup page open while its flow changes", () => {
     const signin = { module: "channel-hub", order: 20, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Sign in.", secrets: ["hub_client_id"], fields: [], present: { hub_client_id: true }, signedIn: false, scopes: false, paired: false, done: false, dismissed: false, signin: "hub" };
     const fetchMock = vi.fn(async (path: string) => {
       const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
-      if (path === "/api/setup-flows") return json({ flows: [signin], board_url: "http://localhost:3121" });
+      if (path.startsWith("/api/setup-flows")) return json({ flows: [signin], board_url: "http://localhost:3121" });
       if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
       return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
     });

@@ -3553,7 +3553,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     return out;
   }
 
-  const accountRoutes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string) => Promise<unknown> }[] = [
+  const accountRoutes: { method: string; path: RegExp; maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string, url?: URL) => Promise<unknown> }[] = [
     { method: "GET", path: /^\/api\/accounts$/, handle: async (_m, _b, who) => opts.accounts!.call("list", who) },
     // Your own signed-in browsers.
     { method: "GET", path: /^\/api\/accounts\/sessions$/, handle: async (_m, _b, who) => opts.accounts!.call("sessions", who) },
@@ -3703,7 +3703,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     if (a) {
       const body = req.method === "GET" ? undefined : await readJson(req, a.maxBody);
       // Under the request's context, as routeApi's routes run: a setup flow's settings change carries this board session.
-      const out = await perRequest.run({ session: accountSession(who), req }, () => a.handle(path.match(a.path)!, body, who, String(req.headers.host ?? "").toLowerCase()));
+      const out = await perRequest.run({ session: accountSession(who), req }, () => a.handle(path.match(a.path)!, body, who, String(req.headers.host ?? "").toLowerCase(), url));
       send(res, 200, JSON.stringify(out), "application/json");
       return true;
     }
@@ -3785,11 +3785,29 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       ?? `/#/setup/${module}`;
     res.writeHead(302, { ...SECURITY_HEADERS, location: to, "cache-control": "no-store" }).end();
   }
-  /** A connect path's connection (a setup flow's connect_url): signed in, or undefined when the board serves no such path. */
-  async function connectionSignedIn(path: string, fresh = false): Promise<boolean | undefined> {
-    if (path === "/google/connect") return opts.google ? !!(await opts.google.status(fresh ? 0 : undefined))?.accounts.some((a) => a.state === "ok") : undefined;
+  /**
+   * A connect path's connection (a setup flow's connect_url): signed in, "unknown" when the board serves the path but its state
+   * couldn't be read (a sidecar restarting), undefined when the board serves no such path. The setup route keeps the flow's
+   * Connect step (and its pending state) for "unknown", rather than dropping it as if there were no Connect at all.
+   */
+  async function connectionSignedIn(path: string, fresh = false): Promise<boolean | "unknown" | undefined> {
+    const seen = async (read: () => Promise<{ ok: boolean } | undefined>) => {
+      const s = await read();
+      return s ? s.ok : "unknown";
+    };
+    if (path === "/google/connect") {
+      if (!opts.google) return undefined;
+      return seen(async () => {
+        const st = await opts.google!.status(fresh ? 0 : undefined);
+        return st ? { ok: st.accounts.some((a) => a.state === "ok") } : undefined;
+      });
+    }
     const s = allSignIns().find((x) => x.connect === path);
-    return s ? (await s.auth.status(fresh ? 0 : undefined))?.state === "ok" : undefined;
+    if (!s) return undefined;
+    return seen(async () => {
+      const st = await s.auth.status(fresh ? 0 : undefined);
+      return st ? { ok: st.state === "ok" } : undefined;
+    });
   }
 
   /**

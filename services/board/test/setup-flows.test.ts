@@ -175,11 +175,12 @@ describe("setup flows", () => {
   });
 
   it("done needs the secrets, the sign-in and the pairing", async () => {
-    const get = async () => Object.fromEntries((await admin("GET", "/api/setup-flows")).json.flows.map((f: { module: string; done: boolean }) => [f.module, f.done]));
+    const get = async (fresh?: string) => Object.fromEntries((await admin("GET", `/api/setup-flows${fresh ? `?fresh=${fresh}` : ""}`)).json.flows.map((f: { module: string; done: boolean }) => [f.module, f.done]));
     expect(await get()).toEqual({ phone: false, plain: false, vaultless: true, secrets: false, docs: false, hub: false }); // phone: secret saved but not paired; plain: no sign-in; vaultless: signed in with empty vault; secrets: secret missing
     paired = true;
     googleOk = true;
-    expect(await get()).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false });
+    // The Google state changed here without a `connections` event: the page's own read names the flow whose state it wants live.
+    expect(await get("docs")).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false });
     expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: true, paired_at: "2026-11-17T10:00:00.000Z" });
     paired = false;
     googleOk = false;
@@ -203,22 +204,50 @@ describe("setup flows", () => {
     expect(await admin("GET", "/hub/connect")).toMatchObject({ status: 302, location: "https://hub.example.com/authorize" });
   });
 
-  it("the setup route's own read is live even over a cache written before the sign-in landed", async () => {
-    // A read fills the minute's cache from before the sign-in; the setup page's read (after a `connections` event, possibly a
-    // landing in another board process) asks the proxy anyway, so it never answers with a state a stale write put back.
+  it("the setup route's own read is live for the flow its event named, over a cache written before the sign-in landed", async () => {
+    // A read fills the minute's cache from before the sign-in; the page's read after a `connections` event naming `plain` asks the
+    // proxy anyway, so it never answers with a state a stale write put back.
     await admin("GET", "/api/setup-flows");
     const warm = plainStatus.reads;
-    await admin("GET", "/api/setup-flows");
+    await admin("GET", "/api/setup-flows?fresh=plain");
     expect(plainStatus.reads).toBe(warm + 1);
   });
 
-  it("a connect path's flow (Google) is read live by the setup route, once per read, not from the service's cache", async () => {
-    // `docs` declares connect_url /google/connect: its state is the Google connection's. Each setup read asks the service once
-    // (the flow's signedIn and its connect_url's state are the same answer), never the cache a read just wrote.
+  it("an unrelated flow's sign-in isn't read live, so a slow one can't hold the named flow's answer back", async () => {
+    // Google's sidecar can take 20 s: the Slack page's read must not wait on it. Only the named flow goes live; the rest keep the
+    // cache the connection itself cleared.
+    await admin("GET", "/api/setup-flows");
+    const googleWarm = googleStatusReads;
+    const plainWarm = plainStatus.reads;
+    await admin("GET", "/api/setup-flows?fresh=plain");
+    expect(googleStatusReads).toBe(googleWarm);
+    expect(plainStatus.reads).toBe(plainWarm + 1);
+  });
+
+  it("a connect path's flow (Google) is read live when named, not from the service's cache", async () => {
+    // `docs` declares connect_url /google/connect: its state is the Google connection's, read live when the page names it, with the
+    // flow's own signedIn and its connect_url answered by that one read.
     await admin("GET", "/api/setup-flows");
     const warm = googleStatusReads;
-    await admin("GET", "/api/setup-flows");
+    await admin("GET", "/api/setup-flows?fresh=docs");
     expect(googleStatusReads).toBe(warm + 1);
+  });
+
+  it("a status read that started before the sign-in finished can't write its stale answer back", async () => {
+    // The old read resolves after forget(): its answer is dropped, so the next cached read still asks the proxy and sees the new state.
+    let answer: (r: Response) => void = () => {};
+    let reads = 0;
+    const auth = new McpAuth("Pre", "http://pre", "t", undefined, (async () => {
+      reads++;
+      if (reads === 1) return new Promise<Response>((r) => (answer = r));
+      return Response.json({ state: "ok", configured: true, since: "" });
+    }) as unknown as typeof fetch);
+    const stale = auth.status(0);
+    auth.forget();
+    answer(Response.json({ state: "missing", configured: true, since: "" }));
+    expect(await stale).toBeUndefined();
+    expect((await auth.status(0))?.state).toBe("ok");
+    expect(reads).toBe(2);
   });
 
   it("a sign-in that just finished is read live, while an ordinary read keeps the minute's cache", async () => {

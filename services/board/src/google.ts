@@ -24,6 +24,8 @@ interface GoogleAccountStatus {
  */
 export class GoogleAuth {
   private cached: { at: number; accounts: GoogleAccountStatus[]; error?: string; client?: boolean } | undefined;
+  /** Bumped by forget(): a status read that started before it must not write its answer back after it. */
+  private generation = 0;
 
   constructor(
     private readonly baseUrl: string,
@@ -42,9 +44,12 @@ export class GoogleAuth {
   /** Sign-in state per account, at most a minute old. Undefined when the sidecar can't be asked. */
   async status(maxAgeMs = 60_000): Promise<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean } | undefined> {
     if (!this.cached || Date.now() - this.cached.at >= maxAgeMs) {
+      const gen = this.generation;
       try {
         const s = await this.call<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean }>("GET", "/auth/status");
-        this.cached = { at: Date.now(), accounts: s.accounts ?? [], ...(s.error ? { error: s.error } : {}), ...(s.client !== undefined ? { client: s.client } : {}) };
+        // A read that started before a sign-in finished holds the state from before it: forget() bumped the generation, so this
+        // answer is dropped rather than written back over the cache the sign-in cleared.
+        if (gen === this.generation) this.cached = { at: Date.now(), accounts: s.accounts ?? [], ...(s.error ? { error: s.error } : {}), ...(s.client !== undefined ? { client: s.client } : {}) };
       } catch (err) {
         this.log?.warn({ err: String((err as Error).message).slice(0, 300) }, "Google sign-in state unavailable");
         this.forget();
@@ -57,6 +62,7 @@ export class GoogleAuth {
 
   /** Drop the cached state: the next read asks the service. A sign-in that just finished calls it, so the reload it fires sees the new state. */
   forget(): void {
+    this.generation++;
     this.cached = undefined;
   }
 

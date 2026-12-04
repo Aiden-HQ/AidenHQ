@@ -35,10 +35,12 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   // A read older than one already shown is dropped: it would put back a step already done.
   const started = useRef(0);
   const shown = useRef(0);
+  // `fresh`: the read that follows a `connections` event naming this flow asks the board to read its sign-in live, rather than
+  // answer from the minute's cache. Every other read (a mount, a save, another flow's event) keeps the cache.
   const load = useCallback(
-    () => {
+    (fresh?: boolean) => {
       const mine = ++started.current;
-      return api.setupFlows().then(
+      return api.setupFlows(fresh ? module : undefined).then(
         (r) => {
           if (mine < shown.current) return;
           shown.current = mine;
@@ -50,7 +52,9 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
     },
     [module, onSignIn],
   );
-  useEffect(() => void load(), [load]);
+  // A no-argument reload for the steps' own saves, with one identity so the effects below don't re-run each render.
+  const reload = useCallback(() => load(), [load]);
+  useEffect(() => void reload(), [reload]);
   // The read that shows the sign-in landed (or the flow was already connected): nothing left to wait for.
   useEffect(() => {
     if (flow?.signedIn) setWaiting(false);
@@ -59,7 +63,8 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   // once more before ending, in case the read right after the landing caught the proxy while it was restarting.
   useEffect(() => {
     if (!waiting) return;
-    const again = setTimeout(() => void load(), PENDING_MS - 3_000);
+    // Still settling a just-finished sign-in: the look again is live too.
+    const again = setTimeout(() => void load(true), PENDING_MS - 3_000);
     const t = setTimeout(() => setWaiting(false), PENDING_MS);
     return () => (clearTimeout(t), clearTimeout(again));
   }, [waiting, load]);
@@ -77,7 +82,8 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
           const f = live.current.flow;
           if (f && !f.signedIn && (f.signin || f.connect_url)) setWaiting(true);
         }
-        void live.current.load();
+        // Its own event: this flow's sign-in is what changed, so only its read goes live (another flow stays on the cache).
+        void live.current.load(issue === module);
       }),
     [module],
   );
@@ -94,7 +100,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
 
   if (inline)
     return flow ? (
-      <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} inline path={path} />
+      <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={reload} onDone={onDone} onSignIn={onSignIn} inline path={path} />
     ) : (
       <p className="setup-hint" role="status">{error ? `Couldn't load setup: ${error}` : "Loading…"}</p>
     );
@@ -105,7 +111,7 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
           {flow === null && <button className="btn" onClick={onDone}>Back</button>}
         </Page>
       ) : (
-        <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={load} onDone={onDone} onSignIn={onSignIn} path={path} />
+        <FlowBody flow={flow} change={change} waiting={waiting} board={board} reload={reload} onDone={onDone} onSignIn={onSignIn} path={path} />
       )}
     </div>
   );
