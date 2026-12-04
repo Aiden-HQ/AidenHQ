@@ -557,52 +557,6 @@ function refuseRetiredRepo(deliverable: Json, list: string[], description: Json)
   const named = [deliverable.ref ?? "", ...list, description].flatMap(reposIn);
   if (RETIRED_REPOS.some((r) => named.includes(r.toLowerCase()))) throw new Error(RETIRED_REPO_ERROR);
 }
-// The instance repo takes no PRs (kernel.apply lands commits on main), so a PR aimed at it can never pass. Judged per PR target, never the
-// whole brief: a product PR noting a follow-up pin bump still files. The repo is the one the kernel's directory names.
-const INSTANCE_REPO_ERROR = "the instance repo changes only through apply — file this as `deliverable: apply` with a rubric on the apply card and the commit on `main`, not a PR.";
-const PR_HEADER = /Rubric \(pr:([^)]*)\)/gi;
-const PR_TARGET = /\b(?:open|file|raise|submit|create|land|merge)\b[^.;\n]{0,60}?\b(?:PR|pull request)\b/i;
-function refuseInstanceRepoPr(deliverable: Json, list: string[], description: Json) {
-  const instance = cx().dir.repos?.instance?.toLowerCase();
-  if (!instance) return;
-  const text = String(description ?? "");
-  const targets: string[] = [];
-  if (deliverable?.kind === "pr") {
-    targets.push(deliverable.ref ?? "", ...list);
-    if (!String(deliverable.ref ?? "").trim()) targets.push(...text.split(/\n+|(?<=[.;])\s+/).filter((s) => PR_TARGET.test(s) && reposIn(s).includes(instance)));
-  }
-  for (const m of text.matchAll(PR_HEADER)) targets.push(m[1] ?? "");
-  if (targets.flatMap(reposIn).includes(instance)) throw new Error(INSTANCE_REPO_ERROR);
-}
-// A brief claiming part of the tree is untouched while its tests or requirements change it reads as a contradiction the reviewer rejects; flagged at filing, while it can be reworded.
-const INVARIANCE: [RegExp, string][] = [
-  [/\bthe only\b[^.\n]{0,80}?\bchang/i, "the only … change"],
-  [/\bnothing else (?:chang|is chang)/i, "nothing else changes"],
-  [/\bkeep\b[^.\n]{0,80}?\bexactly as\b/i, "keep … exactly as"],
-  [/\bkeep the rest\b/i, "keep the rest"],
-  [/\blimited to the\b/i, "limited to the"],
-];
-const asksForChange = /\b(?:remove|drop|redact|scrub|add|change|replace|delete|rename|move|fix|update|implement|strip|omit|narrow|write|send)s?\b/i;
-const askingSections = (text: string) => text.split(/^#{1,6}\s*(?:tests?|requirements?)\b.*$/im).slice(1).map((s: string) => s.split(/^#{1,6}\s/im)[0]);
-function briefWarning(description: Json) {
-  const text = String(description ?? "");
-  const asks = askingSections(text).some((s: Json) => asksForChange.test(s));
-  const hit = asks && INVARIANCE.find(([re]) => re.test(text));
-  return hit ? `The brief says "${hit[1]}" while its Tests or Requirements section asks for a change: name every change in the change section, and leave out claims that another part of the tree is untouched.` : undefined;
-}
-// A brief's numbers are measured when written (a copied disk figure once led the owner with an already-fixed problem); checked at filing, on the text alone.
-const HOST_METRIC = /\d+(?:\.\d+)?\s?%\s*(?:used|full)\b|\d+(?:\.\d+)?\s?(?:GB|GiB|MB|MiB|TB)\s+(?:free|used|left)\b|\$\s?\d|\d+(?:\.\d+)?\s+days? of runway\b/i;
-const MEASURED = /\bmeasured\s+`?(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))`?/gi;
-const MEASURED_FRESH_MS = 15 * 60_000; // a figure older than this was measured before the brief, not for it
-const MEASURED_FIX = "Read the value live at brief time; quote it with the time you measured it, as `measured <ISO timestamp>`.";
-const isBrief = (description: Json, labels: Json) => /<!-- (?:merged-)?source:brief:/i.test(String(description ?? "")) || (labels ?? []).map(String).includes("daily-brief");
-const claims = (text: string) => text.split(/\n+|(?<=[.;])\s+/).map((c: string) => c.replace(/^\s*(?:#{1,6}|[-*+]|\d+\.)\s+/, "").trim()).filter(Boolean);
-function metricWarning(description: Json, ...at: Json[]) {
-  const fresh = (c: string) => [...c.matchAll(MEASURED)].map((m) => Date.parse(m[1]!)).some((t) => Number.isFinite(t) && at.some((ref) => Math.abs(t - ref) <= MEASURED_FRESH_MS));
-  const stale = claims(String(description ?? "")).filter((c: Json) => HOST_METRIC.test(c) && !fresh(c)).slice(0, 2);
-  if (!stale.length) return undefined;
-  return `This brief states a host or fleet metric with no time it was measured within 15 minutes of the brief (${stale.map((c: Json) => `"${c.slice(0, 90)}"`).join(", ")}). ${MEASURED_FIX}`;
-}
 function rubricCriteria(rubric: Json) {
   const list = (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean);
   if (list.length && (list.length < 3 || list.length > 8 || list.some((c) => c.length > 200))) throw new Error("rubric: 3-8 criteria, each at most 200 characters");
@@ -707,8 +661,6 @@ async function assignTask(me: Json, target: Json, { title, description, parent, 
       return { identifier: existing.identifier, created: false, ...refiled };
     }
   }
-  // New filings only: an existing task returned above is a retry, so the instance-repo refusal never blocks it.
-  refuseInstanceRepoPr(deliverable, (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean), description);
   const body = {
     title: String(title).slice(0, 200),
     description: `${feedbackMark()}${origin}\n\n${String(description).replace(/<!--|-->/g, "").slice(0, 60_000)}${gradedText(grade)}\n\nWhen done: comment your result, then call task_finish.${src ? `\n\n<!-- source:${src} -->` : ""}`,
@@ -1354,7 +1306,6 @@ const TOOLS: Record<string, Tool> = {
         const hits = all.filter((a: Json) => a.status !== "terminated" && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
         if (hits.length !== 1) throw new Error(hits.length ? `"${assignee}" is ambiguous: use the key from fleet_catalog` : `"${assignee}" is not an agent here (see fleet_catalog)`);
         [target] = hits;
-        if (isRunner(target)) warning = briefWarning(description);
         assigneeAgent = target.id;
         const me = await api("GET", "/api/agents/me");
         origin = `Filed by ${me.name} (agent). This is an agent request, not the owner's words.\n\n`;
@@ -1381,8 +1332,6 @@ const TOOLS: Record<string, Tool> = {
           return done({ ...(await brief(existing)), deduplicated: true, ...(warning ? { warning } : {}), ...(grade && k === m && OPEN_STATUSES.split(",").includes(existing.status) ? await fileGrade(existing.id, grade) : {}) });
         }
       }
-      // New filings only: an existing task returned above is a retry, so the instance-repo refusal never blocks it.
-      refuseInstanceRepoPr(deliverable, (Array.isArray(rubric) ? rubric : []).map((c) => String(c).trim()).filter(Boolean), description);
       const body: Args = {
         title: String(title).slice(0, 200),
         description: `${origin}${String(description).replace(/<!--|-->/g, "").slice(0, 60_000)}${gradedText(grade)}\n\n<!-- source:${m} -->`,
@@ -1393,7 +1342,6 @@ const TOOLS: Record<string, Tool> = {
         allowDuplicate: true,
         ...(typeof project === "string" && project.trim() ? { project: project.trim() } : {}),
       };
-      if (isBrief(`<!-- source:${m} -->`, wanted)) warning = [warning, metricWarning(description, Date.now())].filter(Boolean).join(" ") || undefined;
       if (assigneeAgent) body.assigneeAgentId = assigneeAgent;
       else {
         const owner = await ownerUserId();
@@ -1444,8 +1392,7 @@ const TOOLS: Record<string, Tool> = {
       const want = String(agent ?? "").trim().toLowerCase();
       const hits = all.filter((a: Json) => a.status !== "terminated" && a.id !== me.id && [keyOf(a), a.name].some((n) => String(n ?? "").toLowerCase() === want));
       if (hits.length !== 1) throw new Error(hits.length ? `"${agent}" is ambiguous: use the key from task_team` : `"${agent}" is not an agent here (see task_team, fleet_catalog)`);
-      const warning = isRunner(hits[0]) && briefWarning(description);
-      const out = { ...(await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by")), ...(warning ? { warning } : {}) };
+      const out = await assignTask(me, hits[0], { title, description, parent, marker, priority, rubric, deliverable, after }, "Delegated by");
       if (!wait) return out;
       // The current task waits on the new one: the kernel's unblock poll resumes it when the new one closes.
       const child = await api("GET", `/api/issues/${issueRef(out.identifier)}`);
@@ -1600,8 +1547,7 @@ const TOOLS: Record<string, Tool> = {
       }
       if (!Object.keys(body).length) throw new Error("nothing to update");
       const i = await brief(await api("PATCH", `/api/issues/${issueRef(issue)}`, body));
-      const warning = description !== undefined && isBrief(current?.description, []) ? metricWarning(description, Date.parse(current.createdAt) || Date.now(), Date.now()) : undefined;
-      return warning ? { ...i, warning } : i;
+      return i;
     },
   }),
   task_comments: tool({
