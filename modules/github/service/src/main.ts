@@ -108,7 +108,10 @@ async function fleet(req: IncomingMessage, res: ServerResponse): Promise<boolean
   const auth = String(req.headers.authorization ?? "");
   const ok = (await isModuleToken(kernelUrl, auth, "ship")) || (await isModuleToken(kernelUrl, auth, "code-review"));
   if (!ok) return void res.writeHead(401).end(), true;
-  try { res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ repos: await handle.managedRepos() })); } catch { res.writeHead(502).end(); }
+  try {
+    const repos = await handle.managedRepos();
+    res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ repos }));
+  } catch { res.writeHead(502).end(); }
   return true;
 }
 const server = createServer((req, res) => void access.withCaller(routeCaller(req.url), async () => (await fleet(req, res)) || (await ship(req, res)) || handle(req, res)));

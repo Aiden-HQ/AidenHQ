@@ -57,12 +57,12 @@ const inFleet = (repo: string) => !!fleetOrg && repo.startsWith(`${fleetOrg}/`);
 const fleetUrl = (env.CODE_REVIEW_FLEET_URL ?? "http://github:8100").replace(/\/+$/, "");
 const fleet = {
   admit: (repo: string) => { if (!inFleet(repo) || fleetRepos.has(repo)) return false; fleetRepos.add(repo); log("reviewing a new fleet repo", { repo }); return true; },
+  // Throws when the list can't be read: the engine's feed start (or its gap handling) is then tried again on the next tick, never taken as done.
   discover: async () => {
-    try {
-      const r = await fetch(`${fleetUrl}/internal/fleet`, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(30_000) });
-      if (!r.ok) throw new Error(`github /internal/fleet: ${r.status}`);
-      for (const x of (await r.json() as { repos: string[] }).repos) fleet.admit(x.toLowerCase());
-    } catch (e) { log("the fleet's repos not listed; the feed's events still admit them", { err: String((e as Error).message).slice(0, 200) }); }
+    if (!fleetOrg) return;
+    const r = await fetch(`${fleetUrl}/internal/fleet`, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(30_000) });
+    if (!r.ok) throw new Error(`github /internal/fleet: ${r.status}`);
+    for (const x of (await r.json() as { repos: string[] }).repos) fleet.admit(x.toLowerCase());
   },
 };
 const facts = factEmitter(kernel, log);

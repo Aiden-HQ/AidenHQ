@@ -77,7 +77,11 @@ const loop = startLoop({
   repos: [...repos].map(([repo, v]) => ({ repo, ...v })), kernelUrl,
   // The fleet's scope (the agents org) is watched with no entry of its own: a repo the feed names, and every fleet repo at the feed's start and after a gap.
   admit: (repo) => (inFleet(repo, scope()) ? duties(repo) : null),
-  discover: async () => ((await github("GET", "fleet")).repos as string[]).filter((r) => inFleet(r, scope())),
+  discover: async () => {
+    const r = await fetch(`${githubUrl}/internal/fleet`, { headers: { authorization: `Bearer ${token()}` }, signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) throw new Error(`github /internal/fleet: ${r.status}`);
+    return ((await r.json()) as { repos: string[] }).repos.filter((x) => inFleet(x, scope()));
+  },
   get key() { return token(); }, cacheDir: dataDir, gh, log, paused,
   // An open PR's adoption that isn't held (a cancelled task's kept PR too: its task may resume) or whose report is still to post, or a
   // closed one gone() hasn't ended or settled (a task close the kernel refused is retried until it lands).

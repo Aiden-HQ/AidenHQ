@@ -243,9 +243,8 @@ export function startLoop(o: LoopOptions) {
     log("watching a new fleet repo", { repo: resource });
     return resource;
   }
-  async function discover() {
-    try { for (const r of (await o.discover?.()) ?? []) watch(r); } catch (e) { log("the fleet's repos not listed; the feed's events still admit them", { err: String((e as Error).message).slice(0, 200) }); }
-  }
+  /** Throws when the list can't be read: the feed's start (or its gap handling) is then tried again on the next look, never taken as done. */
+  async function discover() { for (const r of (await o.discover?.()) ?? []) watch(r); }
   return { tick, pass, sweepDaily, watch, discover, get repos() { return o.repos.map((r) => r.repo); } };
 }
 
