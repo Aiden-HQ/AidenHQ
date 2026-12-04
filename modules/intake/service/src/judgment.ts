@@ -38,8 +38,9 @@ export function createJudgment(store: Store) {
   };
   /**
    * When the conversation's owner or a bot wrote after the item, from the queued rows' own refs and the bot replies kept per
-   * conversation: the answer that makes an ask stale. One ingest pass gives every event the same time, so the log's seq breaks
-   * the tie and orders what was drained together. A bot reply elsewhere is a different conversation and never answers this.
+   * conversation: the answer that makes an ask stale. A bot that replies in another thread or conversation is not in this
+   * conversation's rows and never answers this. One ingest pass gives every event the same time, so the log's seq breaks the
+   * tie and orders what was drained together.
    */
   const answeredAfter = (conv: string, self: { at: number; seq: number }, times: Map<string, [number, number][]>): string | undefined => {
     let list = times.get(conv);

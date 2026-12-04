@@ -51,25 +51,35 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   assert.deepEqual(settle(sl, ctx(s, () => true)).target, "engineer");
 });
 
+// A Slack message naming another bot and not the owner is that bot's ask: the connector marks it, and Intake leaves it before
+// module and learned rules, so a learned route:owner on the sender files nothing. Without the flag the same rule still files.
+test("a message addressed to another bot files nothing, even under a learned route:owner rule", () => {
+  const s = fresh();
+  const key = "slack|author|U_DANA";
+  s.putRule({ origin: "learned", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key, source: `learned:${key}` }, T0);
+  const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", author_name: "Dana",
+    text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
+  assert.deepEqual(settle(ask, ctx(s)), { action: "leave", why: "a message addressed to another bot" });
+  s.tx(() => apply(s, ask, settle(ask, ctx(s)), T0));
+  assert.equal(outbox(s).filter((o) => o.op === "file").length, 0, "no owner task from another bot's ask");
+  assert.equal((s.db.prepare("SELECT COUNT(*) AS n FROM pending").get() as { n: number }).n, 0, "and no judgment item either");
+  // A flagged reply in a conversation with an open task is still noted on it (the bot's ask may close an owner task).
+  s.putMarker({ conv: "slack:C13:1796229458.000100", task: "task-9", author: "U_DANA" }, T0);
+  assert.deepEqual(settle({ ...ask, author: "U_DANA" }, ctx(s)), { action: "note", task: "task-9", judge: true, why: "In a conversation with an open task." });
+  // The same sender without the flag still routes to the owner, as before.
+  const direct: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000200", kind: "message", author: "U_DANA", author_name: "Dana", text: "Can you sign off?" };
+  assert.deepEqual([settle(direct, ctx(s)).action, settle(direct, ctx(s)).target], ["route", "owner"]);
+  // The owner's own rules still apply first: an owner drop on the sender drops a flagged message too.
+  ownerRule(s, { key, action: "drop", source: "page:dana" }, T0);
+  assert.equal(settle(ask, ctx(s)).action, "drop");
+});
+
 test("a held Slack item is left before an owner rule that matches its author", () => {
   const s = fresh();
   s.putRule({ origin: "owner", match: { connection: "slack", author: ["U123"] }, action: "route:owner", source: "owner:0" }, T0);
   const slack = (over: Partial<Ev> = {}): Ev => ({ connection: "slack", resource: "C9", id: "C9:1.2", kind: "message", author: "U123", ...over });
   assert.equal(settle(slack({ held: true }), ctx(s)).action, "leave");
   assert.deepEqual([settle(slack(), ctx(s)).action, settle(slack(), ctx(s)).target], ["route", "owner"]);
-});
-
-// A person's message naming another bot, not the owner, is that bot's ask: a learned (or module) route:owner cannot file it,
-// while the same sender's genuine ask of the owner still routes.
-test("a learned route:owner leaves a message naming another bot; the same sender's owner ask still routes", () => {
-  const s = fresh();
-  s.putRule({ origin: "learned", match: { connection: "slack", author: ["U123"] }, action: "route:owner", source: "learned:slack|author|U123" }, T0);
-  const slack = (over: Partial<Ev> = {}): Ev => ({ connection: "slack", resource: "C9", id: "C9:1.2", kind: "message", author: "U123", ...over });
-  assert.equal(settle(slack({ text: "<@U999> can you check?", data: { addressed_away_bot: true } }), ctx(s)).action, "leave");
-  assert.deepEqual([settle(slack({ text: "can you approve this?" }), ctx(s)).action, settle(slack(), ctx(s)).target], ["route", "owner"]);
-  // An explicit owner rule keeps acting ahead of the guard.
-  ownerRule(s, { key: "slack|author|U123", action: "drop", source: "page:U123" }, T0);
-  assert.equal(settle(slack({ data: { addressed_away_bot: true } }), ctx(s)).action, "drop");
 });
 
 test("an owner reply in a conversation with an open task is noted and judged", () => {
@@ -420,6 +430,18 @@ test("a bot's in-thread reply marks the ask answered; a bot message elsewhere do
   assert.equal(items.get(`slack:${elsewhere.id}`)!.answered, undefined, "a bot message in another conversation answers nothing here");
   // The bot's messages never became judgment items themselves.
   assert.equal(items.has(`slack:${botReply.id}`), false, "the bot reply stays out of the queue");
+});
+
+// A reply is kept while its conversation still waits for judgment, so a paused routine that resumes keeps the answer it owes.
+test("a bot reply outlives a long pause while its ask is still queued", () => {
+  const s = fresh();
+  const ask: Ev = { connection: "slack", resource: "C15", id: "C15:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U_BOT> ping", at: "2026-12-02T16:37:38Z" };
+  const reply: Ev = { connection: "slack", resource: "C15", id: "C15:1796305163.000200", kind: "message", author: "U_BOT", thread: "1796229458.000100", bot: true, at: "2026-12-03T13:39:23Z" };
+  settlePage(s, [ask, reply], 2, () => ctx(s), T0);
+  s.prune(T0 + 20 * 864e5);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + 20 * 864e5 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${ask.id}`)!.answered, true, "the queued ask still sees its bot answer after a long pause");
 });
 
 // A source may list a message late: an owner message that was sent before the ask must not mark it answered just because it

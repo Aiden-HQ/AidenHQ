@@ -107,7 +107,8 @@ export function openStore(path: string) {
         q("DELETE FROM processed WHERE at < ?").run(now - 14 * 864e5);
         q("DELETE FROM pending WHERE state IN ('decided', 'digested') AND at < ?").run(now - 14 * 864e5);
         q("DELETE FROM decisions WHERE at < ?").run(now - 15 * 864e5);
-        q("DELETE FROM replies WHERE at < ?").run(now - 15 * 864e5);
+        // A conversation still waiting for judgment keeps its bot replies: a paused routine must not lose the answer to an ask it owes.
+        q("DELETE FROM replies WHERE at < ? AND conv NOT IN (SELECT conv FROM pending WHERE state IN ('queued', 'offered'))").run(now - 15 * 864e5);
         q("DELETE FROM effects WHERE at < ?").run(now - 30 * 864e5);
         q("DELETE FROM batches WHERE id NOT IN (SELECT DISTINCT batch FROM pending WHERE batch IS NOT NULL)").run();
       });

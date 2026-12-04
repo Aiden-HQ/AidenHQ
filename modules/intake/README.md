@@ -18,9 +18,7 @@ It works in two parts:
   3. **Module rules:** another module's rule for its own items (Aria leaves calendar replies to herself).
   4. **Learned rules** (below).
   5. **Built in:** automated mail (lists, bulk, auto-replies, no-reply senders) and bots are set aside; messages in a chat
-     where a teammate was summoned, a Slack message @mentioning another bot and not you (that bot's ask, even when a learned
-     rule routes its sender to you), and the older items a source loads when it is first connected, are left alone. A bot's
-     in-thread reply answers the ask it replies to, so the thread files nothing.
+     where a teammate was summoned, and the older items a source loads when it is first connected, are left alone.
   6. Everything else waits for **judgment**.
 - **The Intake agent** (`inbox-agent`) works the **judgment queue**. Items are grouped by conversation (a conversation is
   held two minutes so a burst arrives together) into batches of at most 20 items or 40 KB; each batch wakes the live

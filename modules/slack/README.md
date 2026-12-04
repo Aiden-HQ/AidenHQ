@@ -40,7 +40,9 @@ another workspace's or the bot's), with `data.team` and `data.workspace`; its li
 bot, and never carries the summon path's `from_owner` (summoning is the bot workspace's). The owner's own message there does carry
 `data.from_owner: true`, so triage can see that it answers an open task. The bot workspace's own DMs and mentions carry `data.catch_up` too, so one
 selector (`connection: slack`, `data: { catch_up: true }`) reads them across all workspaces. Slack states no event scope (it reads
-as `*`), so there is none to extend.
+as `*`), so there is none to extend. A person's channel message that @mentions another bot of the workspace (or an agent's app)
+and not the owner carries `data.other_bot: true`: it is that bot's ask, and Intake leaves it (a mention of one of this instance's
+bots is `to_agent` instead, the owner naming themself keeps it theirs, and a reply in a thread the owner started stays theirs).
 
 An app made before this page lacks the 📌 reaction events: the page offers "Update your bot app" (`apps.manifest.update`),
 then a reinstall in Slack. The bot is never installed by an OAuth redirect: Slack refuses bot scopes on a PKCE app's
@@ -115,13 +117,6 @@ Every entry point is an event with `to_agent` on the kernel's summon path (`src/
 runs the apps). The precedence is the same live and on a gap replay: the owner's command DM (Aiden's chat), a bound channel (a
 mention of the bot there goes to the bound agent, 30 an hour per channel), an addressed bot (a DM, or a mention), else a plain event.
 `message` and `app_mention` for one message are one event (`reach_seen`).
-
-A person's channel message that @mentions another bot of the workspace (one not ours, so it never becomes `to_agent`) and does not
-mention the owner is that bot's ask, not the owner's: the event carries `data.addressed_away_bot: true`, and Intake leaves it
-before its learned and module rules instead of filing an owner task. Whether a mentioned id is a bot comes from `src_slack.users`
-(`is_bot`), read once per workspace per day and kept in memory (`src/bot-users.ts`); an id the table has no row for is unknown and
-suppresses nothing. A mention of one of our bots keeps today's `to_agent`/`held` unchanged, and a message that names the owner as
-well is the owner's.
 
 - **The instance bot (the default).** Anyone's DM or @mention is `to_agent: "*"`, `entry: slack:bot`: a name in the message picks
   the agent, otherwise Aiden hands it on. The reply (`reply_as: agent`) is posted by the bot with `username` set to the agent's name

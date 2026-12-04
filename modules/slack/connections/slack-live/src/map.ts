@@ -10,8 +10,8 @@ export function permalink(channel: string, ts: string, domain?: string): string 
   return `https://${domain ? `${domain}.` : ""}slack.com/archives/${channel}/p${ts.replace(".", "")}`;
 }
 
-/** An event for the kernel's log (POST /v1/events). `to_agent`/`entry`: the reach path's: an agent key or "*" (the instance bot: route by name, else the chief of staff) and the connector-owned entry-point id (`slack:bot`, `slack:app:<app id>`). `author_name` names the sender; `data.resource_name` the channel, so a reader shows names, never ids; `data.catch_up` marks a DM or a mention of the owner that no bot of ours is addressed in (what Slack Catch-up selects); `data.team`/`data.workspace` name an extra workspace's events (sources.ts `messageEvent`), whose own message from the owner carries `data.from_owner` (triage's authorship signal; the top-level flag stays for the bot workspace's summon path). */
-export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; addressed_away_bot?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
+/** An event for the kernel's log (POST /v1/events). `to_agent`/`entry`: the reach path's: an agent key or "*" (the instance bot: route by name, else the chief of staff) and the connector-owned entry-point id (`slack:bot`, `slack:app:<app id>`). `author_name` names the sender; `data.resource_name` the channel, so a reader shows names, never ids; `data.catch_up` marks a DM or a mention of the owner that no bot of ours is addressed in (what Slack Catch-up selects); `data.other_bot` marks a person's channel message that names another bot or agent and not the owner: that bot's ask, not the owner's; `data.team`/`data.workspace` name an extra workspace's events (sources.ts `messageEvent`), whose own message from the owner carries `data.from_owner` (triage's authorship signal; the top-level flag stays for the bot workspace's summon path). */
+export type SourceEvent = { connection: "slack"; resource: string; id: string; kind: string; author?: string; author_name?: string; data?: { resource_name?: string; catch_up?: true; other_bot?: true; team?: string; workspace?: string; from_owner?: true }; text: string; bot: boolean; url: string; thread?: string; from_owner?: boolean; to_agent?: string; entry?: string; truncated?: true };
 
 export type Target = { to: string; entry: string };
 /** What classification needs to know, read at the call so a pairing, a binding or a new app applies at once. */
@@ -19,13 +19,13 @@ export type Route = {
   /** The app whose socket carried the event: a DM to it is addressed to it, and so is its app_mention. */
   receiver?: Target;
   bots?: Record<string, Target>;
-  /** Whether a mentioned user id is a bot of this workspace that isn't ours, from src_slack.users: an id with no row is unknown and answers false. */
-  awayBot?: (id: string) => boolean;
   bound?: (channel: string) => string | undefined;
   /** The owner's command DM with the instance bot: Aiden's chat, never an addressed message. */
   ownerChannel?: string;
   /** DM channel -> the other person's user id, for the owner's own DMs: one with a bot of ours is addressed to it, whichever socket saw it first. */
   peers?: Map<string, string>;
+  /** Whether a user id is a bot in the workspace (src_slack.users.is_bot): a mention of one that isn't ours is another bot's ask. Undefined until the workspace's people are known. */
+  isBot?: (user: string) => boolean | undefined;
 };
 export const BOT_ENTRY = "slack:bot";
 // The envelope -> a routine's event: messages and mentions with text, bot posts flagged `bot`, system subtypes dropped. Its id is the message (channel and ts): one message delivered as a bot and a user event is one event.
@@ -34,6 +34,8 @@ const OWN_SUBTYPES = new Set(["thread_broadcast", "file_share"]);
 const CHANNEL_TYPES = new Set(["channel", "group", "public", "private"]);
 const MENTION = /<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g;
 const HUMAN = /^[UW][A-Z0-9]{2,}$/;
+/** The user ids a message @mentions, in order (a Slack user id: U or W). */
+const mentionedUsers = (text: string): string[] => [...text.matchAll(MENTION)].map((m) => m[1]!);
 /** Who a message is addressed to, decided once per message from its text and place, so the `message` and `app_mention` envelopes (and a gap pass) classify the same. Precedence: the owner's command DM (nobody), a bound channel (a mention of the instance bot goes to the bound agent), an addressed bot (a mention of one of ours, or a DM to one), else nobody. Only a person's plain message addresses a bot. */
 function addressedTo(ev: Record<string, unknown>, channel: string, text: string, dm: boolean, auths: { is_bot?: boolean; user_id?: string }[], route: Route | undefined): Target | undefined {
   const botAuth = auths.some((a) => a?.is_bot === true);
@@ -60,16 +62,6 @@ function addressedTo(ev: Record<string, unknown>, channel: string, text: string,
   return undefined;
 }
 
-/** Another person's plain channel message that names another bot and not the owner is that bot's ask: true when one of its mentions is a workspace bot outside `route.bots`. A message the owner wrote, or one naming the owner, is the owner's, whatever else it names. */
-function addressedAway(ev: Record<string, unknown>, text: string, dm: boolean, owner: string | undefined, route: Route | undefined): boolean {
-  if (!route?.awayBot || dm || str(ev.subtype) || str(ev.bot_id) || str(ev.app_id) || !HUMAN.test(str(ev.user) ?? "")) return false;
-  if (owner && str(ev.user) === owner) return false;
-  const ids = new Set([...text.matchAll(MENTION)].map((m) => m[1]!));
-  if (owner && ids.has(owner)) return false;
-  for (const id of ids) if (!route.bots?.[id] && route.awayBot(id)) return true;
-  return false;
-}
-
 export function toSourceEvent(body: unknown, owner?: string, route?: Route): SourceEvent | null {
   const ev = rec(rec(body)?.event);
   const reaction = reactionEvent(ev, owner);
@@ -92,11 +84,17 @@ export function toSourceEvent(body: unknown, owner?: string, route?: Route): Sou
   const inChannel = type ? CHANNEL_TYPES.has(type) : /^[CG]/.test(channel);
   const root = str(ev.thread_ts);
   const thread = inChannel ? (root ?? ts) : root && root !== ts ? root : undefined;
-  const catchUp = !target && (dm ? channel !== route?.ownerChannel : Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(text));
-  // Only a message not addressed to one of ours can be another bot's ask: a mention of our bot keeps today's `to_agent`/`held`.
-  const away = !target && addressedAway(ev, text, dm, owner, route);
+  const namedOwner = Boolean(owner) && new RegExp(`<@${owner}[>|]`).test(text);
+  const catchUp = !target && (dm ? channel !== route?.ownerChannel : namedOwner);
   const fromOwner = Boolean(owner) && author === owner && !bot && (!subtype || OWN_SUBTYPES.has(subtype));
-  const data = { ...(catchUp ? { catch_up: true as const } : {}), ...(away ? { addressed_away_bot: true as const } : {}) };
+  // A person's plain channel message naming another workspace's bot (and not the owner, nor one of ours, which addressed it
+  // above) is that bot's ask: flagged so Intake files nothing for the owner from it, whatever a sender rule says. Not a reply
+  // in the owner's own thread: there the owner started the conversation, and a bot named as its subject is not its addressee.
+  const named = mentionedUsers(text);
+  const ownerThread = Boolean(owner) && str(ev.parent_user_id) === owner;
+  const otherBot = !target && !dm && !bot && HUMAN.test(str(ev.user) ?? "") && author !== owner && (!subtype || OWN_SUBTYPES.has(subtype)) && !namedOwner && !ownerThread
+    && named.some((u) => u !== owner && !route?.bots?.[u] && route?.isBot?.(u) === true);
+  const data = { ...(catchUp ? { catch_up: true as const } : {}), ...(otherBot ? { other_bot: true as const } : {}) };
   return { connection: "slack", resource: channel, id: `${channel}:${ts}`, kind: target ? "message" : kind, ...(author ? { author } : {}), text: text.slice(0, 2000), bot, url: permalink(channel, ts), ...(thread ? { thread } : {}), from_owner: fromOwner, ...(target ? { to_agent: target.to, entry: target.entry } : {}), ...(text.length > 2000 ? { truncated: true as const } : {}), ...(Object.keys(data).length ? { data } : {}) };
 }
 

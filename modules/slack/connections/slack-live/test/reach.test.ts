@@ -74,31 +74,28 @@ describe("classification", () => {
     const e = toSourceEvent({ event: { type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "9.5", text: `<@${BOT}> hi` }, authorizations: [{ is_bot: true, user_id: BOT }] }, OWNER, { receiver: route.receiver });
     expect(e).toMatchObject({ to_agent: "*", entry: "slack:bot" });
   });
+  it("a person's channel message naming a workspace bot that isn't ours carries data.other_bot; the owner, our bots and a DM do not", () => {
+    const OTHER = "U0OTHERBT";
+    const r: Route = { ...route, isBot: (u) => (u === OTHER ? true : u === GUEST ? false : undefined) };
+    const msg = (over: Record<string, unknown>) => toSourceEvent({ event: { type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts: "9.6", ...over }, authorizations: [{ is_bot: false }] }, OWNER, r);
+    expect(msg({ text: `<@${OTHER}> when is the release?` })).toMatchObject({ kind: "message", data: { other_bot: true } });
+    expect(msg({ text: `<@${OTHER}> when is the release?` })?.to_agent).toBeUndefined();
+    // The owner named too, or one of ours named, is not another bot's ask; a DM is the bot's conversation.
+    expect(msg({ text: `<@${OTHER}> and <@${OWNER}> when is the release?` })?.data?.other_bot).toBeUndefined();
+    expect(msg({ text: `<@${BOT}> status?` })?.data?.other_bot).toBeUndefined();
+    expect(msg({ channel_type: "im", channel: "D0OTHERDM", text: `<@${OTHER}> hello` })?.data?.other_bot).toBeUndefined();
+    // A user the workspace doesn't call a bot (or doesn't know) never sets it.
+    expect(msg({ text: `<@U0HUMANX> hello` })?.data?.other_bot).toBeUndefined();
+    // A reply in the owner's own thread stays the owner's conversation, even naming a bot as its subject.
+    expect(msg({ thread_ts: "9.0", parent_user_id: OWNER, text: `<@${OTHER}> please approve deploying it` })?.data?.other_bot).toBeUndefined();
+    // A reply in someone else's thread that names another bot is still that bot's ask.
+    expect(msg({ thread_ts: "9.1", parent_user_id: "U0DANA00", text: `<@${OTHER}> when is the release?` })?.data?.other_bot).toBe(true);
+  });
   it("a mention of an agent's own app goes to that agent's entry from either socket; bots and edits never address a bot", () => {
     const e = toSourceEvent(env({ type: "message", channel_type: "channel", user: OWNER, channel: "C0OTHER01", ts: "8.1", text: `<@${ARIA_BOT}> book it` }), OWNER, route);
     expect(e).toMatchObject({ to_agent: "aria", entry: "slack:app:A0ARIA00", from_owner: true });
     expect(toSourceEvent(env({ type: "message", bot_id: "B0X", channel: "C0OTHER01", ts: "8.2", text: `<@${BOT}> hi` }), OWNER, route)?.to_agent).toBeUndefined();
     expect(toSourceEvent(env({ type: "message", subtype: "message_changed", user: GUEST, channel: "C0OTHER01", ts: "8.3", text: `<@${BOT}> hi` }), OWNER, route)?.to_agent).toBeUndefined();
-  });
-  it("a channel message naming another workspace bot and not the owner is marked as that bot's ask; naming ours or the owner leaves today's flags", () => {
-    const OTHER = "U0OTHERBT";
-    const away = { ...route, awayBot: (id: string) => id === OTHER };
-    const msg = (text: string, ts: string) => toSourceEvent(env({ type: "message", channel_type: "channel", user: GUEST, channel: "C0OTHER01", ts, text }), OWNER, away);
-    expect(msg(`<@${OTHER}> can you check?`, "1.1")).toMatchObject({ data: { addressed_away_bot: true } });
-    expect(msg(`<@${OTHER}> can you check?`, "1.2")?.to_agent).toBeUndefined();
-    // The owner is named too: this is the owner's, whatever else it names.
-    expect(msg(`<@${OTHER}> and <@${OWNER}> can you check?`, "1.3")?.data?.addressed_away_bot).toBeUndefined();
-    // One of our bots: exactly today's behaviour, no flag (a held item), even when another bot is named too.
-    expect(msg(`<@${BOT}> status?`, "1.4")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
-    expect(msg(`<@${BOT}> status?`, "1.4")?.data?.addressed_away_bot).toBeUndefined();
-    expect(msg(`<@${BOT}> and <@${OTHER}> status?`, "1.4b")).toMatchObject({ to_agent: "*", entry: "slack:bot" });
-    // An id the table has no row for is unknown, never a suppression.
-    expect(msg(`<@U0UNKNOWN> look`, "1.5")?.data?.addressed_away_bot).toBeUndefined();
-    // The owner's own message is never "another bot's ask": that bot gets no work, and a promise of theirs is still the owner's.
-    expect(toSourceEvent(env({ type: "message", channel_type: "channel", user: OWNER, channel: "C0OTHER01", ts: "1.8", text: `<@${OTHER}> I'll send it tomorrow` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
-    // A bot's own post and a DM are never a person's ask of another bot.
-    expect(toSourceEvent(env({ type: "message", bot_id: "B0X", channel: "C0OTHER01", ts: "1.6", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
-    expect(toSourceEvent(env({ type: "message", channel_type: "im", user: GUEST, channel: "D0GUEST01", ts: "1.7", text: `<@${OTHER}> hi` }), OWNER, away)?.data?.addressed_away_bot).toBeUndefined();
   });
 });
 
