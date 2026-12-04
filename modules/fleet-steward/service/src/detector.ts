@@ -761,7 +761,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     // for the chief of staff would wait on the very dispatch that stalled, so this is the owner's second line beside a lost Steward.
     async dispatch() {
       const t = now();
-      const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null }; last_started_at?: string | null };
+      const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null; reasons?: { reason: string | null; count: number }[] }; last_started_at?: string | null };
       const stalled = Boolean(w.waiting?.count && age(w.waiting.oldest_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
       const paged = told().includes("dispatch-stalled");
       const since = Number(d.kv.get("dispatch_healthy_since") ?? "") || undefined;
@@ -776,7 +776,10 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
         return [];
       }
       if (!stalled) return [];
-      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)}).`;
+      // The kernel's `reasons` says why each held wake waits: admission's newest job.held, grouped, and `null` for a wake no
+      // dispatcher pass ever claimed (nothing recorded why). Named here, so the page says what the stall is rather than its size.
+      const held = (w.waiting!.reasons ?? []).map((r) => `${r.count} ${r.reason === null ? "no claim recorded" : slug(r.reason)}`);
+      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)})${held.length ? `; held: ${held.join(", ")}` : ""}.`;
       // Each stall episode gets its own router dedupe key. Not the text (same count and rounded age hash alike) and not the oldest
       // waiting wake either: that wake outlives a healthy spell, so two episodes would share a key and the router would drop the
       // second page as a duplicate while `announce` recorded it as told. The episode id is minted when a stall starts, kept while it

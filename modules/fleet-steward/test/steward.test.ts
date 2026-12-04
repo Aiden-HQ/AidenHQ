@@ -260,13 +260,15 @@ test("notices (the Steward's checks, and the owner's two lines) are marked told 
   // A dispatch stall whose notice failed is told on the next check, then once.
   const k2 = kvOf(), sent = [];
   let fail = true;
-  const kernel = { call: async () => ({ waiting: { count: 1, oldest_at: minsAgo(20), oldest_cause: "x" }, last_started_at: minsAgo(20) }) };
+  const kernel = { call: async () => ({ waiting: { count: 2, oldest_at: minsAgo(20), oldest_cause: "x", reasons: [{ reason: "capacity", count: 1 }, { reason: null, count: 1 }] }, last_started_at: minsAgo(20) }) };
   const c = checks({ kernel, kv: k2, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner: async (t) => { if (fail) throw new Error("503"); sent.push(t); }, now: () => NOW });
   await c.dispatch();
   fail = false;
   await c.dispatch();
   await c.dispatch();
   assert.equal(sent.length, 1);
+  // The page names why each held wake waits, from the kernel's reasons: a `job.held` reason, and a wake no pass claimed.
+  assert.match(sent[0], /2 wakes wait \(oldest: x\); held: 1 capacity, 1 no claim recorded\./);
   // The unreachable-Steward notice, and unfiled recoveries beyond 20 are kept.
   const k3 = kvOf(), msgs = [];
   const old = new Date(NOW - 2 * 86_400_000).toISOString();
@@ -988,7 +990,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
     const c = checks({ kernel: kernel(waiting, last), kv, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner, now: () => at(m).getTime() });
     return c.dispatch();
   };
-  const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment" };
+  const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment", reasons: [{ reason: "capacity", count: 2 }, { reason: null, count: 1 }] };
   const healthy = { count: 0, oldest_at: null, oldest_cause: null };
   await run(stalled, ago(2), 0);
   await run(stalled, ago(2), 60); // an hour into the same stall
@@ -1005,6 +1007,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   // or the router drops the page as a duplicate inside its hour and `announce` records it as told (AidenHQ#2684 review).
   await run(stalled, ago(2), 220);
   assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
+  assert.match(sent[0], /3 wakes wait \(oldest: comment\); held: 2 capacity, 1 no claim recorded\./);
   assert.equal(keys.length, 2, "two incidents, two pages");
   assert.notEqual(keys[0], keys[1], "each episode has its own router dedupe key, even when the oldest waiting wake is unchanged");
 });

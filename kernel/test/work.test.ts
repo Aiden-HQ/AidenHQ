@@ -163,7 +163,7 @@ test("an agent's jobs and the records and billed cost since a time are reads of 
   assert.deepEqual(rows.map((r) => r.judged), [true, false]);
 });
 
-test("activity: waiting counts the wakes that could start now (open and due, or lease-expired) of agents with no live job, and says when a job last started", () => {
+test("activity: waiting counts the wakes that could start now (open and due, or lease-expired) of agents with no live job, says why each is held, and when a job last started", () => {
   const { work, records } = setup();
   records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, cause TEXT, at INTEGER, state TEXT, claimed_by TEXT, job TEXT, until INTEGER)");
   const now = Date.now();
@@ -174,9 +174,21 @@ test("activity: waiting counts the wakes that could start now (open and due, or 
   add("scheduled", now - 50 * 60_000, "open", now + 60_000); // not due yet
   add("done", now - 60 * 60_000, "done");
   records.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state) VALUES ('busy-agent', 't', 'a1', 'cause-busy', ?, 'open')").run(now - 90 * 60_000); // a1 runs j-2: its queue is held, not stalled
-  const a = work.activity();
-  assert.deepEqual(a.waiting, { count: 2, oldest_at: new Date(now - 30 * 60_000).toISOString(), oldest_cause: "cause-lease-expired" });
-  assert.equal(a.last_started_at, new Date(2_000_000).toISOString());
+  // Admission records why it held a wake (a `job.held` fact on the wake); `waiting.reasons` names those reasons, and a wake with no
+  // such fact was never claimed and reads as `null`, not silence. An older episode's fact (before this hold) never attaches.
+  const held = (key, at, reason) => records.db.prepare("INSERT INTO facts (id, type, subject, version, task, at, seen_at, actor, data) VALUES (?, 'job.held', ?, ?, 't', ?, ?, 'kernel', ?)").run(`job.held:wake:${key}:${at}:${reason}`, `wake:${key}`, `${key}:${reason}`, at, at, JSON.stringify({ reason }));
+  held("lease-expired", new Date(now - 29 * 60_000).toISOString(), "capacity");
+  held("open-old", new Date(now - 19 * 60_000).toISOString(), "capacity");
+  held("open-old", new Date(now - 3 * 60 * 60_000).toISOString(), "max_parallel"); // an earlier episode: before this row's hold
+  const b = work.activity();
+  assert.deepEqual(b.waiting, { count: 2, oldest_at: new Date(now - 30 * 60_000).toISOString(), oldest_cause: "cause-lease-expired", reasons: [{ reason: "capacity", count: 2, oldest_at: new Date(now - 30 * 60_000).toISOString() }] });
+  assert.equal(b.last_started_at, new Date(2_000_000).toISOString());
+  // With only the earlier episode's fact left, it never attaches: a wake with no `job.held` since its hold reads `null`, not
+  // the stale reason, because nothing recorded why this hold waits.
+  records.db.prepare("DELETE FROM facts WHERE subject = 'wake:open-old' AND at > ?").run(new Date(now - 60 * 60_000).toISOString());
+  assert.deepEqual(work.activity().waiting.reasons, [{ reason: "capacity", count: 1, oldest_at: new Date(now - 30 * 60_000).toISOString() }, { reason: null, count: 1, oldest_at: new Date(now - 20 * 60_000).toISOString() }]);
+  assert.equal(work.activity().waiting.count, 2, "the existing count is unchanged");
+  assert.equal(work.activity().waiting.oldest_cause, "cause-lease-expired", "the existing oldest_cause is unchanged");
 });
 
 test("an agent's timeline: each job's wake and who caused it, why it ended, its billed cost and the records it filed; a task's request chain for the board", async (t) => {
