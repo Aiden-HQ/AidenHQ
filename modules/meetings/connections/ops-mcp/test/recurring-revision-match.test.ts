@@ -778,4 +778,333 @@ describe("a recurring series document's revision resolves to its own occurrence"
     const decision = env.app.db.prepare("SELECT explanation FROM match_decisions WHERE source_id = ?").get(second) as { explanation: string };
     expect(decision.explanation).toContain("Carried forward");
   });
+
+  it("keeps an attached event when the note is edited a day later (AidenHQ#2746)", async () => {
+    const env = makeEnv({ cfg: { timezone: "America/Los_Angeles" } });
+    env.now.ms = Date.parse("2025-10-24T20:00:00Z");
+    const notes = env.app.meetings.storeDriveDocument({
+      file_id: "drive_notes_1",
+      title: "Internal Cascade working session - 2025/10/23 14:57 PDT - Notes by Gemini",
+      modified_time: "2025-10-24T11:26:00-07:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+    const session = event({
+      id: "evt_cascade",
+      title: "Internal Cascade working session",
+      start: "2025-10-23T15:00:00-07:00",
+      end: "2025-10-23T16:00:00-07:00",
+      attendees: people("Alex", "Dana Example"),
+      attachments: [
+        {
+          title: "Internal Cascade working session - Notes by Gemini",
+          file_id: "drive_notes_1",
+          url: "https://docs.google.com/document/d/drive_notes_1",
+        },
+      ],
+    });
+    const other = event({
+      id: "evt_other",
+      title: "Something else",
+      start: "2025-10-24T11:00:00-07:00",
+      end: "2025-10-24T12:00:00-07:00",
+      attendees: people("Alex"),
+    });
+
+    const m = (await env.app.meetings.match({
+      source_id: notes.source_id,
+      calendar_status: "ok",
+      events: [session, other],
+      hints: { title_guesses: ["Internal Cascade working session"], people: ["Dana Example"] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.status).toBe("matched");
+    expect(m.event_id).toBe("evt_cascade");
+  });
+
+  it("does not let the attachment win when a later occurrence of the same series fits the edit", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-08T16:00:00+01:00");
+    const week1 = event({
+      id: "evt_series_w1",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_series_1", url: "https://docs.google.com/document/d/drive_series_1" },
+      ],
+    });
+    const week2 = event({
+      id: "evt_series_w2",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_series_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [week1, week2],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_series_w1");
+    const onWeek1 = env.app.db
+      .prepare(
+        `SELECT COUNT(*) n FROM meeting_sources ms JOIN sources src ON src.id = ms.source_id
+         WHERE src.id = ? AND ms.meeting_id IN (SELECT id FROM meetings WHERE calendar_event_id = 'evt_series_w1')`,
+      )
+      .get(doc.source_id) as { n: number };
+    expect(onWeek1.n).toBe(0);
+  });
+
+  it("does not fall back to the attached earlier occurrence when no occurrence fits the edit", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-09T12:00:00+01:00");
+    const week1 = event({
+      id: "evt_series_w1",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_series_2", url: "https://docs.google.com/document/d/drive_series_2" },
+      ],
+    });
+    const week2 = event({
+      id: "evt_series_w2",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_series_2",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-09T10:00:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWritten the day after.`,
+    }) as { source_id: string };
+
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [week1, week2],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_series_w1");
+  });
+
+  it("does not keep an attached series occurrence when a capped calendar page omits the later one", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-08T16:00:00+01:00");
+    const week1 = event({
+      id: "evt_series_w1",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_series_3", url: "https://docs.google.com/document/d/drive_series_3" },
+      ],
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_series_3",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    // calendar_list_events caps its result: this page holds week 1 only, while week 2 (the occurrence
+    // the edit is for) is past the cap. The attachment cannot bring last week's note back as the match.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [week1],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_series_w1");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
+  it("does not let a reused document's old attachment beat a later meeting the edit fits", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-08T16:00:00+01:00");
+    const original = event({
+      id: "evt_reuse_original",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_reuse_1", url: "https://docs.google.com/document/d/drive_reuse_1" },
+      ],
+    });
+    const reused = event({
+      id: "evt_reuse_later",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_reuse_1",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-08T15:05:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWeek two notes.`,
+    }) as { source_id: string };
+
+    // The document was attached to the Dec 1 meeting and reused for the Dec 8 one; its title still
+    // names Dec 1. The edit time fits the later meeting, so last week's note must not be overwritten;
+    // the later meeting is plausible but its stale title leaves it for review rather than a match.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [original, reused],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_reuse_original");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
+  it("does not let a reused document's old attachment win when a follow-up was edited even later", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-09T12:00:00+01:00");
+    const original = event({
+      id: "evt_reuse_original",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_reuse_2", url: "https://docs.google.com/document/d/drive_reuse_2" },
+      ],
+    });
+    const followUp = event({
+      id: "evt_reuse_followup",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_reuse_2",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-09T10:00:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nFollow-up notes, written late.`,
+    }) as { source_id: string };
+
+    // Neither event fits an edit made on Dec 9. The follow-up shares the document's title and people,
+    // so the old attachment cannot settle that last week's note is the target.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [original, followUp],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_reuse_original");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
+  it("does not let an old attachment beat a differently named meeting weeks later", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-15T12:00:00+01:00");
+    const kickoff = event({
+      id: "evt_kickoff",
+      title: "Project kickoff",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Project kickoff - Notes by Gemini", file_id: "drive_reuse_3", url: "https://docs.google.com/document/d/drive_reuse_3" },
+      ],
+    });
+    const review = event({
+      id: "evt_launch_review",
+      title: "Launch review",
+      start: "2026-12-15T11:00:00+01:00",
+      end: "2026-12-15T12:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_reuse_3",
+      title: "Project kickoff - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-15T11:30:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nLaunch review notes.`,
+    }) as { source_id: string };
+
+    // Weeks later, the edit is not a late export of the kickoff: its own attachment cannot make it
+    // overwrite the kickoff's note, even when the later meeting's title and people are not in the text.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [kickoff, review],
+      hints: { title_guesses: [], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_kickoff");
+    expect(["needs_review", "unmatched"]).toContain(m.status);
+  });
+
+  it("keeps an attached day-late export when only an earlier same-titled meeting is offered", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-08T18:00:00+01:00");
+    const earlier = event({
+      id: "evt_same_name_earlier",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const attached = event({
+      id: "evt_same_name_attached",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_later_export", url: "https://docs.google.com/document/d/drive_later_export" },
+      ],
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_later_export",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-09T10:00:00+01:00",
+      version: "V1",
+      content: CONTENT,
+    }) as { source_id: string };
+
+    // An earlier same-titled meeting cannot be where a edit made after the attached occurrence belongs.
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [earlier, attached],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.status).toBe("matched");
+    expect(m.event_id).toBe("evt_same_name_attached");
+  });
 });
