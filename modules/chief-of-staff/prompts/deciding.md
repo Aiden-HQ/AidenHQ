@@ -15,7 +15,7 @@ the Steward, which closes it. Then finish yours.
    answer comes back to that task and wakes you.
 3. Pass the answer on with `task_comment` on the asking task, quoting their words as the owner's: your comment ends its
    wait and wakes its agent. When it should hold from now on, record it (see below)
-   and keep this task open with `task_wait` (an `until`; the record's outcome wakes you) until it has applied: a change on a closed task isn't applied. Then
+   and keep this task open with `task_wait` (an `until`) until that change's record has applied: a change on a closed task isn't applied. Then
    `task_finish` the "Decide for the owner" task with one line: what was decided, on which task.
 
 Recording a standing decision (the owner decides something that should hold from now on: a rule, a trade-off, a "we're not

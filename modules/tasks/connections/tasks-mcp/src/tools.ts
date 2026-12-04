@@ -2234,7 +2234,7 @@ const SELF_CHANGE = {
 Object.assign(TOOLS, {
   self_change: tool({
     description:
-      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Wait on the record with task_wait (an `until`; its outcome wakes you) before you finish your task: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
+      "Change yourself: `changes` is a list of typed changes (see its schema), `why` one line on what it fixes and its evidence. The kernel checks and files it as one change record that the AI reviewer decides; the result is { record, tier, state }. Keep your task open with task_wait (an `until`) until the record has applied: a change on a closed task isn't applied. Text limits: a module agent's rules, a skill's text and the owner profile are at most 20,000 characters; a local agent's handbook is at most 120,000 characters (a longer text is refused with its limit).",
     props: { changes: { type: "array", items: SELF_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"],
     hint: ADD,
     run: async ({ changes, why }: Args) => {
