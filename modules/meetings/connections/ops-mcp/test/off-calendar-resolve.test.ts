@@ -37,15 +37,15 @@ describe("resolving a meeting as off-calendar without an open review task", () =
   it("publishes an unmatched Drive document whose score is below the review range", async () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
-    const reg = env.app.meetings.registerDriveDocument({
+    const reg = env.app.meetings.storeDriveDocument({
       file_id: "drive_file_1",
       title: "Kinexys 2026/10/04 14:00 GMT+02:00",
-      modified_time: "2026-10-04T15:40:00+02:00",
+      modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00",
       web_link: "https://drive.example.com/drive_file_1",
       content: "A short note about a Kinexys transaction evidence report.",
     }) as { source_id: string };
     const unrelated = event({ id: "unrelated", title: "Quarterly Facilities Review", start: "2026-10-05T09:00:00+02:00", end: "2026-10-05T10:00:00+02:00", attendees: people("Zoe") });
-    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [unrelated], hints: { title_guesses: [], people: [] }, source_text: "A short note about a Kinexys transaction evidence report." })) as { status: string; review_task?: unknown };
+    const m = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [unrelated], hints: { title_guesses: [], people: [] } })) as { status: string; review_task?: unknown };
     expect(m.status).toBe("unmatched");
     expect(m.review_task).toBeUndefined();
     expect(env.paperclip.issues.size).toBe(0);
@@ -508,16 +508,16 @@ describe("a corrected match's remaining record", () => {
     const env = makeEnv({ routing: "routes: []\n" });
     env.now.ms = Date.parse("2026-10-04T16:00:00+02:00");
     const cal = event({ id: "drive_cal_1", title: "Kinexys Review", start: "2026-10-04T14:00:00+02:00", end: "2026-10-04T14:30:00+02:00", attendees: people("Alex", "Dan") });
-    const reg = env.app.meetings.registerDriveDocument({
+    const reg = env.app.meetings.storeDriveDocument({
       file_id: "drive_file_2",
       title: "Kinexys 2026/10/04 14:00 GMT+02:00",
-      modified_time: "2026-10-04T15:40:00+02:00",
+      modified_time: "2026-10-04T15:40:00+02:00", version: "2026-10-04T15:40:00+02:00",
       web_link: "https://drive.example.com/drive_file_2",
       content: "A short note about the Kinexys review with Dan from JPM.",
     }) as { source_id: string };
     // The event is explicitly linked to the document, so the match is not a judgement call.
     const linked = event({ ...cal, attachments: [{ title: "Kinexys 2026/10/04 14:00 GMT+02:00", url: "https://drive.example.com/drive_file_2" }] });
-    const matched = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [linked], hints: { title_guesses: ["Kinexys"], people: ["Alex", "Dan"] }, source_text: "A short note about the Kinexys review with Dan from JPM." })) as { status: string };
+    const matched = (await env.app.meetings.match({ source_id: reg.source_id, calendar_status: "ok", events: [linked], hints: { title_guesses: ["Kinexys"], people: ["Alex", "Dan"] } })) as { status: string };
     expect(matched.status).toBe("matched");
     const pub = await env.app.meetings.publish(reg.source_id, EXTRACTION, "none", "Kinexys Review");
     expect(pub.canonical_note.path).toContain("Kinexys Review");

@@ -164,7 +164,9 @@ function buildServer(): McpServer {
       try {
         const result = await fn(workspace, a);
         const proved = servedBy(account, result, sweep ? (a.account ? 1 : workspace.accounts?.().length ?? 1) : undefined);
-        const answer = { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2) }] };
+        // A literal fence marker in Google content is JSON-escaped, so the kernel's fence never rewrites it and a module reading
+        // the reply through the proxy (meetings' Drive import) parses the exact text back.
+        const answer = { content: [{ type: "text" as const, text: JSON.stringify(result, null, 2).replace(/<(\/?untrusted-data)/gi, "\\u003c$1") }] };
         // A sweep that didn't serve every account marks none: the rows carry the errors, and no failed account clears.
         return proved === null ? answer : signedIn(answer, proved);
       } catch (err) {

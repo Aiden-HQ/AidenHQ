@@ -13,8 +13,8 @@ const PATH = "Meetings/2026/12/2026-12-01 1400 - Product Weekly.md";
 const FIRST = event({ id: "evt_a", title: "Product Weekly", start: "2026-12-01T14:00:00+01:00", end: "2026-12-01T15:00:00+01:00", attendees: people("Alice", "Bob", "Alex") });
 
 async function published(env: ReturnType<typeof makeEnv>): Promise<{ meetingId: string; sourceId: string }> {
-  const v1 = env.app.meetings.registerDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
-  await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [FIRST], hints: { title_guesses: [], people: [] }, source_text: CONTENT });
+  const v1 = env.app.meetings.storeDriveDocument({ file_id: "drive_2480", title: TITLE, modified_time: "2026-12-01T15:05:00+01:00", version: "V1", content: CONTENT }) as { source_id: string };
+  await env.app.meetings.match({ source_id: v1.source_id, calendar_status: "ok", events: [FIRST], hints: { title_guesses: [], people: [] } });
   const pub = (await env.app.meetings.publish(v1.source_id, EXTRACTION)) as { meeting_id: string };
   return { meetingId: pub.meeting_id, sourceId: v1.source_id };
 }
