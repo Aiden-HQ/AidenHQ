@@ -264,8 +264,10 @@ outcomes:
 - `skills/<name>/SKILL.md` in a module: a skill in Codex's format (`name`, which is its folder's name, and a one-line
   `description`), with id `<module>.<name>`. A SKILL.md or prompt over 10,000 characters fails compile for an official module and warns for a local or marketplace one (an engine
   cuts a longer read); the detail goes in `references/<name>.md` beside `SKILL.md`, which an apply lands with the skill. An agent gets exactly the skills it lists: its effective list is
-  `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
-  agent, local or module. Membership and grants select nothing. A listed skill of an available module that isn't enabled
+  `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
+  agent, local or module. `overrides.all.skills.add` (`{ add: [ids] }`, set in the board's Settings → Skills) gives skills to every agent
+  (a brand kit, a writing style); the skill's own description says when it applies, and a skill declaring connection `tools` fails
+  compile naming it unless every agent is granted them. Compile lists the ids under `all_skills:` in `config/paperclip.yaml`. Membership and grants select nothing. A listed skill of an available module that isn't enabled
   is dropped. Compile lists every enabled skill under `skills:` in `config/paperclip.yaml` and each agent's effective list
   under its own `skills:`; an id no available module has, `when`/`unless` on a skill, two skills of
   one name for one agent, or a skill folder outside its module fail compile. Engineer jobs get theirs in the engine

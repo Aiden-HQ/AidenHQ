@@ -29,7 +29,7 @@ const ROLLED_BACK = "c71d08b4e92f3a6c5d1e8b7f2a4c9d0e6b3f5a17";
 const settingsWith = (updates: UpdatesData): SettingsData => ({
   compiled: true, owner: { name: "Alex" }, instance: { product: ROLLED_BACK, instance: null, lastChangeAt: null, boardTimezone: "UTC", node: "v22" },
   settings: [{ key: "auto_update", module: "kernel", value: "on", set: true, known: true }],
-  agents: [], choices: { heartbeatHours: [], models: [] }, approvals: { pending: 0 }, updates, channels: [],
+  agents: [], choices: { heartbeatHours: [], models: [] }, skills: { available: [], everyAgent: [] }, approvals: { pending: 0 }, updates, channels: [],
 });
 
 let root: Root | undefined;
