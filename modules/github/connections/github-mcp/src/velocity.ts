@@ -1,7 +1,7 @@
 // src_github's velocity data (docs/design/sources.md): per covered repo, pull request reviews, timeline, size and checks, releases,
 // deployments and default-branch commits, for delivery metrics (lead time, review wait, CI time, deploy frequency). It is part of the
 // one sync pass (sources.ts syncPass), as the owner or the App, background calls with the 20% rate reserve: no second poller, no LLM.
-// A repo's first read is 90 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
+// A repo's first read is 365 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
 import type { Logger } from "pino";
 import { capText, USERS, type Row, type SourceStore, type Table, tableDdl } from "@aidenhq/sdk/source-store";
 import { aiTools } from "./ai-markers.js";
@@ -36,11 +36,11 @@ export const velocityTablesDdl = (schema: string) => [
   ...TABLES.map((x) => tableDdl(schema, x)),
   ...ADDED.flatMap(([x, cols]) => cols.map((c) => `ALTER TABLE ${schema}.${x.name} ADD COLUMN IF NOT EXISTS ${c} ${x.cols[c]};`)),
 ].join("\n");
-/** Bumped when rows must be read again to fill a new column: a repo whose saved place is older starts its 90-day baseline over (upserts; no change log). */
-const READ_REV = 2;
+/** Bumped when rows must be read again to fill a new column: a repo whose saved place is older starts its 365-day baseline over (upserts; no change log). Rev 3: the baseline grew from 90 to 365 days. */
+const READ_REV = 3;
 
 const DAY = 86_400_000;
-export const BASELINE_DAYS = 90;
+export const BASELINE_DAYS = 365;
 /** A pass's time: its repos not reached stay due (their place is saved), so a slow pass never holds the sync open. */
 const BUDGET_MS = 10 * 60_000;
 /** Re-read behind a saved position: commits and checks lag a little; a deployment's status settles within a day. Releases are read back the whole baseline window each time (a draft can be published long after it was created; there are few). */
@@ -208,7 +208,7 @@ type Opts = { coverage?: string[]; issuesSynced?: boolean; now?: number; log?: P
 /**
  * One org's velocity pass. In order, each resumable from the repo's saved place: pull requests the issue sync saw change (a batched GraphQL
  * read of reviews, timeline, size and the head's checks), default-branch commits of repos that were pushed to, releases and deployments (hourly,
- * several repos per query), then the 90-day baseline walk of pull requests for repos still without one. Every write is an upsert keyed by GitHub's ids.
+ * several repos per query), then the 365-day baseline walk of pull requests for repos still without one. Every write is an upsert keyed by GitHub's ids.
  */
 export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: Opts = {}): Promise<number> {
   const now = o.now ?? Date.now();
@@ -232,11 +232,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(repo) = $1`, [scope.slice("velocity:".length)]);
   }
   const states = new Map(repos.map((r) => [r.full, parseState(known.get(scopeOf(r))?.cursor ?? null)]));
-  // A saved place from before the last column was added: read the 90 days again (releases and deployments gained nothing).
+  // A saved place from before the last column was added: read the baseline window again (releases follow the window on every read; deployments only walk back from their saved place, so theirs start over too).
+  // A rate-limit-bound pass saves its place after every page, so the longer window spreads over passes like any first read.
   for (const r of repos) {
     const s = states.get(r.full)!;
     if (s.rev === READ_REV) continue;
-    if (s.prs || s.commits) { delete s.prs; delete s.commits; }
+    if (s.prs || s.commits || s.deployments) { delete s.prs; delete s.commits; delete s.deployments; }
     s.rev = READ_REV;
   }
   let written = 0;
@@ -447,7 +448,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
 
-    // 4. The baseline walk: a repo's pull requests, most recently updated first, back 90 days.
+    // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
     for (const r of repos) {
       const s = states.get(r.full)!;
       if (s.prs?.done) continue;
