@@ -99,7 +99,7 @@ function github(o: { walk?: (after: string | null) => any; queue?: Record<number
         }
         return { data, errors: o.queueErrors ?? [{ type: "FORBIDDEN", path: ["r9"] }] };
       }
-      if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
+      if (q.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", 'Revert "x"\n\nThis reverts commit abc.\n\nCo-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>'), commitNode("c2", "2026-11-21T08:00:00Z", "feat: y")] } } } } } };
       if (q.includes("releases(first")) {
         return { data: Object.fromEntries([...q.matchAll(/(r\d+): repository/g)].map((m) => [m[1], {
           releases: { pageInfo: { hasNextPage: false }, nodes: [{ id: "REL9", tagName: "v1", name: "v1", isDraft: false, isPrerelease: false, createdAt: "2026-11-21T09:00:00Z", publishedAt: "2026-11-21T09:05:00Z", url: "u", tagCommit: { oid: "c1" } }] },
@@ -118,13 +118,13 @@ const NOW = Date.parse("2026-11-22T00:00:00Z");
 
 it("velocity: a repo's first read lands 90 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
   const { store, tables, scopes, issues } = fake();
-  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-06-01T00:00:00Z")] }); // #2 is older than 90 days: not part of the baseline
+  const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z", { body: "Does x.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)" }), pr(2, "2026-06-01T00:00:00Z")] }); // #2 is older than 90 days: not part of the baseline
   const { gh, queries } = github({ walk, queue: { 7: pr(7, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null }) } });
   const pass: any = {};
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW, pass });
 
   expect([...tables.get("pr_stat")!.keys()]).toEqual(["o/a/1"]);
-  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged", additions: 10, changed_files: 3, commit_count: 2, first_commit_authored_at: "2026-11-19T10:00:00Z", head_sha: "head1", base_ref: "main", merged_by: "bob", labels: ["port"], baseline: true });
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged", additions: 10, changed_files: 3, commit_count: 2, first_commit_authored_at: "2026-11-19T10:00:00Z", head_sha: "head1", base_ref: "main", merged_by: "bob", labels: ["port"], author_type: "User", ai_tools: ["claude"], baseline: true });
   expect(tables.get("pr_review")!.get("o/a/RV1")).toMatchObject({ reviewer: "bob", state: "approved", submitted_at: "2026-11-20T12:00:00Z" });
   expect(tables.get("pr_review")!.size).toBe(1); // the pending review isn't submitted
   expect([...tables.get("pr_event")!.values()].map((e) => e.kind)).toEqual(["review_requested", "merged"]);
@@ -132,8 +132,8 @@ it("velocity: a repo's first read lands 90 days as baseline rows, a replay write
   expect(tables.get("ci_check")!.get("o/a/1/head1/run:CR77")).toMatchObject({ name: "build", conclusion: "success", started_at: "2026-11-20T09:10:00Z", completed_at: "2026-11-20T09:20:00Z", app: "GitHub Actions" });
   expect(tables.get("ci_check")!.get("o/a/1/head1/status:ci/other")).toMatchObject({ status: "completed", conclusion: "success", completed_at: "2026-11-20T09:11:00Z" });
   expect(tables.get("users")!.get("2")).toMatchObject({ handle: "bob" });
-  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ author_login: "ann", author_email: "ann@example.com", pr_number: 1, is_revert: true, message_line: 'Revert "x"', baseline: true });
-  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ author_email: null, is_revert: false }); // a noreply address is not an email
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ author_login: "ann", author_email: "ann@example.com", pr_number: 1, is_revert: true, message_line: 'Revert "x"', ai_tools: ["claude"], baseline: true });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ author_email: null, is_revert: false, ai_tools: [] }); // a noreply address is not an email
   expect(tables.get("gh_release")!.get("o/a/REL9")).toMatchObject({ tag: "v1", target_sha: "c1", published_at: "2026-11-21T09:05:00Z" });
   expect(tables.get("deployment")!.get("o/a/DEP3")).toMatchObject({ environment: "production", sha: "c1", state: "success", state_at: "2026-11-21T09:12:00Z" });
   expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ prs_done: true, baselined: true });
@@ -145,6 +145,14 @@ it("velocity: a repo's first read lands 90 days as baseline rows, a replay write
   const rewritten = await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 2 * 3_600_000 });
   expect(rewritten).toBe(0);
   expect(tables.get("repo_commit")!.size).toBe(2);
+
+  // Rows from before ai_tools existed (a saved place without `rev`): the 90 days are read again and the old rows get filled.
+  const sc = scopes.get("velocity:o/a")!;
+  scopes.set("velocity:o/a", { ...sc, cursor: JSON.stringify({ ...JSON.parse(sc.cursor!), rev: undefined }) });
+  for (const t of ["pr_stat", "repo_commit"]) for (const row of tables.get(t)!.values()) delete row.ai_tools;
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3 * 3_600_000 });
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ ai_tools: ["claude"], baseline: true });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ ai_tools: ["claude"] });
 
   // A PR the issue sync saw change: one batched read, written live (not baseline); read again it is a no-op.
   issues.push({ repo: "o/a", number: 7, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" }, { repo: "o/other", number: 1, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });

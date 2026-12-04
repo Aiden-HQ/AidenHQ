@@ -4,6 +4,7 @@
 // A repo's first read is 90 days of baseline rows (no change log, never the event log), resumable: each repo's place is its scope row.
 import type { Logger } from "pino";
 import { capText, USERS, type Row, type SourceStore, type Table, tableDdl } from "@aidenhq/sdk/source-store";
+import { aiTools } from "./ai-markers.js";
 import type { Projects } from "./projects.js";
 
 type Gh = Pick<Projects, "request" | "account">;
@@ -13,7 +14,7 @@ const PR_STAT = t("pr_stat", ["repo", "pr_number"], {
   repo: "text", pr_number: "integer", url: "text", title: "text", labels: "text[]", author: "text", state: "text", draft: "boolean",
   created_at_src: "timestamptz", merged_at: "timestamptz", closed_at: "timestamptz", merged_by: "text", additions: "integer", deletions: "integer",
   changed_files: "integer", commit_count: "integer", first_commit_authored_at: "timestamptz", first_commit_committed_at: "timestamptz",
-  head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz",
+  head_sha: "text", base_ref: "text", merge_commit_sha: "text", source_updated_at: "timestamptz", author_type: "text", ai_tools: "text[]",
 });
 const PR_REVIEW = t("pr_review", ["repo", "review_id"], { repo: "text", pr_number: "integer", review_id: "text", reviewer: "text", state: "text", submitted_at: "timestamptz", commit_sha: "text" });
 const PR_EVENT = t("pr_event", ["repo", "event_id"], { repo: "text", pr_number: "integer", event_id: "text", kind: "text", actor: "text", subject: "text", at: "timestamptz" });
@@ -23,13 +24,20 @@ const CI_CHECK = t("ci_check", ["repo", "pr_number", "head_sha", "check_id"], {
 export const RELEASE = t("gh_release", ["repo", "release_id"], { repo: "text", release_id: "text", tag: "text", name: "text", draft: "boolean", prerelease: "boolean", target_sha: "text", created_at_src: "timestamptz", published_at: "timestamptz", url: "text" });
 const DEPLOYMENT = t("deployment", ["repo", "deployment_id"], { repo: "text", deployment_id: "text", environment: "text", sha: "text", created_at_src: "timestamptz", state: "text", state_at: "timestamptz" });
 export const COMMIT = t("repo_commit", ["repo", "sha"], {
-  repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text",
+  repo: "text", sha: "text", author_login: "text", author_email: "text", authored_at: "timestamptz", committed_at: "timestamptz", pr_number: "integer", is_revert: "boolean", message_line: "text", ai_tools: "text[]",
 });
 const COVERAGE = t("coverage_repo", ["repo"], {
   repo: "text", default_branch: "text", pushed_at: "timestamptz", prs_from: "timestamptz", prs_done: "boolean", commits_through: "timestamptz", releases_through: "timestamptz", deployments_through: "timestamptz", baselined: "boolean",
 });
 export const TABLES = [PR_STAT, PR_REVIEW, PR_EVENT, CI_CHECK, RELEASE, DEPLOYMENT, COMMIT, COVERAGE];
-export const velocityTablesDdl = (schema: string) => TABLES.map((x) => tableDdl(schema, x)).join("\n");
+/** Columns added after a table first shipped: tableDdl only creates, so a warehouse that has the table gets them here (idempotent). */
+const ADDED: [Table, string[]][] = [[PR_STAT, ["author_type", "ai_tools"]], [COMMIT, ["ai_tools"]]];
+export const velocityTablesDdl = (schema: string) => [
+  ...TABLES.map((x) => tableDdl(schema, x)),
+  ...ADDED.flatMap(([x, cols]) => cols.map((c) => `ALTER TABLE ${schema}.${x.name} ADD COLUMN IF NOT EXISTS ${c} ${x.cols[c]};`)),
+].join("\n");
+/** Bumped when rows must be read again to fill a new column: a repo whose saved place is older starts its 90-day baseline over (upserts; no change log). */
+const READ_REV = 2;
 
 const DAY = 86_400_000;
 export const BASELINE_DAYS = 90;
@@ -64,7 +72,7 @@ const TIMELINE = `__typename
     ... on MergedEvent{id createdAt actor{login}} ... on ClosedEvent{id createdAt actor{login}} ... on ReopenedEvent{id createdAt actor{login}}`;
 const CONTEXT = `__typename ... on CheckRun{id name status conclusion startedAt completedAt checkSuite{app{name}}} ... on StatusContext{context state createdAt}`;
 const PAGE = `pageInfo{hasNextPage endCursor}`;
-const PR_FIELDS = `number url title state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
+const PR_FIELDS = `number url title body state isDraft createdAt updatedAt mergedAt closedAt additions deletions changedFiles headRefOid baseRefName mergeCommit{oid}
   author{login __typename ... on User{databaseId}} mergedBy{login} labels(first:20){nodes{name}}
   fc: commits(first:1){totalCount nodes{commit{authoredDate committedDate}}}
   hc: commits(last:1){nodes{commit{oid statusCheckRollup{contexts(first:100){${PAGE} nodes{${CONTEXT}}}}}}}
@@ -93,6 +101,7 @@ function prRows(repo: string, n: any): Out[] {
       additions: n.additions ?? null, deletions: n.deletions ?? null, changed_files: n.changedFiles ?? null, commit_count: n.fc?.totalCount ?? null,
       first_commit_authored_at: first?.authoredDate ?? null, first_commit_committed_at: first?.committedDate ?? null, head_sha: n.headRefOid ?? head?.oid ?? null,
       base_ref: n.baseRefName ?? null, merge_commit_sha: n.mergeCommit?.oid ?? null, source_updated_at: n.updatedAt,
+      author_type: n.author ? (n.author.__typename === "Bot" || /\[bot\]$/.test(n.author.login ?? "") ? "Bot" : "User") : null, ai_tools: aiTools(n.body),
     },
   });
   for (const r of n.reviews?.nodes ?? []) {
@@ -124,7 +133,7 @@ function commitRow(repo: string, c: any): Row {
   return {
     repo, sha: c.oid, author_login: c.author?.user?.login ?? null, author_email: realEmail(c.author?.email), authored_at: c.authoredDate ?? null, committed_at: c.committedDate,
     pr_number: c.associatedPullRequests?.nodes?.[0]?.number ?? null, is_revert: /^Revert "/.test(message) || /This reverts commit/.test(message),
-    message_line: capText(c.messageHeadline ?? message.split("\n")[0] ?? null, 400).text,
+    message_line: capText(c.messageHeadline ?? message.split("\n")[0] ?? null, 400).text, ai_tools: aiTools(message),
   };
 }
 
@@ -139,6 +148,7 @@ const deploymentRow = (repo: string, d: any): Row => {
 
 type Repo = { full: string; owner: string; name: string; pushed: string | null; branch: string | null };
 type State = {
+  rev?: number;
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string };
   commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null };
   releases?: { through?: string; after?: string | null; top?: string };
@@ -222,6 +232,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await store.pool.query(`DELETE FROM src_github.coverage_repo WHERE lower(repo) = $1`, [scope.slice("velocity:".length)]);
   }
   const states = new Map(repos.map((r) => [r.full, parseState(known.get(scopeOf(r))?.cursor ?? null)]));
+  // A saved place from before the last column was added: read the 90 days again (releases and deployments gained nothing).
+  for (const r of repos) {
+    const s = states.get(r.full)!;
+    if (s.rev === READ_REV) continue;
+    if (s.prs || s.commits) { delete s.prs; delete s.commits; }
+    s.rev = READ_REV;
+  }
   let written = 0;
   const put = async (table: Table, row: Row, baseline: boolean) => void ((await store.upsert(table, row, { baseline })) !== "same" && written++);
   const over = () => Date.now() >= deadline;
