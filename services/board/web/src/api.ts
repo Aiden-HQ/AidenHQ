@@ -338,6 +338,8 @@ export const api = {
   agents: () => call<Agents>("GET", "/api/agents"),
   /** The fleet without run history: the Agents page's first paint. */
   roster: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster"),
+  /** Not the server's cached list: a teammate that was just added is in it. */
+  rosterFresh: () => call<{ roster: RosterAgent[] }>("GET", "/api/agents/roster?fresh"),
   agentProfile: (key: string) => call<{ profile: AgentProfile }>("GET", `/api/agents/by-key/${encodeURIComponent(key)}`),
   /** Lane B: pause or resume an agent now; `stop` also cancels its live runs. */
   pauseAgent: (key: string, body: { paused: boolean; stop?: boolean }) => call<{ status: string }>("POST", `/api/agents/by-key/${encodeURIComponent(key)}/pause`, body),

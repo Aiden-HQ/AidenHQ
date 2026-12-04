@@ -13,7 +13,6 @@ import { EmptyState, LinkButton } from "./ui";
 
 export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSignIn: () => void } & ThreadProps) {
   const { data, error, reload } = useQuery(QUERIES.teammateBuilds, onSignIn);
-  const rosterQ = useQuery(QUERIES.roster, onSignIn);
   const all = data?.builds ?? [];
   const byTask = all.find((b) => b.task.toLowerCase() === name);
   const real = all.find((b) => b.name === name) ?? byTask;
@@ -22,27 +21,24 @@ export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSign
   const [open, setOpen] = useState<boolean | undefined>();
   const look = useCallback(() => (asRequest && data ? void api.chat(name.toUpperCase()).then((c) => setOpen(c.open && !c.settled), () => undefined) : undefined), [asRequest, data, name]);
   useEffect(look, [look]);
-  // The roster is read again once the hire is live, so "on your team" is the roster's word and not the start of the visit's.
+  // Once the hire is live the roster is read afresh (not the server's cached list): "on your team" is its word, unconfirmed until it answers.
   const live = real?.stage === "live";
-  const [checked, setChecked] = useState(false);
-  const { reload: reloadRoster } = rosterQ;
+  const [here, setHere] = useState<boolean | undefined>();
   useEffect(() => {
-    setChecked(false);
-    if (live) void reloadRoster().then(() => setChecked(true), () => setChecked(true));
-  }, [live, reloadRoster]);
+    setHere(undefined);
+    if (live) void api.rosterFresh().then((r) => setHere(r.roster.some((a) => a.key === real?.name)), () => undefined);
+  }, [live, real?.name]);
   usePoll(() => void Promise.all([reload(), look()]), 10_000);
-  // The address moves to the hire's name only while this Studio is the page (not under a task or run opened over it).
+  // The address moves to the hire's name only while this Studio is the page (not under a task or run opened over it); the Studio itself is already on the hire's name.
   useEffect(() => void (byTask && byTask.name !== name && location.hash.replace(/^#\/?/, "") === `team/hire/${name}` && location.replace(`#/team/hire/${byTask.name}`)), [byTask, name]);
 
   if (data && asRequest && open === false)
     return (
       <main className="studio studio-missing" aria-label={name}>
         <nav className="ui-crumb"><a href="#/team">Team</a> / {name}</nav>
-        <EmptyState action={<LinkButton href={`#/t/${name.toUpperCase()}`}>Open the request</LinkButton>}>The Agent Architect finished {name.toUpperCase()} without starting a new teammate. It may have found one you already have.</EmptyState>
+        <EmptyState action={<LinkButton href={`#/t/${name.toUpperCase()}`}>Open the request</LinkButton>}>No new teammate shows for {name.toUpperCase()}: the Agent Architect may have found one you already have, or a new one is still being added to Team.</EmptyState>
       </main>
     );
   const waiting: BuildRow[] = data && asRequest ? [{ name, title: "New teammate", task: name.toUpperCase(), builder: "fleet", stage: "plan", updated_at: Date.now() }] : [];
-  const builds = real ? all.map((b) => (b === real ? { ...b, name } : b)) : waiting;
-  const here = live ? (checked ? rosterQ.data?.roster.some((a) => a.key === real?.name) : undefined) : undefined;
-  return <Studio kind="teammate" name={name} data={data && { apps: [], builds }} error={error} here={here} onSignIn={onSignIn} reload={reload} {...thread} />;
+  return <Studio kind="teammate" name={real?.name ?? name} data={data && { apps: [], builds: real ? all : waiting }} error={error} here={here} onSignIn={onSignIn} reload={reload} {...thread} />;
 }
