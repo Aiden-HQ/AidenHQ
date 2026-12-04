@@ -349,3 +349,13 @@ test("a module change is judged against instance.yaml at main: a listed module t
   writeFileSync(join(config, "modules.json"), JSON.stringify([{ name: "slack", enabled: false, chosen: true, marketplace: "aidenhq" }, { name: "kernel", enabled: true }]));
   await assert.rejects(apply(TASK, [{ kind: "module", name: "slack", on: true }]), (e: any) => e.status === 422 && /slack is already listed in instance\.yaml modules:/.test(e.message) && !/already on/.test(e.message));
 });
+
+test("instance.yaml's mapped module entry ({id, sha}) is matched by its bare name, whichever YAML node it was read as", () => {
+  // A third-party listing is a map. Judged from the plain object `YAML.parse` gives (not the document node planFiles sees), it must
+  // still name `notes`, so the half-landed state is named and a turn-off is not refused as "already off".
+  const src = { compiled: { agents: {} }, catalog: [{ name: "notes", marketplace: "acme", enabled: false }] };
+  checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true, sets: ["notes_mode"] });
+  assert.throws(() => checkTyped({ kind: "module", name: "notes@acme", on: true }, { ...src, listed: () => true }), /notes is already listed in instance\.yaml modules:/);
+  // Off: the listing is what makes it "on" to the config, so a turn-off is not "already off": it passes to be written.
+  checkTyped({ kind: "module", name: "notes@acme", on: false }, { ...src, listed: () => true });
+});

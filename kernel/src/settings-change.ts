@@ -59,6 +59,9 @@ type Sources = {
   /** Whether instance.yaml at main lists a module (its bare name): the config's own on/off, which the compiled catalog can be
    * an apply behind. Absent: the catalog's `chosen` alone. */
   listed?: (bare: string) => boolean;
+  /** The install's own settings (a Library retry carries the values its dialog asked for): a listed module still off because one
+   * of these is unset at main is repaired by writing them, not refused as already on. */
+  sets?: readonly string[];
 };
 const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
 const LIBRARY = "modules/library/module.yaml";
@@ -144,7 +147,7 @@ function boundedValue(key: string, v: unknown): void {
 const RULES_MAX = 20_000;
 
 /** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
-export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed }: Sources): void {
+export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, sets }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
@@ -212,11 +215,13 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       const m = qualified(c.name, c.on);
       const bare = String(c.name).split("@")[0]!;
       const inYaml = listed?.(bare) === true;
-      // instance.yaml at main already lists it, but the last apply never brought it up (the catalog has it off): the config text
-      // is identical, so the change would write nothing and the module would stay off. Name the state; a plain toggle can't fix it.
-      if (c.on && inYaml && !m.enabled)
+      // instance.yaml at main already lists it, but the last apply never brought it up (the catalog has it off). If nothing else in
+      // this change writes a file, the config text is identical, so the write would be empty and the module would stay off: name
+      // the state. A Library retry that carries the settings its last attempt lacked writes those, so it is let through.
+      const repair = c.on && inYaml && !m.enabled && Boolean(sets?.length);
+      if (c.on && inYaml && !m.enabled && !repair)
         refuse(`${bare} is already listed in instance.yaml modules:, but the last apply did not bring it up (the module list shows it off). Re-apply the instance's main to start it; a plain turn-on can't, because the config already says on.`);
-      if (c.on ? Boolean(m.chosen) || inYaml : !m.chosen && !inYaml) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
+      if (!repair && (c.on ? Boolean(m.chosen) || inYaml : !m.chosen && !inYaml)) refuse(`${c.name} is already ${c.on ? "on" : "off"}`);
       if (c.source !== undefined) {
         const at = isMap(m.at) ? m.at : {};
         if (c.sha === undefined || !isMap(c.source) || Object.keys(c.source).sort().join() !== "path,url" || c.source.url !== at.url || c.source.path !== (at.path ?? "")) refuse(`source is where the catalog lists ${c.name}, with its sha`);
@@ -373,7 +378,7 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
 };
 const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
 
-const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : item);
+const entryId = (item: unknown) => String(YAML.isMap(item) ? item.get("id") : YAML.isScalar(item) ? item.value : isMap(item) ? item.id : item);
 const entryName = (item: unknown) => entryId(item).split("@")[0];
 /** Whether instance.yaml's `modules:` lists a module by its bare name (the config's own on/off, which the compiled catalog can lag). */
 const listsModule = (text: string | undefined, bare: string): boolean => {
@@ -946,7 +951,7 @@ export function createSettingsChanges(d: SettingsDeps) {
       const instance: Dict = YAML.parse(read("instance.yaml") ?? "{}") ?? {};
       // The install is judged against instance.yaml at main, the same source change_settings reads, not only the compiled catalog:
       // a half-landed install leaves the module listed there while the catalog (the last apply) still shows it off.
-      if (!resave) checkTyped(changes[0], { ...src, listed: (bare) => listsModule(read("instance.yaml"), bare) });
+      if (!resave) checkTyped(changes[0], { ...src, listed: (bare) => listsModule(read("instance.yaml"), bare), sets: Object.keys(values) });
       const set = instance.settings ?? {};
       const blank = (v: unknown) => v === undefined || v === null || v === "" || (Array.isArray(v) && v.length === 0);
       const settingsNeeded = needed.filter((x) => blank(set[x.key]));
