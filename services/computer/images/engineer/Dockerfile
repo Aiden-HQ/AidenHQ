@@ -157,9 +157,9 @@ RUN set -eu; mkdir -p /opt/review/skills /opt/review/plugins; \
 # The files that change often come last, so a change to one re-runs nothing above (the toolchains and review tools).
 # The job's wrappers first on its PATH (/opt/aidenhq/bin, beside agent-base's gh and `aidenhq`): a capped sleep and aidenhq-browse (screenshots of the app it builds).
 COPY --chmod=755 bin/sleep bin/aidenhq-browse /opt/aidenhq/bin/
-# An Engineer's review of its own change before it publishes: the code-review check's engine and brief (synced from modules/code-review/recipe by
-# scripts/sync-shared.ts; it asks code review which combos the gate runs, through tools-client.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
-COPY code-review/ /opt/aidenhq/code-review/
+# An Engineer's review of its own change before it publishes: the code-review check's engine and brief (the recipe folder, a named build context from
+# scripts/computers.ts; it asks code review which combos the gate runs, through tools-client.ts), run as `node /opt/aidenhq/code-review/self-review.ts <base-branch> <branch>` (skill publish).
+COPY --from=code-review-recipe . /opt/aidenhq/code-review/
 # The shell tools this image offers (the label agent-base sets, replaced; see there): checked the same way.
 ARG AIDENHQ_TOOLS="`gh` (GitHub CLI, signed in per call for the repos the code host reaches, reads and writes: `gh -R org/repo pr view 12 --comments`), \
 `aidenhq` (your kernel commands: clone, publish, ship and more; alone it lists them), `aidenhq-browse` (screenshots of the app you build), \
