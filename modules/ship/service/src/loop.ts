@@ -12,7 +12,9 @@
 // with its own module token (main.ts). Started by main.ts.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { judgedOnHead, latestChecks, namedChecks } from "@aidenhq/sdk/checks";
+import { judgedOnHead, latestChecks, namedChecks, rollupOf } from "@aidenhq/sdk/checks";
+import { followLog } from "@aidenhq/sdk/follow-log";
+import type { KernelClient } from "@aidenhq/sdk/kernel-client";
 import type { Recovery } from "./ci-recover.ts";
 
 type Json = any;
@@ -60,7 +62,6 @@ const timedOut = (g: Json) => g.status === 502 || g.status === 504 || (g.status 
 /** How long a CI re-run that came due still keeps its repo read again: a slow pass may reach it after its due time. */
 const RETRY_GRACE_MS = 5 * 60_000;
 const DAY_MS = 24 * 3_600_000;
-const rollupOf = (pr: Json) => pr.commits?.nodes?.[0]?.commit?.statusCheckRollup;
 const isDependabot = (pr: Json) => pr.author?.__typename === "Bot" && /^(app\/)?dependabot(\[bot\])?$/.test(pr.author?.login ?? "") && pr.isCrossRepository === false;
 function dependabotDue(pr: Json, which: "off" | "failing" | "all") {
   if (which === "off" || !isDependabot(pr)) return false;
@@ -249,8 +250,6 @@ export function watchSet(o: { repos: string[]; settings: (repo: string) => { ena
   return repos;
 }
 
-/** One event of the kernel's log (kernel/src/events.ts LoggedEvent): the repo it names is what ship reads of it. */
-export type FeedPage = { events: { seq: number; resource: string; kind: string }[]; next: number; gap: boolean; more?: boolean };
 /** How often the kernel's log is read (a local call, no GitHub cost), and when a repo that couldn't be read is read again. */
 export const FEED_MS = 5_000, RETRY_MS = 60_000;
 
@@ -262,7 +261,7 @@ export const FEED_MS = 5_000, RETRY_MS = 60_000;
  * process's: a start reads every repo once (an apply restarts it, so a settings change is read too), as do a gap in the log
  * (kept three days) and a resume from the kill switch. Paused, the log isn't read, so nothing is passed over.
  */
-export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?: number): Promise<FeedPage>; paused(): boolean; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
+export function followFeed(loop: ReturnType<typeof startLoop>, o: { kernel: Pick<KernelClient, "call">; paused(): boolean; log?: (msg: string, f?: Record<string, unknown>) => void; now?: () => number }) {
   const log = o.log ?? (() => {}), now = o.now ?? Date.now;
   const byName = new Map(loop.repos.map((r) => [r.toLowerCase(), r]));
   /** Each repo to pass, and when; the repos whose pass is in flight. */
@@ -279,7 +278,12 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
     return pass;
   };
   const everyRepo = () => { for (const r of loop.repos) due.set(r, 0); };
-  let after: number | undefined, held = false, busy = false, said = "";
+  let held = false, busy = false, said = "";
+  // The cursor is this process's: a start and a gap in the log read every repo once; an event names the repo it passes.
+  const read = followLog(o.kernel, {
+    connection: "github", limit: 200, onStart: everyRepo, onGap: everyRepo,
+    onEvents: (events) => { for (const e of events) { const r = byName.get(e.resource.toLowerCase()); if (r) due.set(r, 0); } },
+  });
   async function pump() {
     if (busy) return;
     const started: Promise<void>[] = [];
@@ -287,15 +291,7 @@ export function followFeed(loop: ReturnType<typeof startLoop>, o: { feed(after?:
     try {
       if (o.paused()) { held = true; return; }
       if (held) { held = false; everyRepo(); }
-      if (after === undefined) { after = (await o.feed()).next; everyRepo(); }
-      // Pages until the reader has caught up (`more`: a short page is not the end of the log).
-      let page: FeedPage;
-      do {
-        page = await o.feed(after);
-        if (page.gap) everyRepo();
-        for (const e of page.events) { const r = byName.get(e.resource.toLowerCase()); if (r) due.set(r, 0); }
-        after = page.next;
-      } while (page.more);
+      await read();
       said = "";
     } catch (e) {
       const msg = String((e as Error).message).slice(0, 200);

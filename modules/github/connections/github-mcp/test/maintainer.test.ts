@@ -374,29 +374,19 @@ it("a close with a note posts the note as one comment first, then closes with th
 });
 
 it("a close of an issue already closed with another reason reopens it and closes it again, so the reason is recorded", async () => {
-  // A not_planned issue whose fix shipped: the caller asks for completed. GitHub ignores state_reason on an already-closed
-  // issue, so the reason only lands by reopening it and closing it again with the requested one.
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    states: { 1: "closed" },
-    reasons: { 1: "not_planned" },
-  });
-  expect(await maintainer(f).state(PRODUCT, 1, "closed", "completed")).toMatchObject({ state: "closed", state_reason: "completed" });
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "completed" }]);
-  expect(f.stateOf[1]).toBe("closed");
-});
-
-it("a closed issue asked to be not_planned reports not_planned, not the completed reason it already carried", async () => {
-  // A merged fix PR closed it completed and a maintainer wants it not_planned: the answer must be the reason GitHub recorded.
-  const f = fake({
-    issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
-    timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
-    states: { 1: "closed" },
-    reasons: { 1: "completed" },
-  });
-  expect(await maintainer(f).state(PRODUCT, 1, "closed", "not_planned")).toMatchObject({ state: "closed", state_reason: "not_planned" });
-  expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: "not_planned" }]);
+  // GitHub ignores state_reason on an already-closed issue, so the reason only lands by reopening it and closing it again with
+  // the requested one. Both directions: a not_planned issue asked completed, and a completed one asked not_planned.
+  for (const [recorded, asked] of [["not_planned", "completed"], ["completed", "not_planned"]] as const) {
+    const f = fake({
+      issues: [{ number: 1, updated_at: "2026-01-01T00:00:00Z" }],
+      timelines: { 1: [labeled("owner1", "2026-01-01T00:00:00Z")] },
+      states: { 1: "closed" },
+      reasons: { 1: recorded },
+    });
+    expect(await maintainer(f).state(PRODUCT, 1, "closed", asked)).toMatchObject({ state: "closed", state_reason: asked });
+    expect(f.posted.filter((p) => p.path.endsWith("/issues/1")).map((p) => p.body)).toEqual([{ state: "open" }, { state: "closed", state_reason: asked }]);
+    expect(f.stateOf[1]).toBe("closed");
+  }
 });
 
 it("a close whose answer still reports the old reason throws rather than reporting a reason GitHub did not record", async () => {

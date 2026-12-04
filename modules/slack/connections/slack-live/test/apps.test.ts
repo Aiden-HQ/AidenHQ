@@ -2,7 +2,7 @@ import { expect, it } from "bun:test";
 import { createHash } from "node:crypto";
 import { apps, botName, MANIFESTS, named, slugOf, withBoardCallback } from "../src/apps.js";
 import { adoptLegacy, installs } from "../src/installs.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 // Built at run time, so no secret scanner takes a test value for a real token.
 // The app as the owner left it: their own name, a write scope they added, another redirect.
@@ -20,7 +20,7 @@ it("makes the app from a pasted config token, named after the instance, then upd
     if (method === "apps.manifest.export") return new Response(JSON.stringify({ ok: true, manifest: OWNERS }));
     return new Response(JSON.stringify(method === "apps.manifest.create" ? { ok: true, app_id: "A0123ABCD", credentials: { client_id: "111.222", client_secret: "shh" } } : { ok: true }));
   }) as typeof fetch;
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   const a = apps(store, slack);
   expect(a.status()).toEqual({ app_id: null, part: null, current: false, url: null });
 
@@ -48,7 +48,7 @@ it("makes the app from a pasted config token, named after the instance, then upd
   expect(sent.settings.socket_mode_enabled).toBe(true);
   // The update keeps the app's own display_information, and the bot it just gained is named after the instance.
   expect(sent.features.bot_user.display_name).toBe("aidenhq-sam");
-  expect(JSON.stringify(store.listKv(""))).not.toMatch(/xoxe|shh/);
+  expect(JSON.stringify(store.list(""))).not.toMatch(/xoxe|shh/);
 
   // Slack's refusal comes back in words; a wrong-looking token never reaches Slack.
   const refuse = (async () => new Response(JSON.stringify({ ok: false, error: "token_expired" }))) as unknown as typeof fetch;
@@ -59,7 +59,7 @@ it("makes the app from a pasted config token, named after the instance, then upd
 
 it("reads a redirect-only manifest change as an update, not a reinstall: the bot's own manifest is what it compares", async () => {
   const slack = (async () => new Response(JSON.stringify({ ok: true, app_id: "A0REDIRECT", credentials: { client_id: "111.222", client_secret: "shh" } }))) as unknown as typeof fetch;
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   // The app AidenHQ made while the board had no https address: loopback only.
   delete process.env.BOARD_LAN_URL;
   await apps(store, slack).apply({ token: TOKEN, part: "basic" });
@@ -71,8 +71,8 @@ it("reads a redirect-only manifest change as an update, not a reinstall: the bot
   expect(gained).toMatchObject({ current: false, redirectStale: true });
   // An app recorded before the board's callback was listed (its redirect URLs are the basic manifest's own): adding the callback
   // to that app is a redirect-only change, so it is updated with no bot reinstall even without a stored bot fingerprint.
-  const legacy = openStore(":memory:");
-  legacy.setKv("inst:A0LEGACY", JSON.stringify({ app_id: "A0LEGACY", at: Date.now(), part: "basic", hash: hashOf(MANIFESTS.basic) }));
+  const legacy = kv(openDb(":memory:"));
+  legacy.set("inst:A0LEGACY", JSON.stringify({ app_id: "A0LEGACY", at: Date.now(), part: "basic", hash: hashOf(MANIFESTS.basic) }));
   delete process.env.BOARD_LAN_URL;
   expect(apps(legacy, slack).status()).toEqual({ app_id: "A0LEGACY", part: "basic", current: true, url: "https://api.slack.com/apps/A0LEGACY" });
   process.env.BOARD_LAN_URL = "https://board.example.ts.net";
@@ -81,7 +81,7 @@ it("reads a redirect-only manifest change as an update, not a reinstall: the bot
 
   // An app whose bot settings changed (an event scope added) is the old reinstall case: neither compare matches, so the update
   // asks for the reinstall.
-  store.setKv("inst:A0REDIRECT", JSON.stringify({ ...JSON.parse(store.getKv("inst:A0REDIRECT")!), hash: "stale", bot: "stale" }));
+  store.set("inst:A0REDIRECT", JSON.stringify({ ...JSON.parse(store.get("inst:A0REDIRECT")!), hash: "stale", bot: "stale" }));
   expect(apps(store, slack).status()).toEqual({ app_id: "A0REDIRECT", part: "basic", current: false, url: "https://api.slack.com/apps/A0REDIRECT" });
 });
 
@@ -151,7 +151,7 @@ it("names the bot when an app first gains one, and never renames a bot the app a
     if (method === "apps.manifest.export") return new Response(JSON.stringify({ ok: true, manifest: installed }));
     return new Response(JSON.stringify(method === "apps.manifest.create" ? { ok: true, app_id: "A0123ABCD", credentials: { client_id: "111.222" } } : { ok: true }));
   }) as typeof fetch;
-  const a = apps(openStore(":memory:"), slack);
+  const a = apps(kv(openDb(":memory:")), slack);
   await a.apply({ token: TOKEN, part: "advanced" });
   expect(JSON.parse(calls[0]!.body.manifest!).display_information.name).toBe("AidenHQ (acme)");
   expect(JSON.parse(calls[0]!.body.manifest!).features.bot_user.display_name).toBe("aidenhq-acme");
@@ -170,7 +170,7 @@ it("makes an agent's own app named after the agent, without the owner's user tok
     calls.push(JSON.parse(String(init.body)));
     return new Response(JSON.stringify(method === "apps.manifest.create" ? { ok: true, app_id: "A0ARIA00", credentials: { client_id: "1.2" } } : { ok: true }));
   }) as typeof fetch;
-  const a = apps(openStore(":memory:"), slack);
+  const a = apps(kv(openDb(":memory:")), slack);
   const made = await a.apply({ token: TOKEN, part: "advanced", agent: { key: "aria", name: "Aria Botley" } });
   expect(made).toEqual({ app_id: "A0ARIA00", part: "advanced", current: true, url: "https://api.slack.com/apps/A0ARIA00" });
   const m = JSON.parse(calls[0]!.manifest!);
@@ -188,19 +188,19 @@ it("makes an agent's own app named after the agent, without the owner's user tok
 });
 
 it("the instance app's record from before one-per-app is carried over once", () => {
-  const store = openStore(":memory:");
-  store.setKv("app:last", JSON.stringify({ id: "A0OLD000", part: "advanced" }));
-  store.setKv("app:A0OLD000", "abc");
+  const store = kv(openDb(":memory:"));
+  store.set("app:last", JSON.stringify({ id: "A0OLD000", part: "advanced" }));
+  store.set("app:A0OLD000", "abc");
   adoptLegacy(store);
   adoptLegacy(store);
   expect(apps(store).status()).toEqual({ app_id: "A0OLD000", part: "advanced", current: false, url: "https://api.slack.com/apps/A0OLD000" });
-  expect(store.listKv("app:")).toEqual([]);
+  expect(store.list("app:")).toEqual([]);
 });
 
 it("an app belongs to one setup: the instance's app is refused for an agent before Slack is called", async () => {
   let called = 0;
   const slack = (async () => (called++, new Response(JSON.stringify({ ok: true })))) as unknown as typeof fetch;
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   installs(store).put("A0INST000", { part: "advanced" });
   await expect(apps(store, slack).apply({ token: TOKEN, part: "advanced", app_id: "A0INST000", agent: { key: "aria", name: "Aria" } })).rejects.toThrow(/instance's own app/);
   expect(called).toBe(0);
@@ -210,7 +210,7 @@ it("an app belongs to one setup: the instance's app is refused for an agent befo
 it("an app for another workspace answers its client id only, and never becomes the instance's app", async () => {
   let n = 0;
   const slack = (async () => new Response(JSON.stringify({ ok: true, app_id: `A0WORK${++n}AB`, credentials: { client_id: `999.${n}` } }))) as unknown as typeof fetch;
-  const store = openStore(":memory:");
+  const store = kv(openDb(":memory:"));
   installs(store).put("A0BOT0001", { part: "advanced" });
   const a = apps(store, slack);
   expect(await a.workspaceApp(TOKEN)).toEqual({ app_id: "A0WORK1AB", client_id: "999.1", url: "https://api.slack.com/apps/A0WORK1AB" });

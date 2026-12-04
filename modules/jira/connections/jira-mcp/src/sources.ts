@@ -334,7 +334,7 @@ export async function syncBoards(store: SourceStore, call: CallJira, now = Date.
 }
 
 export function startSync(store: SourceStore, call: CallJira, site: string, log: Logger, history: { projects: string[]; days: number } = { projects: [], days: 365 }, everyMs = 15 * 60_000, boardsEveryMs = 60 * 60_000): void {
-  const tick = async () => {
+  SourceStore.schedule("src_jira sync", async () => {
     try {
       const rows = await store.run("jira", "issues", () => syncJira(store, call, site));
       log.info({ rows }, "src_jira sync done");
@@ -346,16 +346,6 @@ export function startSync(store: SourceStore, call: CallJira, site: string, log:
     // The listed projects' history, once each (resumes across passes); its own ingest_run, and never fails the live pass.
     if (history.projects.length)
       await store.run("jira", "history", () => syncHistory(store, call, site, history.projects, history.days, Date.now(), HISTORY_BUDGET_MS, log)).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_jira history failed"));
-    setTimeout(tick, everyMs).unref();
-  };
-  setTimeout(tick, 60_000).unref();
-  const boardTick = async () => {
-    try {
-      log.info({ rows: await store.run("jira", "boards", () => syncBoards(store, call, Date.now(), log)) }, "src_jira boards sync done");
-    } catch (err) {
-      log.warn({ err: String(err).slice(0, 300) }, "src_jira boards sync failed");
-    }
-    setTimeout(boardTick, boardsEveryMs).unref();
-  };
-  setTimeout(boardTick, 120_000).unref();
+  }, { everyMs, log });
+  SourceStore.schedule("src_jira boards sync", () => store.run("jira", "boards", () => syncBoards(store, call, Date.now(), log)), { everyMs: boardsEveryMs, firstMs: 120_000, log });
 }

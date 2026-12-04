@@ -5,13 +5,13 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 
 export const DAY = 86_400_000;
-export const RETENTION_DAYS = 30;
+const RETENTION_DAYS = 30;
 const MAX_PUT_BYTES = 8 * 1024 * 1024;
 const NAME = /^[\w-][\w.-]{0,119}\.(png|jpg|webp|json|md|diff|webm)$/;
 const TYPES: Record<string, string> = { png: "image/png", jpg: "image/jpeg", webp: "image/webp", json: "application/json", md: "text/markdown", diff: "text/x-diff", webm: "video/webm" };
-export const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
+const MARKER = /^aidenhq-ui:(design:([a-z][a-z0-9-]{1,30})|bug:([a-z][a-z0-9-]{1,30}):[0-9a-f]{12})$/;
 const REPO = /^[\w.-]+\/[\w.-]+$/;
-export type IssueRow = { app: string; repo: string; marker: string; number: number };
+type IssueRow = { app: string; repo: string; marker: string; number: number };
 const KINDS = new Set(["review", "scan", "pass"]);
 
 type Row = { id: string; target: string; kind: string; app: string | null; task: string | null; agent: string; model: string; status: string; started: string; ended: string | null; cost_usd: number | null; report: string | null; depth: string | null; mode: string | null; source: string | null; trigger: string | null; why: string | null; stopping: string | null; slot: number | null };

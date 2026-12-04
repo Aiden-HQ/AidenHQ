@@ -2,11 +2,11 @@
 // calls read and answer as the owner through the relay.
 import { describe, expect, it } from "bun:test";
 import { toSourceEvent } from "../src/map.js";
-import { gapSync, replayQueue, type Api } from "../src/sources.js";
+import { gapSync, type Api } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 import { toSlackMrkdwn } from "../src/mrkdwn.js";
 import { attest, summon, SummonError, type Relay } from "../src/summon.js";
-import { openStore } from "../src/store.js";
+import { kv, openDb } from "@aidenhq/sdk/sqlite";
 
 const OWNER = "UOWNER";
 const msg = (event: Record<string, unknown>, authorizations = [{ is_bot: false }]) => toSourceEvent({ event: { type: "message", channel_type: "channel", channel: "C1", ts: "10.5", text: "ok, cc Aria", ...event }, authorizations }, OWNER);
@@ -82,16 +82,6 @@ describe("gap sync", () => {
     expect(sent).toHaveLength(1);
   });
 
-  it("the outbox keeps events in the order they were kept, once each, until done", () => {
-    const kv = openStore(":memory:");
-    let t = 0;
-    const q = replayQueue(kv, () => ++t);
-    const e = (id: string) => ({ connection: "slack", resource: "C1", id, kind: "message", text: "", bot: false, url: "" }) as never;
-    q.keep(e("C1:9.0")); q.keep(e("C1:1.0")); q.keep(e("C1:9.0"));
-    expect(q.pending().map((x) => (x as { id: string }).id)).toEqual(["C1:9.0", "C1:1.0"]);
-    q.done("C1:9.0");
-    expect(q.pending().map((x) => (x as { id: string }).id)).toEqual(["C1:1.0"]);
-  });
 });
 
 describe("the summon calls", () => {
@@ -108,7 +98,7 @@ describe("the summon calls", () => {
       },
       write: async (path, body) => (posts.push({ path, ...body }), { ok: true, ts: `20.${posts.length}` }),
     };
-    const api = summon({ relay, store: openStore(":memory:"), owner: () => OWNER, signedIn: async () => OWNER });
+    const api = summon({ relay, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => OWNER });
     return { api, posts, reads };
   }
 
@@ -146,7 +136,7 @@ describe("the summon calls", () => {
     const { api, posts } = fake();
     expect(await api.react({ resource: "C1", message: "C1:10.5", emoji: "eyes" })).toEqual({});
     expect(posts[0]).toEqual({ path: "add-reaction", channel: "C1", timestamp: "10.5", name: "eyes" });
-    const scopeless = summon({ relay: { read: async () => ({}), write: async () => { throw new Error("missing_scope"); } }, store: openStore(":memory:"), owner: () => OWNER, signedIn: async () => OWNER });
+    const scopeless = summon({ relay: { read: async () => ({}), write: async () => { throw new Error("missing_scope"); } }, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => OWNER });
     const err = await scopeless.react({ resource: "C1", message: "C1:10.5", emoji: "eyes" }).catch((e: unknown) => e);
     expect(err).toBeInstanceOf(SummonError);
     expect((err as SummonError).status).toBe(502);
@@ -154,7 +144,7 @@ describe("the summon calls", () => {
   });
 
   it("a reply whose outcome was unknown is reconciled by its text before it is posted again", async () => {
-    const store = openStore(":memory:");
+    const store = kv(openDb(":memory:"));
     const posts: string[] = [];
     let lost = true;
     const mk = (visible: unknown[]): Relay => ({
@@ -180,7 +170,7 @@ describe("the summon calls", () => {
 
   it("refuses every call when the relay's sign-in is not the paired owner's account", async () => {
     const posted: unknown[] = [];
-    const other = summon({ relay: { read: async () => ({}), write: async (_, b) => (posted.push(b), { ok: true, ts: "1.1" }) }, store: openStore(":memory:"), owner: () => OWNER, signedIn: async () => "UOTHER" });
+    const other = summon({ relay: { read: async () => ({}), write: async (_, b) => (posted.push(b), { ok: true, ts: "1.1" }) }, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => "UOTHER" });
     for (const call of [() => other.reply({ resource: "C1", text: "hi", key: "k" }), () => other.react({ resource: "C1", message: "C1:1.1", emoji: "eyes" }), () => other.context({ resource: "C1" })])
       expect(await call().catch((e: SummonError) => e.status)).toBe(409);
     expect(posted).toEqual([]);
@@ -189,7 +179,7 @@ describe("the summon calls", () => {
   it("context follows Slack's pages: the last n replies before the summons, not the first page's", async () => {
     const page = (from: number, to: number) => Array.from({ length: to - from }, (_, i) => ({ ts: `${from + i}.0`, user: OWNER, text: `m${from + i}` }));
     const relay: Relay = { read: async (_, p) => (p.cursor ? { ok: true, messages: page(201, 205) } : { ok: true, messages: page(1, 201), response_metadata: { next_cursor: "c2" } }), write: async () => ({}) };
-    const api = summon({ relay, store: openStore(":memory:"), owner: () => OWNER, signedIn: async () => OWNER });
+    const api = summon({ relay, store: kv(openDb(":memory:")), owner: () => OWNER, signedIn: async () => OWNER });
     expect((await api.context({ resource: "C1", thread: "1.0", before: "C1:204.0", n: 3 })).messages.map((m) => m.ts)).toEqual(["201.0", "202.0", "203.0"]);
   });
 });

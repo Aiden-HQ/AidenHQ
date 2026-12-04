@@ -276,4 +276,4 @@ generated_secrets:
   - slack_live_service_key
   - slack_token
   - slack_relay_key
-data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
+data_version: 1 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

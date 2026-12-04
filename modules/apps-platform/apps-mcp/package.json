@@ -8,7 +8,7 @@
     "node": ">=24"
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "build": "tsc -p tsconfig.build.json && cp -R src/scripts dist/src/",
     "start": "node dist/src/main.js",
     "test": "WAREHOUSE_POINTS_FILE=test/fixtures/warehouse-points.json bun test --parallel --timeout=30000 ./test/",
     "typecheck": "tsc -p tsconfig.json --noEmit"
