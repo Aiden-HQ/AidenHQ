@@ -170,6 +170,9 @@ export class Workspace {
   /** The last file text this workspace downloaded, for consecutive pages of one revision. */
   private exportCache?: { id: string; revision: string; text: string; truncated: boolean };
 
+  /** Each thread id set's message order (fingerprinted), so a continuation page does not re-read every message's metadata. */
+  private readonly threadOrders = new Map<string, string[]>();
+
   constructor(
     private readonly g: GoogleClient,
     private readonly calendarId = "primary",
@@ -638,15 +641,23 @@ export class Workspace {
     // The cursor names the exact id set its page was cut from: a reply that arrived (or a message removed) since then changes
     // the fingerprint, and the continuation is refused rather than resumed onto a set the caller never saw.
     const fingerprint = createHash("sha256").update(ids.join("\n")).digest("hex").slice(0, 16);
-    // Order the ids by each message's own date once, from tiny metadata reads (never the whole thread): the search answers newest
-    // first and the thread resource oldest, so both sources' orders are brought into one chronological run. In bounded batches, so a
-    // long thread never bursts past Gmail's per-user concurrency limit.
-    const dated: (GmailMessage | undefined)[] = [];
-    for (let i = 0; i < ids.length; i += THREAD_META_BATCH) dated.push(...(await Promise.all(ids.slice(i, i + THREAD_META_BATCH).map((id) => this.gmailMessage(id, "metadata")))));
-    const ordered = ids
-      .map((id, i) => ({ id, date: Number(dated[i]?.internalDate ?? 0) }))
-      .sort((a, b) => a.date - b.date)
-      .map((x) => x.id);
+    // Order the ids by each message's own date once per id set, from tiny metadata reads (never the whole thread): the search
+    // answers newest first and the thread resource oldest, so both sources' orders are brought into one chronological run. In
+    // bounded batches, so a long thread never bursts past Gmail's per-user concurrency limit. The order is kept under the set's
+    // fingerprint, so a continuation page of the same set reuses it instead of re-reading every message's metadata.
+    let ordered = this.threadOrders.get(`${id}:${fingerprint}`);
+    if (!ordered) {
+      const dated: (GmailMessage | undefined)[] = [];
+      for (let i = 0; i < ids.length; i += THREAD_META_BATCH) dated.push(...(await Promise.all(ids.slice(i, i + THREAD_META_BATCH).map((messageId) => this.gmailMessage(messageId, "metadata")))));
+      ordered = ids
+        .map((messageId, i) => ({ id: messageId, date: Number(dated[i]?.internalDate ?? 0) }))
+        .sort((a, b) => a.date - b.date)
+        .map((x) => x.id);
+      // Only a caller paging a thread needs an older set, so the newest few are enough; the fingerprint means a changed set never
+      // reads a stale order.
+      if (this.threadOrders.size >= THREAD_ORDER_CACHE) this.threadOrders.delete(this.threadOrders.keys().next().value!);
+      this.threadOrders.set(`${id}:${fingerprint}`, ordered);
+    }
     let start = 0;
     if (cursor !== undefined) {
       const [first, hash] = cursor.split(":", 2);
@@ -1000,6 +1011,8 @@ const GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me";
 const THREAD_REPLY_CHARS = 7_000;
 /** Metadata reads per request batch: enough to be quick, under Gmail's per-user concurrency limit on a long thread. */
 const THREAD_META_BATCH = 10;
+/** Thread id orders kept for the pages of a long read; a caller pages one thread at a time, so a few are plenty. */
+const THREAD_ORDER_CACHE = 8;
 /** A thread row's own header fields are bounded, so one row always fits a page beside the reply envelope and its cursor. */
 const THREAD_HEADER_CHARS = 500;
 const THREAD_ATTACHMENTS = 20;

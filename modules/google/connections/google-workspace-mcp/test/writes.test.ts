@@ -408,6 +408,38 @@ describe("Gmail writes", () => {
     expect(fullReads.length).toBeLessThan(ids.length);
   });
 
+  it("pages a thread without re-reading every message's metadata on each page", async () => {
+    // The order is taken from one metadata pass for the id set and kept for its continuation pages, so paging a long thread costs
+    // one metadata read per message in total, not one per message per page (a 100-message thread would otherwise issue thousands).
+    const ids = Array.from({ length: 6 }, (_, i) => `m${i + 1}`);
+    const g = google({ [`GET ${GM}/profile`]: { emailAddress: "me@work.com" }, ...ids.map((id, i) => full(id, String(1700000000000 + i * 1000), 6000)).reduce((a, b) => ({ ...a, ...b }), {}) });
+    const impl = (async (input: string | URL, init?: RequestInit) => {
+      const url = new URL(String(input));
+      if (url.pathname === `${GM}/messages`) return Response.json({ messages: [] });
+      if (url.pathname === `${GM}/threads/t1`) {
+        g.calls.push({ method: "GET", url });
+        return Response.json({ id: "t1", messages: ids.map((id) => ({ id })) });
+      }
+      return g.impl(input as string, init);
+    }) as typeof fetch;
+    const ws = new MultiWorkspace(creds(), "primary", impl);
+
+    const pages: { message_ids: string[]; next_cursor?: string }[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = (await ws.gmailThread("t1", undefined, undefined, cursor)) as unknown as { message_ids: string[]; next_cursor?: string };
+      pages.push(page);
+      cursor = page.next_cursor;
+    } while (cursor);
+
+    expect(pages.length).toBeGreaterThan(1);
+    expect(pages.flatMap((p) => p.message_ids)).toEqual(ids);
+    const metaReads = g.calls.filter((c) => /^\/gmail\/v1\/users\/me\/messages\/m\d+$/.test(c.url.pathname) && c.url.searchParams.get("format") === "metadata");
+    // Every message's date is read once for the whole read, not once per page.
+    expect(metaReads).toHaveLength(ids.length);
+    expect(new Set(metaReads.map((c) => c.url.pathname)).size).toBe(ids.length);
+  });
+
   it("fails closed when the search is rejected, rather than serve a thread resource that may be partial", async () => {
     // If the supplemental search is refused, nothing proves the thread resource's list is whole; a read or a guard on that subset
     // could move unseen messages to Trash. The call refuses instead.
