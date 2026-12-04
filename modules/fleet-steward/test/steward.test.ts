@@ -409,6 +409,18 @@ test("a gone task's verdict is kept across ticks, so a lingering state row does 
   // A key already retired for its gone task stays retired on the next tick even though the state row it came from is still returned.
   const third = await c.stuck();
   assert.equal(third.length, n - 1, "the retired key is not re-reported");
+  // Each check has its own cursor: an empty judgement pass must not move stuck's next slice, or a task in stuck's other half is
+  // never reached.
+  const kv2 = kvFrom(JSON.stringify({ open: Object.fromEntries(ids.map((id) => [`stuck:${id}`, { reason: "r", at: ago(1), fired: true }])), recovered: [] }));
+  const reads2 = [];
+  const kernel2 = { ...kernel, read: async (p) => (reads2.push(decodeURIComponent(p.split("/")[3])), kernel.read(p)) };
+  const c2 = checks({ kernel: kernel2, kv: kv2, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv2).open), now: () => NOW });
+  await c2.stuck(); // 0..19
+  await c2.judgement(); // no judgement incidents: reads nothing, and must not advance stuck
+  const after = [];
+  kernel2.read = async (p) => (after.push(decodeURIComponent(p.split("/")[3])), kernel.read(p));
+  await c2.stuck();
+  assert.deepEqual(after.slice(0, 1), ["t20"], "stuck continues where its own cursor left off");
 });
 
 test("a run that started and ended between two ticks is activity the comment and current state no longer show", async () => {

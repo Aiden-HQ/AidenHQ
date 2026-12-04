@@ -545,8 +545,8 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     for (const [id, when] of taskGone) if (t - when > GONE_MS) taskGone.delete(id);
     const kept = found.filter((i) => !taskGone.has(taskOf(i.key)));
     const tasks = [...new Set(kept.map((i) => taskOf(i.key)))];
-    const start = tasks.length ? taskReadsAt % tasks.length : 0;
-    taskReadsAt += MAX_LOOKUPS;
+    const start = tasks.length ? (taskReadsAt.get(group) ?? 0) % tasks.length : 0;
+    taskReadsAt.set(group, start + MAX_LOOKUPS);
     const checked = tasks.length ? Array.from({ length: Math.min(MAX_LOOKUPS, tasks.length) }, (_, n) => tasks[(start + n) % tasks.length]!) : [];
     const verdicts = await Promise.all(checked.map(async (id) => [id, await d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404)] as const));
     for (const [id, g] of verdicts) if (g) taskGone.set(id, t);
@@ -559,7 +559,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   /** Handbacks whose task couldn't be read, until when they are raised unread (a failed read backs off, so later ones get read). */
   const unreadUntil = new Map<string, number>();
   let unresumedAt = 0; // where the next `unresumed` pass starts in its list, so a bounded pass reaches every eligible wait
-  let taskReadsAt = 0; // where the next gone-task lookup starts, so a backlog past one pass's budget still reaches every task
+  const taskReadsAt = new Map<string, number>(); // per check, where its next gone-task lookup starts: a backlog past a pass's budget still reaches every task
   let jobCache = new Map<string, JobRow[]>(); // one check run's job reads, shared by `component` and `run`
   const jobsOf = async (agent: string) => {
     let jobs = jobCache.get(agent);
