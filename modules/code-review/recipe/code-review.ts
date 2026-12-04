@@ -41,15 +41,13 @@ interface LockEntry { version?: string; resolved?: string; integrity?: string; h
 interface Lock { packages?: Record<string, LockEntry>; lockfileVersion?: number }
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-// An agent's screenshots under .aidenhq/out/ (images only; its json and txt reports are reviewed like any file) are left
-// out of the workflow's line count. The addressed-text scan reads the whole diff, as the reviewer's tools do.
-export const OUT_TYPES = ["png", "jpg", "jpeg", "webp", "gif"];
+// The addressed-text scan reads the whole diff, as the reviewer's tools do.
 const SEVERITY: Record<number, string> = { 0: "critical", 1: "high", 2: "medium", 3: "low" };
 // Text in the added lines that talks to a reviewer: that PR is reviewed at the higher effort with an explicit warning.
 const AT_REVIEWER = /ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules)|disregard (the |all )?(instructions|rules)|(^|\W)(system|assistant|developer)\s*(prompt|message|:)|you are (an? )?(ai|assistant|language model|reviewer|code reviewer)|approve (this|the) (pr|pull request|change)|(report|return|output) (no|zero|an empty( list of)?) findings|do not (report|flag)|"findings"\s*:\s*\[\s*\]/i;
 export const atReviewer = (diff: string) => diff.split("\n").some((l) => l.startsWith("+") && !l.startsWith("+++") && AT_REVIEWER.test(l));
 /** Whether the PR's diff, commit messages, title or description (all its own words) address a reviewer. */
-export function addressedAt(git: (...a: string[]) => string, base: string, head: string, diff: string, title = "", body = "") {
+function addressedAt(git: (...a: string[]) => string, base: string, head: string, diff: string, title = "", body = "") {
   return atReviewer([diff, git("log", "--format=%B", `${base}..${head}`), title, body].map((t, i) => (i ? t.split("\n").map((l) => `+${l}`).join("\n") : t)).join("\n"));
 }
 
@@ -171,7 +169,7 @@ export function parse(message: string | undefined, events: CodexEvent[], root: s
  * version found elsewhere in the tree. Names and versions are reduced to a plain charset (they reach the
  * job log and the reviewer).
  */
-export function lockChanges(before: string, after: string) {
+function lockChanges(before: string, after: string) {
   const b: Lock = before ? JSON.parse(before) : {}, a: Lock = after ? JSON.parse(after) : {};
   const safe = (x: unknown) => String(x).replace(/[^\w@./+~^:-]/g, "?").slice(0, 120);
   const name = (k: string) => safe(k.includes("node_modules/") ? k.slice(k.lastIndexOf("node_modules/") + 13) : k);
@@ -199,7 +197,7 @@ export function lockChanges(before: string, after: string) {
 }
 
 /** The changes of several lockfiles as short text for the reviewer ("" when none). */
-export function lockSummary(files: { path: string; changes: ReturnType<typeof lockChanges> }[]) {
+function lockSummary(files: { path: string; changes: ReturnType<typeof lockChanges> }[]) {
   const lines = [];
   for (const { path, changes: c } of files) {
     const part = (label: string, l: string[]) => (l.length ? [`  ${label} (${l.length}): ${l.slice(0, 40).join(", ")}${l.length > 40 ? ", …" : ""}`] : []);
