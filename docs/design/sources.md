@@ -19,7 +19,7 @@ warehouse's first start, after a recreate and whenever the list changes; a sourc
 data. A fresh install sees an empty warehouse until each source module is connected.
 
 Apps read a source only by declaring it (registry `sources: [github]`, needs `database: warehouse`): apps-mcp keeps a NOLOGIN
-read role `<schema>_read` per readable source holding USAGE on the schema and SELECT on exactly the relations `agents_open`
+read role `read_<schema>` per readable source holding USAGE on the schema and SELECT on exactly the relations `agents_open`
 can read, and makes each declaring app's (and preview's) login a member of it, reconciled every loop tick
 (`src/app-sources.ts`, `sql/app-sources.sql`). Compile refuses a name that isn't a readable source.
 

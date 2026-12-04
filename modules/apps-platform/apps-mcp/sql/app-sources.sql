@@ -1,8 +1,8 @@
 -- Apps read the warehouse sources they declare (registry `sources:`, docs/design/sources.md). Run as the warehouse superuser on
 -- every apps-mcp loop tick (src/app-sources.ts), after sources.sql, with a preamble that sets `aidenhq.app_sources`:
--- { sources: [{ schema, views: [catalogued view names] }], apps: [{ role, sources: [schema] }] }, role = an app's (or a preview's) warehouse login.
+-- { sources: [{ schema, views: [catalogued view names] }], apps: [{ role, sources: [schema] }], strict?: a login }, role = an app's (or a preview's) warehouse login.
 --
--- Each readable source gets a NOLOGIN read role <schema>_read holding USAGE on the schema and SELECT on exactly its catalogued
+-- Each readable source gets a NOLOGIN read role read_<schema> (read_src_github: outside the src_* writer and app_* login namespaces) holding USAGE on the schema and SELECT on exactly its catalogued
 -- views (warehouse.sources views) that agents_open can SELECT (its writer grants them at start). Memberships are INHERIT only, never SET,
 -- so a revoke also ends the access of a session that is already open. An app login is a member of the read roles of the
 -- sources it declares, and of no others: memberships appear and disappear with the declaration. Idempotent and cheap, so a
@@ -25,8 +25,7 @@ BEGIN
     s := src->>'schema';
     CONTINUE WHEN s !~ '^src_[a-z][a-z0-9_]{0,30}$' OR s = 'src_meta'; -- the sources.sql alphabet
     CONTINUE WHEN NOT EXISTS (SELECT FROM pg_namespace WHERE nspname = s); -- its writer hasn't started yet
-    rd := s || '_read';
-    CONTINUE WHEN EXISTS (SELECT FROM pg_roles WHERE rolname = rd AND rolcanlogin); -- another source's writer login (TS reports it)
+    rd := 'read_' || s;
     IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = rd) THEN EXECUTE format('CREATE ROLE %I NOLOGIN', rd); END IF;
     EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', s, rd);
     FOR rel IN
@@ -42,11 +41,11 @@ BEGIN
   FOR m IN
     SELECT g.rolname AS grp, u.rolname AS usr
     FROM pg_auth_members am JOIN pg_roles g ON g.oid = am.roleid JOIN pg_roles u ON u.oid = am.member
-    WHERE g.rolname LIKE 'src\_%\_read' AND u.rolname LIKE 'app\_%'
+    WHERE g.rolname LIKE 'read\_src\_%' AND u.rolname LIKE 'app\_%'
   LOOP
     IF NOT EXISTS (
       SELECT FROM jsonb_array_elements(cfg->'apps') x, jsonb_array_elements_text(x->'sources') y
-      WHERE x->>'role' = m.usr AND y || '_read' = m.grp
+      WHERE x->>'role' = m.usr AND 'read_' || y = m.grp
     ) THEN
       EXECUTE format('REVOKE %I FROM %I', m.grp, m.usr);
     END IF;
@@ -54,8 +53,12 @@ BEGIN
   FOR a IN SELECT jsonb_array_elements(cfg->'apps') LOOP
     CONTINUE WHEN a->>'role' !~ '^app_[a-z][a-z0-9_]{0,58}$' OR NOT EXISTS (SELECT FROM pg_roles WHERE rolname = a->>'role'); -- its first deploy provisions the login
     FOR s IN SELECT jsonb_array_elements_text(a->'sources') LOOP
-      rd := s || '_read';
-      CONTINUE WHEN NOT EXISTS (SELECT FROM pg_roles WHERE rolname = rd AND NOT rolcanlogin);
+      rd := 'read_' || s;
+      -- A deploy (cfg.strict = its login) waits until the source has views to read: its startup may query them.
+      IF a->>'role' = cfg->>'strict' AND NOT EXISTS (
+        SELECT FROM pg_roles r, pg_class c WHERE r.rolname = rd AND c.relnamespace = to_regnamespace(s) AND has_table_privilege(rd, c.oid, 'SELECT')
+      ) THEN RAISE EXCEPTION 'source % has no views to read yet: its writer has not started (the deploy is retried)', s; END IF;
+      CONTINUE WHEN NOT EXISTS (SELECT FROM pg_roles WHERE rolname = rd);
       -- A membership an earlier version made (SET allowed) is re-granted with the options too.
       IF NOT EXISTS (
         SELECT FROM pg_auth_members am WHERE am.roleid = rd::regrole AND am.member = (a->>'role')::regrole AND am.inherit_option AND NOT am.set_option

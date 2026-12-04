@@ -18,9 +18,11 @@ type State<T> = { path: string | null; status: Rows<T>["status"]; rows: T[]; err
 export function useRows<T>(path: string | null): Rows<T> {
   const [state, setState] = React.useState<State<T>>({ path, status: "loading", rows: [] })
   const latest = React.useRef(0) // the newest request: older answers are dropped
+  const current = React.useRef(path) // a reload captured for an earlier path (a save handler) does nothing
+  current.current = path
 
   const reload = React.useCallback(async () => {
-    if (path === null) return
+    if (path === null || path !== current.current) return
     const mine = ++latest.current
     setState((s) => (s.path === path ? { ...s, status: s.rows.length ? "ready" : "loading", error: undefined } : { path, status: "loading", rows: [] }))
     try {
@@ -40,6 +42,6 @@ export function useRows<T>(path: string | null): Rows<T> {
 
   const setRows = React.useCallback<Rows<T>["setRows"]>((next) => setState((s) => ({ ...s, rows: typeof next === "function" ? next(s.rows) : next })), [])
   // Another path's rows are never shown under this one while it loads.
-  const current = state.path === path ? state : { path, status: "loading" as const, rows: [] as T[] }
-  return { status: current.status, rows: current.rows, error: "error" in current ? current.error : undefined, reload, setRows }
+  const shown = state.path === path ? state : { path, status: "loading" as const, rows: [] as T[] }
+  return { status: shown.status, rows: shown.rows, error: "error" in shown ? shown.error : undefined, reload, setRows }
 }

@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
+import { dbName, dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
 import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
 import { APP_SOURCES_SQL, appLogins, appSourcesProvisioner } from "./app-sources.js";
 import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from "./deploy.js";
@@ -188,8 +188,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     expose: () => syncEdge().catch((err) => log.warn({ err: String(err) }, "apps node sync failed")),
     provisionDb: async (app) => {
       await provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql });
-      // A failure here is the next tick's to retry; it never fails the deploy.
-      if (app.sources.length) await provisionAppSources().catch((err) => log.warn({ app: app.name, err: String(err) }, "source grants failed"));
+      // Its declared sources are set up and readable before it starts (its startup may query them): until then the deploy is
+      // refused before anything runs, and the reconcile loop retries it.
+      if (app.sources.length) {
+        await provisionSources();
+        await provisionAppSources(dbName(app.name));
+      }
     },
     log,
     // One event per deploy row: the kernel's log dedupes on (connection, id), so a retry is one event and a redeploy another.

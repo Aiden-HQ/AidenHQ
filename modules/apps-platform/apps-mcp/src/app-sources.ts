@@ -1,4 +1,4 @@
-// Apps read the warehouse sources they declare: each app's (and preview's) own login joins the read role <schema>_read of every
+// Apps read the warehouse sources they declare: each app's (and preview's) own login joins the read role read_<schema> of every
 // source in its registry `sources:`, which holds USAGE on the schema and SELECT on the views agents read (sql/app-sources.sql).
 // One step of every loop tick, not only on deploy: a source added or dropped, a recreated view or a removed app takes effect
 // within a tick. Which sources exist and are readable comes from the compiled warehouse.sources list, as in warehouse-sources.ts.
@@ -30,21 +30,19 @@ export function appLogins(apps: App[], previews: { app: string; pr: number }[]):
  * readable (compile refuses it, so this is a registry edited around it) is left out and reported, never granted. Every value is
  * checked to a closed alphabet, so the JSON literal holds no quote.
  */
-function appSourcesScript(points: string, sql: string, logins: Login[]): { script: string; unknown: { role: string; source: string }[] } {
+function appSourcesScript(points: string, sql: string, logins: Login[], strict?: string): { script: string; unknown: { role: string; source: string }[] } {
   const list = (JSON.parse(points) as { sources?: { schema: string; views?: { name: string }[] }[] }).sources ?? [];
-  const schemas = new Set(list.map((s) => s.schema));
   const readable = new Map<string, string[]>(); // schema -> its catalogued view names
   for (const s of list) {
     if (!SCHEMA.test(s.schema)) throw new Error(`warehouse.sources: ${String(s.schema)} is not a source schema`);
-    // <schema>_read must not be another source's writer login (a source named src_x_read beside src_x).
-    if (s.views?.length && !schemas.has(`${s.schema}_read`)) readable.set(s.schema, s.views.map((v) => v.name));
+    if (s.views?.length) readable.set(s.schema, s.views.map((v) => v.name));
   }
   const unknown: { role: string; source: string }[] = [];
   const apps = logins.map((l) => ({
     role: l.role,
     sources: l.sources.filter((s) => (readable.has(s) ? true : (unknown.push({ role: l.role, source: s }), false))),
   }));
-  return { script: `SELECT set_config('aidenhq.app_sources', '${JSON.stringify({ sources: [...readable].map(([schema, views]) => ({ schema, views })), apps })}', false);\n${sql}`, unknown };
+  return { script: `SELECT set_config('aidenhq.app_sources', '${JSON.stringify({ sources: [...readable].map(([schema, views]) => ({ schema, views })), apps, ...(strict ? { strict } : {}) })}', false);\n${sql}`, unknown };
 }
 
 interface AppSourcesDeps {
@@ -56,12 +54,19 @@ interface AppSourcesDeps {
   log: { warn: (o: object, m: string) => void };
 }
 
-/** One step per loop tick (and after a login is provisioned): makes the grants exactly what the registry declares. */
-export function appSourcesProvisioner(d: AppSourcesDeps): () => Promise<void> {
+/**
+ * One step per loop tick, and before a deploy: makes the grants exactly what the registry declares. With `strict` (the login about to
+ * deploy) it fails until each source that login declares has views to read, so the deploy is refused and retried by the reconcile
+ * loop instead of starting an app whose startup needs them.
+ */
+export function appSourcesProvisioner(d: AppSourcesDeps): (strict?: string) => Promise<void> {
   const told = new Set<string>();
-  return async () => {
-    if (!(await d.container()) || !existsSync(d.points)) return; // the warehouse isn't running: its first start brings us back
-    const { script, unknown } = appSourcesScript(readFileSync(d.points, "utf8"), readFileSync(d.sql, "utf8"), d.logins());
+  return async (strict) => {
+    if (!(await d.container()) || !existsSync(d.points)) {
+      if (strict) throw new Error("the warehouse isn't running yet: the deploy is retried");
+      return; // the warehouse isn't running: its first start brings us back
+    }
+    const { script, unknown } = appSourcesScript(readFileSync(d.points, "utf8"), readFileSync(d.sql, "utf8"), d.logins(), strict);
     for (const u of unknown) if (!told.has(`${u.role}:${u.source}`)) {
       told.add(`${u.role}:${u.source}`);
       d.log.warn(u, "an app declares a source that is not a readable warehouse source: no grant");

@@ -54,7 +54,7 @@ describe("apps read the sources they declare", () => {
     await expect(t.as("app_tracker", "SELECT * FROM src_alpha.raw")).rejects.toThrow(/permission denied/); // a table agents can't read
     await expect(t.as("app_tracker", "SELECT * FROM src_alpha.users")).rejects.toThrow(/permission denied/); // agents can, but it isn't catalogued
     // Inherit only, never SET: revoking also ends an open session's access (it can't have switched into the read role).
-    expect((await t.pg.query(`SELECT m.inherit_option, m.set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member JOIN pg_roles g ON g.oid = m.roleid WHERE u.rolname = 'app_tracker' AND g.rolname = 'src_alpha_read'`)).rows).toEqual([{ inherit_option: true, set_option: false }]);
+    expect((await t.pg.query(`SELECT m.inherit_option, m.set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member JOIN pg_roles g ON g.oid = m.roleid WHERE u.rolname = 'app_tracker' AND g.rolname = 'read_src_alpha'`)).rows).toEqual([{ inherit_option: true, set_option: false }]);
     await expect(t.as("app_tracker", "SELECT id FROM src_beta.items")).rejects.toThrow(/permission denied/); // another source
     await expect(t.as("app_other", "SELECT id FROM src_alpha.items")).rejects.toThrow(/permission denied/); // no declaration
     await expect(t.as("app_tracker", "INSERT INTO src_alpha.raw VALUES (3, 'z')")).rejects.toThrow(/permission denied/);
@@ -65,9 +65,9 @@ describe("apps read the sources they declare", () => {
     const t = await setup();
     t.set(appLogins([app("tracker", ["alpha"])], []));
     await t.tick();
-    await t.pg.exec("GRANT src_alpha_read TO app_tracker WITH INHERIT TRUE, SET TRUE");
+    await t.pg.exec("GRANT read_src_alpha TO app_tracker WITH INHERIT TRUE, SET TRUE");
     await t.tick();
-    expect((await t.pg.query(`SELECT set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'app_tracker' AND m.roleid = 'src_alpha_read'::regrole`)).rows).toEqual([{ set_option: false }]);
+    expect((await t.pg.query(`SELECT set_option FROM pg_auth_members m JOIN pg_roles u ON u.oid = m.member WHERE u.rolname = 'app_tracker' AND m.roleid = 'read_src_alpha'::regrole`)).rows).toEqual([{ set_option: false }]);
   });
 
   it("removing the declaration, or the app, revokes within one tick", async () => {
@@ -113,13 +113,23 @@ describe("apps read the sources they declare", () => {
     expect(await t.as("app_tracker", "SELECT id FROM src_alpha.items")).toEqual([{ id: 1 }]);
   });
 
+  it("a deploy waits for its sources' views; the ticks themselves never fail on it", async () => {
+    const t = await setup();
+    await t.pg.exec("CREATE SCHEMA src_late; CREATE ROLE src_late NOLOGIN");
+    t.set(appLogins([app("tracker", ["alpha"])], []));
+    await t.tick("app_tracker"); // alpha has views: ready
+    await t.pg.exec("DROP VIEW src_alpha.items");
+    await expect(t.tick("app_tracker")).rejects.toThrow(/source src_alpha has no views to read yet/);
+    await t.tick(); // the loop's own tick does not fail
+  });
+
   it("a source that isn't readable is never granted and is reported once; a login that doesn't exist yet waits", async () => {
     const t = await setup();
     t.set([...appLogins([app("tracker", ["tasks", "alpha"]), app("later", ["alpha"])], [])]);
     await t.tick();
     await t.tick();
     expect(t.warned).toHaveLength(1);
-    expect((await t.pg.query(`SELECT 1 FROM pg_roles WHERE rolname = 'src_tasks_read'`)).rows).toHaveLength(0);
+    expect((await t.pg.query(`SELECT 1 FROM pg_roles WHERE rolname = 'read_src_tasks'`)).rows).toHaveLength(0);
     expect(await t.as("app_tracker", "SELECT id FROM src_alpha.items")).toEqual([{ id: 1 }]);
     await t.pg.exec(`CREATE ROLE app_later LOGIN`); // its first deploy provisions it; the next tick grants
     await t.tick();

@@ -39,14 +39,11 @@ export function scramVerifier(password: string, role: string): string {
 
 /** An app's `sources:` (registry.ts) each name a source whose views agents read (`github` = src_github with views), and the app has its own warehouse login to read them through. apps-mcp grants exactly these (app-sources.ts). */
 export function checkAppSources(apps: Obj[], sources: Obj[]): void {
-  const all = new Set(sources.map((s) => String(s.schema)));
-  // <schema>_read is apps-mcp's read role: it can't also be another source's writer login (app-sources.ts leaves such a source unreadable).
-  const readable = new Set(sources.filter((s) => Array.isArray(s.views) && s.views.length && !all.has(`${s.schema}_read`)).map((s) => String(s.schema)));
+  const readable = new Set(sources.filter((s) => Array.isArray(s.views) && s.views.length).map((s) => String(s.schema)));
   for (const a of apps) {
     if (a.sources === undefined) continue;
-    if (!Array.isArray(a.sources) || a.sources.some((n) => !/^[a-z][a-z0-9_]{0,30}$/.test(String(n)))) fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
-    if (a.sources.some((n) => typeof n !== "string")) fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
-    const names: unknown[] = a.sources;
+    const names: unknown[] = Array.isArray(a.sources) ? a.sources : fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
+    if (names.some((n) => typeof n !== "string" || !/^[a-z][a-z0-9_]{0,30}$/.test(n))) fail(`app ${a.name}: sources is a list of source names without src_ (sources: [github])`);
     if (!names.length) continue;
     if (a.database !== "warehouse") fail(`app ${a.name}: sources are read through the app's own warehouse login: set database: warehouse`);
     for (const n of names) {
