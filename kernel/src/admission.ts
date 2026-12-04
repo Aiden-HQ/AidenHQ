@@ -154,12 +154,18 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
   const launching = new Set<string>();
   const keyOf = (agent: string) => grants()[agent]?.key ?? agent;
   /**
-   * Why an admission waits (flow's idle reasons), once per wake and reason. It follows a refusal or a deferral that already
+   * Why an admission waits (flow's idle reasons), once per consecutive reason: the newest hold on the wake already naming this
+   * reason means nothing changed (a retry loop writes one fact, not one per attempt); a reason that comes back after another
+   * one is a new hold, with a version of its own so the fact id never drops it. It follows a refusal or a deferral that already
    * happened, so it moves nothing: one that can't be written is logged and the admission's own answer stands.
    */
   const held = (wake: string, task: string, agent: string, reason: string) => {
+    if (!facts) return;
+    const subject = `wake:${wake}`;
     try {
-      fact({ type: "job.held", subject: `wake:${wake}`, version: `${wake}:${reason}`, at: iso(Date.now()), actor: `agent:${keyOf(agent)}`, task, data: { reason } });
+      const newest = facts.latest(subject, ["job.held"]).get("job.held");
+      if (newest?.data.reason === reason) return;
+      fact({ type: "job.held", subject, version: newest ? `${wake}:${reason}:${newest.seq}` : `${wake}:${reason}`, at: iso(Date.now()), actor: `agent:${keyOf(agent)}`, task, data: { reason } });
     } catch (e) {
       log("job.held not recorded", { wake, task, reason, err: (e as Error).message });
     }
