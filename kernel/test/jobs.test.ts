@@ -379,6 +379,12 @@ test("a final's sentinels are stripped from its edges only, in time linear in it
   assert.equal(sanitizeReply("The <invoke> tag:\n```sh\necho hello\n```\n</invoke>"), "The <invoke> tag:\n```sh\necho hello\n```", "a fence between the tags stops the block");
   assert.equal(sanitizeReply("The <invoke> tag.\n \nA real paragraph.\n</invoke>"), "The <invoke> tag.\n \nA real paragraph.", "a whitespace-only line stops the block");
   assert.equal(sanitizeReply("Done.\n<invoke name=\"x\">\n<parameter>London</parameter>\n</invoke>"), "Done.", "a multi-line call block still goes whole");
+  assert.equal(sanitizeReply("Use `<invoke>` to call it, then explain.\n</invoke>"), "Use `<invoke>` to call it, then explain.", "a closer never pairs with an opener inside inline code");
+  const oneLine = "<invoke>x</invoke>".repeat(20_000), t2 = Date.now();
+  assert.equal(sanitizeReply(oneLine), "", "a long single line of calls is stripped");
+  assert.ok(Date.now() - t2 < 1_000, "blocks on one long line are not re-read whole");
+  assert.equal(sanitizeReply("Done.\n<DSML"), "Done.", "a bare DSML cut short is a dangling tag");
+  assert.equal(sanitizeReply('Done.\n<DSML\uff5cinvoke name="x"'), "Done.", "a bare DSML opening tag cut mid-attribute goes");
   assert.ok(hasToolMarkup(`<${bar}DSML${bar}invoke name="y">`), "a DSML element tag is markup, and the task tools refuse it");
   assert.ok(!hasToolMarkup("plain <b>bold</b> prose"), "ordinary HTML is prose");
 

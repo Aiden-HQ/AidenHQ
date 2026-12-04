@@ -183,7 +183,7 @@ const tagAt = (text: string, at: number) => {
   return tag ? { end: at + tag[0].length, closing: tag[0][1] === "/", selfClosing: tag[0].endsWith("/>"), name: /^<\/?[\uff5c|]*([^\s<>/]*)/.exec(tag[0])![1]!.toLowerCase() } : undefined;
 };
 /** An opening tag cut off at the end of a completion: DSML's name cut short, or a bare name with unfinished attributes. */
-const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M(?:L(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?)?)?)?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
+const CUT_TAG = /^<\/?(?:[\uff5c|]+D(?:S(?:M)?)?|[\uff5c|]*DSML(?:[\uff5c|]+[\w:-]*(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))?|(?:invoke|parameter|function_calls)(?:(?:\s+[^\s=<>]+\s*=\s*(?:"[^"\n]*"?|'[^'\n]*'?|[^\s"'<>]*))+(?:\s+[\w:-]*)?|\s*))$/i;
 /** A bare name cut short ("<invok"): four characters or more, so a comparison like "x<d" stays prose. */
 const CUT_NAME = /^<\/?([a-z_]{4,})$/i;
 /** A call element's payload is a few tags and never a blank line, so a block is read at most this far back. */
@@ -193,6 +193,9 @@ const BLOCK = 4_000;
  * when the tag is a closing one, the whole balanced call element (`<invoke><parameter>London</parameter></invoke>`) with its
  * payload. Prose never counts: only a tag, or a block whose opening tag is a bounded distance back with no blank line inside.
  */
+/** Whether `at` sits inside an inline code span: an odd number of backticks before it on its line (the nearest 300 characters). */
+const inCode = (text: string, starts: number[], at: number) =>
+  (text.slice(Math.max(starts[lineOf(starts, at)]!, at - 300), at).split("`").length - 1) % 2 === 1;
 const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boolean[], starts: number[]) => {
   const at = text.lastIndexOf("<", end - 1);
   if (at < from) return undefined;
@@ -201,7 +204,7 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     const cut = end - at <= 300 ? text.slice(at, end) : "";
     if (cut.includes("\n")) return undefined;
     const name = CUT_NAME.exec(cut)?.[1]?.toLowerCase();
-    return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls"].some((n) => n.startsWith(name))) ? at : undefined;
+    return CUT_TAG.test(cut) || (name && ["invoke", "parameter", "function_calls", "dsml"].some((n) => n.startsWith(name))) ? at : undefined;
   }
   // A tag never spans a line: an unfinished tag above a prose line is prose.
   if (tag.end !== end || text.slice(at, end).includes("\n")) return undefined;
@@ -220,10 +223,12 @@ const toolMarkupEndingAt = (text: string, from: number, end: number, fenced: boo
     if (open.length === 0) {
             // Only a block made of plain reply lines: a blank, fenced, quoted or escaped line in it means prose, and the closer alone goes.
       for (let l = lineOf(starts, p); l <= lineOf(starts, at); l++) {
-        const line = text.slice(starts[l], l + 1 < starts.length ? starts[l + 1] : end);
+        // Only the block's own part of each line: a long line is never re-read whole. The first line's quote mark is `keeps`' to check.
+        const line = text.slice(Math.max(starts[l]!, p), Math.min(l + 1 < starts.length ? starts[l + 1]! : end, end));
         if (fenced[l] || !/\S/.test(line) || /^\s*>|\\</.test(line)) return at;
       }
-      return p;
+      // A block that opens or closes inside an inline code span is prose about the tag, not a call.
+      return inCode(text, starts, p) || inCode(text, starts, at) ? at : p;
     }
   }
   return at;
