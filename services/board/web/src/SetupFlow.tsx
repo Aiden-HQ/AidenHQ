@@ -55,12 +55,14 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   useEffect(() => {
     if (flow?.signedIn) setWaiting(false);
   }, [flow?.signedIn]);
-  // An expired or failed sign-in must still be retryable: the wait ends on its own, and today's Connect prompt is back.
+  // An expired or failed sign-in must still be retryable: the wait ends on its own and today's Connect prompt is back. It looks
+  // once more before ending, in case the read right after the landing caught the proxy while it was restarting.
   useEffect(() => {
     if (!waiting) return;
+    const again = setTimeout(() => void load(), PENDING_MS - 3_000);
     const t = setTimeout(() => setWaiting(false), PENDING_MS);
-    return () => clearTimeout(t);
-  }, [waiting]);
+    return () => (clearTimeout(t), clearTimeout(again));
+  }, [waiting, load]);
   // A connection landed (its sign-in finished in the tab Connect opened): a flow that still has to sign in shows it is finishing
   // rather than the Connect prompt it may have outgrown; the next read settles it, or the wait's end does. Its own listener, so
   // the page can tell this event from a `setup` one (a save or a pairing, which never starts the wait).
@@ -68,12 +70,14 @@ export function SetupFlow({ module, change, inline, path, onDone, onSignIn }: { 
   live.current = { load, flow };
   useEffect(
     () =>
-      subscribe(["connections"], () => {
+      subscribe(["connections"], (issue) => {
+        // The event names the flow its connection finished: another tab's test, or another connection's save, leaves this page be.
+        if (issue && issue !== module) return;
         const f = live.current.flow;
         if (f && !f.signedIn && (f.signin || f.connect_url)) setWaiting(true);
         void live.current.load();
       }),
-    [],
+    [module],
   );
   // Its pairing finished in another tab, or a secret was saved: re-read either way.
   useEvents(["setup"], () => void load());

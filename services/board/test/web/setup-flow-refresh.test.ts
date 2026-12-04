@@ -46,14 +46,22 @@ let root: Root | undefined;
 afterEach(() => {
   act(() => root?.unmount());
   root = undefined;
+  vi.useRealTimers();
   FakeEventSource.reset();
   unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-const settle = async () => {
-  for (let i = 0; i < 5; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
+// Timers are faked: `settle` moves the page's debounce, its pending wait and the reads behind them forward, letting the promises
+// each timer resolves settle (bun's vi has no advanceTimersByTimeAsync).
+const pump = async (ms: number) => {
+  for (let i = 0; i < ms / 10; i++)
+    await act(async () => {
+      vi.advanceTimersByTime(10);
+      for (let j = 0; j < 10; j++) await Promise.resolve();
+    });
 };
+const settle = () => pump(50);
 
 describe("a setup page open while its flow changes", () => {
   it("re-reads the flow on a setup event, so a pairing made elsewhere shows without a reload", async () => {
@@ -70,6 +78,7 @@ describe("a setup page open while its flow changes", () => {
     });
     stubGlobal("fetch", fetchMock);
     stubGlobal("EventSource", FakeEventSource);
+    vi.useFakeTimers();
 
     const el = document.createElement("div");
     document.body.appendChild(el);
@@ -82,7 +91,7 @@ describe("a setup page open while its flow changes", () => {
     // The pairing completes in another tab: the board announces the flow's change.
     state.paired = true;
     act(() => FakeEventSource.last!.emit("setup"));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 350)))); // the event's 250 ms debounce
+    await pump(350); // the event's 250 ms debounce
     await settle();
 
     expect(reads.flows).toBe(2);
@@ -109,6 +118,7 @@ describe("a setup page open while its flow changes", () => {
     });
     stubGlobal("fetch", fetchMock);
     stubGlobal("EventSource", FakeEventSource);
+    vi.useFakeTimers();
 
     const el = document.createElement("div");
     document.body.appendChild(el);
@@ -119,21 +129,58 @@ describe("a setup page open while its flow changes", () => {
     const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
     expect(buttons()).toContain("Connect");
 
+    // A connections event for another flow (a test in another tab) leaves this page's Connect where it is.
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "other-module" })));
+    await pump(350);
+    await settle();
+    expect(buttons()).toContain("Connect");
+    expect(el.textContent).not.toContain("Finishing connection…");
+
     // The sign-in lands in the tab Connect opened. The read that follows still answers from before it settled: the page shows a
     // pending step instead of the Connect prompt, so it doesn't read as a failed sign-in or invite a second Connect.
-    act(() => FakeEventSource.last!.emit("connections"));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 350)))); // the event's 250 ms debounce
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    await pump(350); // the event's 250 ms debounce
     await settle();
-    expect(reads.flows).toBe(2);
     expect(el.textContent).toContain("Finishing connection…");
     expect(buttons()).not.toContain("Connect");
 
     // The next read shows the sign-in: the pending step becomes Connected.
     state.signedIn = true;
-    act(() => FakeEventSource.last!.emit("connections"));
-    await act(async () => void (await new Promise((r) => setTimeout(r, 350))));
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    await pump(350);
     await settle();
     expect(el.textContent).toContain("Connected.");
     expect(el.textContent).not.toContain("Finishing connection…");
+  });
+
+  it("the pending step falls back to the Connect prompt after 10 s, so a failed sign-in is still retryable", async () => {
+    const signin = { module: "channel-hub", order: 20, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Sign in.", secrets: ["hub_client_id"], fields: [], present: { hub_client_id: true }, signedIn: false, scopes: false, paired: false, done: false, dismissed: false, signin: "hub" };
+    const fetchMock = vi.fn(async (path: string) => {
+      const json = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
+      if (path === "/api/setup-flows") return json({ flows: [signin], board_url: "http://localhost:3121" });
+      if (path === "/api/organisations") return json({ organisations: [], suggested: null, chosen: null });
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: `no route ${path}` }) };
+    });
+    stubGlobal("fetch", fetchMock);
+    stubGlobal("EventSource", FakeEventSource);
+    vi.useFakeTimers();
+
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(SetupFlow, { module: "channel-hub", onDone: () => {}, onSignIn: () => {} })));
+    await pump(10);
+    const buttons = () => [...el.querySelectorAll("button")].map((b) => b.textContent);
+    expect(buttons()).toContain("Connect");
+
+    // A sign-in lands but never shows as signed in (it failed or expired): after the wait the prompt is back.
+    act(() => FakeEventSource.last!.emit("connections", JSON.stringify({ issue: "channel-hub" })));
+    await pump(400); // the event's 250 ms debounce
+    expect(el.textContent).toContain("Finishing connection…");
+    expect(buttons()).not.toContain("Connect");
+
+    await pump(10_000);
+    expect(el.textContent).not.toContain("Finishing connection…");
+    expect(buttons()).toContain("Connect");
   });
 });

@@ -7,7 +7,7 @@ import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "bun:te
 import { createApp } from "../src/app.js";
 import { McpAuth } from "../src/mcpauth.js";
 import { setupFlowRoutes } from "../src/setup-flows.js";
-import type { GoogleAuth } from "../src/google.js";
+import { GoogleAuth } from "../src/google.js";
 import { createKernelAuth } from "../src/kernel-auth.js";
 import { Paperclip } from "../src/paperclip.js";
 import { Store } from "../src/store.js";
@@ -39,13 +39,23 @@ const plainAuth = new McpAuth("Plain", "http://plain", "t", undefined, (async (u
   if (path === "/auth/finish") return Response.json({ ok: true });
   return new Response("not found", { status: 404 });
 }) as unknown as typeof fetch);
-// The board's own connection behind /google/connect: its accounts, and the redirect it was asked to send Google back to.
+// The board's own connection behind /google/connect: its accounts, and the redirect it was asked to send Google back to. A real
+// GoogleAuth, so its own minute's cache is the one the setup route's live read must skip.
 let googleOk = false;
+let googleStatusReads = 0;
 const googleStarts: string[] = [];
-const google = {
-  status: async () => ({ accounts: googleOk ? [{ email: "a@example.com", primary: true, state: "ok", since: "" }] : [] }),
-  start: async (_account: string | undefined, redirectUri: string) => (googleStarts.push(redirectUri), { url: "https://accounts.example.com/o/oauth2" }),
-} as unknown as GoogleAuth;
+const google = new GoogleAuth("http://google", "t", undefined, (async (url: string | URL, init?: RequestInit) => {
+  const path = new URL(String(url)).pathname;
+  if (path === "/auth/status") {
+    googleStatusReads++;
+    return Response.json({ accounts: googleOk ? [{ email: "a@example.com", primary: true, state: "ok", since: "" }] : [] });
+  }
+  if (path === "/auth/start") {
+    googleStarts.push((JSON.parse(String(init?.body)) as { redirect_uri: string }).redirect_uri);
+    return Response.json({ url: "https://accounts.example.com/o/oauth2" });
+  }
+  return new Response("not found", { status: 404 });
+}) as unknown as typeof fetch);
 let paired = false;
 let pairRefusal: { status: number; error: string } | null = null;
 let pairUnreachable: boolean | "timeout" = false;
@@ -102,6 +112,8 @@ describe("setup flows", () => {
     pairRefusal = null;
     plainStatus.state = "missing";
     plainAuth.forget();
+    googleStatusReads = 0;
+    google.forget();
     pairUnreachable = false;
     pairBodyEmpty = false;
     paired = false;
@@ -198,6 +210,15 @@ describe("setup flows", () => {
     const warm = plainStatus.reads;
     await admin("GET", "/api/setup-flows");
     expect(plainStatus.reads).toBe(warm + 1);
+  });
+
+  it("a connect path's flow (Google) is read live by the setup route too, not from the service's cache", async () => {
+    // `docs` declares connect_url /google/connect: its state is the Google connection's, read live on each setup read.
+    await admin("GET", "/api/setup-flows");
+    const warm = googleStatusReads;
+    await admin("GET", "/api/setup-flows");
+    // asked again, never answered from the cache that read just wrote
+    expect(googleStatusReads).toBeGreaterThan(warm);
   });
 
   it("a sign-in that just finished is read live, while an ordinary read keeps the minute's cache", async () => {

@@ -394,7 +394,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // fires asks the proxy instead of answering with the state from before the sign-in landed.
     for (const s of allSignIns()) if (s.id === module) s.auth.forget();
     if (module === "google") opts.google?.forget();
-    store.events.emit("connections");
+    // Name the setup pages this connection finishes, one event each: a page waits on `connections` only when it names its flow,
+    // so another tab's test or another connection's save never puts this page's open Connect dialog away.
+    const finished = (opts.setupFlows?.flows ?? []).filter((f) => f.signin === module || f.connect_url === (module === "google" ? "/google/connect" : allSignIns().find((s) => s.id === module)?.connect));
+    if (finished.length) for (const f of finished) store.events.emit("connections", f.module);
+    else store.events.emit("connections", module);
     void suggestRecipes(module);
     void records.connectionOk(module).catch((err) => log.warn({ err: String((err as Error).message ?? err).slice(0, 300), module }, "couldn't tell the kernel a connection is up"));
   }
@@ -3782,10 +3786,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     res.writeHead(302, { ...SECURITY_HEADERS, location: to, "cache-control": "no-store" }).end();
   }
   /** A connect path's connection (a setup flow's connect_url): signed in, or undefined when the board serves no such path. */
-  async function connectionSignedIn(path: string): Promise<boolean | undefined> {
-    if (path === "/google/connect") return opts.google ? !!(await opts.google.status())?.accounts.some((a) => a.state === "ok") : undefined;
+  async function connectionSignedIn(path: string, fresh = false): Promise<boolean | undefined> {
+    if (path === "/google/connect") return opts.google ? !!(await opts.google.status(fresh ? 0 : undefined))?.accounts.some((a) => a.state === "ok") : undefined;
     const s = allSignIns().find((x) => x.connect === path);
-    return s ? (await s.auth.status())?.state === "ok" : undefined;
+    return s ? (await s.auth.status(fresh ? 0 : undefined))?.state === "ok" : undefined;
   }
 
   /**
