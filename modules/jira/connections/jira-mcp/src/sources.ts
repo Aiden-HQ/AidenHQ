@@ -98,7 +98,7 @@ CREATE OR REPLACE VIEW src_jira.changes AS
 COMMENT ON VIEW src_jira.changes IS 'Field changes after the baseline: entity issue (scope = project key), confluence_page (scope = space key), sprint, board or board_sprint (scope = board id), with observed_at (when the sync saw it; Jira''s own time is the row''s source_updated_at).';
 CREATE OR REPLACE VIEW src_jira.issue_changelog AS
   SELECT issue_key, project, changed_at, field, from_value, to_value, from_id, to_id, author_id, author, field_id, entry_no, item_no, seq, ingested_at, baseline, first_seen_at FROM src_jira.issue_change;
-COMMENT ON VIEW src_jira.issue_changelog IS 'Jira''s own change history per issue (Jira''s time, not ours): status transitions (field status, from_value to to_value, e.g. In Progress to Done), sprint changes (field Sprint: from/to are the comma-separated sprint names, from_id/to_id the sprint ids that join src_jira.sprints), resolution, assignee and story points, with the author (join src_jira.users). baseline = history: rows read from the first sync (and every changelog backfill), not a recent change, so skip them unless you ask for history; first_seen_at/ingested_at are ours, changed_at is Jira''s. Read from the first sync, oldest issues last; a changed issue is re-read within the hour. Time in a status = the gap between consecutive status rows of one issue.';
+COMMENT ON VIEW src_jira.issue_changelog IS 'Jira''s own change history per issue (Jira''s time, not ours): status transitions (field status, from_value to to_value, e.g. In Progress to Done), sprint changes (field Sprint: from/to are the comma-separated sprint names, from_id/to_id the sprint ids that join src_jira.sprints), resolution, assignee and story points, with the author (join src_jira.users). baseline = history: an issue''s first changelog read (the backfill) and every entry older than the 30-day live window, never a recent change, so skip them unless you ask for history; first_seen_at/ingested_at are ours, changed_at is Jira''s. Read from the first sync, oldest issues last; a changed issue is re-read within the hour. Time in a status = the gap between consecutive status rows of one issue.';
 CREATE OR REPLACE VIEW src_jira.confluence_pages AS
   SELECT page_id, space, title, url, owner_id, owner_name, last_modified_by, created_at_src, source_updated_at, version, body_excerpt,
     summary, summary_rev, summary_model, summary_prompt, summarized_at, ${common}, tsv
@@ -438,8 +438,12 @@ function keptItems(it: any, ids: FieldIds): boolean {
   return (ids.sprint != null && it?.fieldId === ids.sprint) || ids.points.includes(it?.fieldId) || SIMPLE_FIELDS.has(String(it?.field).toLowerCase());
 }
 
-/** Reads the issue's history page by page; false when the deadline came first (its pages so far are kept, the issue stays queued). */
-async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, call: CallJira, key: string, ids: FieldIds, deadline: number): Promise<boolean> {
+/**
+ * Reads the issue's history page by page; false when the deadline came first (its pages so far are kept, the issue stays queued).
+ * `firstRead`: the issue's changelog was never read, so its whole history is a baseline (`baseline = true`); otherwise only entries
+ * older than `historyBefore` are history and the rest are news, so a consumer reading by `ingested_at` doesn't get the backfill as change.
+ */
+async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, call: CallJira, key: string, ids: FieldIds, deadline: number, firstRead: boolean, historyBefore: number): Promise<boolean> {
   const project = key.split("-")[0];
   for (let at = 0; ; ) {
     if (at > 0 && Date.now() >= deadline) return false;
@@ -452,7 +456,7 @@ async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Pro
         await put(ISSUE_CHANGE, {
           issue_key: key, entry_no: at + n, item_no: k, project, changed_at: e.created ?? null, author_id: e.author?.accountId ?? null, author: e.author?.displayName ?? null,
           field: it.field ?? null, field_id: it.fieldId ?? null, from_id: it.from ?? null, from_value: capText(it.fromString ?? null, 1024).text, to_id: it.to ?? null, to_value: capText(Object.hasOwn(it, "toString") ? it.toString : null, 1024).text, // own key: a missing one reads Object.prototype.toString
-        }, true);
+        }, firstRead || !(Date.parse(String(e.created ?? "")) > historyBefore));
       }
     at += entries.length;
     if (!entries.length || o.isLast === true || (o.isLast === undefined && !(Number(o.total) > at))) return true;
@@ -480,13 +484,15 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
   let failures = 0;
   while (Date.now() - started < budgetMs) {
     const { rows } = await store.pool.query(
-      `SELECT i.key, i.source_updated_at FROM src_jira.issue i LEFT JOIN src_jira.issue_changelog_sync s ON s.issue_key = i.key
+      `SELECT i.key, i.source_updated_at, s.issue_key IS NULL AS first FROM src_jira.issue i LEFT JOIN src_jira.issue_changelog_sync s ON s.issue_key = i.key
        WHERE NOT i.deleted AND (s.issue_key IS NULL OR s.synced_for IS DISTINCT FROM i.source_updated_at OR s.fields_key IS DISTINCT FROM $2) AND i.key <> ALL($1::text[])
        ORDER BY i.source_updated_at DESC NULLS LAST LIMIT ${CHANGELOG_BATCH}`,
       [skipped, fieldsKey(ids)],
     );
     if (!rows.length) break;
-    const batch = rows as { key: string; source_updated_at: Date | null }[];
+    const batch = rows as { key: string; source_updated_at: Date | null; first: boolean }[];
+    // An issue whose changelog was never read arrives as history; one read before only has news in this window.
+    const historyBefore = now - BASELINE_DAYS * DAY;
     // Only the revision the queue holds is written here, silently; a newer one is the live sync's to log.
     const held = new Map(batch.map((r) => [r.key, r.source_updated_at?.getTime() ?? null]));
     for await (const i of fullSearch(call, `key in (${batch.map((r) => `"${r.key}"`).join(",")})`, ids)) {
@@ -496,7 +502,7 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
     for (const r of batch) {
       if (Date.now() - started >= budgetMs) break;
       try {
-        if (!(await readChangelog(put, call, r.key, ids, deadline))) break;
+        if (!(await readChangelog(put, call, r.key, ids, deadline, r.first, historyBefore))) break;
       } catch (err) {
         if (!permanent(err)) {
           failures++;

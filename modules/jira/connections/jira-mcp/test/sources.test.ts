@@ -1,4 +1,5 @@
 import { expect, it } from "bun:test";
+import { readFileSync } from "node:fs";
 import { DDL, syncBoards, syncChangelogs, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
@@ -105,11 +106,11 @@ it("src_jira emails: a stored address is refreshed monthly and a changed one wri
 });
 
 it("src_jira changelog: a site without Jira Software (no sprint field) still reads status history; a failed field lookup keeps the queue waiting", async () => {
-  const writes: { table: string; row: Record<string, any> }[] = [];
+  const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
   const store = {
     migrate: async () => undefined,
-    upsert: async (t: { name: string }, row: Record<string, any>) => (writes.push({ table: t.name, row }), "new"),
-    pool: { query: async () => ({ rows: writes.some((w) => w.table === "issue_changelog_sync") ? [] : [{ key: "PRJ-1", source_updated_at: null }] }) },
+    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    pool: { query: async () => ({ rows: writes.some((w) => w.table === "issue_changelog_sync") ? [] : [{ key: "PRJ-1", source_updated_at: null, first: true }] }) },
   } as unknown as SourceStore;
   const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
   const call = async (tool: string, args: Record<string, any>) => {
@@ -120,8 +121,39 @@ it("src_jira changelog: a site without Jira Software (no sprint field) still rea
   await syncChangelogs(store, call, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0);
   expect(writes.map((w) => w.table)).toEqual(["issue_change", "issue_change", "issue_changelog_sync"]);
   expect(writes[1]!.row.to_value).toBeNull(); // an item with no toString key stores null, not Object.prototype.toString
+  // The issue's first changelog read is history whatever its change date.
+  expect(writes.filter((w) => w.table === "issue_change").map((w) => w.baseline)).toEqual([true, true]);
   const throttled = async (_tool: string, args: Record<string, any>) => (args.view === "evidence" ? { isError: true, content: [{ type: "text", text: "429 rate limited" }] } : json({ issues: [], isLast: true }));
   await expect(syncChangelogs(store, throttled, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0)).rejects.toThrow(/waits/);
+});
+
+it("src_jira changelog: on a re-read, entries inside the live window are news and older ones stay history", async () => {
+  const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
+  const store = {
+    migrate: async () => undefined,
+    upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
+    // Read before (not the first read), and its updated time moved: the queue re-reads it.
+    pool: { query: async () => ({ rows: writes.some((w) => w.table === "issue_changelog_sync") ? [] : [{ key: "PRJ-1", source_updated_at: new Date("2026-11-30T10:00:00Z"), first: false }] }) },
+  } as unknown as SourceStore;
+  const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
+  const now = Date.parse("2026-12-04T00:00:00Z");
+  const call = async (_tool: string, args: Record<string, any>) => {
+    if (args.view === "evidence") return json({ issues: [], isLast: true });
+    if (args.issueIdOrKey !== "PRJ-1") return json({ issues: [], isLast: true });
+    return json({
+      values: [
+        { created: "2026-09-01T10:00+0000", items: [{ field: "status", fromString: "To Do", toString: "In Progress" }] },
+        { created: "2026-12-01T10:00+0000", items: [{ field: "status", fromString: "In Progress", toString: "Done" }] },
+      ],
+      isLast: true,
+    });
+  };
+  await syncChangelogs(store, call, "https://acme.atlassian.net", now, 60_000, undefined, 0);
+  const rows = writes.filter((w) => w.table === "issue_change");
+  expect(rows.map((w) => [w.row.changed_at, w.baseline])).toEqual([
+    ["2026-09-01T10:00+0000", true], // older than the 30-day live window: history
+    ["2026-12-01T10:00+0000", false], // the change the re-read was queued for: news
+  ]);
 });
 
 it("src_jira views: every exposed view carries the common columns, so a consumer can skip the baseline history", () => {
@@ -132,6 +164,21 @@ it("src_jira views: every exposed view carries the common columns, so a consumer
   }
   // Appended, not inserted: an existing view is replaced, never dropped and recreated.
   expect(DDL).toMatch(/VIEW src_jira\.issue_changelog AS\s+SELECT [^;]*\bseq, ingested_at, baseline, first_seen_at FROM/);
+});
+
+it("src_jira views: every relation the view comments tell a reader to join is exposed to apps", async () => {
+  // The manifest lists what an app may read (app-sources grants only those relations); a comment that promises a join to
+  // something absent is a permission error at the app's first query.
+  const manifest = readFileSync(new URL("../../../module.yaml", import.meta.url), "utf8");
+  const viewsList = manifest.slice(manifest.indexOf("      views:"), manifest.indexOf("settings:"));
+  const exposed = new Set([...viewsList.matchAll(/- \{ name: ([a-z_]+)/g)].map((m) => `src_jira.${m[1]!}`));
+  const granted = new Set((DDL.match(/GRANT SELECT ON ([^;]+) TO agents_open/)![1]!).split(",").map((r) => r.trim()));
+  const joined = new Set([...DDL.matchAll(/join (src_jira\.[a-z_]+)/g)].map((m) => m[1]!));
+  expect(joined.size).toBeGreaterThan(0);
+  for (const rel of joined) {
+    expect(granted).toContain(rel); // the writer grants it to agents at start
+    expect(exposed).toContain(rel); // and the manifest exposes it to apps
+  }
 });
 
 it("src_jira boards: boards, their filter and project keys, and board sprints land as baseline; a tool error is thrown for the ingest run", async () => {
@@ -171,7 +218,7 @@ it("src_jira boards: a kanban board is stored without asking for its sprints, an
 
 it("src_jira changelog: the queue re-reads each issue in full, stores status and sprint changes with from, to, author and time, and marks the issue read at its updated time; a transient error skips, a gone issue is marked", async () => {
   const writes: { table: string; row: Record<string, any>; baseline: boolean }[] = [];
-  const queue = [{ key: "PRJ-1", source_updated_at: new Date("2026-11-10T10:00:00Z") }, { key: "PRJ-2", source_updated_at: new Date("2026-11-09T10:00:00Z") }, { key: "PRJ-3", source_updated_at: null }];
+  const queue = [{ key: "PRJ-1", source_updated_at: new Date("2026-11-10T10:00:00Z"), first: true }, { key: "PRJ-2", source_updated_at: new Date("2026-11-09T10:00:00Z") }, { key: "PRJ-3", source_updated_at: null }];
   const store = {
     migrate: async () => undefined,
     upsert: async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => (writes.push({ table: t.name, row, baseline: o.baseline }), "new"),
@@ -196,6 +243,8 @@ it("src_jira changelog: the queue re-reads each issue in full, stores status and
     { issue_key: "PRJ-1", entry_no: 1, item_no: 0, field: "Sprint", field_id: "customfield_10020", from_id: "6", to_id: "6, 7", to_value: "S6, S7" },
   ]);
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-1", resolution: "Done" }, baseline: true });
+  // PRJ-1 was never read before, so its rows are history.
+  expect(writes.find((w) => w.row.issue_key === "PRJ-1" && w.table === "issue_change")).toMatchObject({ baseline: true });
   expect(writes.filter((w) => w.table === "issue").length).toBe(1); // the queue writes the revision it holds only
   expect(writes.filter((w) => w.table === "issue_changelog_sync").map((w) => w.row.issue_key)).toEqual(["PRJ-1", "PRJ-2"]); // read; gone (404); PRJ-3 left in the queue
 });
