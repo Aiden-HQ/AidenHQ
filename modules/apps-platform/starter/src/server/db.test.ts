@@ -18,6 +18,9 @@ const folder = (files: Record<string, string>) => {
   return dir
 }
 
+// A PGlite instance compiles its Wasm on first use: seconds on a loaded CI runner, past bun's 5 s default.
+const PGLITE_MS = 30_000
+
 test("migrations run once, in file order, and a second start applies nothing", async () => {
   const pg = new PGlite()
   const dir = folder({
@@ -31,7 +34,7 @@ test("migrations run once, in file order, and a second start applies nothing", a
   writeFileSync(join(dir, "003_more.sql"), "INSERT INTO items VALUES (2, 'second');")
   expect(await migrate(on(pg), dir)).toEqual(["003_more.sql"]) // only the new file
   expect((await pg.query("SELECT name FROM schema_migrations ORDER BY name")).rows.map((r) => (r as { name: string }).name)).toEqual(["001_create_items.sql", "002_add_note.sql", "003_more.sql"])
-})
+}, PGLITE_MS)
 
 test("a failing migration leaves nothing behind and is retried at the next start; no folder is no migrations", async () => {
   const pg = new PGlite()
@@ -41,7 +44,7 @@ test("a failing migration leaves nothing behind and is retried at the next start
   writeFileSync(join(dir, "002_bad.sql"), "CREATE TABLE b (id int);")
   expect(await migrate(on(pg), dir)).toEqual(["002_bad.sql"]) // 001 was kept and is not repeated
   expect(await migrate(on(pg), join(dir, "missing"))).toEqual([])
-})
+}, PGLITE_MS)
 
 test("sql numbers its values and splices nested fragments with theirs", () => {
   const q = sql`SELECT * FROM t WHERE a = ${1} AND ${sql`b = ${"x"} OR c = ${"y"}`} AND d = ${4}`
@@ -58,7 +61,7 @@ test("a source view is a quoted, qualified name that only plain names make", asy
   const q = sql`SELECT id FROM ${view("demo", "items")} WHERE id = ${1}`
   expect((await pg.query(q.text, q.values)).rows).toEqual([{ id: 1 }])
   expect(typeof readView).toBe("function")
-})
+}, PGLITE_MS)
 
 test("a literal $1 inside a nested fragment stays literal; a migration that controls transactions is refused", async () => {
   const q = sql`SELECT ${sql`'$1' AS lit, ${"x"} AS v`}, ${2} AS w`
