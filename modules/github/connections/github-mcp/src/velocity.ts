@@ -89,6 +89,9 @@ const spendNow = (points = 0) => {
   return allowance.spent < BACKFILL_POINTS_PER_HOUR;
 };
 const backfillLeft = () => spendNow();
+/** Thrown where a backfill read finds the allowance (or the pass's time) used up: the pass ends there and the item is read again next time. */
+const allowanceUsed = () => Object.assign(new Error("the backfill allowance is used"), { allowance: true, need: { cause: "rate_limited" } });
+const usedUp = (e: unknown) => !!(e as { allowance?: boolean })?.allowance;
 /** For tests: a fresh hour. */
 export const resetBackfillAllowance = () => void Object.assign(allowance, { hour: -1, spent: 0 });
 const charge = (points: number) => void spendNow(points);
@@ -491,6 +494,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const head = (conn: any) => conn?.pageInfo?.hasNextPage;
     const more = async (conn: any, select: (after: string) => string, pick: (repo: any) => any, maxPages = 20) => {
       for (let pages = 0; head(conn) && pages < maxPages; pages++) {
+        if (backfill && (!backfillLeft() || over())) throw allowanceUsed();
         const next = pick((await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${select(JSON.stringify(conn.pageInfo.endCursor))} } rateLimit{cost remaining} }`, true, false, backfill)).data?.repository);
         if (!next) throw new Error("a pull request page was refused");
         conn.nodes.push(...(next.nodes ?? []));
@@ -516,7 +520,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: baselined(s),
-      details_done: !!s.x?.done, runs_through: s.runs?.through ?? null,
+      details_done: !!s.x?.done && !Object.keys(s.x.unread ?? {}).some((k) => /^\d+$/.test(k)), runs_through: s.runs?.through ?? null,
     }, false);
   };
   /**
@@ -568,9 +572,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     if (!skip?.has(PR_FILE)) await previousPaths(r, n, rows, o.backfill);
     // A sub-page GitHub refused keeps its stored rows: only the tables this read could fill for the refused field are skipped.
     for (const x of rows) if (!skip?.has(x.table)) await put(x.table, x.row, baseline);
-    // The files are the head's: a file a push dropped goes (only after a whole read of them).
-    if (!skip?.has(PR_FILE) && n.headRefOid && rows.some((x) => x.table === PR_FILE)) {
-      await store.pool.query(`DELETE FROM src_github.pr_file WHERE repo = $1 AND pr_number = $2 AND head_sha IS DISTINCT FROM $3`, [r.full, n.number, n.headRefOid]);
+    // The files are what was just read whole: a path no longer in the PR goes (an empty list included).
+    if (!skip?.has(PR_FILE) && n.files) {
+      await store.pool.query(`DELETE FROM src_github.pr_file WHERE repo = $1 AND pr_number = $2 AND NOT (path = ANY($3::text[]))`, [r.full, n.number, rows.filter((x) => x.table === PR_FILE).map((x) => x.row.path)]);
     }
     return "ok";
   };
@@ -581,6 +585,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const before = new Map<string, string>();
     try {
       for (let page = 1; page <= 30 && before.size < renamed.length; page++) {
+        if (backfill && (!backfillLeft() || over())) throw allowanceUsed();
         const files = await gh.request(org, "GET", `/repos/${r.full}/pulls/${Number(n.number)}/files?per_page=100&page=${page}`, undefined, { deadline });
         if (backfill) charge(1);
         for (const f of Array.isArray(files) ? files : []) if (f?.previous_filename) before.set(f.filename, f.previous_filename);
@@ -688,6 +693,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           }
           const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
           s.commits = { through: end, pushed: r.pushed };
+          if (first) s.cstats = { done: true }; // a first read already carried the stats
           await save(r);
           break;
         }
@@ -1033,10 +1039,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
     // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read. Charged to the hourly allowance.
+    // A PR that can't be read whole is recorded by number and read again (its tries, then every 6 hours); `details_done` waits for those.
     details: for (const r of repos) {
       const x = states.get(r.full)!.x!;
-      if (x.done) continue;
       const record = (key: string, error: string) => remember((x.unread ??= {}), key, error, { at: iso(now), history: true });
+      const read = async (n: any, unread?: { text: string; fields: string[] }) => {
+        const outcome = await writePr(r, n, true, { record, skip: unread ? refusedTables(unread.fields) : undefined, rows: prExtraRows, types: NEW_ITEM_TYPES, backfill: true });
+        if (outcome === "ok" && !unread) delete x.unread?.[String(n.number)];
+        else if (unread && outcome === "ok") record(String(n.number), unread.text);
+      };
+      const again = () => Object.entries(x.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now)).slice(0, WALK_PAGE);
       try {
         while (!x.done) {
           if (over() || !backfillLeft()) { cut = true; break details; }
@@ -1046,18 +1058,31 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           let old = !conn;
           for (const [i, n] of (conn?.nodes ?? []).entries()) {
             const unread = bad.get(i);
-            // An item that can't be read whole is recorded in the repo's place and logged; the walk goes on (a later change to that PR reads it in full).
             if (!n) { record(`page:${x.after ?? "start"}#${i}`, unread?.text ?? "no content"); continue; }
             if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
             if (n.updatedAt && n.updatedAt < x.from) { old = true; continue; }
-            const outcome = await writePr(r, n, true, { record, skip: unread ? refusedTables(unread.fields) : undefined, rows: prExtraRows, types: NEW_ITEM_TYPES, backfill: true });
-            if (unread && outcome === "ok") record(String(n.number), unread.text);
+            await read(n, unread);
           }
           if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
           else x.after = conn.pageInfo.endCursor;
           await save(r);
         }
+        const retries = again();
+        if (retries.length) {
+          if (over() || !backfillLeft()) { cut = true; break details; }
+          const body = retries.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PRX}`).join(" ");
+          const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PRX_FRAGMENT}`, true, true, true);
+          const bad = pageErrors(one.errors, PR_SUBPAGE, true).items;
+          for (const [i, [k]] of retries.entries()) {
+            const n = one.data?.repository?.[`p${i}`];
+            const unread = bad.get(i);
+            if (!n || (unread && !unread.rowSafe)) { record(k, unread?.text ?? "no content"); continue; }
+            await read(n, unread);
+          }
+          await save(r);
+        }
       } catch (err) {
+        if (usedUp(err)) { cut = true; break details; }
         if (limited(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
         cut = true;
@@ -1117,8 +1142,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (!top || run.created_at > top) top = run.created_at;
           }
           if (old || runs.length < 100) { s.runs = { through: top && (!rs.through || top > rs.through) ? top : (rs.through ?? since), checked: iso(now) }; break; }
+          // The next page is the place to resume from, saved before it is asked for: a rate limit or the deadline ends the pass here.
           page++;
-          if (walking && (!backfillLeft() || over())) { s.runs = { page, ...(top ? { top } : {}) }; cut = true; break; }
+          s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}) };
+          await save(r);
+          if ((walking && !backfillLeft()) || over()) { cut = true; break; }
         }
         // A run still queued or running that fell behind the overlap is read on its own until it settles.
         const unsettled = (await store.pool.query(
@@ -1132,16 +1160,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         // Jobs of completed runs, newest first, once per attempt.
         const pending = (await store.pool.query(
-          `SELECT run_id, run_attempt, created_at_src FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
-           ORDER BY created_at_src DESC LIMIT ${JOBS_PER_REPO}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string }[];
+          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
+           ORDER BY created_at_src DESC LIMIT ${JOBS_PER_REPO}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
         for (const run of pending) {
           const live = now - Date.parse(run.created_at_src) < JOBS_LIVE;
           if (!live && !backfillLeft()) { cut = true; break; }
           if (over()) { cut = true; break; }
           for (let jobPage = 1; jobPage <= 5; jobPage++) {
-            const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/jobs?filter=latest&per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
+            const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
             if (!live) charge(1);
-            for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), !live);
+            for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
             if (!Array.isArray(jobs) || jobs.length < 100) break;
           }
           await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run

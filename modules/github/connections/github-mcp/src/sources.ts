@@ -98,8 +98,9 @@ CREATE OR REPLACE VIEW src_github.workflow_runs AS
   SELECT repo, run_id, workflow, event, head_sha, head_branch, pr_numbers, run_attempt, status, conclusion, created_at_src AS created_at, run_started_at, updated_at_src AS updated_at, jobs_attempt, ${common} FROM src_github.wf_run;
 COMMENT ON VIEW src_github.workflow_runs IS 'GitHub Actions workflow runs of the covered repos over the last 21 weeks: workflow (name), event, head_sha, head_branch, pr_numbers (same-repo pull requests GitHub links), run_attempt (the latest), status, conclusion, created_at (queued), run_started_at, updated_at (GitHub''s). jobs_attempt = the attempt whose jobs are in workflow_jobs (null: not read yet).';
 CREATE OR REPLACE VIEW src_github.workflow_jobs AS
-  SELECT repo, job_id, run_id, run_attempt, name, status, conclusion, created_at_src AS created_at, started_at, completed_at, runner_name, ${common} FROM src_github.wf_job;
-COMMENT ON VIEW src_github.workflow_jobs IS 'Jobs of completed workflow runs (latest attempt, once per attempt), newest runs first: name, conclusion, created_at (queued), started_at, completed_at (GitHub''s: queue wait = started_at - created_at), runner_name. Join workflow_runs on (repo, run_id).';
+  SELECT j.repo, j.job_id, j.run_id, j.run_attempt, j.name, j.status, j.conclusion, j.created_at_src AS created_at, j.started_at, j.completed_at, j.runner_name, j.baseline, j.first_seen_at, j.ingested_at, j.seq
+  FROM src_github.wf_job j JOIN src_github.wf_run r ON r.repo = j.repo AND r.run_id = j.run_id AND r.jobs_attempt = j.run_attempt;
+COMMENT ON VIEW src_github.workflow_jobs IS 'Jobs of completed workflow runs (the attempt in workflow_runs.jobs_attempt, read once per attempt), newest runs first: name, conclusion, created_at (queued), started_at, completed_at (GitHub''s: queue wait = started_at - created_at), runner_name. Join workflow_runs on (repo, run_id).';
 GRANT SELECT ON src_github.issues, src_github.projects, src_github.project_items, src_github.changes, src_github.users, src_github.pr_stats, src_github.pr_reviews, src_github.pr_timeline,
   src_github.checks, src_github.releases, src_github.deployments, src_github.commits, src_github.velocity_coverage,
   src_github.pr_comments, src_github.pr_threads, src_github.pr_files, src_github.workflow_runs, src_github.workflow_jobs TO agents_open;`;

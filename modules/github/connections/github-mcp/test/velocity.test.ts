@@ -37,7 +37,7 @@ function fake() {
         }
         if (sql.startsWith("DELETE FROM src_github.pr_file")) {
           const files = tables.get("pr_file");
-          for (const [k, f] of files ?? []) if (f.repo === params[0] && f.pr_number === params[1] && f.head_sha !== params[2]) files!.delete(k);
+          for (const [k, f] of files ?? []) if (f.repo === params[0] && f.pr_number === params[1] && !params[2].includes(f.path)) files!.delete(k);
           return { rows: [] };
         }
         const runs = [...(tables.get("wf_run")?.values() ?? [])].filter((r) => r.repo.toLowerCase() === params[0]);
@@ -651,7 +651,7 @@ it("velocity: a named archived repo is covered, a recent push is read again, and
   const hist = github({ pushed: "2026-11-21T23:50:00Z" });
   await syncVelocity(store, hist.gh, "o", { now: NOW });
   await syncVelocity(store, hist.gh, "o", { now: NOW + 600_000 }); // pushed 20 minutes ago: GraphQL may not have shown it yet
-  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(3); // two live reads and the one stats read of the baseline window
+  expect(hist.queries.filter((q) => q.includes("history(")).length).toBe(2);
 
   const live = fake();
   let updated = "2026-11-21T00:00:00Z";
@@ -1146,7 +1146,7 @@ it("velocity: PRs read before the details existed get them from the details walk
   const { store, tables, scopes } = fake();
   const old = { number: 1, updatedAt: "2026-11-21T09:00:00Z", headRefOid: "head1", timelineItems: { pageInfo: { hasNextPage: false }, nodes: laterTimeline }, ...reviewDetails };
   const page = (after: string | null) => (after ? { pageInfo: { hasNextPage: false }, nodes: [{ ...old, number: 2 }] } : { pageInfo: { hasNextPage: true, endCursor: "P2" }, nodes: [old] });
-  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }), details: page, rest: rename, cost: 600 });
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }), details: page, rest: rename, cost: 498 });
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
   expect(tables.get("pr_comment")).toBeUndefined(); // a new repo's baseline carries the details in its own reads; nothing to walk back over
 
@@ -1155,7 +1155,7 @@ it("velocity: PRs read before the details existed get them from the details walk
   place();
   const pass: any = {};
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000, pass });
-  // The first page's cost (600) used the whole allowance: the walk stops where it is, and the next hour finishes it.
+  // The first page's cost (498) and its rename lookup used the whole allowance (500): the walk stops where it is, and the next hour finishes it.
   expect(tables.get("pr_comment")!.get("o/a/RC1")).toMatchObject({ baseline: true });
   expect(tables.get("pr_file")!.has("o/a/2/src/a.ts")).toBe(false);
   expect(place(false).x).toMatchObject({ after: "P2" });
@@ -1177,7 +1177,7 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   const rest = (path: string) => {
     asked.push(path);
     if (path.includes("/actions/runs?")) return { workflow_runs: [run(attempt)] };
-    if (path.includes("/actions/runs/501/jobs")) return { jobs: [{ id: 9001, run_attempt: attempt, name: "build", status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:02Z", started_at: "2026-11-21T09:00:30Z", completed_at: "2026-11-21T09:08:00Z", runner_name: "GitHub Actions 7" }] };
+    if (path.includes(`/actions/runs/501/attempts/${attempt}/jobs`)) return { jobs: [{ id: 9001, run_attempt: attempt, name: "build", status: "completed", conclusion: "success", created_at: "2026-11-21T09:00:02Z", started_at: "2026-11-21T09:00:30Z", completed_at: "2026-11-21T09:08:00Z", runner_name: "GitHub Actions 7" }] };
     return undefined;
   };
   const { gh } = github({ rest });
