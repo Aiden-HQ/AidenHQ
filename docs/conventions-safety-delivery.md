@@ -66,6 +66,10 @@ Part 2 of 2; [conventions-design.md](conventions-design.md) comes first.
   reviewer's policy holds the rules.
 - **A connected system's writes go to the AI reviewer** (Tier 1), a session's too.
 - **Changes that must deploy together go in one PR,** or merge in dependency order with each PR safe on main alone.
+- **Upgrades go through checkpoints.** An install upgrades from any release at or after the checkpoint (`kernel/checkpoint.json`:
+  a graduated release that isn't a manual upgrade, and its kernel; `{}` for none). The updater hops through it by itself and compile
+  refuses a jump past it. Code that converts stored data at apply or start stays until a checkpoint contains it; the PR that deletes
+  it moves the checkpoint there, and keeps what a hop doesn't convert (a module that was off then, links or buttons in sent messages).
 - **Commit per meaningful change**, with a Conventional Commit subject (`fix(kernel): …`) and a body that says why.
 - **Licence:** `AGPL-3.0-only`, except the app starter and the design system, which are MIT (their own `LICENSE`) so
   apps carry no AGPL obligations: keep AGPL-only code out of them. Keep the Pennyworth notices in `NOTICE` and
