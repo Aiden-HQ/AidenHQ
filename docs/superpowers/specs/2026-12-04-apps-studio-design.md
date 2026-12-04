@@ -1,6 +1,6 @@
 # Apps page and Studio
 
-Status: draft for owner approval, 2026-12-04. Replaces the board half of the agentic apps spec §7 ("New app" opening the
+Status: approved by the owner, 2026-12-04. Replaces the board half of the agentic apps spec §7 ("New app" opening the
 App builder's chat, "Build in Claude" as a header button), which shipped in #2748 as browser prompt boxes and was rejected.
 
 Mockups (the build matches these): canvas "AidenHQ Apps page redesign", page "Apps + Studio", boards 1-6
@@ -56,7 +56,7 @@ the app's row once its first deploy is healthy, and its stage stays `live`.
 
 | Stage | Right pane | Primary |
 |---|---|---|
-| Plan | The Primer document, embedded | Approve plan (see open question) |
+| Plan | The Primer document, embedded | none: comments steer it; the designer starts at once |
 | Design | The designer's options (`designs`), one selectable | Use this design |
 | Build | The picked design + checklist: code written, checks and review, set up on your server, checked live | none |
 | Live | The latest `app_view` screenshot, and Details (health, deploys, access, logs, what it can do) | Open app |
@@ -87,11 +87,10 @@ show only when the Architect uses them.
 - The board's existing `ui/` pieces (Page, Button, Tile, StatusDot, Monogram) are reused; new pieces only where the mockup
   needs one (the bar, the stage stepper).
 
-## Open question for the owner
+## Plan approval (owner, 2026-12-04)
 
-Plan approval: the mockup has **Approve plan**. Today the App builder does not wait on the plan; the owner's one tap is the
-design pick. Either the plan waits for approval (two owner taps per app), or Plan has no button and comments steer it
-while the designer starts at once (one tap: the design pick).
+One tap per new app: the design pick. The plan does not wait for approval; comments on it (in Primer or the chat) steer it
+while the designer works.
 
 ## Build order
 
