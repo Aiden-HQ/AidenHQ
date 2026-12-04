@@ -5,6 +5,8 @@
 #     (scripts/kube-render.ts) and apps theirs (apps-mcp kube-runtime.ts), each with a policy of its own;
 #   - the platform's ingress namespace reaches the gate (8080) and slack-live (8089) only, its Alloy namespace (monitoring)
 #     the kernel's metrics port (9464) only;
+#   - an app pod (label aidenhq.ai/managed: apps) reaches the kernel's apps listener (3133) when its own policy allows it (an
+#     app with `calls:`, kube-runtime.ts); the token it calls with decides the rest;
 #   - a job pod (label aidenhq.ai/jobs-of) reaches the kernel's box port (8200) and the public Internet, nothing else: no other
 #     pod here, no other namespace, no private address;
 #   - services reach the public Internet and pods in this namespace (each target's own policy decides); the kernel and apps-mcp
@@ -120,6 +122,17 @@ spec:
   ingress:
     - fromEndpoints: [{ matchLabels: {{ $jobs | toJson }} }]
       toPorts: [{ ports: [{ port: "8200", protocol: TCP }] }]
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: aidenhq-kernel-apps
+  labels: {{- include "aidenhq.labels" (list . "kernel") | nindent 4 }}
+spec:
+  endpointSelector: { matchLabels: {{ merge (dict "app.kubernetes.io/component" "kernel") $self | toJson }} }
+  ingress:
+    - fromEndpoints: [{ matchLabels: { "aidenhq.ai/managed": apps } }]
+      toPorts: [{ ports: [{ port: "3133", protocol: TCP }] }]
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy

@@ -54,24 +54,28 @@ async function membershipError(botToken: string, channel: string, error: string)
   return undefined;
 }
 
-export async function slackPost(store: Kv, cfg: PostConfig, a: PostArgs, caller: { name: string } | undefined, now = Date.now()): Promise<PostResult> {
+/** `record`: the post is that record's alone (an app's: each idempotency key is its own write), never one with the same text. */
+export async function slackPost(store: Kv, cfg: PostConfig, a: PostArgs, caller: { name: string } | undefined, now = Date.now(), record?: string): Promise<PostResult> {
   if (!caller?.name) throw new Error("slack_post needs a known agent (its run key) to sign the message");
   if (!cfg.botToken) throw new Error("no Slack bot is configured on this instance");
-  const key = `post:${createHash("sha256").update(`${a.channel}\n${a.thread_ts ?? ""}\n${a.text}`).digest("hex").slice(0, 32)}`;
+  const key = record ? `post:record:${record}` : `post:${createHash("sha256").update(`${a.channel}\n${a.thread_ts ?? ""}\n${a.text}`).digest("hex").slice(0, 32)}`;
   const prev = store.get(key);
   if (prev) {
     const p = JSON.parse(prev) as { at: number; ts: string };
-    if (now - p.at < DUPLICATE_MS) return { ok: true, channel: a.channel, ts: p.ts, duplicate: true };
+    if (record || now - p.at < DUPLICATE_MS) return { ok: true, channel: a.channel, ts: p.ts, duplicate: true };
   }
   // No special mentions (@channel, @here, @everyone, user groups): an agent never pages a whole channel or team.
   const body = toSlackMrkdwn(noSpecial(a.text), { labelled: true, keepTokens: true });
   const name = noSpecial(caller.name).replace(/[<>*&]/g, "").replace(/\s+/g, " ").trim().slice(0, 60);
+  // A send whose answer never came back (the connection dropped, a timeout, an unreadable reply) may have posted: its outcome is
+  // unknown, never failed (the kernel's "outcome unknown:" outcome; app-principal.ts appStatus reads it), so nobody posts it again blindly.
+  const unknown = (e: unknown) => { throw new Error(`outcome unknown: Slack's answer to the post was lost (${String((e as Error)?.message ?? e).slice(0, 200)}); it may have been posted`); };
   const res = await fetch("https://slack.com/api/chat.postMessage", {
     method: "POST",
     headers: { authorization: `Bearer ${cfg.botToken}`, "content-type": "application/json; charset=utf-8" },
     body: JSON.stringify({ channel: a.channel, text: `*${name}* (AI agent)\n${body}`, unfurl_links: false, ...(a.thread_ts ? { thread_ts: a.thread_ts } : {}) }),
-  });
-  const r = (await res.json().catch(() => ({}))) as { ok?: boolean; ts?: string; error?: string };
+  }).catch(unknown);
+  const r = (await res.json().catch(unknown)) as { ok?: boolean; ts?: string; error?: string };
   if (!r.ok || !r.ts) {
     const membership = r.error ? await membershipError(cfg.botToken, a.channel, r.error) : undefined;
     throw new Error(membership ?? `Slack refused the post: ${r.error ?? res.status}`);
@@ -102,7 +106,8 @@ export function normalise(a: any, agent: string): PostArgs & { agent: string } {
 export function poster(store: Kv, cfg: PostConfig): Executor {
   return {
     async plan(req) {
-      const args = normalise(req.args, String(req.requester?.name ?? ""));
+      // An app's post is its record's alone (execute): two keys are two posts, even with the same text.
+      const args = { ...normalise(req.args, String(req.requester?.name ?? "")), ...(req.requester?.kind === "app" ? { by_record: true as const } : {}) };
       // A DM's D id is opaque, so the card names the person too: the user id the call gave, or the one Slack reports for the DM.
       let dmTo: string | undefined;
       if (args.channel.startsWith("U")) {
@@ -131,8 +136,9 @@ export function poster(store: Kv, cfg: PostConfig): Executor {
       const a = normalise(rec.args, String(rec.args?.agent ?? ""));
       // The record's args are what plan stored: a U id was resolved there, so one here is a record that skipped plan.
       if (a.channel.startsWith("U")) throw new Error("a user id must be resolved to a DM conversation by plan");
-      const r = await slackPost(store, cfg, a, { name: a.agent });
-      return { ok: true, text: `Posted to ${r.channel} (ts ${r.ts})${r.duplicate ? ", the same message as 10 minutes ago" : ""}.` };
+      const once = rec.args?.by_record === true;
+      const r = await slackPost(store, cfg, a, { name: a.agent }, Date.now(), once ? rec.id : undefined);
+      return { ok: true, text: `Posted to ${r.channel} (ts ${r.ts})${r.duplicate ? (once ? ", already posted for this record" : ", the same message as 10 minutes ago") : ""}.` };
     },
   };
 }

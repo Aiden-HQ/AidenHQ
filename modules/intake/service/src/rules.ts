@@ -82,7 +82,7 @@ export const BUILTIN: { source: string; match: Match; action: string }[] = [
 ];
 
 /** The owner wrote it: the envelope says so (a summons path), or the source does in data (Gmail's own sent mail), or a chat's `outgoing` label. */
-const fromOwner = (ev: Ev) => ev.from_owner === true || ev.data?.from_owner === true || (ev.labels ?? []).includes("outgoing");
+export const fromOwner = (ev: Ev) => ev.from_owner === true || ev.data?.from_owner === true || (ev.labels ?? []).includes("outgoing");
 
 function act(r: Rule, ev: Ev, ctx: Ctx, c: string): Settled | undefined {
   const why = `${r.origin} rule`;

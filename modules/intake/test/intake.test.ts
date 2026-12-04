@@ -344,3 +344,84 @@ test("digested_today counts each day's digested items on the owner's day", () =>
     else process.env.OWNER_TIMEZONE = prev;
   }
 });
+
+// An ask the owner already answered in the same Slack thread is never filed as an owner task: the queue carries the later
+// owner message in the same conversation, marks the root item answered, and files nothing when the routine says `owner`.
+test("a root ask the owner answered in its thread is marked answered and files no owner task", () => {
+  const s = fresh();
+  // A Slack event's id is `<channel>:<ts>`, and that ts is the message's own epoch (the kernel's `at` is ingest time).
+  const root: Ev = { connection: "slack", resource: "C9", id: "C9:1796229458.000100", kind: "message", author: "U_DANA", author_name: "Dana",
+    text: "Can you approve the renewal by Thursday?", at: "2026-12-02T16:37:38Z" };
+  const reply: Ev = { connection: "slack", resource: "C9", id: "C9:1796305163.000200", kind: "message", author: "U_OWNER", author_name: "Mudit",
+    thread: "1796229458.000100", from_owner: true, text: "Approved, go ahead.", at: "2026-12-03T13:39:23Z" };
+  // A second thread with no reply after its ask, to show an unanswered ask still reaches a task.
+  const open: Ev = { connection: "slack", resource: "C9", id: "C9:1796230800.000300", kind: "message", author: "U_LEE", text: "Sign this off?", at: "2026-12-02T17:00:00Z" };
+  settlePage(s, [root, reply, open], 3, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const [batch] = j.cut(T0 + COALESCE_MS + 1);
+  const items = j.items(batch, 0).items;
+  const byItem = new Map(items.map((i) => [String(i.item), i]));
+  assert.equal(byItem.get(`slack:${root.id}`)!.answered, true, "the root ask is marked answered");
+  assert.equal(byItem.get(`slack:${root.id}`)!.answered_at, "2026-12-03T13:39:23.000Z", "the flag names when the owner replied");
+  assert.equal(byItem.get(`slack:${reply.id}`)!.answered, undefined, "the owner's own message is not answered by itself");
+  assert.equal(byItem.get(`slack:${open.id}`)!.answered, undefined, "an ask with no later owner message is not answered");
+  // The routine still decides as today; the answered item's `owner` outcome is recorded as nothing and files nothing.
+  const rootItem = String(byItem.get(`slack:${root.id}`)!.item);
+  // The routine files before it decides: a task it created for the answered ask is closed, not left open and untracked.
+  const task = "00000000-0000-4000-8000-000000000001";
+  assert.deepEqual(j.decide([{ item: rootItem, outcome: "owner", task }], T0 + COALESCE_MS + 2), { decided: 1, already: [], unknown: [] });
+  const writes = outbox(s);
+  assert.equal(writes.filter((o) => o.op === "file").length, 0, "no owner task from an answered ask");
+  assert.deepEqual(writes.filter((o) => o.op === "close").map((o) => [o.body.task, o.body.status]), [[task, "done"]]);
+  assert.equal(s.marker("slack:C9:1796229458.000100"), undefined, "and no marker for a task never filed");
+  const decided = s.db.prepare("SELECT outcome FROM decisions WHERE item = ?").all(rootItem) as { outcome: string }[];
+  assert.deepEqual(decided.map((d) => d.outcome), ["nothing", "nothing"], "each narrow key records the settled outcome");
+});
+
+// A source may list a message late: an owner message that was sent before the ask must not mark it answered just because it
+// was ingested after it. Slack's own `ts` decides, not the kernel's ingest order.
+test("an owner message ingested late but sent before the ask does not mark it answered", () => {
+  const s = fresh();
+  const ask: Ev = { connection: "slack", resource: "C11", id: "C11:1796305163.000100", kind: "message", author: "U_DANA", at: "2026-12-04T09:00:00Z", seq: 200, text: "Approve?" };
+  const ownerEarlier: Ev = { connection: "slack", resource: "C11", id: "C11:1796229458.000200", kind: "message", author: "U_OWNER", thread: "1796305163.000100",
+    from_owner: true, at: "2026-12-04T09:01:00Z", seq: 201, text: "Approved (sent before the ask)." };
+  settlePage(s, [ask, ownerEarlier], 2, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${ask.id}`)!.answered, undefined, "a message sent before the ask is not an answer to it, though ingested after");
+  // And the routine's `owner` outcome for it is kept: the ask is still owed.
+  const writes = (j.decide([{ item: String(items.get(`slack:${ask.id}`)!.item), outcome: "owner", task: "00000000-0000-4000-8000-000000000002" }], T0 + COALESCE_MS + 2), outbox(s));
+  assert.equal(writes.filter((o) => o.op === "close").length, 0, "the task is kept: the ask was never answered");
+});
+
+// A task `task_create` deduplicated onto already tracks another outstanding request: an answered ask must not close it.
+test("an answered ask does not close an open task already tracking its conversation", () => {
+  const s = fresh();
+  const root: Ev = { connection: "slack", resource: "C12", id: "C12:1796229458.000100", kind: "message", author: "U_DANA", at: "2026-12-02T16:37:38Z", text: "Approve?" };
+  const reply: Ev = { connection: "slack", resource: "C12", id: "C12:1796305163.000200", kind: "message", author: "U_OWNER", thread: "1796229458.000100", from_owner: true, at: "2026-12-03T13:39:23Z", text: "Approved." };
+  settlePage(s, [root, reply], 2, () => ctx(s), T0);
+  // Another message in the thread became a task before this older ask was judged, so `task_create` deduplicates onto it.
+  const existing = "00000000-0000-4000-8000-000000000003";
+  s.putMarker({ conv: "slack:C12:1796229458.000100", task: existing }, T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${root.id}`)!.open_task, existing, "the item sees the task its conversation already has");
+  j.decide([{ item: String(items.get(`slack:${root.id}`)!.item), outcome: "owner", task: existing }], T0 + COALESCE_MS + 2);
+  assert.equal(outbox(s).filter((o) => o.op === "close").length, 0, "the already-open task keeps the other outstanding request");
+  assert.equal(s.marker("slack:C12:1796229458.000100")!.open, 1, "and it stays open");
+});
+
+// One ingest pass gives every event the same `at`; a source with no send time in the event is ordered by the log's seq, and
+// an unanswered ask in another conversation is not affected.
+test("a root ask and its owner reply drained in one ingest pass are still ordered by seq", () => {
+  const s = fresh();
+  const at = "2026-12-02T16:37:38Z";
+  const root: Ev = { connection: "google_workspace", resource: "owner@example.com", kind: "message", id: "a:m20", thread: "t20", author: "dana@acme.com", at, seq: 100, text: "Approve?" };
+  const reply: Ev = { connection: "google_workspace", resource: "owner@example.com", kind: "message", id: "a:m21", thread: "t20", author: "owner@example.com", data: { from_owner: true }, at, seq: 101, text: "Approved." };
+  const own: Ev = { connection: "google_workspace", resource: "owner@example.com", kind: "message", id: "a:m22", thread: "t21", author: "owner@example.com", data: { from_owner: true }, at, seq: 102, text: "Late thought." };
+  settlePage(s, [root, reply, own], 3, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`google_workspace:${root.id}`)!.answered, true, "the earlier seq is answered by a later owner event");
+  assert.equal(items.get(`google_workspace:${own.id}`)!.answered, undefined, "the latest owner event has no later owner event");
+});

@@ -1,0 +1,58 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Studio · Build</title>
+
+
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;display=swap">
+<style>
+body{margin:0;background:#000000}
+a{color:#8099ff}a:hover{color:#a9b9ff}
+button,input,textarea{font:inherit}
+.lift{transition:border-color 150ms,transform 150ms,box-shadow 150ms}
+.lift:hover{border-color:#3a3a44;transform:translateY(-1px);box-shadow:0 10px 28px rgba(0,0,0,.5)}
+.ghost:hover{background:#19191e;color:#f5f5f7}
+.pri:hover{filter:brightness(1.08)}
+</style>
+</head>
+<body>
+
+
+<div style="height:100vh;min-height:900px;display:flex;flex-direction:column;background:#000000;color:#f5f5f7;font-family:Inter,system-ui,sans-serif;font-size:14px;line-height:1.5">
+<div style="display:flex;align-items:center;gap:16px;padding:10px 24px;border-bottom:1px solid #26262d;flex-wrap:wrap">
+  <div style="display:flex;align-items:center;gap:9px;font-weight:600;font-size:15px;color:#f5f5f7"><div style="width:26px;height:26px;border-radius:7px;background:linear-gradient(135deg,#7c3aed,#4f46e5)"></div>AidenHQ</div>
+  <div style="display:flex;gap:2px;font-size:14px"><a href="#" style="display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;text-decoration:none;color:#b4b6c2;border:1px solid transparent">Home<span style="padding:0 6px;border-radius:5px;background:#3d2e00;color:#ffcf66;font-size:12px;font-weight:600">34</span></a><a href="#" style="display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;text-decoration:none;color:#b4b6c2;border:1px solid transparent">Tasks</a><a href="#" style="display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;text-decoration:none;color:#f5f5f7;background:#19191e;border:1px solid #26262d">Apps</a><a href="#" style="display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;text-decoration:none;color:#b4b6c2;border:1px solid transparent">Team</a><a href="#" style="display:flex;align-items:center;gap:6px;padding:6px 11px;border-radius:8px;text-decoration:none;color:#b4b6c2;border:1px solid transparent">Insight</a></div>
+  <div style="flex:1"></div>
+  <div style="display:flex;align-items:center;gap:8px;width:220px;height:32px;padding:0 10px;border:1px solid #26262d;border-radius:8px;background:#121216;color:#b4b6c2;font-size:13px">Search<span style="flex:1"></span><kbd style="font:11px Inter,sans-serif;border:1px solid #3a3a44;border-radius:4px;padding:1px 5px">⌘K</kbd></div>
+  <a href="#" style="height:32px;display:flex;align-items:center;padding:0 12px;border-radius:8px;background:#18214a;color:#c9d3ff;text-decoration:none;font-size:13px;font-weight:500">Ask Aiden</a>
+</div>
+<div style="display:flex;align-items:center;gap:16px;padding:14px 24px;border-bottom:1px solid #26262d;flex-wrap:wrap">
+  <a href="Apps.dc.html" style="color:#b4b6c2;text-decoration:none;font-size:13px">Apps /</a>
+  <span style="flex:none;width:32px;height:32px;border-radius:8px;background:#18214a;color:#8099ff;display:grid;place-items:center;font-weight:700;font-size:13px">V</span>
+  <div style="min-width:0"><div style="font-weight:600;font-size:16px;line-height:1.2">Velocity tracker</div><div style="font-size:12.5px;color:#b4b6c2">Being built</div></div>
+  <div style="flex:1;display:flex;justify-content:center;min-width:300px"><div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:#f5f5f7"><span style="width:18px;height:18px;border-radius:50%;background:#8099ff;color:#050817;display:grid;place-items:center"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></span>Plan</span><span style="width:28px;height:1px;background:#8099ff"></span><span style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:#f5f5f7"><span style="width:18px;height:18px;border-radius:50%;background:#8099ff;color:#050817;display:grid;place-items:center"><svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3.2" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></span>Design</span><span style="width:28px;height:1px;background:#8099ff"></span><span style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:600;color:#f5f5f7"><span style="width:18px;height:18px;border-radius:50%;border:2px solid #8099ff;box-sizing:border-box;display:grid;place-items:center"><span style="width:6px;height:6px;border-radius:50%;background:#8099ff"></span></span>Build</span><span style="width:28px;height:1px;background:#3a3a44"></span><span style="display:flex;align-items:center;gap:7px;font-size:13px;font-weight:500;color:#b4b6c2"><span style="width:18px;height:18px;border-radius:50%;border:2px solid #3a3a44;box-sizing:border-box;display:grid;place-items:center"></span>Live</span></div></div>
+  <div style="display:flex;gap:10px"></div>
+</div>
+<div style="flex:1;min-height:0;display:flex;flex-wrap:wrap">
+  <div style="flex:1 1 360px;max-width:440px;min-width:300px;display:flex;flex-direction:column;border-right:1px solid #26262d">
+    <div style="flex:1;overflow:auto;padding:22px;display:flex;flex-direction:column;gap:18px"><div style="align-self:flex-end;max-width:86%;padding:10px 14px;border-radius:12px 12px 4px 12px;background:#19191e;border:1px solid #26262d">Eng leads should see each team's PR throughput and time to merge, week by week. Team level only.</div><div style="display:flex;gap:10px"><span style="flex:none;width:28px;height:28px;border-radius:8px;background:#2a1f4d;color:#c4b5fd;display:grid;place-items:center;font-weight:700;font-size:11px">A</span><div style="flex:1;min-width:0"><div style="font-size:12.5px;color:#b4b6c2;margin-bottom:2px">App builder</div><div style="text-wrap:pretty">Plan approved.</div></div></div><div style="display:flex;gap:10px"><span style="flex:none;width:28px;height:28px;border-radius:8px;background:#3a1630;color:#f9a8d4;display:grid;place-items:center;font-weight:700;font-size:11px">U</span><div style="flex:1;min-width:0"><div style="font-size:12.5px;color:#b4b6c2;margin-bottom:2px">UI designer</div><div style="text-wrap:pretty">Going with Overview first.</div></div></div><div style="display:flex;gap:10px"><span style="flex:none;width:28px;height:28px;border-radius:8px;background:#2a1f4d;color:#c4b5fd;display:grid;place-items:center;font-weight:700;font-size:11px">A</span><div style="flex:1;min-width:0"><div style="font-size:12.5px;color:#b4b6c2;margin-bottom:2px">App builder</div><div style="text-wrap:pretty">An engineer is building it now. I'll check it live before I send you the link.</div></div></div></div>
+    <div style="padding:14px 18px;border-top:1px solid #26262d"><label for="m" style="position:absolute;left:-9999px">Message App builder</label>
+      <textarea id="m" rows="2" placeholder="Message App builder…" style="width:100%;box-sizing:border-box;padding:11px 13px;border:1px solid #3a3a44;border-radius:10px;background:#121216;color:#f5f5f7;resize:none;outline:none"></textarea></div>
+  </div>
+  <div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;background:#08080a"><div style="display:flex;align-items:center;gap:12px;padding:12px 20px;border-bottom:1px solid #26262d;font-size:13px;color:#b4b6c2"><b style="color:#f5f5f7;font-weight:600">Build</b><span>Building to “Overview first”</span><span style="flex:1"></span><a href="#">See the code ↗</a></div>
+<div style="flex:1;overflow:auto;padding:28px 20px"><div style="display:flex;gap:28px;flex-wrap:wrap;max-width:1440px;margin:0 auto;align-items:flex-start">
+ <div style="flex:1 1 420px;max-width:760px;opacity:.9"><div style="padding:14px;background:#fbfbfa;border-radius:8px"><div style="display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px"><div style="height:44px;border-radius:6px;background:#e9eaee"></div><div style="height:44px;border-radius:6px;background:#e9eaee"></div><div style="height:44px;border-radius:6px;background:#e9eaee"></div></div>
+<div style="height:110px;margin-top:8px;border-radius:6px;background:#e9eaee"></div>
+<div style="display:flex;flex-direction:column;gap:6px;margin-top:8px"><div style="height:12px;width:90%;border-radius:3px;background:#d6d8de"></div><div style="height:12px;width:72%;border-radius:3px;background:#d6d8de"></div><div style="height:12px;width:80%;border-radius:3px;background:#d6d8de"></div></div></div></div>
+ <div style="flex:1 1 300px;min-width:0">
+  <div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #26262d;color:#f5f5f7"><span style="width:20px;height:20px;border-radius:50%;background:#123821;color:#4ade80;display:grid;place-items:center"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" aria-hidden="true"><path d="M5 12l5 5L20 7"/></svg></span><span style="flex:1">Code written to the design</span></div><div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #26262d;color:#f5f5f7"><span style="width:20px;height:20px;border-radius:50%;border:2px solid #8099ff;box-sizing:border-box;display:grid;place-items:center"><span style="width:6px;height:6px;border-radius:50%;background:#8099ff"></span></span><span style="flex:1">Checks and review</span></div><div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #26262d;color:#b4b6c2"><span style="width:20px;height:20px;border-radius:50%;border:2px solid #3a3a44;box-sizing:border-box"></span><span style="flex:1">Set up on your server</span></div><div style="display:flex;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #26262d;color:#b4b6c2"><span style="width:20px;height:20px;border-radius:50%;border:2px solid #3a3a44;box-sizing:border-box"></span><span style="flex:1">Checked live, link sent to you</span></div>
+  <p style="margin:16px 0 0;color:#b4b6c2">Nothing needed from you. You'll get a message with the link when it's live.</p>
+ </div>
+</div></div></div>
+</div>
+</div>
+
+
+</body>
+</html>

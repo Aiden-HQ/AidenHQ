@@ -28,3 +28,17 @@ describe("share (shared access)", () => {
     expect(shared({ host: "roadmap.example.com", aud: "aud-roadmap-0001" }).secrets).toEqual([]); // identity is the platform's (no per-app gate secret)
   });
 });
+
+describe("actions, reads and the gone feedback_to", () => {
+  const base = { name: "tracker", repo: "example-org/tracker", owner: "a", description: "d", health: { url: "http://app:8080/health" } };
+  it("accepts declared actions and api.reads", () => {
+    const a = parseApp({ ...base, actions: [{ name: "refresh", inputs: ["repo"], does: "Re-reads the repo" }], api: { callers: ["a"], paths: ["/api/agent"], reads: ["/api/read"] } });
+    expect(a.actions).toEqual([{ name: "refresh", inputs: ["repo"], does: "Re-reads the repo" }]);
+    expect(a.api!.reads).toEqual(["/api/read"]);
+    expect(() => parseApp({ ...base, actions: [{ name: "a", does: "x" }] })).toThrow();
+    expect(() => parseApp({ ...base, actions: [{ name: "go", does: "x" }, { name: "go", does: "y" }] })).toThrow(/unique/);
+  });
+  it("refuses feedback_to with the way forward", () => {
+    expect(() => parseApp({ ...base, feedback_to: "someone" })).toThrow(/app\.feedback event/);
+  });
+});

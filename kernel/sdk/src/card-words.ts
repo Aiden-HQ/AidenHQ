@@ -10,6 +10,7 @@ export const RULES: Record<string, string> = {
   "owner-approval": "Your setting asks for your approval of this call, so the AI reviewer does not decide it.",
   "unknown-files": "The files it changes weren't known: the AI reviewer reads it.",
   "foreign-authority": "It brings new authority from a marketplace's module or a fork: the AI reviewer reads it, then you decide.",
+  "owner-authority": "It changes what only you grant (autonomy, a spend limit, sign-in, or an agent's wider grant): the AI reviewer reads it, then you decide.",
 };
 
 /** The AI reviewer's reason codes (kernel/sdk/src/reason-codes.ts REVIEW_CODES) in words. */
@@ -30,4 +31,4 @@ export const REVIEW_WORDS: Record<string, string> = {
   stale_head: "Its head moved before review, so nothing ran.",
 };
 
-export const capWords = (c: { by?: string; value: string }) => (c.by === "foreign-authority" ? "It brings authority from a marketplace or a fork, so you decide after the AI reviewer." : `Autonomy is ${c.value}.`);
+export const capWords = (c: { by?: string; value: string }) => (c.by === "foreign-authority" ? "It brings authority only you grant, so you decide after the AI reviewer." : `Autonomy is ${c.value}.`);

@@ -8,6 +8,8 @@ import type { App } from "./registry.js";
 export const APP_TOKEN = "AIDENHQ_APP_TOKEN";
 /** The apps' network: the kernel's apps listener is its only reachable address (ops/units/aidenhq-apps-tools-net.service). */
 export const APPS_TOOLS_NET = "aidenhq-apps-tools";
+/** On Kubernetes the apps listener is the kernel Service's port of that name (deploy/helm/aidenhq/templates/kernel.yaml). */
+export const APPS_TOOLS_PORT = "3133";
 export const callsConnections = (app: App): boolean => !app.preview && Object.keys(app.calls ?? {}).length > 0;
 
 /** POST /v1/app-principal/issue on the kernel with this module's own token; the token lands in <secretsDir>/<app>/AIDENHQ_APP_TOKEN. */

@@ -70,6 +70,9 @@ connections:
         primer_propose_pick, primer_fork_document, primer_promote_conversation, primer_widget_draft, primer_widget_publish,
         primer_write_records, primer_revert_record_change ]
       destructive: [ primer_add_collaborator, primer_purge_personal_records ]
+      # app: what an app's code may call (kernel/src/app-principal.ts); a document's writes are its publishing agent's (owners.ts).
+      app: [ primer_whoami, primer_resolve_url, primer_get_document, primer_get_version_content, primer_list_versions, primer_get_comments, primer_get_document_comments, primer_list_documents, primer_find_document, primer_get_all_comments, primer_get_events, primer_get_digest,
+        primer_get_doc, primer_list_collaborators, primer_list_decisions, primer_list_runs, primer_list_suggestions, primer_list_tasks, primer_lookup_user, primer_read_records, primer_record_changes, primer_widget_get ]
 # Runner jobs read Primer through the model gateway with their own token (scripts/modules.ts jobcapEntries); read_url and
 # read_secret are today's loopback read endpoint and its token, which only the gateway holds.
 jobcaps:

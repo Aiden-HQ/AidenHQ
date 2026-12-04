@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
-import { moveApps } from "../compiler/apps-move.ts";
+import { convertFeedback, moveApps } from "../compiler/apps-move.ts";
 import { markedKey, resumeQuietStart, routinePlan, syncRoutines } from "../paperclip-diff.ts";
 import { moveMemory } from "../../ops/memory-move.ts";
 import { createMemory } from "../../kernel/src/memory.ts";
@@ -210,12 +210,19 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
   // The kernel's move reads the same catalog compile made (kernel/src/settings-change.ts moveApps).
   const files = moveApps({ apps: read("apps.yaml")!, instance: read("instance.yaml")!, module: (n) => read(`modules/${n}/module.yaml`), modules: before.catalog });
   assert.deepEqual(YAML.parse(files.get("modules/end-of-day-wrap-app/module.yaml")!).apps.map((a: any) => a.name), ["end-of-day-wrap"]);
+  // The kernel's same apply converts the moved app's feedback_to (settings-change.ts moveApps).
+  const locals = new Map(["roadmap", "feedback", "notes", "end-of-day-wrap-app"].map((n) => `modules/${n}/module.yaml`).flatMap((p): [string, string][] => { const t = files.has(p) ? files.get(p) : read(p); return typeof t === "string" ? [[p, t]] : []; }));
+  for (const [p, t] of convertFeedback(locals)) files.set(p, t);
   for (const [p, t] of files) t === null ? rmSync(join(dir, p)) : write(p, t);
+  assert.doesNotMatch(read("modules/roadmap/module.yaml")!, /feedback_to/);
   const after = compile(product, dir);
+  // The wake feedback_to stood for, the same before (compile reading apps.yaml) and after: the named agent's app.feedback routine.
+  assert.deepEqual(after.paperclip.routines["app-feedback-roadmap"], before.paperclip.routines["app-feedback-roadmap"]);
+  assert.deepEqual(before.paperclip.routines["app-feedback-roadmap"].event, { connection: "apps", resource: ["roadmap"], kind: ["app.feedback"] });
+  assert.deepEqual(after.paperclip.agents.feedback.enabled_tools, before.paperclip.agents.feedback.enabled_tools);
   const byName = (l: { name: string }[]) => [...l].sort((a, b) => a.name.localeCompare(b.name));
   assert.deepEqual(byName(after.apps.apps), byName(before.apps.apps)); // name, port, secrets, schema, share, api callers: the same registry
   assert.deepEqual(after.edge.gate.hosts, before.edge.gate.hosts);
-  assert.deepEqual(after.paperclip.routines["app-feedback-roadmap"], before.paperclip.routines["app-feedback-roadmap"]);
   assert.ok(!existsSync(join(dir, "apps.yaml")));
   assert.deepEqual(YAML.parse(read("instance.yaml")!).apps, { roadmap: { share: roadmap.share }, notes: { panel: "Notes" } });
   assert.match(read("modules/roadmap/module.yaml")!, /# its agent/); // the module the app joined keeps its comments
@@ -223,4 +230,43 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
   // A recipe of the app's name holds no apps: the app gets a module of its own beside it.
   const moved = moveApps({ apps: YAML.stringify({ apps: [{ name: "digest", repo: "acme-agents/digest" }] }), instance: "{}\n", module: (n) => (n === "digest" ? "name: digest\nkind: recipe\n" : undefined), modules: [{ name: "digest", tier: "local", kind: "recipe" }] });
   assert.deepEqual([...moved.keys()], ["apps.yaml", "modules/digest-app/module.yaml"]);
+});
+
+// A local module's app with feedback_to (as an instance's roadmap-keeper has it): compile reads it as the kernel's apply writes it,
+// so the compiled config is the same before and after the apply, and the apply only moves the wake into the module's routines.
+test("a local module's feedback_to converts into its agent's app.feedback routine, compiling the same before and after", () => {
+  const dir = mkdtempSync(join(tmpdir(), "feedback-to-"));
+  const write = (p: string, t: string) => (mkdirSync(dirname(join(dir, p)), { recursive: true }), writeFileSync(join(dir, p), t));
+  const read = (p: string) => readFileSync(join(dir, p), "utf8");
+  write("instance.yaml", YAML.stringify({ product: "0".repeat(40), modules: BUNDLE, settings }));
+  const keeper = { name: "Roadmap Keeper", description: "Keeps the roadmap.", reports_to: "chief-of-staff", connections: { apps: ["app_status", "app_api", "app_view"] } };
+  const app = {
+    name: "roadmap-keeper", own_repo: "acme-agents/roadmap-keeper", branch: "main", owner: "app-maintainer", feedback_to: "roadmap-feedback", description: "The roadmap dashboard.",
+    port: 8080, expose: true, health: { url: "http://app:8080/api/health" }, database: "warehouse", secrets: ["ROADMAP_DATABASE_URL"],
+    api: { callers: ["roadmap-keeper", { agent: "roadmap-feedback", paths: ["GET /api/agent/intake", "POST /api/agent/intake/{reference}/decision"] }], paths: ["/api/agent/roadmap", "/api/agent/intake"], member_paths: ["/intake"] },
+    isolation: "trusted",
+  };
+  write("modules/roadmap-keeper/module.yaml", `name: roadmap-keeper\ndescription: The roadmap.\n${YAML.stringify({ agents: { "roadmap-keeper": keeper } })}apps:\n  - ${YAML.stringify(app).trim().split("\n").join("\n    ")}\n`);
+  write("modules/roadmap-keeper/agents/roadmap-keeper/AGENTS.md", "# Roadmap Keeper\n\nYou keep the roadmap.\n");
+  // The feedback agent as it was held to the old feedback tools: no app_status, no routine_events.
+  const feedback = { name: "Roadmap Feedback", description: "Handles reader feedback.", reports_to: "roadmap-keeper", connections: { apps: ["app_view", "app_api"], paperclip_tasks: ["task_current", "task_get", "task_comments", "task_list", "task_comment", "task_finish", "task_cancel", "task_block", "task_delegate"] } };
+  write("modules/roadmap-feedback/module.yaml", `name: roadmap-feedback\ndescription: Feedback.\n# narrow on purpose\n${YAML.stringify({ agents: { "roadmap-feedback": feedback } })}`);
+  write("modules/roadmap-feedback/agents/roadmap-feedback/AGENTS.md", "# Roadmap Feedback\n\nYou handle feedback.\n");
+  const before = compile(product, dir);
+  const paths = ["modules/roadmap-keeper/module.yaml", "modules/roadmap-feedback/module.yaml"];
+  const files = convertFeedback(new Map(paths.map((p) => [p, read(p)])));
+  assert.deepEqual([...files.keys()].sort(), [...paths].sort());
+  for (const [p, t] of files) write(p, t);
+  assert.ok(convertFeedback(new Map(paths.map((p) => [p, read(p)]))).size === 0, "converted once");
+  const after = compile(product, dir);
+  assert.doesNotMatch(read("modules/roadmap-keeper/module.yaml"), /feedback_to/);
+  assert.match(read("modules/roadmap-feedback/module.yaml"), /# narrow on purpose/);
+  assert.deepEqual(YAML.parse(read("modules/roadmap-feedback/module.yaml")).agents["roadmap-feedback"].connections.apps, ["app_view", "app_api", "app_status", "app_requests", "app_request_reply"]);
+  assert.deepEqual(after.apps.apps, before.apps.apps);
+  assert.deepEqual(after.paperclip.agents, before.paperclip.agents);
+  assert.deepEqual(after.paperclip.routines, before.paperclip.routines);
+  const r = after.paperclip.routines["app-feedback-roadmap-keeper"];
+  // The routine's agent is the app's feedback handler: apps-mcp lets it list and close the feedback, tasks-mcp marks what it relays.
+  assert.deepEqual([after.apps.apps[0].feedback_by, after.paperclip.agents["roadmap-feedback"].feedback_for], [["roadmap-feedback"], ["roadmap-keeper"]]);
+  assert.deepEqual([r.agent, r.title, r.event], ["roadmap-feedback", "App feedback: roadmap-keeper", { connection: "apps", resource: ["roadmap-keeper"], kind: ["app.feedback"] }]);
 });

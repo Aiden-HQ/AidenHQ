@@ -7,7 +7,7 @@ import YAML from "yaml";
 
 export type Kind = "app" | "teammate";
 /** A reply stays under ~8k characters (conventions): pages of this many characters of text, with a little structure beside. */
-export const PAGE = 5000;
+export const PAGE = 3500;
 
 const modulesDir = () => process.env.BOARD_MODULES_DIR ?? "/handbooks/modules";
 const read = (rel: string): string => {

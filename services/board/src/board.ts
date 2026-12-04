@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { closedIssue, crewOf, foldedChildren, type CrewInput, type CrewMember } from "./crew.js";
 import { forOthers } from "@aidenhq/sdk/for-others";
+import { effortsOf } from "@aidenhq/sdk/efforts";
 import { keyOf, teammateOf, type RosterFace } from "./activity.js";
 import { type Agent, type Comment, type Issue, type Label } from "./paperclip.js";
 import { BUCKETS, type Bucket, type Placement } from "./store.js";
@@ -26,18 +27,9 @@ const ENGINES: Engine[] = ["codex", "codex-openrouter", "claude", "openrouter"];
 /** A runner Engineer's engine: the one setup recorded (module.yaml `engine:`). */
 export const engineOf = (a: { metadata?: { engine?: unknown } | null }): Engine | undefined =>
   ENGINES.includes(a.metadata?.engine as Engine) ? (a.metadata!.engine as Engine) : undefined;
-/** The same for an agent in the compiled config (module.yaml fields). */
-export const compiledEngine = (a: { engine?: string }): Engine | undefined => engineOf({ metadata: { engine: a.engine } });
 export const openrouterEngine = (e: Engine | undefined) => e === "openrouter" || e === "codex-openrouter";
 // Where the task's effort override is read (each engine module's effort_key).
 const EFFORT_KEY: Record<Engine, string> = { codex: "modelReasoningEffort", "codex-openrouter": "modelReasoningEffort", openrouter: "modelReasoningEffort", claude: "effort" };
-// The efforts each engine takes. opencode's are its model variants: a model without them ignores the setting.
-export const EFFORTS: Record<Engine, string[]> = {
-  codex: ["low", "medium", "high", "xhigh"],
-  "codex-openrouter": ["low", "medium", "high", "xhigh"],
-  claude: ["low", "medium", "high", "xhigh", "max"],
-  openrouter: ["low", "medium", "high"],
-};
 
 /** Someone a task can be assigned to from the board: the user, the Researcher, an Engineer, or any other agent. */
 export interface Assignee {
@@ -71,7 +63,7 @@ export function assignees(agents: Agent[], describe: Record<string, string> = {}
     const engine = engineOf(a)!;
     const model = typeof a.metadata?.model === "string" ? a.metadata.model : "";
     const models = Array.isArray(a.metadata?.models) ? a.metadata.models.filter((m): m is string => typeof m === "string") : [];
-    out.push({ key: a.id, kind: "engineer", name: a.name, engine, defaultModel: model || undefined, ...(models.length ? { models } : {}), efforts: EFFORTS[engine], ...withFace(a, describe) });
+    out.push({ key: a.id, kind: "engineer", name: a.name, engine, defaultModel: model || undefined, ...(models.length ? { models } : {}), efforts: effortsOf(engine), ...withFace(a, describe) });
   }
   for (const a of live) if (a !== assistant && !isEngineer(a)) out.push({ key: a.id, kind: "agent", name: a.name, ...withFace(a, describe) });
   return out;

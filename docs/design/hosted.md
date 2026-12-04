@@ -120,7 +120,8 @@ in and out except DNS, then allows compose's edges back (`templates/ciliumnetwor
 - a job pod (labels `aidenhq.ai/role: job`, `aidenhq.ai/jobs-of: <instance>`) reaches only the kernel's box port (8200), DNS
   and the public Internet: no other pod here, no other namespace, no private, cluster or link-local address;
 - an app reaches its own pods and the pods sharing one of its networks, and with `internet` the public Internet; its policy
-  also admits that app's own page renders;
+  also admits that app's own page renders. An app with `calls:` also reaches the kernel's apps listener (3133,
+  `AIDENHQ_APPS_TOOLS_LISTEN`), which admits app pods on that port alone (`aidenhq-kernel-apps`);
 - a page render (label `aidenhq.ai/renders-of`) reaches the public Internet, and an app's render also the app pods (each
   app's policy admits only its own renders); nothing reaches a render. An app with `internet: false` gets no public Internet
   in its render either: that render pod carries `aidenhq.ai/render-no-internet`, which the public-Internet policy leaves out;
@@ -236,7 +237,7 @@ live input into a running job (comments wait for the next turn), and a clone ref
 | `monitoring.namespaceSelector` | The scraper's namespace labels (empty: the namespace named `alloy`): it alone reaches `kernel:metrics`. |
 | `core.computeClass`, `core.nodeSelector`, `core.tolerations` | Where the core and trusted pods run (kernel, Paperclip, board, gate, apps-mcp, claude-box, module services incl. Postgres via kube-render, trusted apps via kube-runtime), as `jobs.*` does for agent jobs; untrusted apps use the `jobs` placement, and one that needs the data volume (a named volume, bind mount or file-backed secret) is refused at deploy, since the volume pins it to the core node. A refusal applies only where the job and core placements differ. Changing core placement on a live instance first needs every pod that mounts the data volume stopped (pause scales module services only: Paperclip, board, gate, apps-mcp, claude-box and volume-backed apps too), the volume detached from the old node, then everything restored on the new placement. Empty: the cluster's own scheduling. |
 | PVC `data` | `helm.sh/resource-policy: keep` and `argocd.argoproj.io/sync-options: Delete=false,Prune=false`: neither Helm nor Argo CD deletes the instance's data. |
-| Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
+| Service `kernel` | `admin 3120` (`/healthz`, `/readyz`), `signin 3129`, `backplane 3130`, `box 8200`, `apps-tools 3133` (an app's own calls, `AIDENHQ_APPS_TOOLS_LISTEN`), `gateway 8201`, `metrics 9464` (`AIDENHQ_METRICS_LISTEN`). |
 | Services `paperclip:3100`, `board:3121/3122`, `gate:8080` (`http`), `apps-mcp:8090` | The control plane, the board, the one ingress target and the apps connection. The kernel's pod is labelled `app.kubernetes.io/component: kernel`. |
 
 ## Running it

@@ -155,9 +155,7 @@ test("maintainer_repos: an old key (a pull-request duty included) fails the comp
   assert.throws(bad({ repo: "acme/app", issues: false }), /issues \(it is now fixes\)/);
   assert.throws(bad({ repo: "acme/app", preset: "full" }), /preset \(removed: set triage and features\)/);
   assert.throws(bad({ repo: "acme//tools" }), /settings.maintainer_repos: .*repo must be owner\/name/);
-  // The SDK source accepts it before the services' 0.5.35 pins: compile holds it until they read it, or one entry stops every Maintainer tool.
-  assert.throws(bad({ repo: "acme/app", triage_cap_per_author_day: 3 }), /triage_cap_per_author_day can't be set yet: .*SDK 0\.5\.35/);
-  assert.doesNotThrow(bad({ repo: "acme/app", features: true, fix_label: "fix", fixes: false }));
+  assert.doesNotThrow(bad({ repo: "acme/app", features: true, fix_label: "fix", fixes: false, triage_cap_per_author_day: 10 }));
 });
 
 test("listed repos: the Maintainer's list and Ship's, the Maintainer's only while its module is on; code review's never", () => {

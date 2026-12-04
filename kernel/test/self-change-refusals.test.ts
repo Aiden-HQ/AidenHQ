@@ -39,7 +39,7 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   // An untrusted agent's row: refused, whatever its grants say.
   g.agents[RC].isolation = "untrusted";
   writeFileSync(k.grantsFile, JSON.stringify(g));
-  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /an untrusted agent changes nothing about itself/);
+  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /an untrusted agent changes no settings/);
   delete g.agents[RC].isolation;
   writeFileSync(k.grantsFile, JSON.stringify(g));
   // A run of an event routine read outside text: its self_change is refused before any branch, even with no range bound
@@ -48,7 +48,7 @@ test("V2: every self-change refusal comes before any branch; the live grants row
   k.records.db.prepare("INSERT OR REPLACE INTO jobs (id, routine) VALUES ('job-chaser', 'review-chaser-watch')").run();
   g.routine_events = { "r-watch": { key: "review-chaser-watch", agent: RC, live: true, selector: { connection: "github", resource: ["acme/widgets"], kind: ["issues.opened"] } } };
   writeFileSync(k.grantsFile, JSON.stringify(g));
-  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /a run fired by events changes nothing about its agent/);
+  await refused("chaser", [{ kind: "rules", agent: "review-chaser", text: "# Review Chaser\n\nYou chase reviews, twice a week.\n" }], /a run fired by events changes no settings/);
   assert.deepEqual(branches(), before);
   assert.equal(applies().length, n0);
   g.routine_events = {};

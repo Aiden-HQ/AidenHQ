@@ -158,7 +158,7 @@ const servedAccount = (r: unknown) => {
   return typeof v === "string" && v ? v : undefined;
 };
 
-export function createProxy({ whoami, grants = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
+export function createProxy({ whoami, grants = () => ({}), appTasks = () => ({}), appCalls = () => undefined, connections, asserter, resolver, secret, writes, needs = () => undefined, live = () => undefined, served, shadows = () => false, socketTimeoutMs, log = () => {}, notice = () => {} }: {
   whoami: Whoami; connections: () => Record<string, Connection>; asserter: Asserter; resolver: Resolver; secret: (name: string) => string; writes?: Writes;
   /** A listed connection's tools this agent may use now; undefined: not a listed connection (its frozen grant alone decides). */
   live?: (agent: string, connection: string) => Set<string> | undefined;
@@ -166,6 +166,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
   served?: (connection: string) => { tools: Listed[] } | undefined;
   /** The grants table's agents: whom the fast chat lane may speak for (identity.ts laneCaller). */
   grants?: () => Record<string, Grant>;
+  /** The grants table's apps (owning agent id, app task): the lane on a viewer's app thread acts on that app task. */
+  appTasks?: () => Record<string, { owner?: unknown; task?: unknown } | undefined>;
   /** An app's `calls:` as the grants table holds them now (undefined: no such app): an approved app write re-checks them. */
   appCalls?: (app: string) => Record<string, string[]> | undefined;
   /** A name a compiled definition holds: a listed row under it is another connection, so its live grant never certifies this one. */
@@ -277,7 +279,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
       else {
         who = await whoami(callerToken);
         const lane = req.headers["x-aidenhq-lane-agent"];
-        if (lane !== undefined) who = laneCaller(who, String(lane), grants());
+        const app = req.headers["x-aidenhq-lane-app"];
+        if (lane !== undefined) who = laneCaller(who, String(lane), grants(), app === undefined ? undefined : String(app), appTasks());
       }
     } catch (e) {
       log("proxy", { connection, outcome: (e as { code?: string }).code ?? "denied_unknown_caller", ms: Date.now() - t0 });
@@ -325,7 +328,6 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
         // Every write is a record: a tool mapped to a kind goes to its executor's lifecycle; any other write/destructive tool is conn.tool, forwarded below.
         const routed = writes ? writes.kindOf(connection, tool) : undefined;
         const key = (params?._meta as { idempotency_key?: unknown } | undefined)?.idempotency_key;
-        if (routed && app && routed !== CONN_TOOL) return refuse(-32602, `${connection}.${tool} is a write kind's tool, which apps don't call`);
         if (routed && app && !(typeof key === "string" && IDEMPOTENCY.test(key))) return refuse(-32602, "an app's write carries _meta.idempotency_key (8-128 of A-Z, a-z, 0-9, _ . : -), the same on every retry of that write");
         if (routed) {
           // `pending`: the record this answer leaves pending (its id on PENDING_HEADER), so a client never reads pending from text.
@@ -336,9 +338,20 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
             res.writeHead(200, { "content-type": "application/json", ...mark }).end(JSON.stringify({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], ...(isError ? { isError: true } : {}) } }));
           };
           const own = (text: string) => (untrusted ? fence(text, source(tool)) : text);
+          // An app's record goes on every answer (a lost one still names it); its retry under a key already used never runs again
+          // nor poses as the tool's own answer: the record's status says how it went.
+          const repeated = (r: Rec & { repeat?: true }) => {
+            if (app) res.setHeader(RECORD_HEADER, r.id);
+            if (!r.repeat) return false;
+            res.setHeader(REPEAT_HEADER, "1");
+            const st = appStatus(r);
+            reply(JSON.stringify(st), false, st.state === "pending" ? r : undefined);
+            return true;
+          };
           try {
             if (routed !== CONN_TOOL) {
-              let r = await writes!.request(who, { kind: routed, args: params?.arguments ?? {} });
+              let r: Rec = await writes!.request(who, { kind: routed, args: params?.arguments ?? {}, ...(app ? { idem: key as string, via: `${connection}.${tool}` } : {}) });
+              if (repeated(r)) return;
               if (r.state === "claimed") r = await writes!.wait(r.id, timeout * 1000);
               if (r.tier === 0 && r.outcome) return reply(own(r.outcome.text), !r.outcome.ok);
               if (r.tier === 0) return reply(`${pendingText(r)}\n(still running past the tool timeout)`, false, r);
@@ -349,16 +362,8 @@ export function createProxy({ whoami, grants = () => ({}), appCalls = () => unde
             const named = params?._meta && typeof params._meta === "object" && !Array.isArray(params._meta) ? (params._meta as { task?: unknown }).task : undefined;
             if (named !== undefined && !(typeof named === "string" && /^[A-Za-z0-9_.:-]{1,100}$/.test(named))) return refuse(-32602, "_meta.task must be a task id");
             const filed = await writes!.fileTool(who, connection, tool, params?.arguments ?? {}, who.task ?? "", named as string | undefined, app ? key as string : undefined);
+            if (repeated(filed)) return;
             rec = filed;
-            if (app) res.setHeader(RECORD_HEADER, rec.id);
-            // An app's retry under a key already used: never run again, never posing as the tool's own answer; the record's status says how it went.
-            if (filed.repeat) {
-              const r = rec;
-              rec = undefined;
-              res.setHeader(REPEAT_HEADER, "1");
-              const st = appStatus(r);
-              return reply(JSON.stringify(st), false, st.state === "pending" ? r : undefined);
-            }
             // A carded record (a repeat of an earlier call) is never forwarded here: the kernel replays it once, approved.
             if (rec.outcome) return reply(own(rec.outcome.text), !rec.outcome.ok);
             if (rec.state !== "claimed" || rec.tier > 0) return reply(pendingText(rec), false, rec);

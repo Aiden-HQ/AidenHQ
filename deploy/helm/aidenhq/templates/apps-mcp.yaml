@@ -67,6 +67,8 @@ spec:
             - { name: WAREHOUSE_POINTS_FILE, value: /aidenhq/config/points/warehouse.json }
             - { name: PAPERCLIP_URL, value: "http://paperclip:3100" }
             - { name: AIDENHQ_KERNEL_URL, value: "http://kernel:3130" }
+            # Where an app that calls connections reaches the kernel's apps listener (its policy, kube-runtime.ts, admits that port alone).
+            - { name: AIDENHQ_APPS_TOOLS_URL, value: "http://kernel.{{ .Release.Namespace }}.svc:3133" }
             - { name: AIDENHQ_MODULE, value: apps-platform }
             - { name: GIT_CONFIG_COUNT, value: "1" }
             - { name: GIT_CONFIG_KEY_0, value: safe.directory }

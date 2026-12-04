@@ -11,7 +11,7 @@ Intake's service has already settled most items in code: automated mail and bots
 ## The loop
 
 1. `routine_events` page by page (`next` until `done`). Each event names a batch (`data.batch`). After you finish every batch on a page, call `routine_events` again with `ack` set to that page's `next`.
-2. For each batch: `intake_items` with its `batch`, then again with `after` set to `next` until `done`. An item has `item` (its id), `conversation` (its task marker without `source:`), `connection`, `resource`, `kind`, `author`, `author_name`, `at`, `url`, `labels`, `data`, `text` and, when its conversation already has one, `open_task`.
+2. For each batch: `intake_items` with its `batch`, then again with `after` set to `next` until `done`. An item has `item` (its id), `conversation` (its task marker without `source:`), `connection`, `resource`, `kind`, `author`, `author_name`, `at`, `url`, `labels`, `data`, `text`, `answered` (with `answered_at`) when the owner wrote in its conversation after it, and, when its conversation already has one, `open_task`. An item marked `answered` is settled in code as `nothing` even if you record `owner` for it: the ask it carries has been answered.
 3. Decide each item (below). Open a full thread (`gmail_read_thread`, `slack_read_thread`, the chat reads) only for an item that may need someone, or when `truncated` says the text is cut.
 4. `intake_decide` once per batch with every item's outcome, before you ack the page that named it.
 5. Finish the run with a count line, e.g. "3 batches, 41 items: 35 nothing, 3 owner tasks, 1 for a teammate, 1 note, 1 alert". `task_finish` on your run task.

@@ -11,8 +11,8 @@
 //   Test user:     /.auth/api/test-session/{check, redeem} (the gate's test listener, server-side, with gate_board_secret): a
 //                  canary cookie → its live session, and a one-time handoff code → that session's cookie. Both refuse with no
 //                  settings.edge.test_user; the listener itself is the gate's, never this one.
-//   Requests:      /.auth/api/app-request/{new, mine}, /.auth/api/app-feedback/new (the gate, with the visitor's verified
-//                  email): in-app requests.
+//   Requests:      /.auth/api/app-request/{new, mine, one} (the gate, with the visitor's verified email): the app's intake
+//                  (an ask, an action, an access request or a feedback signal) and the visitor's own items.
 // No admin route is here: no page, no approval, no account admin.
 import type { IncomingMessage, RequestListener, ServerResponse } from "node:http";
 import { AccountError, type Accounts, type GateInfo } from "./accounts.ts";
@@ -126,7 +126,7 @@ export function createSignin(o: { accounts: Accounts; hosts: string[]; gate: () 
         const f = fields(input, { code: str(16, 200), host: str(1, 253), state: STATE });
         return json(res, 200, await o.accounts.test.redeem({ code: f.code, host: f.host, state: f.state }));
       }
-      if (path.startsWith("/.auth/api/app-access/") || path.startsWith("/.auth/api/app-request/") || path === "/.auth/api/app-feedback/new") {
+      if (path.startsWith("/.auth/api/app-access/") || path.startsWith("/.auth/api/app-request/")) {
         if (req.method !== "POST") return json(res, 405, { error: "method not allowed" });
         if (!o.hosts.includes(String(req.headers.host ?? "").toLowerCase()) || !o.accounts.fromGate(req)) return json(res, 403, { error: "only the gate" });
         const email = str(0, 200);
@@ -146,12 +146,17 @@ export function createSignin(o: { accounts: Accounts; hosts: string[]; gate: () 
             return json(res, 200, await apps.setDefault(f.by, f.app, f.role));
           }
           case "app-request/new": {
-            const f = fields(input, { email, app, text: trimmed(1, 4000), context: str(0, 500) }, ["context"]);
-            return json(res, 200, apps.request(f.app, f.email, f.text.trim(), f.context));
+            const kind = (v: unknown) => v === "ask" || v === "action" || v === "access" || v === "feedback";
+            const f = fields(input, { email, app, kind, text: trimmed(1, 4000), context: str(0, 500), action: (v) => typeof v === "string" && /^[a-z][a-z0-9_]{1,40}$/.test(v), inputs: (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v) }, ["text", "context", "action", "inputs"]);
+            // Each kind carries exactly its own fields.
+            const shape = { ask: ["text"], action: ["action"], access: ["text"], feedback: [] }[f.kind as "ask"];
+            const extra = { ask: ["context", "action", "inputs"], action: ["text", "context"], access: ["action", "inputs"], feedback: ["text", "context", "action", "inputs"] }[f.kind as "ask"];
+            if (shape.some((k) => !(k in f)) || extra.some((k) => k in f)) return json(res, 400, { error: "bad request" });
+            return json(res, 200, await apps.request(f.app, f.email, { kind: f.kind, ...(f.text !== undefined ? { text: f.text.trim() } : {}), ...(f.context !== undefined ? { context: f.context } : {}), ...(f.action !== undefined ? { action: f.action, inputs: f.inputs ?? {} } : {}) }));
           }
-          case "app-feedback/new": {
-            const f = fields(input, { email, app });
-            return json(res, 200, apps.notify(f.app, f.email));
+          case "app-request/one": {
+            const f = fields(input, { email, app, id: str(1, 40) });
+            return json(res, 200, apps.one(f.app, f.email, f.id));
           }
           case "app-request/mine": {
             const f = fields(input, { email, app });

@@ -109,7 +109,7 @@ export function sender(d: {
       // text to sign), and an agent must never send from the owner's account without one: refused here, before a card, so the
       // agent learns why. Approval re-plans the record, so a forward queued before this rule never runs either. A module filing
       // for itself is no agent and keeps its forward.
-      if (req.requester?.kind === "run" && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
+      if ((req.requester?.kind === "run" || req.requester?.kind === "app") && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
       const chat = canon(a.chat_id);
       refuseExcluded(chat);
       // The forward's source is a chat the owner may not read: its stored words can't be shown in a card or forwarded.

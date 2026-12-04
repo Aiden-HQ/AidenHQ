@@ -70,3 +70,41 @@ test("an ordered list never doubles the entry a removal kept", async () => {
   expect(value).toEqual(["b", "c", "new"]);
   el.remove();
 });
+
+// The kit's flush (the host's ui/flush, sent before Save): a debounced edit still in its timer runs now, its proposal is posted in
+// order, and flush resolves only after that proposal's answer has come back, so the host's Save reads the value on screen.
+test("flush runs a pending debounced edit and waits for its proposal's answer", async () => {
+  // A parent stand-in that is the page's host: every tools/call it receives is held until the test answers it.
+  const held: any[] = [];
+  (globalThis as any).parent = { postMessage: (m: any) => { if (m.method === "tools/call") held.push(m); } };
+  const k = new Function(`${kit}\nreturn { flush, editor, inOrder, tool };`)() as {
+    flush: () => Promise<void>;
+    editor: (k: object) => HTMLElement;
+    inOrder: (fn: () => Promise<unknown>) => Promise<unknown>;
+    tool: (name: string, args: unknown) => Promise<unknown>;
+  };
+  const proposed: unknown[] = [];
+  const set = (v: number) => void k.inOrder(async () => { await k.tool("maintainer_configure", { days: v }); proposed.push(v); });
+  const el = k.editor({ kind: "num", label: "Days", f: "acme|no_reply_days", value: 1, set });
+  document.body.append(el);
+  const input = el as HTMLInputElement;
+  input.value = "14";
+  input.dispatchEvent(new Event("input"));
+  // Still in the 200 ms debounce: nothing is proposed yet.
+  expect(held).toHaveLength(0);
+  expect(proposed).toEqual([]);
+
+  let done = false;
+  const flushed = k.flush().then(() => (done = true));
+  await new Promise((r) => setTimeout(r, 20));
+  // The edit ran and its proposal reached the host, but no answer has come: flush must still wait.
+  expect(held).toHaveLength(1);
+  expect(done).toBe(false);
+  // Answering it lets the queue drain, and flush resolves.
+  window.dispatchEvent(new MessageEvent("message", { data: { jsonrpc: "2.0", id: held[0].id, result: { structuredContent: {} } }, source: (globalThis as any).parent }));
+  await flushed;
+  expect(done).toBe(true);
+  expect(proposed).toEqual([14]);
+  el.remove();
+});
+

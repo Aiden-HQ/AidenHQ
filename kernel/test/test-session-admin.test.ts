@@ -45,11 +45,11 @@ test("the test user is a plain user, never an admin, and its session opens neith
   assert.equal(await accounts.gateSession({ headers: { host: HOST.signin, "x-forwarded-proto": "https", cookie: `__Host-better-auth.session_token=${token}` } }, HOST.signin), null);
   assert.equal(await accounts.gateSession({ headers: { host: HOST.app, "x-forwarded-proto": "https", cookie: `__Host-better-auth.session_token=${token}` } }, HOST.app, HOST.app), null);
   // App access resolves the test user as a member of the named app only: never admin, and blocked everywhere else, so its
-  // page's own POST /.aidenhq/notify is the gate's handler and not a refusal.
+  // page's own feedback signal (POST /.aidenhq/ask) reaches the intake and is not a refusal.
   assert.equal(accounts.apps.effectiveRole(APP, EMAIL), "member");
   assert.equal(accounts.apps.effectiveRole("other", EMAIL), "blocked");
-  assert.equal(accounts.apps.notify(APP, EMAIL).ok, true);
-  assert.throws(() => accounts.apps.notify("other", EMAIL), /isn't shared with you/);
+  assert.equal((await accounts.apps.request(APP, EMAIL, { kind: "feedback" })).status, "open");
+  await assert.rejects(accounts.apps.request("other", EMAIL, { kind: "feedback" }), /isn't shared with you/);
   // The gate's account map never carries the test user: no admin row, no board. An ordinary account change writes it.
   await accounts.test.revoke({ sessionId: m.id });
   const owner = await accounts.setup("owner@example.com", "Owner");
