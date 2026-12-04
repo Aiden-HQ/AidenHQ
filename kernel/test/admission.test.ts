@@ -14,6 +14,8 @@ import { createJobTools } from "../src/jobtools.ts";
 function setup({ capacity = 12, spend = () => [], launch = async () => {}, grants: g, routineKey = undefined, routineKnown = undefined, provider = OPENROUTER_ACTIVE, paused = undefined } = {}) {
   const db = new DatabaseSync(":memory:");
   const facts = openFacts(db);
+  // `capacity` is a number, or a function of the test's own state to switch the computers' room mid-test.
+  const cap = typeof capacity === "function" ? capacity : () => capacity;
   const jobs = createJobs({ db, cfg: {}, cp: {}, mayDispatch: () => false, log: () => {}, boxWrap: "" });
   const grants = g ?? {
     "agent-1": { key: "acme-crew", tools: { slack: ["search"], tasks: ["create"] }, models: ["acme/m1", "acme/m2"], model: "acme/m1", effort: "high", skills: [{ id: "engineering.write-code", dir: "/x" }], routines: { digest: { model: "acme/m2", effort: "low" } } },
@@ -36,7 +38,7 @@ function setup({ capacity = 12, spend = () => [], launch = async () => {}, grant
   const origins = {};
   const adm = createAdmission({
     nextTurn: createJobTools({ db, secret: () => "s", engines: () => [] }),
-    db, facts, grants: () => grants, capacity: () => capacity, pool: createPool({ capacity: () => capacity, checkCapacity: () => capacity, agentLive: () => db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running')").get().n }), spend: (...a) => spend(...a),
+    db, facts, grants: () => grants, capacity: cap, pool: createPool({ capacity: cap, checkCapacity: cap, agentLive: () => db.prepare("SELECT COUNT(*) AS n FROM jobs WHERE state IN ('admitted', 'running')").get().n }), spend: (...a) => spend(...a),
     kinds: () => ({ "tasks.create_task": { module: "tasks", floor: 1, tools: ["tasks.create"] }, "slack.post": { module: "slack", floor: 1, tools: ["slack.post"] }, "tasks.now": { module: "tasks", floor: 0, tools: ["tasks.create"] }, "github.pr": { module: "github", floor: 0, tools: [] }, "kernel.apply": { module: "kernel", floor: 1, tools: [] } }),
     mayDispatch: (module, agent) => module === "acme-dispatch" && agent !== "agent-3",
     cp: { task: async (id) => (tasks[id] ? { id, identifier: id.toUpperCase(), assigneeAgentId: tasks[id], status: "todo", ...origins[id] } : undefined) },
@@ -93,6 +95,44 @@ test("at capacity or at the agent's max_parallel → 429 and the wake stays clai
   await roomy.adm.admit("acme-dispatch", req(roomy.wake("w2", "task-4", "agent-2")));
   await assert.rejects(roomy.adm.admit("acme-dispatch", req(roomy.wake("w3", "task-5", "agent-2"))), (e) => e.status === 429 && e.code === "max-parallel");
   assert.deepEqual(roomy.facts.forTask("task-5").filter((f) => f.type === "job.held").map((f) => f.data.reason), ["max_parallel"]);
+});
+
+test("a hold's reason that comes back after another one is recorded again; the same reason twice is one fact", async () => {
+  let computers = 2;
+  let pause;
+  const { adm, wake, facts } = setup({ capacity: () => computers, paused: () => pause });
+  await adm.admit("acme-dispatch", req(wake("other-1", "task-3", "agent-2")));
+  await adm.admit("acme-dispatch", req(wake("other-2", "task-4", "agent-2")));
+  // One wake, held again on each retry (a refused admission leaves it claimed for the dispatcher).
+  const w = wake("w1", "task-1", "agent-1");
+  const held = () => assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429);
+  await held(); // every computer taken
+  computers = 12;
+  pause = () => ({ kind: "instance" }); // room, but the provider is paused
+  await held();
+  computers = 2;
+  pause = undefined; // capacity comes back to a reason recorded earlier on this wake
+  await held();
+  await held(); // a retry with no change writes nothing more
+  assert.deepEqual(facts.forTask("task-1").filter((f) => f.type === "job.held").map((f) => f.data.reason), ["capacity", "provider_paused", "capacity"]);
+});
+
+test("a rearmed wake records the reason it is held again, even one from before its re-arm", async () => {
+  // A routine run's wake is dropped while held at capacity, then re-armed (wakes.ts rearmRoutine moves its `at` forward) for a
+  // member while capacity is still full: the new episode's hold is a new fact, not a duplicate of the earlier one, because
+  // work.ts only reads holds at or after the wake's `at`.
+  let computers = 2;
+  const { adm, wake, facts, db } = setup({ capacity: () => computers });
+  await adm.admit("acme-dispatch", req(wake("other-1", "task-3", "agent-2")));
+  await adm.admit("acme-dispatch", req(wake("other-2", "task-4", "agent-2")));
+  const w = wake("w1", "task-1", "agent-1");
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429);
+  // The run is rerouted (the row dropped), then re-armed for its new agent now: same reason, a new episode.
+  await new Promise((r) => setTimeout(r, 5));
+  db.prepare("UPDATE wakes SET at = ? WHERE key = ?").run(Date.now(), w);
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429);
+  await assert.rejects(adm.admit("acme-dispatch", req(w)), (e) => e.status === 429); // an unchanged retry still writes nothing
+  assert.deepEqual(facts.forTask("task-1").filter((f) => f.type === "job.held").map((f) => f.data.reason), ["capacity", "capacity"]);
 });
 
 test("the task cap or the install limit used up → 429 and no job", async () => {
