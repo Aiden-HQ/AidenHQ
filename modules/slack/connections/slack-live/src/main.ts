@@ -390,7 +390,10 @@ const queue = kernelQueue(db, store, (e) => attest(e, agentPosted));
 // Slack people are read by the gap pass (daily, and on its first pass): the live socket classifies a mention of another bot from
 // the last read of src_slack.users, refreshed here while the socket runs.
 const readBots = async () => {
-  if (!sources || !botIdentity.team) return;
+  if (!sources) return;
+  // ignore: the identity is loaded again on the next pass; nothing can be read before it is known
+  await botIdentity.load().catch(() => undefined);
+  if (!botIdentity.team) return;
   const r = await sources.pool.query(`SELECT user_id, is_bot FROM src_slack.users WHERE team_id = $1 AND is_bot IS NOT NULL`, [botIdentity.team]);
   rememberBots(r.rows as { user_id: string; is_bot: boolean | null }[]);
 };
@@ -490,6 +493,9 @@ const listen = async () => {
   }
   listenError = undefined;
   clearInterval(listenRetry);
+  // The workspace's bots are read before any event can arrive, so a mention of another bot is flagged from the first one.
+  // ignore: a failed read leaves the last known bots; the interval retries it
+  await readBots().catch(() => undefined);
   socket = startSocket({ appToken, ...envelopeDeps(), onState: (s) => void (socketState = s) });
 };
 let listenRetry: ReturnType<typeof setInterval> | undefined;
