@@ -10,7 +10,7 @@ You are the owner's own Claude, building a first version in AidenHQ's format. It
 
 Phases:
 
-1. **Understand.** Brainstorm: who it is for, what they do in it, what "done" looks like. Write the plan's outline back to the owner.
+1. **Understand.** Create the build record that the Apps page shows: `app_build_update` with `name`, `title`, `does`, `task` (create one with `create_task`); keep it current with each phase below (`stage`: plan, design, build, live). Brainstorm: who it is for, what they do in it, what "done" looks like. Write the plan's outline back to the owner, publish it as a Primer document the owner can comment on, and send `plan_url`. Set `stage` as you move: design while the owner picks a wireframe, build while you build (`pr` once opened), live once it runs.
 2. **Look first.** The facts pages (the last pages of this guide) list the instance's existing apps and teammates. If one fits, propose extending it instead and stop unless the owner still wants a new one.
 3. **Research.** Prior art, and the data available: the sources' columns, `source_sample` rows, the connection tools it would call (read or write).
 4. **Design.** Write the plan (below), then wireframes the owner can see (HTML mockups rendered locally, or as an artifact), checked against the design-system guidelines and checklist in this guide. The owner picks one.

@@ -57,7 +57,7 @@ agents:
     image: agent-base
     connections:
       owner_channel: [ notify ]
-      apps: [ app_list, app_status, app_view, app_check, web_view ]
+      apps: [ app_list, app_status, app_view, app_check, web_view, app_build_update ]
       github?: [ github_whoami, github_issue_read, github_search_issues ]
       # fleet_catalog: which agent owns an app, so a redesign or a review brings that agent in.
       paperclip_tasks: [ task_current, task_get, task_comments, task_files, task_file_read, task_search, task_list, task_approvals, task_team, task_delegate, task_comment, task_handoff, task_block, task_cancel, task_file_upload, task_finish, fleet_catalog ]
