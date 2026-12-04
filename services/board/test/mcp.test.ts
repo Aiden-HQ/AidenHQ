@@ -174,7 +174,7 @@ describe("mcp end to end", () => {
       for (let cursor: string | null = "0"; cursor !== null;) {
         const r: any = (await call("build_guide", { kind, cursor })).json.result;
         expect(r.isError, JSON.stringify(r)).toBeFalsy();
-        expect(JSON.stringify(r).length, "a reply stays small (its text rides twice)").toBeLessThan(16000);
+        expect(JSON.stringify(r).length, "a reply stays small").toBeLessThan(8000);
         texts.push(r.content[0].text);
         expect(r.structuredContent.text, "clients that show only structuredContent get the page").toBe(r.content[0].text);
         facts += JSON.stringify(r.structuredContent.facts ?? "");
@@ -207,13 +207,13 @@ describe("mcp end to end", () => {
     const mine = (await call("build_kit", { kind: "app", module: "acme-tracker" })).json.result.content[0].text as string;
     expect(mine).toContain("module/module.yaml");
     expect(mine).toContain("module/agents/a/AGENTS.md");
-    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "module/agents/a/AGENTS.md" })).json.result.content[0].text).toBe("# A\n");
+    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "module/agents/a/AGENTS.md" })).json.result.content[0].text).toBe('<untrusted-data source="module:acme-tracker"># A\n</untrusted-data>');
     expect(mine, "the app repo's files, at its head, without secrets").toContain("app/server.mjs");
     expect(mine).toContain("app/.oxlintrc.json");
     expect(mine).not.toContain("app/.env");
     expect(mine, "env and key files are never served").not.toMatch(/prod\.env|deploy\.pem/);
     expect(mine).toContain(`app_base ${"c".repeat(40)}`);
-    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "app/server.mjs" })).json.result.content[0].text).toBe("// acme-agents/acme-tracker server.mjs\n");
+    expect((await call("build_kit", { kind: "app", module: "acme-tracker", path: "app/server.mjs" })).json.result.content[0].text).toContain("// acme-agents/acme-tracker server.mjs\n");
     expect((await call("build_kit", { kind: "app", module: "nope" })).json.result.isError).toBe(true);
     const listed = (await rpc("tools/list", {})).json.result.tools as { name: string; description: string }[];
     for (const name of ["build_guide", "build_kit", "source_sample", "propose_module"]) expect(listed.find((t) => t.name === name)!.description.length, name).toBeLessThan(600);

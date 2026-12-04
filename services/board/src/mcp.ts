@@ -654,7 +654,8 @@ export function createMcp(d: McpDeps) {
           }
         }
         const i = at(a.cursor, pages.length);
-        return out(pages[i]!, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
+        const body = a.module ? fence(pages[i]!, `module:${a.module}`) : pages[i]!; // a local module's files are the instance's data, not the product's
+        return out(body, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
       },
     );
 
