@@ -11,6 +11,7 @@ import { promisify } from "node:util";
 import { brotliCompress, constants as zlibConstants, gzip } from "node:zlib";
 import type { Logger } from "pino";
 import { z } from "zod";
+import { agentWithRole, designTokens, promptTemplate } from "./build-guide.js";
 import { handbook, history } from "./agent-handbook.js";
 import { PauseSchema, RoutinePauseSchema, setAgentPaused } from "./agent-pause.js";
 import { teammateReach, type ReachPoint } from "./reach.js";
@@ -653,6 +654,41 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     }
     log.info({ issue: issue.identifier, changes: changes.map((c) => c.kind) }, "settings change filed");
     return { identifier: issue.identifier, task: issue.id, ...filed, ...(unchecked.length ? { unchecked } : {}) };
+  }
+
+  /**
+   * The owner's Claude proposes a local module (MCP propose_module): filed on a settings task of its own (the plan fenced in its
+   * description) and handed to the kernel, which checks and compiles it and files the card the AI reviewer decides. The same
+   * proposal again reuses its task (the kernel answers with the same card).
+   */
+  async function proposeModule(body: { name: string; base: string; files: Record<string, string>; plan: string; app_files?: Record<string, string>; app_delete?: string[]; app_base?: string }) {
+    const credential = await ownerCredential();
+    if (!credential) throw new HttpError(401, "sign in");
+    const key = `module-proposal:${createHash("sha256").update(JSON.stringify([body.name, body.base, body.plan, Object.entries(body.files ?? {}).sort(), Object.entries(body.app_files ?? {}).sort(), body.app_delete ?? [], body.app_base ?? null])).digest("hex")}`;
+    const ctx = await context();
+    const kept = store.meta(key);
+    // ignore: an unreadable task is made again
+    const earlier = kept ? await pc.issue(kept).catch(() => undefined) : undefined;
+    const reuse = earlier && !["cancelled", "done"].includes(String(earlier.status)) ? earlier : undefined;
+    const label = await labelNamed(ctx, SETTINGS_LABEL, "#7048e8");
+    const issue = reuse ?? (await pc.createIssue({ title: `New module ${String(body.name).slice(0, 60)}`, description: `The owner's own Claude proposed the local module ${String(body.name).slice(0, 60)}. Its plan is in the module (PLAN.md) once the kernel has checked it, and on the card.`, status: "todo", priority: "medium", assigneeUserId: ctx.me, labelIds: [label.id] }));
+    store.setMeta(key, issue.id);
+    try {
+      const r = await records.proposeModule(issue.id, body, credential);
+      log.info({ issue: issue.identifier, module: body.name, record: r.record }, "module proposed");
+      return { identifier: issue.identifier, task: issue.id, ...r };
+    } catch (e) {
+      if (!(e as { refused?: boolean }).refused) {
+        // ignore: the note is best effort; the error thrown below tells the caller
+        await pc.addComment(issue.id, `**Outcome unknown:** ${String((e as Error).message).slice(0, 300)}. The kernel may still have filed this module.`).catch(() => {});
+        throw new HttpError(502, `couldn't tell whether the module was filed (${issue.identifier}): ${String((e as Error).message).slice(0, 300)}`);
+      }
+      // ignore: the note is best effort; the error thrown below tells the caller
+      await pc.addComment(issue.id, `**Not filed:** ${String((e as Error).message).slice(0, 500)}`).catch(() => {});
+      // ignore: the cancel is best effort; the error thrown below tells the caller
+      await pc.updateIssue(issue.id, { status: "cancelled" }).catch(() => {});
+      throw new HttpError(422, `not filed: ${(e as Error).message}`);
+    }
   }
 
   // Agent activity (Paperclip runs).
@@ -2934,6 +2970,63 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       handle: async (_m, body) => fileSettingsChange(parse(ChangesSchema, body).changes),
     },
     {
+      // The owner's Claude's build tools and the Build in Claude button (docs/design/build-in-claude.md): the copied prompt's template,
+      // the agents that build (found by role), the instance's facts, and a few real rows of a source view.
+      method: "GET",
+      path: /^\/api\/build\/prompt$/,
+      handle: async () => ({ template: promptTemplate() }),
+    },
+    {
+      method: "GET",
+      path: /^\/api\/apps\/([a-z][a-z0-9-]{1,30})\/logs$/,
+      handle: async (m) => appsApi<{ logs: string }>(`/internal/apps/${m[1]}/logs?tail=100`, { auth: true, timeoutMs: 20_000 }).catch((e: Error) => { throw new HttpError(502, e.message); }),
+    },
+    {
+      method: "GET",
+      path: /^\/api\/build\/builders$/,
+      handle: async () => {
+        const { compiled, grants } = readSources(settingsFiles());
+        return { app: agentWithRole("app-requests", grants as never, compiled as never), teammate: agentWithRole("kernel.architect", grants as never, compiled as never) };
+      },
+    },
+    {
+      method: "GET",
+      path: /^\/api\/build\/facts$/,
+      handle: async () => {
+        const { compiled } = readSources(settingsFiles());
+        const unavailable: string[] = [];
+        const [base, sources, apps] = await Promise.all([
+          records.moduleBase().catch((e: Error) => (unavailable.push(`base: ${e.message.slice(0, 120)}`), null)),
+          appsApi<{ sources: unknown[] }>("/internal/source-views", { auth: true, timeoutMs: 15_000 }).then((r) => r.sources, (e: Error) => (unavailable.push(`sources: ${e.message.slice(0, 120)}`), [] as unknown[])),
+          appsApi<{ name: string; owner?: string; state?: string }[]>("/internal/status").then((r) => r.map((a) => ({ name: a.name, owner: a.owner ?? null, state: a.state ?? null })), (e: Error) => (unavailable.push(`apps: ${e.message.slice(0, 120)}`), [])),
+        ]);
+        const connections = Object.entries((compiled?.mcp_servers ?? {}) as Record<string, { tools?: { read?: string[]; write?: string[]; destructive?: string[] } }>).map(([name, c]) => ({ name, read: c.tools?.read ?? [], write: [...(c.tools?.write ?? []), ...(c.tools?.destructive ?? [])] }));
+        return { base, sources, connections, apps, tokens: designTokens(), unavailable };
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/api\/build\/app-files$/,
+      handle: async (_m, body) => {
+        const b = parse(z.object({ repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/), path: z.string().max(300).optional() }).strict(), body);
+        return records.appFiles(b.repo, b.path).catch((e: Error) => { throw new HttpError(422, e.message); });
+      },
+    },
+    {
+      method: "POST",
+      path: /^\/api\/build\/sample$/,
+      handle: async (_m, body) => {
+        const b = parse(z.object({ source: z.string().min(1).max(40), view: z.string().min(1).max(60), limit: z.number().int().min(1).max(10).default(5) }).strict(), body);
+        return appsApi("/internal/source-sample", { auth: true, timeoutMs: 20_000, body: b }).catch((e: Error) => { throw new HttpError(422, e.message.replace(/^refused: /, "")); });
+      },
+    },
+    {
+      // The owner's Claude's module proposal (MCP propose_module, docs/design/build-in-claude.md): the kernel checks and files it.
+      method: "POST",
+      path: /^\/api\/modules\/propose$/,
+      handle: async (_m, body) => proposeModule(parse(ProposeSchema, body)),
+    },
+    {
       // A local module's share preview (docs/design/sharing.md): exactly what would leave the instance, where, and what blocks it.
       // Saving it is a settings change of kind share (above), bound to this answer's digest, source, repo, ref and base.
       method: "POST",
@@ -4036,6 +4129,8 @@ const SaveSchema = z.object({
   revision: z.number().int().optional(),
 }).strict();
 
+/** propose_module's body: the kernel checks every field again (kernel/src/module-proposal.ts); this only keeps the shape. */
+const ProposeSchema = z.object({ name: z.string().max(60), base: z.string().max(64), files: z.record(z.string().max(300), z.string().max(450_000)), app_files: z.record(z.string().max(300), z.string().max(450_000)).optional(), app_delete: z.array(z.string().max(300)).max(200).optional(), app_base: z.string().max(64).optional(), plan: z.string().max(20_000) }).strict();
 function parse<T extends z.ZodType>(schema: T, body: unknown): z.infer<T> {
   const r = schema.safeParse(body);
   if (!r.success) throw new BadRequest(r.error.issues.map((i) => (i.path.join(".") === "guide" && i.code === "too_big" ? `guide: the pasted docs are over ${GUIDE_MAX.toLocaleString("en-US")} characters; shorten them` : `${i.path.join(".") || "body"}: ${i.message}`)).join("; "));

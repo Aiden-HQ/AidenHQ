@@ -23,6 +23,7 @@ import { appSharingChanges, authorityDiff, inputLine } from "../../scripts/compi
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
+import { branchNameOf, branchOf, checkProposal, ProposalRefused, proposalHash } from "./module-proposal.ts";
 import { APPS_MOVE, type Requester } from "./records.ts";
 import { APPS_FILE, appsOf, moveApps as moveFiles } from "../../scripts/compiler/apps-move.ts";
 
@@ -544,6 +545,12 @@ type SettingsDeps = {
   filed: (task: string) => boolean;
   write: (w: Write) => Promise<{ sha: string }>;
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
+  /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
+  proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
+  /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
+  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }, task: string) => Promise<{ id: string; tier: number; state: string }>;
+  /** An app's own repository at its default branch (app-repo.ts): its head, its files, one file's text. */
+  appRepo?: ReturnType<typeof import("./app-repo.ts").createAppRepo>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
   /** The active model provider's id (provider.json): its module is never turned off while it is the active one. */
@@ -552,6 +559,15 @@ type SettingsDeps = {
   providerModule?: (id: string) => string | undefined;
   log?: (msg: string, f?: Record<string, unknown>) => void;
 };
+
+/** Every file under `root` as paths relative to it; none when it isn't there. (The tree is checked out from git without symlinks, so a link never reaches a proposal's file list or is replaced.) */
+function filesUnder(root: string, rel = ""): string[] {
+  if (!existsSync(join(root, rel))) return [];
+  return readdirSync(join(root, rel), { withFileTypes: true }).flatMap((e) => {
+    const at = rel ? `${rel}/${e.name}` : e.name;
+    return e.isDirectory() ? filesUnder(root, at) : [at];
+  });
+}
 
 /** An instance tree compiled as this host compiles it (the staged compiler's own inputs, scripts/compiler/inputs.ts), without the marketplace browse listing: validating a change needs none of its remote reads. */
 export const compileTree = (product: string, dir: string) => compile(product, dir, loadInputs(product));
@@ -667,6 +683,80 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("settings change filed", { task: issue.identifier, kinds: typed.map((c) => c.kind), record: r.id, tier: r.tier, ...(requester ? { agent: requester.key } : {}) });
     return { record: r.id, tier: r.tier, state: r.state, sha };
   }
+  /**
+   * The owner's own Claude proposes a local module (propose_module): a bounded set of text files under `modules/<name>/`, checked
+   * (module-proposal.ts), written on the instance's main at the base it names and compiled before and after, then filed as one
+   * kernel.apply the AI reviewer decides, like any local module. The sign-in is checked (a fresh authorization) but never decides
+   * the card. The same content again is the same card; different content closes the module's open card and files a new one.
+   * The plan is written into the module as PLAN.md, so the card, the reviewer and the owning agent all read it.
+   */
+  /** One proposal per module at a time: the lookup of its open cards, the filing and the closing of the old ones are one step. */
+  const proposing = new Map<string, Promise<unknown>>();
+  async function proposeModule(taskId: unknown, body: unknown, credential?: unknown) {
+    const name = String((body as { name?: unknown } | null)?.name ?? "");
+    // ignore: the earlier proposal's own caller got its error; this one only waits for its turn
+    const turn = (proposing.get(name) ?? Promise.resolve()).catch(() => undefined).then(() => proposeOne(taskId, body, credential));
+    proposing.set(name, turn);
+    try { return await turn; } finally { if (proposing.get(name) === turn) proposing.delete(name); }
+  }
+  async function proposeOne(taskId: unknown, body: unknown, credential?: unknown) {
+    if (credential === undefined) refuse("sign in again: a module is proposed only in the owner's own sign-in");
+    const { issue } = await ownerTask(taskId, credential);
+    const lists = d.proposals ?? refuse("modules can't be proposed on this kernel");
+    let p;
+    try { p = checkProposal(body); } catch (e) { if (e instanceof ProposalRefused) refuse(e.message); throw e; }
+    if ("PLAN.md" in p.files) refuse("PLAN.md: written by the kernel from `plan`; leave it out");
+    const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
+    const hash = proposalHash(p);
+    const branch = branchOf(p.name, hash);
+    const earlier = lists.list().filter((r) => branchNameOf(r.branch) === p.name);
+    const again = earlier.find((r) => r.branch === branch && ["review", "owner", "approved", "claimed", "done"].includes(r.state));
+    if (again) return { record: again.id, tier: again.tier, state: again.state, sha: again.sha, existing: true };
+    const { base } = await d.main([]);
+    if (base !== p.base) refuse(`the instance's main is ${base}, not ${p.base}: read build_guide again and propose on that commit`);
+    const dir = mkdtempSync(join(tmpdir(), "aidenhq-module-"));
+    try {
+      await d.tree(base, dir);
+      const root = join(dir, "modules", p.name);
+      const had = filesUnder(root);
+      const compiledAt = (what: string) => { try { return compileTree(d.product, dir); } catch (e) { return refuse(`${what}: ${(e as Error).message}`); } };
+      const before = compiledAt(`the instance doesn't compile at ${base.slice(0, 12)}`);
+      const row = before.catalog.find((m: Dict) => m.name === p.name);
+      if (row && row.tier !== "local") refuse(`${p.name} is already ${row.tier === "official" ? "an official" : "a marketplace"} module: pick another name`);
+      let named: unknown;
+      try { named = YAML.parse(p.files["module.yaml"]!)?.name; } catch (e) { refuse(`module.yaml doesn't parse: ${(e as Error).message.split("\n")[0]}`); }
+      if (named !== p.name) refuse(`module.yaml's name is ${JSON.stringify(named)}, not ${p.name}`);
+      const files = new Map<string, string | null>(had.map((f) => [`modules/${p.name}/${f}`, null]));
+      for (const [rel, text] of Object.entries({ ...p.files, "PLAN.md": `${p.plan.trim()}\n` })) files.set(`modules/${p.name}/${rel}`, text);
+      for (const [f, t] of files) {
+        if (t === null) rmSync(join(dir, f), { force: true });
+        else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
+      }
+      compiledAt("it doesn't compile");
+      // The app's code goes to its own repo (the module's `own_repo`) as a reviewed pull request; filed first, so a refusal files no card.
+      let app: { record: string; tier: number; state: string } | undefined;
+      if (p.appFiles || p.appDelete) {
+        const repo = ((YAML.parse(p.files["module.yaml"]!)?.apps ?? []) as Dict[]).map((a) => a?.own_repo).find((r) => typeof r === "string");
+        if (!repo) refuse("app_files: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
+        const publish = d.publishApp ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
+        const appHead = await (d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)")).head(String(repo));
+        // An existing repository is changed against the head the proposer read; a new one has none.
+        if (appHead === undefined && (p.appBase || p.appDelete?.length)) refuse(`app_base and app_delete: ${repo} doesn't exist yet: send only app_files`);
+        if (appHead !== undefined && p.appBase !== appHead) refuse(`app_base: ${repo} is at ${appHead}${p.appBase ? `, not ${p.appBase}` : " and app_base wasn't sent"}: read its files with build_kit (module) and propose against that head`);
+        const r = await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: Object.entries(p.appFiles ?? {}).map(([path, text]) => ({ path, text })), ...(p.appDelete?.length ? { delete: p.appDelete } : {}), ...(appHead ? { base: appHead } : {}) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`));
+        app = { record: r.id, tier: r.tier, state: r.state };
+      }
+      const ident = String(issue.identifier ?? taskId).toLowerCase();
+      const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `module: ${p.name} (${issue.identifier ?? taskId})\n\nProposed by the owner's own Claude (propose_module) on ${issue.identifier ?? taskId}; written by the kernel from the files it sent, which compile. The plan is modules/${p.name}/PLAN.md.` });
+      const r = await d.file({ repo, branch, sha }, taskId as string);
+      // The old card closes only once the new one stands, so a refused re-proposal leaves the old one to decide.
+      for (const o of earlier) if (["review", "owner", "approved"].includes(o.state) && lists.close(o.id, `superseded: ${p.name} was proposed again as ${r.id} (${ident})`)) d.log?.("module proposal superseded", { module: p.name, record: o.id, by: r.id });
+      d.log?.("module proposed", { task: issue.identifier, module: p.name, record: r.id, tier: r.tier });
+      return { record: r.id, tier: r.tier, state: r.state, sha, ...(app ? { app } : {}) };
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
   /** The Library's install plan of a catalog entry: the instance at main with the install written in, compiled as this host compiles it, and what it hands out, bound by a digest. `settings`: values for its settings with no default.
    * A marketplace module whose services build from its source: the plan names the exact source each builds from (its build folder's content hash at that commit), so a new builder or host rebuilds it with no save. */
   async function libraryPlan(entry: unknown, settings: unknown = {}) {
@@ -780,7 +870,12 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("apps.yaml move filed", { record: r.id, tier: r.tier, apps: names.length });
     return r;
   }
-  return Object.assign(apply, { asAgent, ownerTask, moveApps, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
+  return Object.assign(apply, { asAgent, ownerTask, moveApps, proposeModule, head: async () => (await d.main([])).base,
+    appFiles: async (repo: unknown, path?: unknown) => {
+      if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) refuse("repo is owner/name");
+      const ar = d.appRepo ?? refuse("no GitHub code host here");
+      return path === undefined ? ar.files(repo as string) : ar.file(repo as string, String(path));
+    }, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
 function moduleSkillOwner(roots: string[]): (name: string) => string | undefined {

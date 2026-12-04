@@ -64,6 +64,7 @@ export function planParts(action: string, s: State) {
   if (action === "close") return (s.prs ?? []).map((p) => [closePart(p, s)]);
   if (action === "create_repo") return [[createRepoPart(s)]];
   if (action === "publish_module") return [[publishModulePart(s)]];
+  if (action === "publish_app") return [[publishAppPart(s)]];
   if (action === "retitle") return (s.prs ?? []).map((p) => [retitlePart(p, s)]);
   if (action === "approve" || action === "enqueue" || action === "repair" || action === "retarget") return (s.prs ?? []).map((p) => shipEffectParts(action, p, s));
   return [];
@@ -211,6 +212,17 @@ function createRepoPart(s: State) {
   return T(0, "create-repo", `creating ${repo} is a new private repository: it changes no code, settings or access elsewhere`);
 }
 
+/** publish_app: { repo, branch, … }, an app's code from the owner's own Claude: only a repo of the agents org (created when absent, named as create_repo names one), never the product or instance repo or one on this server. Tier 0: it only opens a pull request, which CI, code review and ship gate. */
+function publishAppPart(s: State) {
+  const repo = String(s.repo ?? "");
+  const name = repo.split("/")[1] ?? "";
+  if (!inAgentsOrg(repo, s)) return REJECT("outside-publish-app", `${repo.slice(0, 100)} is outside the agents org (${agentsOrgs(s).join(", ") || "none set"}): an app's code goes to a repo there`);
+  if (same(repo, s.productRepo) || same(repo, s.instanceRepo)) return REJECT("core-repo-publish", `${repo} is the product or instance repo`);
+  if (isLocal(repo)) return REJECT("local-publish", `${repo} is on this server: an app's repo is on GitHub`);
+  if (name.length > 63 || !NEW_REPO_NAME.test(name)) return REJECT("new-repo-name", `\`${name}\` isn't an app repository's name: lowercase letters, digits and single hyphens, starting with a letter, 63 at most`);
+  return T(0, "publish-app", `the owner's Claude's app code to ${repo} on a new branch, as a pull request that CI, code review and ship gate`);
+}
+
 /** publish_module: { repo, ref, base, … }, the owner's share of a local module (docs/design/sharing.md). Always the owner's (Tier 2, filed only by his save): never the product or instance repo, never a repo on this server, only owner/name. */
 function publishModulePart(s: State) {
   const repo = String(s.repo ?? "");
@@ -309,6 +321,7 @@ export function plan({ kind, args }: { kind: unknown; args?: unknown }, state: S
     ? Object.fromEntries((state.prs ?? []).map((p) => [`${p.repo}#${p.number}`, { repo: p.repo, ref: isLocal(p.repo) ? `change/${p.number}` : `pull/${p.number}`, commit: p.head ?? null, base_sha: p.base ?? null, base_branch: p.baseBranch ?? null }]))
     : action === "create_repo" ? { [String(state.repo)]: { repo: state.repo } }
     : action === "publish_module" ? { [`${state.repo} ${state.ref}`]: { repo: state.repo, ref: state.ref, commit: state.base } }
+    : action === "publish_app" ? { [`${state.repo} ${state.ref}`]: { repo: state.repo, ref: state.ref, commit: null } }
     // `base_branch` is the destination the plan read: a publish's open-PR lookup and its new PR's base both use it, so a
     // default-branch switch after approval makes the record stale rather than editing the PR into the new base.
     : Object.fromEntries((state.branches ?? []).map((b) => [`${b.repo} ${b.branch}`, { repo: b.repo, ref: b.branch, commit: b.sha ?? null, base_sha: b.base ?? null, base_branch: b.destination ?? b.defaultBranch ?? null }]));

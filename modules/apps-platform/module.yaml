@@ -88,6 +88,8 @@ writes:
 # configuration.
 codehost:
   fetch: { repos: [ "@agents/*", "@orgs" ] }
+  # snapshot: an app's own repo at its head, for the owner's Claude's build_kit (kernel/src/app-repo.ts).
+  snapshot: { repos: [ "@agents/*" ] }
   read: { repos: [ "*/*" ] }
   comment: { repos: [ "@agents/*" ] }
 generated_secrets:
@@ -131,6 +133,8 @@ agents:
       # wake_list: which of its `wake_at` wakes the 50-wake cap counts.
       owner_channel: [ notify ]
       chat_lane: [ wake_at, wake_list ]
+      # The app's one-page plan (A new app): reads, publishing the document and versions, thread replies.
+      primer?: [ primer_whoami, primer_resolve_url, primer_get_document, primer_get_version_content, primer_list_versions, primer_get_comments, primer_get_document_comments, primer_list_documents, primer_find_document, primer_get_doc, primer_create_document, primer_add_version, primer_reply_to_thread ]
       # fleet_catalog: who owns an app, and which modules are on (the ci module, before adding CI to a repo).
       paperclip_tasks: [ task_current, task_get, task_comments, task_search, task_list, task_approvals, task_create, task_comment, task_block, task_cancel, task_file_upload, task_finish, task_team, task_delegate, fleet_catalog, routine_events ]
     heartbeat: true
