@@ -14,6 +14,9 @@
 //   POST /v1/builds/app        one service image of a local module's app, built from the instance at that app's pin; anything
 //                              but that app's own context is refused. PUT /v1/builds/context is hosted only (else 404): Cloud
 //                              Build from an uploaded gzip tar (≤ 512 MiB unpacked); 422 its own build failure, 502 anything else.
+//   /v1/app-principal          GET: each app's task and owner. POST issue {app}: a new credential for an app that calls connections
+//                              (the old one stops at once), with its app task; POST revoke {app}. The token is a caller only on the
+//                              apps' listener (app-principal.ts), never here.
 //   POST /v1/compile/check     read-only: does the instance at a commit compile against `product`? 503 when it couldn't run.
 //   POST /v1/writes            any token naming the kind (writes.ts). GET /v1/writes/:id: own only (the board: any; the kind's
 //                              executor: its state); a stale one names its re-filing in `next`.
@@ -46,6 +49,7 @@ import type { Projects } from "./projects.ts";
 import { pipeline } from "node:stream/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import type { Asserter } from "./assert.ts";
+import type { AppPrincipal } from "./app-principal.ts";
 import type { Facts } from "./facts.ts";
 import type { Idle } from "./idle.ts";
 import type { Brake } from "./brake.ts";
@@ -196,6 +200,8 @@ export const ROUTES = [
   { method: "POST", path: "/v1/stop", auth: "board" },
   { method: "POST", path: "/v1/compile/check", auth: "module", role: "kernel.apply" },
   { method: "POST", path: "/v1/builds/app", auth: "module", role: "kernel.app-build" },
+  { method: "GET", path: "/v1/app-principal", auth: "module", role: "kernel.app-principal" },
+  { method: "POST", path: "/v1/app-principal/:op", auth: "module", role: "kernel.app-principal" },
   { method: "PUT", path: "/v1/builds/context", auth: "module", role: "kernel.app-build" },
   { method: "POST", path: "/v1/routing/:op", auth: "module+assertion", role: "kernel.routing" },
   { method: "POST", path: "/v1/settings/agent", auth: "module+assertion", role: "kernel.settings" },
@@ -300,9 +306,11 @@ function flowRead(flow: Flow, p: URLSearchParams) {
 /** The owner's connections from the form (listed-connections.ts), as main.ts wires them. */
 export type ConnectionsApi = { served(): unknown; list(): unknown; test(b: unknown): Promise<unknown>; refresh(b: unknown): Promise<unknown>; change(b: unknown, remove: boolean): Promise<unknown> };
 
-export function createBackplane({ connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
+export function createBackplane({ appPrincipal, connectionsApi, summon, projects, idle, facts, whoami, asserter, proxy, cp, boardCp, grantsFile, writes, records, channels, brake, notify, owner, modules = () => ({}), boardKey = () => "", reviews, reviewerKey = () => "", delegates, jobs, codehost, admission, outcomes, wakes, tasks, eventsKey = () => "", work, flow, taskStates, answers, repos = () => ({}), boardOrigin = () => "", graderToken = () => "", advisories = () => [], testSessions, accounts, checks, checkJobs, switching = () => false, activeProvider = () => "", jobTools, moduleTool, precheck, repoBundle, repoSnapshot, appToken, securityPrs, ownerRaw, lane, healthProbe, healthKey = () => "", connectionHealth, connectionState, settingsChange, compileCheck, appBuild, appContext, sharing, validate, routing, memory, events, boardApi: moduleBoardApi, signinApi, views, stateSecrets, log = () => {} }: {
   /** Flow's fact log (facts.ts): POST /v1/facts, and GET /v1/facts for incremental readers. */
   facts?: Facts;
+  /** Apps' own credentials and app tasks (app-principal.ts): /v1/app-principal. */
+  appPrincipal?: AppPrincipal;
   connectionsApi?: ConnectionsApi;
   /** Projects (projects.ts): a code host's new PR fills in its task's project. */
   projects?: Pick<Projects, "queue" | "touch">;
@@ -847,6 +855,18 @@ export function createBackplane({ connectionsApi, summon, projects, idle, facts,
           const b = await json(req, 200_000);
           if (typeof b.module !== "string" || !/^[a-z][a-z0-9-]{0,62}$/.test(b.module) || !b.settings || typeof b.settings !== "object" || Array.isArray(b.settings)) throw fail(400, "bad_request", "send {module, settings}");
           return send(res, 200, await validate(b.module, { settings: b.settings as Record<string, unknown> }));
+        }
+        case "GET /v1/app-principal": {
+          if (!appPrincipal) throw fail(503, "unavailable", "app principals are off");
+          return send(res, 200, { apps: appPrincipal.tasks() });
+        }
+        case "POST /v1/app-principal/:op": {
+          if (!appPrincipal) throw fail(503, "unavailable", "app principals are off");
+          const b = await json(req);
+          const app = typeof b.app === "string" ? b.app : "";
+          if (m[0] === "issue") return send(res, 200, appPrincipal.issue(app));
+          if (m[0] === "revoke") { appPrincipal.revoke(app); return send(res, 200, { ok: true }); }
+          throw fail(404, "not_found", "issue or revoke");
         }
         case "POST /v1/builds/app": {
           if (!appBuild) throw fail(503, "unavailable", "local app builds are off");

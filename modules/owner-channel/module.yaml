@@ -14,6 +14,8 @@ connections:
     auth: owner_channel_service_key
     tools:
       read: [ notify_recent ]
+      # app: no app calls these: each acts as, or reads for, the calling agent (kernel/src/app-principal.ts).
+      app: [ ]
       # notify_recent: what the owner was already told (a ledger, 14 days). Named: granted explicitly, not by `read`.
       named: [ notify_recent ]
       # notify: a message to the owner (decision, done, fyi, alert, digest, report); with `task`, the agent's reply on that chat.

@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
+import { ensureAppTasks, ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
 import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
 import { resumeQuietStart, routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
@@ -348,7 +348,7 @@ async function ensureRoutines(companyId: string, agents: Record<string, Obj>) {
   const setKeys = (k: Record<string, string>) => {
     for (const id of Object.keys(routineKeys)) delete routineKeys[id];
     Object.assign(routineKeys, k);
-    writeGrants(agents, reviewLogs, chatTasks);
+    writeGrants(agents, reviewLogs, chatTasks, appTasks);
   };
   const synced = await syncRoutines({
     api, companyId, plans, keys: { ...routineKeys }, step, onKeys: setKeys,
@@ -420,7 +420,7 @@ function appendRevs(table: Obj) {
 
 /** The grants table the kernel's tool proxy checks every caller against: Paperclip agent id -> {key, roles, tools, models, graded}. Keyed by id because agents can edit their own metadata. Written in place, never renamed (the board bind-mounts its directory). */
 /** The grants table's log tasks (task-scope.ts logTasks): only setup may change them, so the retired-agent sweep skips them. */
-type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: { chat_task?: string[]; review_log?: string[] } };
+type LogGrants = { agents?: Record<string, { review_log?: string; chat_task?: string } | undefined>; fleet_issues?: string; retired_logs?: { chat_task?: string[]; review_log?: string[] }; apps?: Record<string, { task?: string } | undefined> };
 const readGrantsTable = (): LogGrants & { routine_keys?: Record<string, string>; routine_events?: Record<string, Obj> } => {
   try {
     return JSON.parse(readFileSync(join(configDir, "grants", "grants.json"), "utf8"));
@@ -435,6 +435,7 @@ const logGrants = (): LogGrants => {
   const now = readGrantsTable();
   return {
     agents: { ...lastGrants.agents, ...now.agents },
+    apps: { ...lastGrants.apps, ...now.apps },
     fleet_issues: now.fleet_issues || lastGrants.fleet_issues,
     retired_logs: { chat_task: [...new Set([...(lastGrants.retired_logs?.chat_task ?? []), ...(now.retired_logs?.chat_task ?? [])])], review_log: [...new Set([...(lastGrants.retired_logs?.review_log ?? []), ...(now.retired_logs?.review_log ?? [])])] },
   };
@@ -443,7 +444,7 @@ const logGrants = (): LogGrants => {
 const routineKeys = { ...lastGrants.routine_keys };
 let routinesReady = false;
 
-function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, string> = {}, chatTasks: Record<string, string> = {}) {
+function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, string> = {}, chatTasks: Record<string, string> = {}, appTasks: Record<string, string> = {}) {
   if (!isWork) return;
   // A member's roles are its team record's, given at admission: the record alone holds them, so role lookups find the team.
   const table: Obj = { autonomy: cfg.autonomy ?? "off", agents: Object.fromEntries(Object.entries(agents).map(([key, a]) => [a.id, { key, roles: cfg.agents[key].member_of ? [] : cfg.agents[key].roles ?? [], tools: cfg.agents[key].enabled_tools ?? {}, ...grantEntry(key, cfg.agents[key], cfg.routines), rev: revOf(key), description: cfg.agents[key].description, ...(cfg.agents[key].delegate_to ? { delegate_to: cfg.agents[key].delegate_to } : {}), ...(cfg.agents[key].image ? { image: cfg.agents[key].image } : {}), ...(cfg.agents[key].isolation === "untrusted" ? { isolation: "untrusted" } : {}) }])) };
@@ -462,6 +463,9 @@ function writeGrants(agents: Record<string, Obj>, reviewLogs: Record<string, str
   if (after.length) table.routine_after_connect = Object.fromEntries(after);
   for (const [key, a] of Object.entries(agents)) if (reviewLogs[key]) table.agents[a.id].review_log = reviewLogs[key];
   for (const [key, a] of Object.entries(agents)) if (chatTasks[key]) Object.assign(table.agents[a.id], { chat_task: chatTasks[key], chat_tools: cfg.agents[key].chat?.tools ?? [] });
+  // Apps as callers (kernel/src/app-principal.ts): each app's owning agent, its app task and the tools its code calls, as compiled.
+  const apps = Object.entries<Obj>(cfg.apps ?? {}).filter(([n, a]) => appTasks[n] && agents[a.owner]).map(([n, a]) => [n, { owner: agents[a.owner]!.id, task: appTasks[n], ...(a.calls ? { calls: a.calls } : {}) }]);
+  if (apps.length) table.apps = Object.fromEntries(apps);
   for (const [key, a] of Object.entries(agents)) if (agentSkills(cfg, key).length) table.agents[a.id].skills = agentSkills(cfg, key);
   // retired_logs keeps a retired agent's log tasks named so the next sweep skips them (and retries a chat cancellation).
   const retired = carryRetiredLogs(lastGrants, new Set(Object.values(agents).map((a) => a.id)));
@@ -520,7 +524,8 @@ await dropOldSecrets(company.id);
 await ensureReportingLines(agents);
 const reviewLogs = await ensureReviewLogs({ api, companyId: company.id, step, holders, keys: Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => !x.member_of && x.roles?.includes("kernel.fleet-audit") && agents[k]).map(([k]) => k) });
 const chatTasks = isWork ? await ensureChatTasks({ api, companyId: company.id, step, holders, ownerName: cfg.owner_name, agents: Object.fromEntries(Object.entries<Obj>(cfg.agents ?? {}).filter(([k, x]) => x.chat && agents[k]).map(([k, x]) => [k, x.name])) }) : {};
-writeGrants(agents, reviewLogs, chatTasks);
+const appTasks = isWork ? await ensureAppTasks({ api, companyId: company.id, step, holders: Object.fromEntries(Object.entries<Obj>(cfg.apps ?? {}).filter(([, a]) => agents[a.owner]).map(([n, a]) => [n, agents[a.owner]!.id])) }) : {};
+writeGrants(agents, reviewLogs, chatTasks, appTasks);
 lap("tasks");
 // The directory hash setup last installed lives beside the grants table, so a post.js change without a version bump reinstalls.
 await ensureEventsPlugin({ api, step, pluginDir: join(repo, "services/paperclip-events"), stateFile: join(configDir, "grants", "paperclip-events-installed.json") }).catch((e) => fail(e.message));

@@ -11,6 +11,8 @@ import { verifyToken } from "./gateway/token.ts";
 export const connectorServed = (c: Connection | undefined) => Boolean(c && (c.remote || c.revision !== undefined));
 export type Grant = { key?: string; roles?: string[]; tools?: Record<string, string[]>; jobcaps?: string[]; [k: string]: unknown };
 export type Connection = { url: string; auth_secret: string; module: string; returns: "trusted" | "untrusted"; tools: { read: string[]; write: string[]; destructive: string[]; named?: string[]; unreviewed?: string[]; owner?: string[];
+    /** The tools an app may call (module.yaml `tools.app`); absent, its read tools (appTools). */
+    app?: string[];
     /** A sending tool's message-text argument, by tool: an agent's call is signed there (signature.ts). */
     signed?: Record<string, string> }; tool_timeout_s?: number;
   /** The module may make model calls billed to the caller of a tool call in flight (its manifest says so; off by default). */
@@ -23,10 +25,14 @@ export type Connection = { url: string; auth_secret: string; module: string; ret
   remote?: Record<string, unknown>;
   /** A listed connection's revision (listed-connections.ts): bumped by every owner change, bound into each write's record. */
   revision?: number };
+/** The tools of a connection an app may call: its manifest's `app` list, else its reads (a tool that reads the caller's agent is listed off there). */
+export const appTools = (c: Connection | undefined): Set<string> => new Set(c ? (c.tools.app ?? c.tools.read) : []);
 /** A read a job may hold on a connection (config/jobcaps.json): its tools. */
 export type Jobcap = { connection: string; tools: string[] };
 export type Identity = {
-  kind: "run" | "module";
+  kind: "run" | "module" | "app";
+  /** An app's own principal (app-principal.ts): only on the apps' listener, never on the backplane. */
+  app?: string;
   agent?: string; key?: string; name?: string; roles: string[];
   task?: string; run?: string; module?: string;
   /** A module: whoever presented its own token (`<module>_token`), not a connection's key (a module's connections each hold their own). */

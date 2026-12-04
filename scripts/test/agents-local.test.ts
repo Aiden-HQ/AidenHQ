@@ -80,3 +80,16 @@ test("local agents are validated like module agents, and can't take a module age
   assert.equal(hook.webhook_secrets, "x_s_webhook");
   assert.throws(() => compile(product, withAgents({ x: { routines: { s: { title: "S", agent: "x", description: "Go.", webhook: true, secrets_prefix: "meetings_meeting_scan_webhook" } } } })), /secrets_prefix is gone/);
 });
+
+test("an app's calls compile into its principal: only tools its connection lets apps call, owned by an agent", () => {
+  const app = (extra: object) => ({ x: { manifest: { apps: [{ name: "x-ui", owner: "x", repo: "acme/x", path: ".", ...extra }] } } });
+  const r = compile(product, withAgents(app({ calls: { slack_live: ["slack_owner"] } }), ["slack"]));
+  assert.deepEqual(r.paperclip.apps["x-ui"], { owner: "x", calls: { slack_live: ["slack_owner"] } });
+  // A read that acts for the calling agent, a connection that lists none for apps, a write kind's tool: refused.
+  assert.throws(() => compile(product, withAgents(app({ calls: { slack_live: ["slack_channel_context"] } }), ["slack"])), /isn't a tool slack_live lets apps call/);
+  assert.throws(() => compile(product, withAgents(app({ calls: { apps: ["app_list"] } }), ["slack"])), /isn't a tool apps lets apps call/);
+  assert.throws(() => compile(product, withAgents(app({ calls: { slack_live: ["slack_post"] } }), ["slack"])), /lets apps call/);
+  assert.throws(() => compile(product, withAgents({ x: { manifest: { apps: [{ name: "x-ui", owner: "nobody", repo: "acme/x", path: ".", calls: { slack_live: ["slack_owner"] } }] } } }, ["slack"])), /owner nobody to be an enabled agent/);
+  // No app joins the backplane.
+  assert.throws(() => compile(product, withAgents(app({ connects: ["paperclip"] }))), /connects: paperclip is gone/);
+});

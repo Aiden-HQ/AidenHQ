@@ -10,7 +10,7 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../../ops/vm/canary-net.sh");
-const WANT = "ahq-canary|false|10.231.6.0/24|10.231.6.1";
+const WANT = "ahq-canary|false|10.231.6.0/24|10.231.6.1|false";
 
 // docker and nft as shell functions, sourced through BASH_ENV: no executable files, no PATH or temp-dir mount can stop them.
 const standIn = (dir: string) => {
