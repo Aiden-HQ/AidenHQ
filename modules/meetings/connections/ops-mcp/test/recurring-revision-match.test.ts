@@ -868,4 +868,44 @@ describe("a recurring series document's revision resolves to its own occurrence"
       .get(doc.source_id) as { n: number };
     expect(onWeek1.n).toBe(0);
   });
+
+  it("does not fall back to the attached earlier occurrence when no occurrence fits the edit", async () => {
+    const env = makeEnv();
+    env.now.ms = Date.parse("2026-12-09T12:00:00+01:00");
+    const week1 = event({
+      id: "evt_series_w1",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-01T14:00:00+01:00",
+      end: "2026-12-01T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+      attachments: [
+        { title: "Product Weekly - Notes by Gemini", file_id: "drive_series_2", url: "https://docs.google.com/document/d/drive_series_2" },
+      ],
+    });
+    const week2 = event({
+      id: "evt_series_w2",
+      series_id: "series_x",
+      title: "Product Weekly",
+      start: "2026-12-08T14:00:00+01:00",
+      end: "2026-12-08T15:00:00+01:00",
+      attendees: people("Alice", "Bob", "Alex"),
+    });
+    const doc = env.app.meetings.storeDriveDocument({
+      file_id: "drive_series_2",
+      title: "Product Weekly - 2026/12/01 14:00 GMT+01:00 - Notes by Gemini",
+      modified_time: "2026-12-09T10:00:00+01:00",
+      version: "V2",
+      content: `${CONTENT}\nWritten the day after.`,
+    }) as { source_id: string };
+
+    const m = (await env.app.meetings.match({
+      source_id: doc.source_id,
+      calendar_status: "ok",
+      events: [week1, week2],
+      hints: { title_guesses: ["Product Weekly"], people: [] },
+    })) as { status: string; event_id?: string };
+
+    expect(m.event_id).not.toBe("evt_series_w1");
+  });
 });

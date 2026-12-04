@@ -715,12 +715,12 @@ export class MeetingService {
     const explicit = candidates.filter((c) => c.explicit_link);
     const soleExplicit = explicit.length === 1 ? explicit[0]! : undefined;
     // A file attached to an event is that meeting's document however much later it was written, but
-    // only while no other occurrence of the same series fits the edit time: then the edit belongs to
-    // the later occurrence and last week's note must not be overwritten.
+    // only while no other occurrence of the same series is offered: then the edit belongs to the later
+    // occurrence and last week's note must not be overwritten.
     const attached = (id: string): boolean => {
       if (!soleExplicit || id !== soleExplicit.event_id) return false;
       const series = eventsById.get(id)?.series_id;
-      return series === undefined || ![...edited].some((other) => other !== id && eventsById.get(other)?.series_id === series);
+      return series === undefined || !candidates.some((other) => other.event_id !== id && eventsById.get(other.event_id)?.series_id === series);
     };
     const keep = (c: ScoredCandidate): boolean => edited.has(c.event_id) || attached(c.event_id);
     // The title names another day than the edit: keep only the occurrences the edit time itself fits,
