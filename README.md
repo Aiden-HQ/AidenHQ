@@ -28,8 +28,7 @@ and keeps the list of what is open. Here is a day.
   that owns it, checks the result and tells you when it is done.
 - **It just works.** It fixes its own problems, learns from every correction and builds what's missing. The Fleet Steward
   unsticks stalled work, restarts or rolls back services and repairs the causes of needless interruptions; the DevOps
-  Engineer keeps your apps up; a "not right" becomes a rule, and agents propose changes to their own handbooks that an AI
-  reviewer checks; Engineers build a missing routine, skill, agent or app as a pull request on your instance repo, applied
+  Engineer keeps your apps up; a "not right" is recorded and can lead to a reviewed change to the agent's handbook, rules or skills; Engineers build a missing routine, skill, agent or app as a pull request on your instance repo, applied
   once it passes the review and approval your autonomy setting calls for.
 
 Connect your accounts first: each routine starts once the connections it needs are connected (see
