@@ -304,7 +304,7 @@ export function createReleaseTrain(o: TrainOptions) {
       if (!head) return;
       const { tip, green } = head;
       // A refusal is about the instance revision that was compiled, so it is rechecked when that revision is no longer main: any
-      // change to instance.yaml, apps.yaml, a local module or an agent's files moves the commit. instance.yaml's own text catches a
+      // change to instance.yaml, a local module or an agent's files moves the commit. instance.yaml's own text catches a
       // settings fix even before the push is seen; a tip refused for longer is checked again every half hour as a backstop.
       const movedInstance = s.refused?.instance ? (await o.github.tip(o.instanceRepo))?.tip : undefined;
       if (s.refused && s.refused.to === tip && (s.refused.text !== (instance ?? "") || (movedInstance !== undefined && movedInstance !== s.refused.instance) || Date.parse(now().toISOString()) - Date.parse(s.refused.at ?? "") >= 30 * 60_000)) {

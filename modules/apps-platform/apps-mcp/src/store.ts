@@ -1,4 +1,4 @@
-// Observations only (deploys, incidents). Desired state lives in git (the instance apps.yaml + config/apps.modules.yaml).
+// Observations only (deploys, incidents). Desired state is the compiled registry (config/apps.modules.yaml).
 import { openDb, tx } from "@aidenhq/sdk/sqlite";
 
 export interface Deploy {

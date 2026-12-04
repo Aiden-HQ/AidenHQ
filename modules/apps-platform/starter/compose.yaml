@@ -3,7 +3,7 @@ services:
   app:
     build: .
     restart: unless-stopped
-    # On deploy the platform sets the host port (left of the colon, on loopback) to the app's `port:` in apps.yaml, so
+    # On deploy the platform sets the host port (left of the colon, on loopback) to the app's `port:` in its module's `apps:` entry, so
     # leave it as is; the app listens on 8080 inside its container. Open and the tailnet route use the registry port.
     ports:
       - "127.0.0.1:8080:8080"

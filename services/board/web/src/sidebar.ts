@@ -25,7 +25,7 @@ export const settleableChat = (s: ShownState | null) => !isActive(s);
 export const anyLive = (rows: { state: ShownState | null }[]) => rows.some((r) => r.state?.kind === "working" || r.state?.reason === "job_queued");
 
 /**
- * The apps pinned into the nav (apps.yaml `panel`): links to each app's own https URL, or its local door when this browser
+ * The apps pinned into the nav (instance.yaml `apps.<name>.panel`): links to each app's own https URL, or its local door when this browser
  * can open one (`localDoors`, util.ts keepsSecureCookies), never frames (an app signs in at the gate).
  */
 export function panelsOf(apps: { name: string; panel?: string; url?: string }[], localDoors = false): { name: string; label: string; url: string }[] {

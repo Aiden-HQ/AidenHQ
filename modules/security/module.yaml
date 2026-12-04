@@ -154,7 +154,7 @@ services:
       data:
         - sbom:/sbom:ro # written by the host timer
         - cache:/cache
-        - registry:/registry:ro # the instance's apps.yaml, copied by scripts/compile.ts on every compile
+        - registry:/registry:ro # the compiled app registry, copied by scripts/compile.ts on every compile
       env:
         SBOM_DIR: /sbom
         GRYPE_DB_CACHE_DIR: /cache/grype-db
@@ -167,7 +167,7 @@ services:
         AGENTS_ORG: "${settings.agents_org}"
         AUDITOR_CF_ID_FILE: ${secrets.app_auditor_cf_client_id}
         AUDITOR_CF_SECRET_FILE: ${secrets.app_auditor_cf_client_secret}
-        # The instance's apps (agent-built, in the agents org); module apps such as the warehouse are product code.
+        # The instance's apps; only those whose repo is in the agents org are audited (the warehouse is product code).
         APPS_REGISTRY_FILES: /registry/apps.yaml
 # App Auditor's Cloudflare Access service token (from AppSec; empty = the App Auditor pass is off).
 generated_secrets:

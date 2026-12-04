@@ -8,7 +8,7 @@ import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { startLoops } from "./loops.js";
 import { openPrs, recordedOpenPrs, type OpenPr, type WarehouseRow } from "./open-prs.js";
 import { startPeople } from "./people.js";
-import { buildServer, refreshRegistry, type Board, type Caller } from "./mcp.js";
+import { buildServer, type Board, type Caller } from "./mcp.js";
 import { appsExecutor } from "./executor.js";
 import { serveExecutor } from "@aidenhq/sdk/executor";
 import { drainLoop, fileStore, flushEvents, kernelEvents } from "@aidenhq/sdk/event-send";
@@ -16,13 +16,13 @@ import { createPlatform, type AppsEvent } from "./platform.js";
 import { kubeRuntime } from "./kube-runtime.js";
 import { kubeClient } from "./kube.js";
 import { resolveOwnImage } from "./self-image.js";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { dirname, join, posix } from "node:path";
 import { show } from "./git.js";
 import { MANIFEST_FILE, parseManifest } from "./manifest.js";
 import { githubApi, startPreviews } from "./previews.js";
-import { bootRegistry, inAgentsOrg } from "./git.js";
+import { inAgentsOrg } from "./git.js";
 import { codeHostOps, isLocal, localChanges, localRepos, localRoot, readFleetOrg, readOrgs, withLocal } from "./codehost.js";
 import { previewApp, previewName } from "./previews.js";
 import { appsReader, appsReaderIdentity, bearerIs } from "./readers.js";
@@ -37,10 +37,8 @@ const file = (n: string): string => (process.env[`${n}_FILE`] ? readFileSync(pro
 const jsonEnv = <T>(n: string, d: T): T => { const v = process.env[n]; if (!v) return d; try { return JSON.parse(v) as T; } catch { throw new Error(`${n} is not JSON: ${v.slice(0, 80)}`); } };
 
 const repoDir = need("REPO_DIR");
-// The instance checkout (the apply's): read for instance.yaml only. apps.yaml (agent-created apps) is read and written in
-// apps-mcp's own clone of the instance (registryDir), committed to main through the code host's commit op (else pushed with the deploy key).
+// The instance checkout (the apply's): read for instance.yaml and a local module's app source only.
 const instanceDir = need("INSTANCE_DIR");
-const registryDir = "/data/registry";
 const appsData = need("APPS_DATA");
 const internalToken = file("APPS_INTERNAL_TOKEN");
 if (!internalToken) throw new Error("APPS_INTERNAL_TOKEN(_FILE) is required");
@@ -74,8 +72,7 @@ const eventDrain = drainLoop(() => flushEvents(eventOutbox, kernelLog.post, (r) 
 
 const p = createPlatform(
   {
-    registryPath: `${registryDir}/apps.yaml`,
-    modulesRegistryPath: `${repoDir}/config/apps.modules.yaml`,
+    registryPath: `${repoDir}/config/apps.modules.yaml`,
     appsData,
     secretsDir: process.env.APPS_SECRETS_DIR ?? "/secrets/apps",
     hostSecretsDir: need("APPS_HOST_SECRETS_DIR"),
@@ -85,7 +82,7 @@ const p = createPlatform(
     urlBase: process.env.APPS_URL_BASE ?? "",
     edgeDir: process.env.APPS_EDGE_DIR ?? "/edge",
     healthImage: helperImage,
-    git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}), sshCommand: "ssh -i /secrets/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/tmp/known_hosts" },
+    git: { appsData, gitDir: "/data/git", productDir: repoDir, instanceDir, orgs, ...(agentsOrg ? { agentsOrg } : {}), ops, ...(codehost ? { localRoot: codehost } : {}), ...(hosted ? { productRemote: true } : {}) },
     buildLocalImage: kernelBuilder(kernelUrl, serviceKey),
     ...(kube ? { kube, buildContext: contextBuilder(kernelUrl, serviceKey) } : {}),
     gateFile: `${repoDir}/config/gate.json`,
@@ -105,12 +102,6 @@ const p = createPlatform(
   log,
 );
 const jwks = kernelJwks();
-// An https github.com registry is fetched and committed through the code host's ops (git.ts); any other URL (the instance
-// checkout's origin) over SSH with the deploy key.
-const repo = { dir: registryDir, pushUrl: process.env.REGISTRY_PUSH_URL || (agentsOrg ? `https://github.com/${agentsOrg}/aidenhq-instance.git` : execFileSync("git", ["-C", instanceDir, "config", "--get", "remote.origin.url"], { encoding: "utf8" }).trim()) };
-// A fetch that fails after its retries serves the registry already on disk (/data/registry survives a recreate), and the
-// reconcile loop's beforeTick retries it in the background. Only a first boot with no registry yet fails closed.
-await bootRegistry(p.cfg.git, repo.dir, repo.pushUrl);
 
 // In-app requests and app roles (app_requests, app_role_set…) go to the kernel, which holds the accounts and app access
 // (lean 3g): POST /v1/apps/<op> on the backplane with this module's own token (its service key).
@@ -151,13 +142,12 @@ const readerIdentity = appsReaderIdentity(kernelUrl);
 // Nothing is published to the host: only containers on the compose network reach this port. /internal/* is the board's and
 // watcher's API, and the reads of a module holding apps.read; the one write (a stateful deploy, already approved in
 // chat) needs the internal token, which agents and modules don't have.
-let reconcile: () => Promise<void> = async () => undefined; // set once the loops start
 const http = createServer(async (req, res) => {
   let url: URL;
   try { url = new URL(req.url ?? "/", "http://localhost"); } catch { return void res.writeHead(400).end(); }
   try {
-    // No app of the owner's yet (a module's own, like the warehouse, doesn't count): `state: "empty"`, so routines that need apps (module.yaml `needs: [apps]`) wait (kernel/src/routine-needs.ts).
-    if (url.pathname === "/healthz") return send(res, 200, { ok: true, ...(p.apps().some((a) => !a.module) ? {} : { state: "empty" }) });
+    // No app of the owner's yet (an official module's own, like the warehouse, doesn't count; a local module's does): `state: "empty"`, so routines that need apps (module.yaml `needs: [apps]`) wait (kernel/src/routine-needs.ts).
+    if (url.pathname === "/healthz") return send(res, 200, { ok: true, ...(p.apps().some((a) => !a.module || a.source === "instance") ? {} : { state: "empty" }) });
     if (url.pathname === "/internal/status" && req.method === "GET") return send(res, 200, p.apps().map((a) => p.cached(a)));
     // The apps node's login link is a bearer secret: the board's internal token only.
     if (url.pathname === "/internal/apps-node" && req.method === "GET") return internalAuthorized(req) ? send(res, 200, p.nodeState()) : send(res, 401, { error: "unauthorized" });
@@ -272,7 +262,7 @@ const http = createServer(async (req, res) => {
       run: (network, script, input, timeout, before) => p.canaryRun(network, script, input, timeout, before),
       log: (o) => log.info(o, "app_page_canary"),
     });
-    const server = buildServer(p, caller, repo, reconcile, board, canary);
+    const server = buildServer(p, caller, board, canary);
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
     res.on("close", () => {
       void transport.close();
@@ -299,7 +289,7 @@ for (const sig of ["SIGTERM", "SIGINT"] as const)
       process.exit(0);
     });
   });
-reconcile = startLoops(p, log, () => refreshRegistry(p.cfg.git, repo.dir, repo.pushUrl));
+startLoops(p, log);
 // Preview deploys of open PRs on agents-org app repos and of open change requests on this server's (previews.ts): their own
 // loop, with the code host's ops for GitHub repos and the read-only mount for local ones.
 if (agentsOrg || codehost)
