@@ -15,7 +15,7 @@ afterEach(() => {
   unstubAllGlobals();
 });
 
-const page: PageRow = { id: "m-test", title: "Maintainer", icon: "modules", order: 0, module: "maintainer" };
+const page: PageRow = { id: "m-test", title: "Maintainer", icon: "modules", order: 0, module: "maintainer", write_tools: ["maintainer_configure"] };
 const ok = (body: unknown) => ({ ok: true, status: 200, text: async () => JSON.stringify(body) });
 const change = (value: number) => ({ structuredContent: { _aidenhq: { settings_change: [{ kind: "setting", key: `acme|no_reply_days`, value }] } } });
 
@@ -328,5 +328,46 @@ test("Save saves nothing when a settings tool's first answered call is the refus
   await act(async () => save.click());
   await settle();
   expect(calls).toEqual(["call 1", "call 14"]);
+  expect(el.textContent).toContain("refused");
+});
+
+// A page may have more than one write tool. A refused edit from one whose first call is the refused one, while the bar still shows
+// an earlier tool's proposal, must not be saved: the class comes from the page's write_tools, not from what has proposed so far.
+test("Save saves nothing when a different write tool's first call is the refused edit", async () => {
+  const two: PageRow = { ...page, write_tools: ["maintainer_configure", "maintainer_settings"] };
+  const saved: unknown[] = [];
+  stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+    if (path === "/api/settings/changes") return ok({ changes: [] });
+    if (path === "/api/agents/roster") return ok({ roster: [] });
+    if (path.startsWith("/api/pages/m-test/secrets")) return ok({ maps: [] });
+    if (path === "/api/pages/m-test/call") {
+      const body = JSON.parse(init!.body!) as { name: string; arguments: { value?: number } };
+      if (body.name === "maintainer_settings") return ok({ result: { isError: true, content: [{ type: "text", text: "Refused: not a setting" }] } });
+      return ok({ result: change(body.arguments.value!) });
+    }
+    if (path === "/api/pages/m-test/save") { saved.push(1); return ok({ identifier: "chg-1" }); }
+    throw new Error(`unexpected ${path}`);
+  }));
+
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(ModuleView, { page: two, onSignIn: () => {} })));
+  const frame = el.querySelector("iframe") as HTMLIFrameElement;
+  const fake = fakeFrame();
+  Object.defineProperty(frame, "contentWindow", { configurable: true, get: () => fake.win });
+  const fromFrame = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data, source: fake.win as unknown as Window }));
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { flush: true } } }));
+  await settle();
+  // maintainer_configure proposes 1 (accepted); then maintainer_settings' first call is refused, as the page's latest edit.
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t0", method: "tools/call", params: { name: "maintainer_configure", arguments: { value: 1 } } }));
+  await settle();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: "t1", method: "tools/call", params: { name: "maintainer_settings", arguments: { value: 14 } } }));
+  await settle();
+  fake.on((m: any) => { if (m.method === "ui/flush") fromFrame({ jsonrpc: "2.0", id: m.id, result: {} }); });
+  const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save")!;
+  await act(async () => save.click());
+  await settle();
+  expect(saved).toEqual([]);
   expect(el.textContent).toContain("refused");
 });

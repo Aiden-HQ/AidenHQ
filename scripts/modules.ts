@@ -769,14 +769,18 @@ export function modulePages(pages: Obj[], connections: Obj, kinds: Obj = {}, dec
       if ((p.secret_maps as Obj[]).filter((x) => x.secret === m.secret).length > 1) fail(`${where}: secret_maps lists ${m.secret} twice`);
       if (new Set(m.fields.map((f: Obj) => f.name)).size !== m.fields.length) fail(`${where}: secret_maps ${m.secret} lists a field twice`);
     }
+    const write: string[] = [];
     for (const t of p.tools) {
       if (![...c.tools.read, ...c.tools.write].includes(t) || c.tools.destructive.includes(t)) fail(`${where}: ${t} isn't a read or write tool of ${p.connection}`);
+      // The board reads this: only a write tool can propose a settings draft, so only its refusal stops a Save (ModuleView.tsx).
+      if (c.tools.write.includes(t)) write.push(t);
       // The view route calls a tool directly; a tool routed into a write kind goes through its record, tier and executor instead.
       const kind = Object.keys(kinds).find((k) => kinds[k].tools?.includes(`${p.connection}.${t}`));
       if (kind) fail(`${where}: ${t} is write kind ${kind}'s, which a view can't call`);
       if (!t.startsWith(`${p.module.replace(/-/g, "_")}_`)) fail(`${where}: tool ${t} must be named ${p.module.replace(/-/g, "_")}_…`);
       name(t, p);
     }
+    p.write_tools = write;
     c.views = { ...c.views, [p.view]: [...p.tools] };
   }
   pages.sort((a, b) => a.order - b.order || a.id.localeCompare(b.id));
