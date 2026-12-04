@@ -617,7 +617,7 @@ export async function reconcileSince(relay: (team: string) => Api, ws: Workspace
 /** Runs the gap pass every `everyMs` (15 minutes), one at a time, over the workspaces slack-mcp lists (`workspaces`), read as the owner through `relay`; with none connected only removed ones are cleaned up. */
 export function startGapSync(store: SourceStore, relay: (team: string) => Api, workspaces: () => Promise<Workspaces>, log: Logger, replay: () => Replay, purged: (team: string) => Promise<void>, everyMs = 15 * 60_000): void {
   let warned = false;
-  SourceStore.schedule("src_slack gap sync", async () => {
+  SourceStore.schedule("src_slack gap pass", async () => {
     const ws = await workspaces();
     if (!ws.workspaces.length && !warned) log.warn("Slack isn't connected; src_slack gets nothing until Connect");
     warned = !ws.workspaces.length;
