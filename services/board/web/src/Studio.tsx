@@ -17,7 +17,7 @@ import "./apps.css";
 /** What the thread on the left needs from the board's frame. */
 export type ThreadProps = { mobile: boolean; crew: Assignee[]; faces: Assignee[]; prefix: string; go: (h: string) => void; toast: (t: string) => void };
 type AppsData = { apps: AppRow[]; builds?: BuildRow[]; error?: string };
-export type StudioKind = "app" | "teammate";
+type StudioKind = "app" | "teammate";
 
 /** What differs between an app's Studio and a hire's: where it sits, who builds it, and the words for it. */
 const KIND = {

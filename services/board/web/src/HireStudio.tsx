@@ -11,6 +11,9 @@ import { EmptyState, LinkButton } from "./ui";
 // thread open until the Architect's record exists, then the address moves to the hire's own name. A request that ends without a
 // record (it found an existing teammate, or was cancelled) says so, with the request one tap away.
 
+/** How long a hire that is live may take to appear on the roster. */
+const ADDED_WITHIN = 10 * 60_000;
+
 export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSignIn: () => void } & ThreadProps) {
   const { data, error, reload } = useQuery(QUERIES.teammateBuilds, onSignIn);
   const all = data?.builds ?? [];
@@ -21,14 +24,18 @@ export function HireStudio({ name, onSignIn, ...thread }: { name: string; onSign
   const [open, setOpen] = useState<boolean | undefined>();
   const look = useCallback(() => (asRequest && data ? void api.chat(name.toUpperCase()).then((c) => setOpen(c.open && !c.settled), () => undefined) : undefined), [asRequest, data, name]);
   useEffect(look, [look]);
-  // Once the hire is live the roster is read afresh (not the server's cached list): "on your team" is its word, unconfirmed until it answers.
+  // Once the hire is live the roster is read afresh (not the server's cached list) on every poll until the teammate shows. A teammate
+  // missing from it counts as removed only some minutes after the record went live (the apply that adds it may not have landed yet).
   const live = real?.stage === "live";
   const [here, setHere] = useState<boolean | undefined>();
-  useEffect(() => {
-    setHere(undefined);
-    if (live) void api.rosterFresh().then((r) => setHere(r.roster.some((a) => a.key === real?.name)), () => undefined);
-  }, [live, real?.name]);
-  usePoll(() => void Promise.all([reload(), look()]), 10_000);
+  const liveAt = real?.updated_at;
+  const checkRoster = useCallback(
+    () => (live && here !== true ? void api.rosterFresh().then((r) => setHere(r.roster.some((a) => a.key === real?.name) ? true : Date.now() - (liveAt ?? 0) > ADDED_WITHIN ? false : undefined), () => undefined) : undefined),
+    [live, here, real?.name, liveAt],
+  );
+  useEffect(() => setHere(undefined), [real?.name]);
+  useEffect(checkRoster, [checkRoster]);
+  usePoll(() => void Promise.all([reload(), look(), checkRoster()]), 10_000);
   // The address moves to the hire's name only while this Studio is the page (not under a task or run opened over it); the Studio itself is already on the hire's name.
   useEffect(() => void (byTask && byTask.name !== name && location.hash.replace(/^#\/?/, "") === `team/hire/${name}` && location.replace(`#/team/hire/${byTask.name}`)), [byTask, name]);
 
