@@ -1,6 +1,6 @@
-# The `title` check: the PR title is a Conventional Commit. It runs on every title edit as well as every push, so an edited
-# title re-posts this check on its own and never needs a full CI run. Each run reads the PR's current title, as data, so
-# whichever run finishes last reports the title the PR has now.
+# The `title` check, the one verdict on the PR title: a Conventional Commit. It runs on every title edit as well as every push,
+# so an edited title re-posts it. Each run reads the PR's current title, as data, so whichever run finishes last reports the
+# title the PR has now.
 name: title
 
 on:

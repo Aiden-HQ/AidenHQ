@@ -253,7 +253,7 @@ writes:
   enqueue: { args: schemas/enqueue.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit, base_branch, base_sha ], card: *card }
   # retarget: a stacked adopted PR whose base PR merged, onto the default branch (GitHub retargets it only when that branch is deleted).
   retarget: { args: schemas/retarget.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
-  # retitle: an adopted PR whose only red check is the title (the `policy` job's Conventional Commit check): the title alone, at the bound head and generation, filed by the PR's task Engineer with `aidenhq ship title`. A title is a judgement, so ship's loop never files one (only its module is named); plan.ts refuses any PR that isn't that adoption's, at its head.
+  # retitle: an adopted PR whose only red check is the title (the `title` check, a Conventional Commit): the title alone, at the bound head and generation, filed by the PR's task Engineer with `aidenhq ship title`. A title is a judgement, so ship's loop never files one (only its module is named); plan.ts refuses any PR that isn't that adoption's, at its head.
   retitle: { args: schemas/retitle.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }
   # repair: ship's deterministic repair of one adopted PR (its `ship-repair` check job, no model), written as the chosen GitHub actor (the App as one merge commit GitHub signs where installed).
   repair: { args: schemas/repair.json, floor: 0, filed_by: [ ship ], binds: [ repo, ref, commit ], card: *card }

@@ -111,7 +111,7 @@ function shipEffectPart(action: "approve" | "enqueue" | "repair" | "retarget", p
   return T(0, `ship-${action}`, `${ref}: adopted at generation ${p.ship.generation}, at its head \`${p.ship.expected.slice(0, 12)}\``);
 }
 
-/** retitle: an adopted PR's title, replaced so the `policy` job's Conventional Commit check can pass (no commit can fix it). Same adoption, generation and head binding as the other effects, but filed by the Engineer's `aidenhq ship title` (a title is a judgement: ship never invents one), so not `byShip`. */
+/** retitle: an adopted PR's title, replaced so the `title` check can pass (no commit can fix it). Same adoption, generation and head binding as the other effects, but filed by the Engineer's `aidenhq ship title` (a title is a judgement: ship never invents one), so not `byShip`. */
 function retitlePart(p: Pr, s: State): Part {
   const ref = `${p.repo}#${p.number ?? "?"}`;
   if (same(p.repo, s.instanceRepo)) return REJECT("core-repo-merge", `${ref} is the instance repo: it changes only through apply`);
