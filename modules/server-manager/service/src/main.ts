@@ -193,7 +193,7 @@ function startSchedule() {
         if (!pending) continue;
         try {
           const task = await kernelWrites.holder(m.name, await holderAgent()).catch(() => "");
-          await kernelWrites.file("server-manager.reboot", { machine: m.name }, task || undefined);
+          await kernelWrites.file("server-manager.reboot", { machine: m.name, pending_id: pending }, task || undefined);
           consent.markFiled(m.name, pending);
         } catch (e) {
           log("a deferred reboot did not file", { machine: m.name, err: String((e as Error).message ?? e).slice(0, 200) });

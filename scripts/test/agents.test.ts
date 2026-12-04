@@ -82,7 +82,7 @@ test("the Fleet Steward's grants: reads, its predecessors' writes and settling s
   // Roster merge 5.3 (Fleet Ops, Agent Coach, Librarian). It reads every agent's evidence (fleet-audit), so it must never
   // gain a write that reaches outside the fleet: product bugs go to the Maintainer. Inside the fleet it settles stuck work
   // (fleet-settle: task_route, and task_finish/task_cancel on any agent's task) and ends its own part of the owner's task
-  // with task_handoff (WOR-10233). An edit that widens this fails here.
+  // with task_handoff. An edit that widens this fails here.
   const dir = mkdtempSync(join(tmpdir(), "inst-"));
   mkdirSync(join(dir, "agents"));
   writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: [...BUNDLE, "github", "meetings", "grafana", "maintainer", "agent-builder"], settings: owner }));

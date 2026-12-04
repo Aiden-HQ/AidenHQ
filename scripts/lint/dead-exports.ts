@@ -20,7 +20,7 @@ const LIST = /^export\s+(?:type\s+)?\{([^}]*)\}(?!\s*from)/gm;
 const word = (name: string) => new RegExp(`(?<![\\w$])${name.replace(/\$/g, "\\$")}(?![\\w$])`, "g");
 
 const dir = fileURLToPath(root);
-const files = spawnSync("git", ["ls-files", "-z"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 }).stdout.split("\0").filter((f) => READ.test(f) && !SKIP.test(f) && existsSync(dir + f)); // a file deleted before staging is still listed
+const files = spawnSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 }).stdout.split("\0").filter((f) => READ.test(f) && !SKIP.test(f) && existsSync(dir + f)); // a file deleted before staging is still listed
 const text = new Map(files.map((f) => [f, readFileSync(dir + f, "utf8")]));
 const copies = new Set(Object.values(SHARED).flat()); // a copy declares what its canonical declares: only the canonical is judged
 
@@ -29,23 +29,25 @@ for (const [f, src] of text) for (const w of new Set(src.match(/[A-Za-z_$][\w$]*
 const mentionedElsewhere = (name: string, file: string) =>
   [...(filesWith.get(name) ?? [])].some((f) => f !== file && !new RegExp(`^export\\s+${KIND}\\s+${name.replace(/\$/g, "\\$")}\\b`, "m").test(text.get(f)!));
 
-const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean }[] = [];
+const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean }[] = [];
 for (const [file, src] of text) {
   if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
   for (const m of src.matchAll(DECL)) {
-    const rest = m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0].slice(0, 4000); // the whole statement, which may span lines
-    names.set(m[1], /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]) : []);
+    const rest = /;\s*$/.test(m[0]) ? m[0] : m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0].slice(0, 4000); // the whole statement, which may span lines
+    names.set(m[1], /^export\s+(?:declare\s+)?(?:const|let|var)\b/.test(m[0]) && !/=>|function/.test(rest) ? [...rest.matchAll(/[,\n]\s*([A-Za-z_$][\w$]*)\s*(?::[^=,\n]+)?=\s/g)].map((x) => x[1]) : []);
   }
   for (const m of src.matchAll(LIST)) for (const part of m[1].split(",")) { const n = part.trim().split(/\s+as\s+/).pop()!.replace(/^type\s+/, ""); if (n) names.set(n, []); }
-  for (const [name, same] of names) {
-    if ([name, ...same].some((n) => mentionedElsewhere(n, file))) continue;
-    const used = [name, ...same].some((n) => src.match(word(n))!.length > 1);
-    dead.push({ file, name, usedInFile: used, sdk: file.startsWith("kernel/sdk/src/") });
+  for (const [first, same] of names) {
+    for (const name of [first, ...same]) {
+      if (mentionedElsewhere(name, file)) continue;
+      const split = [first, ...same].length > 1 && [first, ...same].some((n) => mentionedElsewhere(n, file)); // the keyword stays for a sibling
+      dead.push({ file, name, usedInFile: src.match(word(name))!.length > 1, sdk: file.startsWith("kernel/sdk/src/"), split });
+    }
   }
 }
 
-const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
+const show = (d: typeof dead[number]) => `${d.file}: ${d.name}${d.split ? " (a sibling in the same declaration is imported: split it, then drop the keyword)" : d.usedInFile ? " (drop the export keyword)" : " (delete it)"}`;
 const sdk = dead.filter((d) => d.sdk);
 if (sdk.length) console.warn(`dead-exports: ${sdk.length} kernel/sdk export(s) with no importer in the repo (a third-party module may use them):\n${sdk.map((d) => `  ${show(d)}`).join("\n")}`);
 

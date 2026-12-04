@@ -28,7 +28,8 @@ import { checkAttempt } from "./checkjobs.ts";
 import { emptyTrash, removeTree, trashAway } from "./trash.ts";
 import { maxOf } from "./extent.ts";
 
-export const IDLE_DAYS = 3, CLOSED_DAYS = 1, PRESSURE = 0.8, CACHE_DAYS = 7;
+const IDLE_DAYS = 3, CLOSED_DAYS = 1, CACHE_DAYS = 7;
+export const PRESSURE = 0.8;
 /** How long the closed rule waits on the control plane's answer before it counts as none. */
 export const LOOKUP_MS = 10_000;
 const DAY = 86_400_000, HOUR = 3_600_000;

@@ -59,7 +59,8 @@ type RepoState = {
 type State = { gen: string; k: Record<string, number>; outbox: (FeedEvent & { at: number })[]; repos: Record<string, RepoState>; own: Record<string, { head: string; ids: Record<string, string>; at: number }> };
 type Window = { passes: number; ok: number; sent: number; loss?: string; err?: string };
 
-export const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, YOUNG_MS = 10 * 60_000, PAGES_MAX = 10;
+const QUICK_MS = 15_000, QUIET_MAX_MS = 60_000, SETTLED_MS = 5 * 60_000, YOUNG_MS = 10 * 60_000;
+export const PAGES_MAX = 10;
 /** How recent a pass (or a head's read) must be for its snapshot to stand in for a read of GitHub (openPrs, checkRuns). */
 const SNAPSHOT_MS = 2 * QUIET_MAX_MS;
 /** A head whose CI is still running keeps its repo read every QUICK_MS, for this long after the head was first seen (a wedged run doesn't). */

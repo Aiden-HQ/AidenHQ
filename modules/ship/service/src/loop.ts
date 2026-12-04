@@ -250,7 +250,8 @@ export function watchSet(o: { repos: string[]; settings: (repo: string) => { ena
 }
 
 /** How often the kernel's log is read (a local call, no GitHub cost), and when a repo that couldn't be read is read again. */
-export const FEED_MS = 5_000, RETRY_MS = 60_000;
+const FEED_MS = 5_000;
+export const RETRY_MS = 60_000;
 
 /**
  * The watch's driver: the github change feed's events on every repo (module.yaml `subscribes:`), read from the kernel's log every

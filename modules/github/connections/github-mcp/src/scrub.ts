@@ -30,7 +30,7 @@ const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
 
 /** The text as GitHub renders it, for matching: entities decoded, comments, tags and format characters dropped, NFKC folded, Markdown escapes and emphasis removed. */
-export function rendered(text: string): string {
+export function rendered(text: string, keepUnderscores = false): string {
   let t = text;
   for (let i = 0; i < 3; i++) // nested entities (a numeric entity inside an entity) decode in a few rounds
     t = t.replace(/&(?:#(\d{1,7})|#x([0-9a-f]{1,6})|([a-z]{2,8}));?/gi, (m, d, h, n) => (d ? String.fromCodePoint(Math.min(+d, 0x10ffff)) : h ? String.fromCodePoint(Math.min(parseInt(h, 16), 0x10ffff)) : (ENTITIES[n.toLowerCase()] ?? m)));
@@ -40,7 +40,7 @@ export function rendered(text: string): string {
     .replace(/\p{Cf}/gu, "")
     .normalize("NFKC")
     .replace(/\\(?=[!-\/:-@[-`{-~])/g, "")
-    .replace(/[*_~`]/g, "");
+    .replace(keepUnderscores ? /[*~`]/g : /[*_~`]/g, "");
 }
 
 /** Opaque, stable ids for the instance and agent, keyed by github_origin_key (used for nothing else); throws without a key, so nothing is filed. */
@@ -52,7 +52,7 @@ export function originIds(secret: string, agent: string): { instance: string; ag
 
 export function scrubProblems(raw: string, terms: string[]): string[] {
   const out = new Set<string>();
-  const text = `${raw}\n${rendered(raw)}`;
+  const text = `${raw}\n${rendered(raw)}\n${rendered(raw, true)}`; // an escaped underscore displays literally, so a name with one is matched both ways
   for (const [kind, re] of SECRETS) for (const m of text.matchAll(re)) out.add(`${kind}: ${m[0].slice(0, 4)}…`);
   for (const [kind, re] of CLASSES)
     for (const m of text.matchAll(re)) {

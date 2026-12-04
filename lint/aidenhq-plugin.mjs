@@ -89,14 +89,15 @@ const rules = {
     meta: { type: "problem", schema: [] },
     create: (context) => {
       const isTest = /(\.test\.[a-z]+|\/test\/|\/fixtures\/)/.test(context.filename);
-      const real = /(^|[^\w/])#\d{2,}|§\s?\d|\w[\w.-]*#\d{2,}/;
-      const fixture = /\bWOR-\d+|\bPRs? \d+/;
+      // A test names fixture tasks and PRs (a short task id, a PR number after "PR"), so there only a real-looking reference counts: a long task number, an
+      // issue or bug number, a bare hash number, or a spec section.
+      const real = isTest ? /\b(?:issue|bug|fix(?:es)?) #\d+|\bWOR-\d{4,}|(?<!PR )(?<![\w/])#\d{3,}|§\s?\d|\w[\w.-]*#\d{2,}/i : /(^|[^\w/])#\d{2,}|§\s?\d|\w[\w.-]*#\d{2,}|\bWOR-\d+|\bPRs? \d+|\b(?:issue|bug) #\d/i;
       return {
         Program() {
           for (const comment of context.sourceCode.getAllComments()) {
             // Syntax examples, not references: placeholder owner/repo#n, an HTML entity, an RFC section.
             const text = comment.value.replace(/\b(?:owner|acme|o)\/[\w.-]+#\d+|&(?:amp;)?#\d+;?|RFC \d+ §[\d.]+/g, "");
-            if (real.test(text) || (!isTest && fixture.test(text))) context.report({ loc: comment.loc, message: "Drop the issue, PR or section number and keep the non-obvious why: history belongs in git and the decision logs." });
+            if (real.test(text)) context.report({ loc: comment.loc, message: "Drop the issue, PR or section number and keep the non-obvious why: history belongs in git and the decision logs." });
           }
         },
       };

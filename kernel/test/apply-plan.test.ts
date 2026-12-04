@@ -343,7 +343,7 @@ test("the owner's settings change is capped like anyone's, unless saved in his b
 });
 
 // The test-user sign-in identity (docs/design/access.md, "Test-user sign-in"): the apply that names one is the owner's own
-// Tier 2 card (WOR-11491), and its card says in plain language which email and apps it adds. Nothing else gets either.
+// Tier 2 card, and its card says in plain language which email and apps it adds. Nothing else gets either.
 test("an apply that adds or changes settings.edge.test_user plans a Tier 2 raise and says on its card which identity it adds", async () => {
   const edge = (testUser) => `${yaml(OLD)}settings:\n  edge:\n${testUser ? `    test_user: { email: ${testUser.email}, apps: [${testUser.apps.join(", ")}] }\n` : ""}`;
   const add = { base: edge(), head: edge({ email: "canary@aidenhq.test", apps: ["roadmap-keeper"] }) };

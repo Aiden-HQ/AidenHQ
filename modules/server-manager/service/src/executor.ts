@@ -106,6 +106,11 @@ export function createExecutor(d: ExecutorDeps): Executor {
         // Consent is bound to what the host needs now, and the id is what an approval authorises.
         const st = await withConnection(d.transport(), target(m), d.keys(), (c, pin) => readRebootState(c).then((s) => ({ s, pin })));
         const id = pendingId(st.s);
+        // A deferred reboot names the pending id its consent was for: a host that rebooted since needs a new decision, never a second reboot on the old one.
+        if (typeof a.pending_id === "string" && a.pending_id !== id) {
+          consent.drop(m.name);
+          throw new Error(`${m.name}: the host's pending reboot changed since the reboot was deferred, so its consent was dropped and nothing was filed`);
+        }
         // Consent is *not* written here: only the kernel's decision that a record runs (`execute`, below) is a consent the scheduler may act on; an unanswered or rejected card leaves none.
         const args = { machine: m.name, fingerprint: st.pin.fingerprint, pending_id: id, quiet_window: { start: m.quiet_start, end: m.quiet_end }, reboot_policy: m.reboot_policy };
         const card = {

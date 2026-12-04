@@ -37,11 +37,15 @@ type IngestAnswer = { results: ({ id: string; seq: number; held?: true } | { id:
 type ReaderInfo = { reader: string; module?: string; routine?: string; routine_id?: string; live?: boolean; connection: string; seen_at?: string; connections: string[]; paused?: boolean; after: number; read_at: string | null; read: boolean; unknown: boolean; waiting: number; waiting_scanned_to: number; oldest: string | null; gap?: { at: string; why: string }; skipped: number };
 type Log = (msg: string, f?: Record<string, unknown>) => void;
 
-export const TEXT_MAX = 2000, LABELS_MAX = 10, DATA_KEYS = 20, DATA_BYTES = 2048, LOG_KEEP_MS = 3 * 24 * 3600_000;
-export const BATCH_EVENTS = 500, BATCH_BYTES = 1_000_000, QUEUE_EVENTS = 10_000, QUEUE_BYTES = 16_000_000, RETRY_AFTER_S = 2, INACTIVE_RETRY_S = 5;
+const DATA_KEYS = 20, DATA_BYTES = 2048;
+export const TEXT_MAX = 2000, LABELS_MAX = 10, LOG_KEEP_MS = 3 * 24 * 3600_000;
+const BATCH_EVENTS = 500, QUEUE_BYTES = 16_000_000, RETRY_AFTER_S = 2, INACTIVE_RETRY_S = 5;
+export const BATCH_BYTES = 1_000_000, QUEUE_EVENTS = 10_000;
 const PAGE_SCAN = 5_000, PAGE_EVENTS = 200, PAGE_BYTES = 256_000, WAITING_SCAN = 50_000;
-export const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_MATCHED_BYTES = 120_000, RUN_SCAN_ROWS = 500_000, RANGE_TRIES = 3;
-export const LIVE_DEADLINE_MS = 10_000, SWEEP_MS = 60_000;
+const RANGE_PAGE_EVENTS = 50, RANGE_PAGE_CHARS = 6_000, RUN_SCAN_ROWS = 500_000;
+export const RUN_MATCHED_BYTES = 120_000, RANGE_TRIES = 3;
+const LIVE_DEADLINE_MS = 10_000;
+export const SWEEP_MS = 60_000;
 /** How long a live routine's fired range waits for a run's job row (three times the dispatcher's 5-minute deferral cap), so a task
  * queued behind the computer pool is never released as one whose run ended. */
 export const JOB_GRACE_MS = 15 * 60_000;

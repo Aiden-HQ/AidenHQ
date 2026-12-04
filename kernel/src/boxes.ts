@@ -139,7 +139,8 @@ export const dockerInspect: BoxInspect = (box) => new Promise((ok) => {
 
 /** The sampler's file in a run's out folder and its stop marker (dot-files so file sharing never attaches them): plain text, one
  * `# <epoch>` line per sample, then `ps`'s header and one row per process. */
-export const SAMPLE_FILE = ".memory-samples.txt", SAMPLE_STOP = ".memory-samples.stop";
+const SAMPLE_STOP = ".memory-samples.stop";
+export const SAMPLE_FILE = ".memory-samples.txt";
 /** Process rows kept per sample, quoted in failure text, and samples retained: a kill can land between ticks, so the sample before it must survive. */
 const SAMPLE_TOP = 10, SAMPLE_QUOTE = 3, SAMPLE_KEEP = 3;
 /**

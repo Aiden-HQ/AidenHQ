@@ -9,7 +9,8 @@ import { join } from "node:path";
 import { ownerDay } from "../sdk/src/owner-day.ts";
 export { fillMemory } from "../sdk/src/fence.ts";
 
-export const MEMORY_MAX = 4096, FACT_MAX = 500, SOURCE_MAX = 300, WRITES_PER_JOB = 10;
+const FACT_MAX = 500, SOURCE_MAX = 300, WRITES_PER_JOB = 10;
+export const MEMORY_MAX = 4096;
 export type Line = { date: string; src: string; fact: string };
 export type Imported = { at: string; from: string; lines: number; merged: number; refused: number; dropped: number };
 export type Doc = { facts: Line[]; forgotten: string[]; imported?: Imported };

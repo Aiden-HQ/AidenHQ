@@ -188,7 +188,7 @@ test("§11.7-8 the services' start times are read before the install, so a maint
   await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
   const calls = h.read().map((c) => c.cmd);
   const install = calls.findIndex((c) => c.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade"));
-  const firstStart = calls.findIndex((c) => c.startsWith("systemctl show -p ActiveEnterTimestamp"));
+  const firstStart = calls.findIndex((c) => c.startsWith("systemctl show --timestamp=utc -p ActiveEnterTimestamp"));
   assert.ok(firstStart >= 0 && firstStart < install, "every unit's start time is read before the install, not after it");
 });
 
@@ -281,6 +281,8 @@ test("plan for a reboot binds a pending id over the boot ID, kernel and packages
   // An auto machine files at its floor.
   const auto = await createExecutor(deps(h).d).plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
   assert.equal(auto.raise, undefined);
+  // A deferred reboot that names another pending id (the host rebooted since) files nothing.
+  await assert.rejects(createExecutor(deps(h).d).plan({ kind: "server-manager.reboot", args: { machine: "vm-one", pending_id: "0".repeat(64) }, requester: module(), task: "" } as never), /pending reboot changed/);
 });
 
 test("execute refuses a reboot whose pending id no longer matches, and one outside its quiet window, before rebooting", async () => {

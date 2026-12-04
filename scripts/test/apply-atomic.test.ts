@@ -108,7 +108,7 @@ echo "  ok    paperclip http (127.0.0.1:3100)"
 # What scripts/healthcheck.sh says when the unit's ExecStart names another checkout (scripts/test/healthcheck.test.ts).
 [ -f "$CTRL/mismatch" ] && echo "  FAIL  host metrics timer runs the applied checkout  the unit runs /old/ops/host-metrics.sh, not $PWD/ops/host-metrics.sh"
 # ctrl/new-module-stuck: a module service this apply starts (no baseline line) is never healthy; ctrl/new-module-ok: it
-# turns healthy on the second probe, the way a container takes a moment to start (WOR-14006).
+# turns healthy on the second probe, the way a container takes a moment to start.
 # Only after the switch: before it the module's service is not in the model at all, so the baseline has no line for it.
 if [ -f "$CTRL/new-module-stuck" ] && [ -f "$CTRL/switched" ]; then echo "  FAIL  module service server-manager/ssh  running starting"; fi
 if [ -f "$CTRL/new-module-ok" ] && [ -f "$CTRL/switched" ]; then
@@ -1067,7 +1067,7 @@ test("the kernel restarts for the GitHub App setup, a stopped unit and an unread
   }
 });
 
-// WOR-14006: server-manager landed with its container never probed, so "enabled" was all anyone knew. A module service an
+// server-manager landed with its container never probed, so "enabled" was all anyone knew. A module service an
 // apply starts has no line in the health baseline, so its failure is neither a regression nor a pass: it must gate the
 // generation itself, and a container that is only still starting must get the deadline rather than fail at the first probe.
 });

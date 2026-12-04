@@ -699,7 +699,7 @@ test("a comment or status restore is re-parked from the task's own event, not at
   assert.equal(w.writes.filter((x) => x.task === "t1" && x.body.status === "in_progress").length, 1, "exactly once");
 });
 
-// ---- The reconcile pass after a code review (WOR-9033): three ways a parked wait could settle wrong ----
+// ---- The reconcile pass after a code review: three ways a parked wait could settle wrong ----
 
 test("a wait whose `on` names a task is due once that task closes after the wait, not for a close from before it", async (t) => {
   const w = world(t);

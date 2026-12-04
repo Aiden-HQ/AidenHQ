@@ -39,7 +39,7 @@ interface ServiceChange {
   restarted: string[];
 }
 
-const START_TIME = (unit: string) => ["systemctl", "show", "-p", "ActiveEnterTimestamp", "--value", unit];
+const START_TIME = (unit: string) => ["systemctl", "show", "--timestamp=utc", "-p", "ActiveEnterTimestamp", "--value", unit];
 
 export function startSeconds(text: string): number | null {
   const t = Date.parse(text.trim());
