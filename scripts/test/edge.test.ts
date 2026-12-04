@@ -65,7 +65,9 @@ test("share and panel are the owner's: a module setting one is refused, naming i
   writeFileSync(join(ghost, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(ghost, "instance.yaml"), "utf8")), apps: { ghost: { panel: "Ghost" } } }));
   assert.throws(() => compile(mods, ghost), /instance\.yaml apps\.ghost: no module has an app ghost/);
   // What an app declares is checked as apps-mcp reads it: a bare key (null) would stop every app there.
-  for (const bad of [{ sources: null }, { actions: [{ name: "Nudge!", does: "x" }] }, { calls: { github: [] } }]) assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", ...bad }])), /module notes: app notes: (sources|actions|calls)/);
+  for (const bad of [{ sources: null }, { actions: [{ name: "Nudge!", does: "x" }] }, { calls: { github: [] } }, { api: { reads: ["/api/stats"] } }, { repo: "https://github.com/acme/notes" }]) assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", ...bad }])), /module notes: app notes: (sources|actions|calls|api needs callers|own_repo is)/);
+  // What it reaches is literal outside the product: a setting can't change it unseen by the card.
+  assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", sources: ["${settings.timezone}"] }])), /module notes: what it hands out is literal/);
 });
 
 test("apply refuses ingress whose target isn't the gate", () => {

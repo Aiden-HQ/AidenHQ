@@ -200,7 +200,7 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
     api: { callers: ["keeper", { agent: "feedback", paths: ["GET /api/agent/intake"] }], paths: ["/api/agent/roadmap", "/api/agent/intake"], member_paths: ["/intake"] },
     share: { host: "roadmap.example.com", aud: "aud-roadmap-0001", default_role: "member" },
   };
-  const notes = { name: "notes", repo: "acme-agents/notes", owner: "app-maintainer", description: "Notes.", port: 8081, panel: "Notes" };
+  const notes = { name: "notes", repo: "acme-agents/notes", owner: "app-maintainer", description: "Notes.", port: 8081, panel: "Notes", untrusted: true };
   write("apps.yaml", YAML.stringify({ apps: [roadmap, notes] }));
   const before = compile(product, dir);
   const read = (p: string) => (existsSync(join(dir, p)) ? readFileSync(join(dir, p), "utf8") : undefined);
@@ -215,5 +215,8 @@ test("apps.yaml moves into modules: every app compiles exactly as before, its ow
   assert.ok(!existsSync(join(dir, "apps.yaml")));
   assert.deepEqual(YAML.parse(read("instance.yaml")!).apps, { roadmap: { share: roadmap.share }, notes: { panel: "Notes" } });
   assert.match(read("modules/roadmap/module.yaml")!, /# its agent/); // the module the app joined keeps its comments
-  assert.equal(YAML.parse(read("modules/notes/module.yaml")!).apps[0].name, "notes"); // a new local module of its own
+  assert.deepEqual(YAML.parse(read("modules/notes/module.yaml")!).apps.map((a: any) => [a.name, a.isolation]), [["notes", "untrusted"]]); // a new local module of its own, its isolation its own
+  // A recipe of the app's name holds no apps: the app gets a module of its own beside it.
+  const moved = moveApps({ apps: YAML.stringify({ apps: [{ name: "digest", repo: "acme-agents/digest" }] }), instance: "{}\n", module: (n) => (n === "digest" ? "name: digest\nkind: recipe\n" : undefined), taken: new Set() });
+  assert.deepEqual([...moved.keys()], ["apps.yaml", "modules/digest-app/module.yaml"]);
 });

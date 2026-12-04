@@ -135,9 +135,10 @@ test("an app's card lines: the sources it reads, the tools it calls, its actions
     "app dash: reads source slack owner", "app dash: calls github.pull_request_read as the app owner", "app dash: action nudge for its agent review", "app dash: agents read /api/agent review",
   ]);
   const share = { host: "dash.example.com", aud: "aud-dash-0001" };
-  assert.deepEqual(appSharingChanges({ instance: {} }, { instance: { apps: { dash: { share, panel: "Dash" } } } })[0]!.changes.map((c) => c.what), ["app dash: shared with people at dash.example.com", "app dash: pinned in the board's nav"]);
-  // Moving a share from a leftover apps.yaml into instance.yaml changes no one's access.
-  assert.deepEqual(appSharingChanges({ instance: {}, apps: { apps: [{ name: "dash", share }] } }, { instance: { apps: { dash: { share } } } }), []);
+  // Both sides' compiled registries: a module turned on with its share already saved shows it, as a new share does.
+  assert.deepEqual(appSharingChanges([], [{ name: "dash", share, panel: "Dash" }])[0]!.changes.map((c) => c.what), ["app dash: shared with people at dash.example.com", "app dash: pinned in the board's nav"]);
+  // The same share before and after (the apps.yaml move) changes no one's access.
+  assert.deepEqual(appSharingChanges([{ name: "dash", share }], [{ name: "dash", share }]), []);
 });
 
 test("an install is measured from untrusted: a trusted module, agent or app says so", () => {

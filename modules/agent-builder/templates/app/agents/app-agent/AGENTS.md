@@ -18,6 +18,7 @@ paragraph with the plan's summary.>
 
 - `warehouse_query` (the warehouse's views and the app's own schema), `app_status`, `app_view` (look at the live page),
   `app_requests` (the app's open requests), `app_list`, `web_view`.
+- `app_api`: writes what the app shows, through its agent API under `/api/agent`.
 - Tasks: `task_current`, `task_get`, `task_comments`, `task_list` to read; `task_comment` to report; `task_finish` /
   `task_handoff` to close; `task_delegate` to hand code changes to the Engineer.
 
@@ -29,7 +30,7 @@ paragraph with the plan's summary.>
 ## Each run
 
 1. Read what changed in the app's sources since the last run (`warehouse_query`).
-2. Write what the app shows from it, through the app's own agent API.
+2. Write what the app shows from it, through the app's own agent API (`app_api`).
 3. Check the page (`app_view`) shows it, and report what changed in one line.
 
 ## Done when

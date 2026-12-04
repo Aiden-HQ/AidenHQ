@@ -19,7 +19,7 @@ import { loadInputs } from "../../scripts/compiler/inputs.ts";
 import { hostFetch, LIBRARY as LIBRARY_MARKET, LIBRARY_PATH, LIBRARY_URL, remoteModules, withLibrary } from "../../scripts/compiler/sources.ts";
 import { libraryAuthority, planDigest, type LibraryAuthority, type Tuple } from "./library-plan.ts";
 import { remoteBuild } from "../../scripts/compiler/services.ts";
-import { authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
+import { appSharingChanges, authorityDiff, inputLine } from "../../scripts/compiler/authority.ts";
 import { BUILDER_IMAGE } from "../../services/computer/builder.ts";
 import type { Write } from "./apply.ts";
 import { APPLY_PATHS, MODULE_FILE, SETTINGS_PATHS } from "../sdk/src/instance-paths.ts";
@@ -800,8 +800,10 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       const manifest = (m: string) => { const f = join(dir, "modules", m, "module.yaml"); return existsSync(f) ? (YAML.parse(readFileSync(f, "utf8")) ?? {}) : undefined; };
       // A base manifest that doesn't parse counts as none: an apply may repair it (the head must parse and compile).
       const baseDefs = Object.fromEntries(touched.map((m) => [m, (() => { try { return manifest(m); } catch { return undefined; } })()]));
-      const lists = (): Record<string, string[]> => Object.fromEntries(Object.entries<Dict>(compileTree(product, dir).paperclip.agents).map(([k, a]) => [k, a.skills ?? []]));
-      const before = (() => { try { return lists(); } catch { return {}; } })();
+      // Each side's agents' skill lists and its registry's apps (the owner's sharing merged in).
+      const side = () => { const out = compileTree(product, dir); return { lists: Object.fromEntries(Object.entries<Dict>(out.paperclip.agents).map(([k, a]) => [k, (a.skills ?? []) as string[]])), apps: (out.apps.apps ?? []) as Dict[] }; };
+      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, apps: [] as Dict[] }; } })();
+      const before = was.lists;
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;
         if (t === undefined) rmSync(join(dir, f), { force: true });
@@ -810,7 +812,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       // The tree as this commit would leave it, by checkoutTree's own bounds: an apply that grows it past them is refused
       // here, never landed as a main the next apply couldn't load as its base.
       treeSize(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return { path: p.slice(dir.length + 1), size: statSync(p).size }; }), "would be");
-      const after = lists();
+      const now = side();
+      const after = now.lists;
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
       // Each local skill an agent starts using, with its text and references (a reference directs the agent as SKILL.md does).
@@ -825,7 +828,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         return [[id, [readFileSync(f, "utf8"), ...refs].join("\n\n")]];
       }));
       const local = touched.filter((m) => baseDefs[m] || manifest(m)).map((m) => authorityDiff(m, baseDefs[m], manifest(m), c.files.some((f) => f.startsWith(`modules/${m}/`) && !STEERING.test(f))))
-        .filter((d) => d.changes.some((x) => x.what !== "text only"));
+        .filter((d) => d.changes.some((x) => x.what !== "text only"))
+        .concat(appSharingChanges(was.apps, now.apps));
       return { before, after, files: [...new Set([...c.files, ...inFolders])], enabledTexts, local };
     } finally {
       rmSync(dir, { recursive: true, force: true });

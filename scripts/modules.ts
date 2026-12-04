@@ -1005,7 +1005,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // What a module hands out (grants, roles, isolation, job capabilities, prompts' and default grants' reach, networks) is read unsubstituted by the authority diff: outside the product it is literal, so a settings-only apply can't change it unseen.
     const raw0 = all.get(name)!.def;
     const selectors = (l: unknown) => [l ?? []].flat().map((e: any) => [e?.when, e?.unless, e?.tools]);
-    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
+    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join), (raw0.apps ?? []).map((a: Obj) => [a?.isolation, a?.sources, a?.calls, a?.actions, a?.api?.reads])]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, its services' join, and its apps' isolation, sources, calls, actions and api.reads`);
     checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     const isolation = isolationOf(def.isolation, `module ${name}`);
@@ -1174,11 +1174,14 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
 
   // Shared access: the gate and cloudflared when `edge` is set, else the gate's door (scripts/edge.ts, docs/design/app-doors.md); a shared module service is a shared app to the gate.
   // A leftover apps.yaml (an install not yet moved to apps in modules): its apps exactly as the move writes them (compiler/apps-move.ts).
-  const others = new Set([...all.values()].filter((m) => m.tier !== "local").map((m) => m.name));
+  // A recipe holds no apps: its name counts as another module's.
+  const recipe = (m: Obj) => m.def?.kind === "recipe";
+  const others = new Set([...all.values()].filter((m) => m.tier !== "local" || recipe(m)).map((m) => m.name));
+  const appHomes = new Set([...all.values()].filter((m) => m.tier === "local" && !recipe(m)).map((m) => m.name));
   const ownerSettings: Obj = { ...(instance.apps ?? {}) };
   for (const e of appsOf(existsSync(join(instanceDir, APPS_FILE)) ? readFileSync(join(instanceDir, APPS_FILE), "utf8") : undefined)) {
     const { app, settings: owned } = splitApp(e);
-    addApp(app, moduleFor(e.name, new Set(locals), others), { local: true });
+    addApp(app, moduleFor(e.name, appHomes, others), { local: true });
     if (owned) ownerSettings[e.name] = Object.hasOwn(ownerSettings, e.name) ? fail(`app ${e.name}: instance.yaml apps.${e.name} and apps.yaml both set it`) : owned;
   }
   ownerAppSettings(ownerSettings, apps, [...all.values()].flatMap((m) => (m.def.apps ?? []).map((a: Obj) => a.name)));
@@ -2257,6 +2260,9 @@ function checkDeclared(app: Obj, mod: string) {
   const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs === undefined || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
   if (app.actions !== undefined && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
   if (app.api?.reads !== undefined && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
+  // The loader's own rules for these (apps-mcp registry.ts AppSchema): a bad one would fail the whole registry, every app's.
+  if (app.api != null && !(Array.isArray(app.api.callers) && app.api.callers.length && Array.isArray(app.api.paths) && app.api.paths.length && app.health?.url)) fail(`${at}: api needs callers, paths and the app's health.url (where app_api sends requests)`);
+  if (app.own_repo != null && !/^[\w.-]+\/[\w.-]+$/.test(String(app.own_repo))) fail(`${at}: own_repo is <org>/<repo>, never a URL`);
 }
 
 /** The owner's settings for apps (instance.yaml `apps.<name>`: share, panel), checked and merged into the compiled apps. An entry for an app of a module that is off is kept for when it is on. */

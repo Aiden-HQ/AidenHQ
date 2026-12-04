@@ -19,6 +19,7 @@ apps:
     sources: [] # warehouse sources it reads, e.g. [ github ]
     calls: {} # connection tools its code calls as the app, e.g. { github_official: [ pull_request_read ] }
     actions: [] # e.g. [ { name: nudge_reviewer, inputs: [ pr ], does: "Ping the requested reviewer about this PR" } ]
+    api: { callers: [ app-agent ], paths: [ /api/agent ] } # the agent's write path into the app (app_api), only under /api/agent
 agents:
   app-agent:
     name: App Agent
@@ -31,8 +32,8 @@ agents:
     skills: [ tasks.delegate-work ]
     graded: true
     connections:
-      # Read-only views of the app and the warehouse; app_api writes through the app's own agent API (add api: callers on the app).
-      apps: [ app_list, app_status, app_view, web_view, warehouse_query, app_requests ]
+      # Views of the app and the warehouse; app_api writes through the app's own agent API (its api: callers and paths).
+      apps: [ app_list, app_status, app_view, web_view, warehouse_query, app_requests, app_api ]
       paperclip_tasks: [ task_current, task_get, task_comments, task_list, task_comment, task_handoff, task_finish, task_block, task_cancel, task_delegate ]
     # The fast chat lane: questions about the app answered in seconds; anything slow goes to its own task.
     chat:

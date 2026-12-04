@@ -578,19 +578,12 @@ export function withGrantOverrides(defs: Record<string, ModuleDef>, instance: Di
 
 export const grantOverrides = (instance: Dict) => Object.fromEntries(Object.entries(map(map(instance.overrides).agents)).filter(([, o]) => map(o).connections != null).map(([k, o]) => [k, map(o).connections]));
 
-/** Who reaches each app beyond agents, as the owner set it: instance.yaml `apps.<name>` (and a leftover apps.yaml entry's own share and panel, compiler/apps-move.ts). */
-const sharingOf = (instance: Dict, appsYaml: Dict) => {
-  const out = new Map<string, Dict>();
-  for (const e of list(appsYaml.apps).map(map)) if (e.share != null || e.panel != null) out.set(String(e.name), { share: e.share, panel: e.panel });
-  for (const [n, s] of Object.entries(map(instance.apps))) out.set(n, { ...out.get(n), ...map(s) });
-  return out;
-};
-/** The apps' effective sharing that changes between the sides, as card lines: a new or moved share host and a nav pin. */
-export function appSharingChanges(base: { instance: Dict; apps?: Dict }, head: { instance: Dict; apps?: Dict }): ModuleDiff[] {
-  const [b, h] = [sharingOf(base.instance, base.apps ?? {}), sharingOf(head.instance, head.apps ?? {})];
+/** The apps' effective sharing that changes between two compiled registries (each side's enabled apps with the owner's settings merged in), as card lines: a new or moved share host and a nav pin. */
+export function appSharingChanges(base: Dict[], head: Dict[]): ModuleDiff[] {
+  const [b, h] = [base, head].map((l) => new Map(l.map((a) => [String(a.name), a])));
   const changes: Change[] = [];
-  for (const [n, now] of h) {
-    const was = b.get(n) ?? {};
+  for (const [n, now] of h!) {
+    const was = b!.get(n) ?? {};
     const host = map(now.share).host;
     if (host != null && host !== map(was.share).host) changes.push({ what: `app ${id(n)}: shared with people at ${id(host)}`, owner: true });
     else if (now.share != null && !eq(now.share, was.share)) changes.push({ what: `app ${id(n)}: changes its sharing`, owner: true });

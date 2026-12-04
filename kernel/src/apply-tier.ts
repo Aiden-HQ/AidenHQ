@@ -10,7 +10,7 @@ import YAML from "yaml";
 import { readDigest, productPin, bumpTitle, type Read, type Source } from "./apply.ts";
 import { strayFiles } from "../sdk/src/instance-paths.ts";
 import { applyCard, repoKey } from "./kinds.ts";
-import { appSharingChanges, authorityLines, diffAll, forkChanges, grantOverrides, inputChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleDiff, type ModuleInput } from "../../scripts/compiler/authority.ts";
+import { authorityLines, diffAll, forkChanges, grantOverrides, inputChanges, marketplaceChanges, moduleInputs, skillLines, withGrantOverrides, type ModuleDiff, type ModuleInput } from "../../scripts/compiler/authority.ts";
 import { effective } from "../../scripts/compiler/release.ts";
 import { hostFetch, libraryAt, officialSides, remoteCodeText, withLibrary, withRemote } from "../../scripts/compiler/sources.ts";
 import { UPDATER, canonical, type Requester } from "./records.ts";
@@ -46,8 +46,7 @@ export function applyParts(s: any): { refusals: string[]; authority: string[]; o
   // A release move runs the release's prebuilt images, so it is official only as the updater's verified move.
   const [bi, hi] = [parse(s.base?.["instance.yaml"]), parse(s.head?.["instance.yaml"])];
   const along = Boolean(s.pin?.forward) && hi?.product_fork == null && (eq(bi?.release, hi?.release) || s.releaseVerified === true);
-  const sharing = appSharingChanges({ instance: bi ?? {}, apps: parse(s.base?.["apps.yaml"]) ?? {} }, { instance: hi ?? {}, apps: parse(s.head?.["apps.yaml"]) ?? {} });
-  const a = authorityArgs(s, along, [...(s.local ?? []), ...sharing]);
+  const a = authorityArgs(s, along, s.local ?? []);
   return { refusals, authority: a.authority ?? [], ownerOnly: a.ownerOnly === true, official: a.official === true };
 }
 

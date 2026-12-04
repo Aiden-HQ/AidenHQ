@@ -9,16 +9,20 @@ type Obj = Record<string, any>;
 export const OWNER_FIELDS = ["share", "panel"] as const;
 export const APPS_FILE = "apps.yaml";
 
-/** An apps.yaml entry as a module's app (its code in its own repository: `own_repo`) and the owner's settings for it (undefined when it has none). */
+/**
+ * An apps.yaml entry as a module's app (its code in its own repository: `own_repo`; its `untrusted` flag as its own
+ * `isolation`, so the module it lands in never changes how it runs) and the owner's settings for it (undefined when it has none).
+ */
 export function splitApp(entry: Obj): { app: Obj; settings?: Obj } {
-  const app = Object.fromEntries(Object.entries(entry).flatMap(([k, v]): [string, unknown][] => ((OWNER_FIELDS as readonly string[]).includes(k) ? [] : [[k === "repo" ? "own_repo" : k, v]])));
+  const fields = Object.entries(entry).flatMap(([k, v]): [string, unknown][] => ((OWNER_FIELDS as readonly string[]).includes(k) || k === "untrusted" ? [] : [[k === "repo" ? "own_repo" : k, v]]));
+  const app = Object.fromEntries([...fields, ["isolation", entry.untrusted === true ? "untrusted" : "trusted"]]);
   // An empty share.groups was the old schema's default: dropped, so only the settings the owner can still set move.
   const share = entry.share && Array.isArray(entry.share.groups) && !entry.share.groups.length ? Object.fromEntries(Object.entries(entry.share).filter(([k]) => k !== "groups")) : entry.share;
   const settings = Object.fromEntries(OWNER_FIELDS.map((k): [string, unknown] => [k, k === "share" ? share : entry[k]]).filter(([, v]) => v != null));
   return { app, ...(Object.keys(settings).length ? { settings } : {}) };
 }
 
-/** The local module an app moves into: the local module of its name, else a new one of its name, or `<name>-app` when another module has that name. */
+/** The local module an app moves into: the local module of its name, else a new one of its name, or `<name>-app` when another module (a recipe too: it holds no apps) has that name. */
 export function moduleFor(app: string, locals: Set<string>, taken: Set<string>): string {
   if (locals.has(app) || !taken.has(app)) return app;
   if (!taken.has(`${app}-app`) && !locals.has(`${app}-app`)) return `${app}-app`;
@@ -42,7 +46,10 @@ export function moveApps({ apps, instance, module, taken }: { apps: string; inst
   const entries = appsOf(apps);
   const inst = YAML.parseDocument(instance);
   const docs = new Map<string, YAML.Document>();
-  const locals = new Set(entries.map((e) => e.name as string).filter((n) => module(n) !== undefined));
+  const recipe = (n: string) => YAML.parse(module(n)!)?.kind === "recipe";
+  const existing = entries.map((e) => e.name as string).filter((n) => module(n) !== undefined);
+  const locals = new Set(existing.filter((n) => !recipe(n)));
+  taken = new Set([...taken, ...existing.filter(recipe)]);
   for (const e of entries) {
     const { app, settings } = splitApp(e);
     const name = moduleFor(e.name, locals, taken);
