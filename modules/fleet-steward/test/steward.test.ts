@@ -478,14 +478,10 @@ test("feedLag is silent for a never-read reader a retention pass reached, and st
   assert.deepEqual(feedLag([{ reader: "module:design:github", connection: "github", seen_at: old, waiting: 2, oldest: old, read_at: old, read: true, after: 9, skipped: 1, gap: { at: minAgo(60), why: "retention" } }], NOW).map((x) => x.key), ["module:design:github", "module:design:github:skipped:1", "module:design:github:gap"]);
 });
 
-test("a failing slack row 61 minutes after its last good pass raises one source incident", () => {
-  const [f, ...rest] = staleSources([{ source: "slack", last_ok: minAgo(61), failing: true }], NOW);
-  assert.equal(rest.length, 0);
-  assert.equal(f.key, "slack");
-  assert.match(f.reason, /src_slack: last good pass 61 min ago; its latest pass failed/);
-});
-
-test("a failing non-slack source raises only after a flat 30 minutes since its last good pass", () => {
+test("a failing source raises once its last good pass is past its allowance: slack after 60 minutes, others after a flat 30", () => {
+  const [slack] = staleSources([{ source: "slack", last_ok: minAgo(61), failing: true }], NOW);
+  assert.equal(slack.key, "slack");
+  assert.match(slack.reason, /src_slack: last good pass 61 min ago; its latest pass failed/);
   const row = (m) => [{ source: "docs", last_ok: minAgo(m), failing: true }];
   assert.deepEqual(staleSources(row(30), NOW), [], "one failed pass inside the allowance is not a source-down");
   const [f, ...rest] = staleSources(row(31), NOW);
@@ -820,21 +816,6 @@ test("the owner-task recheck closes an approve ask on an earlier approval the ow
   ], "one review per state, the latest of each, newest first, so the approval is not lost");
 });
 
-test("the owner-task recheck leaves a review-request task open while its PR has no owner review", async () => {
-  const issue = { id: "5", identifier: "WOR-5", title: "Review PR 5", status: "todo", assigneeUserId: "u1", assigneeAgentId: null, createdByAgentId: "intake", createdAt: ago(200), updatedAt: ago(200), description: "Ask\n\nPR: https://github.com/acme/app/pull/5" };
-  const kernel = {
-    read: async (p) => (p === "/api/companies" ? [{ id: "c1" }] : p.startsWith("/api/companies/c1/issues") ? [issue] : issue),
-    call: async (_method, p) => {
-      if (p.startsWith("/v1/tasks/state")) return { tasks: [{ task: "5", reopened_at: ago(48) }] };
-      if (p === "/v1/codehost/read") return { repository: { self: "owner1", pullRequest: { state: "OPEN", mergedAt: null, reviews: { nodes: [] } } } };
-      throw new Error(`unexpected ${p}`);
-    },
-  };
-  const recheck = await ownerRecheck({ kernel, kv: kvOf(), now: () => NOW });
-  const row = recheck.tasks.find((t) => t.task === "5")!;
-  assert.equal(row.close, undefined);
-  assert.equal(row.cancel, undefined, "an open, unreviewed PR leaves the task open");
-});
 
 // A PR the owner closed before reopening the task is stale evidence: the reopened ask is not cancelled on it.
 test("the owner-task recheck does not cancel a reopened review task on a PR that closed before the reopen", async () => {

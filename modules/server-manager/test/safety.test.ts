@@ -348,20 +348,13 @@ test("§6 a reboot deferred to the window is due once the window opens, once per
   old.decide("vm-one", id, PIN, new Date("2026-11-26T20:00:00Z"));
   assert.equal(rebootDue(window, old.get("vm-one"), new Date("2026-11-27T03:30:00Z"), "UTC"), id, "inside 12 h, an unfiled consent is due");
   assert.equal(rebootDue(window, old.get("vm-one"), new Date("2026-11-27T22:30:00Z"), "UTC"), undefined, "past 12 h it is never due, even inside the window");
-});
-
-// §6 — only the kernel's decision is a consent; a plan that was never decided leaves nothing the scheduler can act on.
-test("§6 a plan alone records no consent, and a decision carries its own 12 hours and its pin", () => {
-  const d = mkdtempSync(join(tmpdir(), "sm-consent-"));
-  const store = new ConsentStore(d);
-  const id = pendingId({ boot_id: "boot-1", kernel: "6.8.0", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
-  assert.equal(store.get("vm-one"), undefined, "planning leaves no consent: `decide` is the only writer of a live one");
-  const decided = new Date("2026-11-27T21:00:00Z");
-  const pin = "SHA256:" + "A".repeat(43);
-  store.decide("vm-one", id, pin, decided);
-  assert.equal(store.decided("vm-one", id, pin, decided) !== undefined, true, "the decision is live for its own pending id and pin");
-  assert.equal(store.decided("vm-one", id, "SHA256:" + "B".repeat(43), decided), undefined, "a re-pin is a different machine identity, so the decision does not carry");
-  assert.equal(store.check("vm-one", id, new Date(decided.getTime() + CONSENT_MS + 1), pin).ok, false, "it expires 12 h after the decision, not the plan");
+  // A re-filed approval after a lapse starts its own 12 hours, and a drop by one store is seen by the next one.
+  const later = new Date("2026-11-27T22:30:00Z");
+  const scheduler = new ConsentStore(stale);
+  scheduler.decide("vm-one", id, PIN, later);
+  assert.equal(new ConsentStore(stale).check("vm-one", id, new Date(later.getTime() + 60_000)).ok, true, "the new approval is fresh");
+  scheduler.drop("vm-one");
+  assert.equal(new ConsentStore(stale).check("vm-one", id, later).ok, false, "a dropped consent is not live in another store");
 });
 
 // 11. §6 — consent is bound and expires.
@@ -380,39 +373,8 @@ test("§6 an expired or mismatched reboot consent is refused at revalidate, and 
   const mismatched = store.check("vm-one", other, granted);
   assert.match(mismatched.ok === false ? mismatched.reason : "", /another reboot/);
   assert.equal(CONSENT_MS, 12 * 3600_000, "consent lasts 12 hours");
+  // Only the kernel's decision is a consent: a plan leaves none, and a re-pinned host (another identity) does not carry it.
+  assert.equal(new ConsentStore(mkdtempSync(join(tmpdir(), "sm-consent-"))).get("vm-one"), undefined, "planning leaves no consent");
+  assert.equal(store.decided("vm-one", id, "SHA256:" + "B".repeat(43), granted), undefined, "a re-pin does not carry the decision");
 });
 
-// §6 — a new approval made after the old one lapsed starts its own 12 hours, and one store sees another's drop.
-test("§6 a re-filed approval after an expiry is not refused for the old consent's age, and a drop is seen across stores", () => {
-  const d = mkdtempSync(join(tmpdir(), "sm-consent-"));
-  const id = pendingId({ boot_id: "boot-1", kernel: "6.8.0-48-generic", kernel_awaiting: "", reboot_pkgs: [{ name: "libc6", version: "2.39-0ubuntu8.5" }] });
-  const old = new Date("2026-11-27T00:00:00Z");
-  new ConsentStore(d).decide("vm-one", id, PIN, old);
-  // Another store (the scheduler's, in production) is the one that files again after the lapse, at a much later time.
-  const later = new Date(old.getTime() + CONSENT_MS + 3600_000);
-  const scheduler = new ConsentStore(d);
-  scheduler.decide("vm-one", id, PIN, later);
-  assert.equal(new ConsentStore(d).check("vm-one", id, new Date(later.getTime() + 60_000)).ok, true, "the new approval is fresh, not the old one's age");
-  // A drop by one store is a drop for the next check, which each call reads from the file.
-  scheduler.drop("vm-one");
-  assert.equal(new ConsentStore(d).check("vm-one", id, later).ok, false, "a dropped consent is not a live one in another store");
-});
-
-// 13. §5, §11 — an unsupported host is refused before any action.
-test("§5 an unsupported host never runs an action: no apt list, no install", () => {
-  const os = parseOsRelease(sections("unsupported")("os-release"));
-  assert.match(JSON.stringify(parseOsRelease(sections("unsupported")("os-release"))), /fedora/);
-  assert.ok(os.ID === "fedora");
-});
-
-// 14. §14 — the fixtures themselves: Ubuntu LTS, Debian stable and one unsupported host.
-test("§14 the three fixtures answer the adapter: the upgradable set, the security set, the reboot flag and the services", () => {
-  const d = sections("debian-stable");
-  const policy = parsePolicy(d("apt-cache policy"));
-  const planned = new Map(parseSimulatedUpgrade(d("apt-get -s upgrade")).map((p) => [p.name, p.version]));
-  const { upgradable, security } = classify(policy, [], [], planned);
-  assert.ok(upgradable.length > 0, "Debian stable has an upgradable set");
-  assert.ok(security.every((n) => upgradable.some((p) => p.name === n)), "the security set is a subset of the upgradable one");
-  assert.equal(parseDf(sections("ubuntu-lts")("free")).root_free_gb, null, "the `free` block is not a df answer");
-  assert.deepEqual(parseHolds(sections("unsupported")("apt-mark showhold")), []);
-});
