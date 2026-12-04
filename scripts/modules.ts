@@ -26,7 +26,8 @@ import type { Fetch } from "./compiler/sources.ts";
 import { browseMarketplaces, checkout, forkBase, forksOf, hostFetch, marketplaceEntries, marketplacesOf, OFFICIAL, onFork, pinsOf, remoteModules, THIRD_PARTY, withLibrary } from "./compiler/sources.ts";
 import { effective } from "./compiler/release.ts";
 import { compilePoints } from "./compiler/points.ts";
-import { sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
+import { checkAppSources, sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
+import { APPS_FILE, appsOf, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
@@ -38,7 +39,8 @@ import { gatesAny, readConfig as readCodeReview } from "../modules/code-review/s
 export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
 // handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
-const OVERRIDABLE = { agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
+// `all`: one install-wide list beside the per-agent ones (overrides.all.skills.add: skills every agent gets).
+const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
@@ -937,6 +939,9 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   ].filter((r) => /^[\w.-]+\/[\w.-]+$/.test(r)).map((r) => [r.toLowerCase(), r])).values()];
   settings.listed_repos = listedRepos.join(",");
   // Derived, for the kernel: each Maintainer repo and whether security work may push and open PRs there (security_prs; kernel/src/security-prs.ts).
+  // The Maintainer service and github-mcp read maintainer_repos with an SDK whose parser refuses the key, which would stop every
+  // Maintainer tool: an entry carrying it is refused here until their pins move to SDK 0.5.35 (the follow-up deletes this line).
+  if ([settings.maintainer_repos ?? []].flat().some((e: unknown) => typeof e === "object" && e !== null && "triage_cap_per_author_day" in e)) fail("settings.maintainer_repos: triage_cap_per_author_day can't be set yet: the Maintainer and github-mcp read it from SDK 0.5.35, which their pins don't take yet (every repo uses 5 until they do)");
   const securityPrs = enabled.includes("maintainer") ? Object.fromEntries(parseRepos(JSON.stringify([settings.maintainer_repos ?? []].flat())).map((r) => [r.repo, r.security_prs])) : {};
   // An old per-repo shape fails compile before anything is written (docs/design/code-review.md, Risk tiers); a Ship value its own editor would refuse fails here too (entries grant listed-repo authority).
   if (enabled.includes("ship") && !oldShape(settings.ship).length && validateShip(settings.ship).length) fail(`settings.ship: ${validateShip(settings.ship).join("; ")}`);
@@ -956,8 +961,23 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // instance.yaml `projects:` (name → repos): the kernel puts each listed repo's tasks in that project (kernel/src/projects.ts); an unlisted repo gets its own.
   if (instance.projects != null) paperclip.projects = productsOf(instance.projects);
   const apps: Obj[] = [];
-  const instanceAppDefs = existsSync(join(instanceDir, "apps.yaml")) ? (readYaml(join(instanceDir, "apps.yaml")).apps ?? []) : [];
-  const instanceApps = instanceAppDefs.map((a: Obj) => a.name);
+  /** One module app into the registry: its code in its own repository (`own_repo:`, deployed from its `branch` like any repo app), else in its module's folder at the applied commit. */
+  const addApp = (app: Obj, mod: string, { root, local, isolation }: { root?: string; local: boolean; isolation?: unknown }) => {
+    const { isolation: iso, own_repo: ownRepo, ...rest } = app;
+    const untrusted = isolationOf(iso ?? isolation, `app ${app.name}`, ["trusted", "untrusted"]) === "untrusted";
+    for (const f of OWNER_FIELDS) if (app[f] != null) fail(`app ${app.name}: ${f} is the owner's setting: set it in instance.yaml apps.${app.name}.${f}, never in module ${mod}`);
+    for (const f of ["module", "pin", "source"]) if (app[f] != null) fail(`app ${app.name}: ${f} is set by the compiler, never in module ${mod}`);
+    checkDeclared(app, mod);
+    if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
+    if (ownRepo != null) return void apps.push({ ...rest, repo: ownRepo, ...(untrusted ? { untrusted: true } : {}) });
+    // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
+    const pin = local ? instanceRevision : revision;
+    // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
+    const modRoot = resolve(root!), appDir = resolve(modRoot, String(app.path ?? "."));
+    if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${mod}'s folder`);
+    // `repo` names where the source is published, for people; the deploy reads the checkout (source, pin).
+    apps.push({ repo: String(settings.product_repo || "local/instance"), ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: mod, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
+  };
   const compose: Obj = { services: {}, secrets: {}, volumes: {}, networks: {} };
   // instance_name is optional and modules take it as text: unset it is "" so Slack's setup still renders. Set after the board's settings snapshot, which shows only values the instance has.
   settings.instance_name ??= "";
@@ -988,7 +1008,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     // What a module hands out (grants, roles, isolation, job capabilities, prompts' and default grants' reach, networks) is read unsubstituted by the authority diff: outside the product it is literal, so a settings-only apply can't change it unseen.
     const raw0 = all.get(name)!.def;
     const selectors = (l: unknown) => [l ?? []].flat().map((e: any) => [e?.when, e?.unless, e?.tools]);
-    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join)]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, and its services' join`);
+    if (!product && JSON.stringify([raw0.isolation, Object.values<Obj>(raw0.agents ?? {}).map((a) => [a?.connections, a?.roles, a?.isolation, a?.jobcaps]), selectors(raw0.prompts), selectors(raw0.default_grants), Object.values<Obj>(raw0.services?.run ?? {}).map((x) => x?.join), (raw0.apps ?? []).map((a: Obj) => [a?.isolation, a?.sources, a?.calls, a?.actions, a?.api?.reads])]).includes("${settings.")) fail(`module ${name}: what it hands out is literal outside the product, never \${settings.…}: its agents' connections, roles, isolation and jobcaps, its isolation, its prompts' and default grants' when, unless and tools, its services' join, and its apps' isolation, sources, calls, actions and api.reads`);
     checkCapabilities(name, def, product);
     const endpoints = product ? LEGACY_ENDPOINTS[name]?.to ?? [] : [];
     const isolation = isolationOf(def.isolation, `module ${name}`);
@@ -1104,20 +1124,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       put(paperclip.routines, key, { ...r, tier, ...(r.webhook ? { webhook_secrets: webhookSecrets(name, key) } : {}), ...(def.kind === "recipe" ? { uses: def.uses, ...(def.web_search ? { web: true } : {}) } : {}) }, "routine");
       if (def.kind === "recipe") recipeNeeds.set(key, def.needs);
     }
-    for (const app of def.apps ?? []) {
-      const { isolation: iso, ...rest } = app;
-      const untrusted = isolationOf(iso ?? def.isolation, `app ${app.name}`, ["trusted", "untrusted"]) === "untrusted";
-      if (app.panel != null) fail(`app ${app.name}: panel (a board nav pin) is set only in the instance apps.yaml, never by a module`);
-      if (apps.some((x) => x.name === app.name)) fail(`duplicate app: ${app.name}`);
-      if (instanceApps.includes(app.name)) fail(`app ${app.name} is already in the instance apps.yaml; rename that app before enabling ${name}`);
-      // A module app deploys from the checkout its module is applied from (apps-mcp git.ts; builds run in the build box).
-      const local = all.get(name)!.tier === "local";
-      const pin = local ? instanceRevision : revision;
-      // An app's folder is its own module's: `path` stays inside the module's folder, never through a link out of it.
-      const modRoot = resolve(root), appDir = resolve(modRoot, String(app.path ?? "."));
-      if (!(appDir === modRoot || appDir.startsWith(modRoot + sep)) || (existsSync(appDir) && !(realpathSync(appDir) === realpathSync(modRoot) || realpathSync(appDir).startsWith(realpathSync(modRoot) + sep)))) fail(`app ${app.name}: path ${String(app.path)} is outside module ${name}'s folder`);
-      apps.push({ ...rest, path: relative(local ? instanceDir : productDir, appDir), ...(untrusted ? { untrusted: true } : {}), module: name, ...(local ? { source: "instance" } : {}), ...(pin ? { pin } : {}) });
-    }
+    for (const app of def.apps ?? []) addApp(app, name, { root, local: all.get(name)!.tier === "local", isolation: def.isolation });
     // A secret is one module's own: two modules claiming one name would let either mount the other's.
     for (const sec of ownSecrets(def)) {
       if (KERNEL_DEFAULTS.generated_secrets.includes(sec)) fail(`module ${name} declares the secret ${sec}, which is the kernel's`);
@@ -1160,6 +1167,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (serviceShares.some((sh) => sh.name === j)) fail(`module ${v.module}: ${k} joins ${j}, whose service is shared through the gate: shared services are reached only through the gate`);
     }
   }
+  checkAppSources(apps, compiled.warehouse?.sources ?? []);
   // Networks get fixed subnets (Docker's default pools run out); a duplicate fails here, never at compose up.
   const subnets: Obj = {};
   for (const [k, n] of Object.entries<Obj>(compose.networks)) {
@@ -1169,12 +1177,21 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   }
 
   // Shared access: the gate and cloudflared when `edge` is set, else the gate's door (scripts/edge.ts, docs/design/app-doors.md); a shared module service is a shared app to the gate.
-  for (const sh of serviceShares) if ([...instanceApps, ...apps.map((a) => a.name)].includes(sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
+  // A leftover apps.yaml (an install not yet moved to apps in modules): its apps exactly as the move writes them (compiler/apps-move.ts).
+  const where = homesOf([...all.values()].map((m) => ({ name: m.name, tier: m.tier, kind: m.def.kind })));
+  const ownerSettings: Obj = { ...(instance.apps ?? {}) };
+  for (const e of appsOf(existsSync(join(instanceDir, APPS_FILE)) ? readFileSync(join(instanceDir, APPS_FILE), "utf8") : undefined)) {
+    const { app, settings: owned } = splitApp(e);
+    addApp(app, moduleFor(e.name, where), { local: true });
+    if (owned) ownerSettings[e.name] = Object.hasOwn(ownerSettings, e.name) ? fail(`app ${e.name}: instance.yaml apps.${e.name} and apps.yaml both set it`) : owned;
+  }
+  ownerAppSettings(ownerSettings, apps, [...all.values()].flatMap((m) => (m.def.apps ?? []).map((a: Obj) => a.name)));
+  for (const sh of serviceShares) if (apps.some((a) => a.name === sh.name)) fail(`module ${sh.name} shares a service, but an app is already named ${sh.name}`);
   // The board reads its points once at start: their hash recreates it on the apply that changes them.
   mergeService(compose.services, "board", { environment: { BOARD_POINTS_REV: createHash("sha256").update(JSON.stringify(points.board ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
   // apps-mcp likewise reads the warehouse's sources once at start: a changed list recreates it (before compile.ts adds the logins, so staged and real agree).
   mergeService(compose.services, "apps-mcp", { environment: { WAREHOUSE_POINTS_REV: createHash("sha256").update(JSON.stringify(points.warehouse ?? {})).digest("hex").slice(0, 16) }, secrets: [] });
-  const edge = edgeConfig(settings, [...instanceAppDefs, ...serviceShares], apps, door);
+  const edge = edgeConfig(settings, [...apps, ...serviceShares], door);
   if (edge) {
     for (const [k, svc] of Object.entries(edge.compose.services)) mergeService(compose.services, k, svc);
     Object.assign(compose.secrets, edge.compose.secrets);
@@ -1195,7 +1212,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (other || Object.hasOwn(base.services ?? {}, n)) fail(`module ${name}: the service name ${n} is already ${other ? `module ${other}'s` : "a root service's"}`);
     claimed[n] = name;
   }
-  checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...[...instanceAppDefs, ...apps].filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
+  checkPorts([base, compose], [[GATE_PORT, "gate"], [AUTH_PORT, "the kernel's sign-in listener"], ...(edge?.gate?.test_listener ? [[TEST_LISTENER_PORT, "the gate's test listener"] as [number, string]] : []), ...apps.filter((a) => Number.isInteger(a.port)).map((a): [number, string] => [a.port, `app ${a.name}`])]);
 
   expandTeams(instance, paperclip, warnings);
 
@@ -1319,7 +1336,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const faces: Record<string, string> = {};
   compileTeammates(paperclip.agents, enabled, faces);
   heartbeatRoutines(paperclip, settings, instance.overrides?.agents ?? {}, routineTitles); // before the overrides, which may change their schedules
-  appFeedbackRoutines(paperclip, instanceAppDefs, routineTitles, new Set(defaultGrants.flatMap((g) => g.tools)));
+  appFeedbackRoutines(paperclip, apps, routineTitles, new Set(defaultGrants.flatMap((g) => g.tools)));
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) if (!paperclip.agents[r.agent]) fail(`routine ${key}: agent ${r.agent} is not enabled`);
   // A recipe's routine: its run's tools, from what its agent holds after every grant (overrides included).
   for (const [key, r] of Object.entries<Obj>(paperclip.routines)) {
@@ -1333,6 +1350,10 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const scheduleOverrides = new Set<string>(); // routines whose schedules an override set: those may still say `cron:` (once, with a warning)
   for (const [kind, entries] of Object.entries<Obj>(instance.overrides ?? {})) {
     if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE]) fail(`override not allowed: ${kind}`);
+    if (kind === "all") {
+      for (const f of Object.keys(entries ?? {})) if (!OVERRIDABLE.all.includes(f)) fail(`override not allowed: all.${f}`);
+      continue; // skills: effectiveSkills, below
+    }
     for (const [key, fields] of Object.entries(entries ?? {})) {
       const target = paperclip[kind][key] ?? fail(`unknown ${kind.slice(0, -1)}: ${key}`);
       for (const [f, v] of Object.entries<any>(fields ?? {})) {
@@ -1475,8 +1496,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     if (all.get(id.slice(0, id.indexOf(".")))?.tier === "official") fail(message); else warnings.push(message);
   }
   const skillTools: Record<string, string[]> = Object.fromEntries(enabledSkills.map((s) => [s.id, s.tools]));
+  // Checked once, whatever the agents: the enabled ids every runnable agent gets (a team record never runs).
+  const everyoneIds = { add: effectiveSkills("all", {}, undefined, skillCatalog, (m) => warnings.push(m), instance.overrides?.all?.skills) };
+  const everyone = new Set<string>(everyoneIds.add);
+  const saved = Array.isArray(instance.overrides?.all?.skills?.add) ? (instance.overrides.all.skills.add as string[]).filter((id) => Object.hasOwn(skillCatalog, id)) : [];
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
-    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m));
+    const ids = effectiveSkills(key, a, instance.overrides?.agents?.[key]?.skills, skillCatalog, (m) => warnings.push(m), a.team ? undefined : everyoneIds);
     const from: Obj = {};
     for (const id of ids) {
       const [module, name] = [id.slice(0, id.indexOf(".")), id.slice(id.indexOf(".") + 1)];
@@ -1485,11 +1510,12 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     for (const id of ids) {
       const missing = (skillTools[id] ?? []).filter((t) => !a.enabled_tools?.[t.split(".")[0]!]?.includes(t.split(".")[1]));
-      if (missing.length) fail(`agent ${key}: skill ${id} calls ${missing.join(", ")}, which the agent is not granted (grant them in its connections)`);
+      if (missing.length) fail(`agent ${key}: skill ${id} calls ${missing.join(", ")}, which the agent is not granted (grant them in its connections${everyone.has(id) ? `; ${id} is on the every-agent list (overrides.all.skills.add): every agent needs those grants, so remove it from the list, or from ${key} with overrides.agents.${key}.skills.remove` : ""})`);
     }
     if (ids.length) a.skills = ids;
     else delete a.skills;
   }
+  if (saved.length) paperclip.all_skills = [...new Set(saved)].sort(); // for the board's Skills page
   paperclip.outcomes = outcomesOf(instance.outcomes, paperclip.agents);
   const profile = profileOf(instanceDir, warnings);
   if (profile) paperclip.owner_profile = profile;
@@ -2226,6 +2252,47 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
   }
 }
 
+/** An app's declared reach (sources, calls, actions, api.reads), checked as apps-mcp's registry schema reads it (apps-mcp/src/registry.ts; its zod isn't a compiler dependency): one bad entry there would stop every app. */
+function checkDeclared(app: Obj, mod: string) {
+  const at = `module ${mod}: app ${app.name}`;
+  const strings = (v: unknown, re = /./) => Array.isArray(v) && v.every((x) => typeof x === "string" && re.test(x));
+  if (app.sources !== undefined && !strings(app.sources, /^[a-z][a-z0-9_]{0,30}$/)) fail(`${at}: sources is a list of warehouse source names without src_ (sources: [github])`);
+  if (app.calls !== undefined && (!app.calls || typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
+  const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs === undefined || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
+  if (app.actions !== undefined && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
+  if (app.api?.reads !== undefined && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
+  // The loader's own rules for these (apps-mcp registry.ts AppSchema): a bad one would fail the whole registry, every app's.
+  if (app.api != null && !(Array.isArray(app.api.callers) && app.api.callers.length && Array.isArray(app.api.paths) && app.api.paths.length && app.health?.url)) fail(`${at}: api needs callers, paths and the app's health.url (where app_api sends requests)`);
+  if (app.own_repo != null && !/^[\w.-]+\/[\w.-]+$/.test(String(app.own_repo))) fail(`${at}: own_repo is <org>/<repo>, never a URL`);
+}
+
+/** The owner's settings for apps (instance.yaml `apps.<name>`: share, panel), checked and merged into the compiled apps. An entry for an app of a module that is off is kept for when it is on. */
+const PANEL = /^[A-Za-z0-9][A-Za-z0-9 .&-]{0,23}$/;
+const SHARE_KEYS = ["host", "aud", "default_role"];
+/** The board's own nav labels (apps-mcp registry.ts BOARD_TABS): a pin can't pose as one. */
+const BOARD_TABS = ["chat", "approvals", "agents", "apps", "tasks", "activity", "costs", "brief", "settings"];
+function ownerAppSettings(owned: Obj, apps: Obj[], declared: string[]) {
+  if (owned == null || typeof owned !== "object" || Array.isArray(owned)) fail("instance.yaml apps: a map of app name to its settings (share, panel)");
+  for (const [name, s] of Object.entries<Obj>(owned)) {
+    const at = `instance.yaml apps.${name}`;
+    if (s == null || typeof s !== "object" || Array.isArray(s)) return fail(`${at}: a map of share and panel`);
+    const extra = Object.keys(s).filter((k) => !(OWNER_FIELDS as readonly string[]).includes(k));
+    if (extra.length) fail(`${at}: ${extra.join(", ")} ${extra.length === 1 ? "is" : "are"} not an owner setting (share, panel); the rest of an app is its module's`);
+    if (s.share != null) {
+      if (typeof s.share !== "object" || Array.isArray(s.share)) fail(`${at}.share: a map of ${SHARE_KEYS.join(", ")}`);
+      const bad = Object.keys(s.share).filter((k) => !SHARE_KEYS.includes(k));
+      if (bad.length) fail(`${at}.share: ${bad.join(", ")} ${bad.length === 1 ? "is" : "are"} not a share setting (${SHARE_KEYS.join(", ")})`);
+    }
+    if (s.panel != null && (typeof s.panel !== "string" || !PANEL.test(s.panel) || BOARD_TABS.includes(s.panel.toLowerCase()))) fail(`${at}.panel: a label of 1-24 letters, digits, spaces, . & -, and not one of the board's own tabs`);
+    const app = apps.find((a) => a.name === name);
+    if (!app) {
+      if (!declared.includes(name)) fail(`${at}: no module has an app ${name}`);
+      continue;
+    }
+    for (const f of OWNER_FIELDS) if (s[f] != null) app[f] = s[f];
+  }
+}
+
 /** In-app feedback (docs/design/access.md): a shared app whose registry entry names `feedback_to` gets "App feedback: <app>", run when the page says people sent something (the gate's POST /.aidenhq/notify; no text travels). App users' words drive it, so it is tier0 with a narrow agent: exactly the tools below, no other app's API, and apps-mcp keeps it to the apps that name it. */
 const FEEDBACK_TOOLS = { apps: ["app_api", "app_view"], paperclip_tasks: ["task_current", "task_get", "task_comments", "task_list", "task_comment", "task_finish", "task_block", "task_cancel", "task_delegate", "memory_note", "memory_forget", "memory_read", "memory_rewrite"] };
 function appFeedbackRoutines(paperclip: Obj, appDefs: Obj[], routineTitles: Set<string>, defaulted: Set<string>) {
@@ -2303,22 +2370,24 @@ function skillEntries(name: string, root: string, check = true): { id: string; f
 /** Skills an earlier release dropped with no successor: a saved override naming one is dropped, never failing an upgrade. */
 const RETIRED_SKILLS = new Set(["chief-of-staff.ideas", "agent-builder.hiring"]);
 
-/** An agent's skills: (its `skills:` ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
-function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}): string[] {
+/** An agent's skills: (its `skills:` ∪ overrides.all.skills.add ∪ override.add) − override.remove, sorted; `catalog` maps every available module's skill id to whether its module is enabled. A skill of a disabled module is dropped; an unknown id fails; a retired one in an override is dropped with `warn`. */
+function effectiveSkills(key: string, def: Obj, override: Obj | undefined, catalog: Record<string, boolean>, warn: (msg: string) => void = () => {}, everyone?: Obj): string[] {
   /** `saved`: an override the owner wrote earlier, where a skill this release retired is dropped rather than failing the upgrade. */
   const list = (v: unknown, where: string, saved = false): string[] => {
+    const at = where.startsWith("all.") ? `overrides.${where}` : `agents.${key}.${where}`;
     if (v == null) return [];
-    if (!Array.isArray(v) || v.some((id) => typeof id !== "string")) fail(`agents.${key}.${where}: a list of skill ids (<module>.<name>)`);
-    for (const id of v as string[]) if (!Object.hasOwn(catalog, id) && !(saved && RETIRED_SKILLS.has(id))) fail(`agents.${key}.skills: unknown skill ${id}`);
+    if (!Array.isArray(v) || v.some((id) => typeof id !== "string")) fail(`${at}: a list of skill ids (<module>.<name>)`);
+    for (const id of v as string[]) if (!Object.hasOwn(catalog, id) && !(saved && RETIRED_SKILLS.has(id))) fail(`${where.startsWith("all.") ? at : `agents.${key}.skills`}: unknown skill ${id}`);
     return (v as string[]).filter((id) => {
       if (!saved || !RETIRED_SKILLS.has(id)) return true;
-      warn(`overrides.agents.${key}.${where}: ${id} was retired in this release: dropped; remove it from instance.yaml`);
+      warn(`overrides.${where.startsWith("all.") ? where : `agents.${key}.${where}`}: ${id} was retired in this release: dropped; remove it from instance.yaml`);
       return false;
     });
   };
   if (override != null && (typeof override !== "object" || Array.isArray(override) || Object.keys(override).some((k) => k !== "add" && k !== "remove"))) fail(`overrides.agents.${key}.skills: { add?: [ids], remove?: [ids] }`);
+  if (everyone != null && (typeof everyone !== "object" || Array.isArray(everyone) || Object.keys(everyone).some((k) => k !== "add"))) fail("overrides.all.skills: { add?: [ids] }");
   const remove = new Set(list(override?.remove, "skills.remove", true));
-  return [...new Set([...list(def.skills, "skills"), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
+  return [...new Set([...list(def.skills, "skills"), ...list(everyone?.add, "all.skills.add", true), ...list(override?.add, "skills.add", true)])].filter((id) => !remove.has(id) && catalog[id]).sort();
 }
 const promptOrder = (a: Obj, b: Obj) => PROMPT.order.indexOf(a.order) - PROMPT.order.indexOf(b.order) || a.module.localeCompare(b.module) || a.id.localeCompare(b.id);
 const granted = (a: Obj, x: string) => a.enabled_tools?.[x.split(".")[0]!]?.includes(x.split(".")[1]) ?? false;

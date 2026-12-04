@@ -122,8 +122,7 @@ function kitEntries(kind: Kind, module?: string): { path: string; abs: string; b
 /** One kit file's text, or the index (every path with its size) when no path is given: the kit's pages. */
 export function kitPages(kind: Kind, path?: string, module?: string): string[] {
   const files = kitEntries(kind, module);
-  const missing = kind === "app" && !files.some((f) => f.path.startsWith("template/app/")) ? "\n\nThis product version has no app template: write module.yaml from the guide's material.\n" : "";
-  if (!path) return paged(`${files.length} files.${missing} Fetch one with its path (template/… is the module's shape, starter/… the app's code, module/… the existing module); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
+  if (!path) return paged(`${files.length} files. Fetch one with its path (template/… is the module's shape, starter/… the app's code, module/… the existing module); sizes are characters, to budget the card with.\n\n${files.map((f) => `${f.path}  ${f.bytes}`).join("\n")}`);
   const f = files.find((x) => x.path === path) ?? (() => { throw new Error(`no kit file ${path.slice(0, 120)}: read the index first (no path)`); })();
   return paged(readFileSync(f.abs, "utf8"));
 }

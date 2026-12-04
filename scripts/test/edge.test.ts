@@ -2,12 +2,13 @@
 // apply-time refusal of any ingress that doesn't target the gate.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, writeFileSync, mkdirSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile } from "../modules.ts";
+import { splitApp } from "../compiler/apps-move.ts";
 import { adminProof, checkCompiled, checkIngress, edgeConfig, hasFrontDoor, AUTH_PORT, GATE_PORT, GATE_SOCKET_URL, GATE_URL, TEST_LISTENER_ADDRESS, TEST_LISTENER_PORT } from "../edge.ts";
 
 const mods = join(dirname(fileURLToPath(import.meta.url)), "fixtures/mods");
@@ -15,10 +16,17 @@ const TUNNEL = "6ff42ae2-765d-4adf-8112-31c55c1551ef";
 const edge = { team_domain: "acme.cloudflareaccess.com", tunnel_id: TUNNEL, my_apps: { host: "apps.acme.com", aud: "aud-apps-0001" } };
 const roadmap = { name: "roadmap", repo: "acme/roadmap", owner: "a", description: "d", port: 4100, share: { host: "roadmap.acme.com", aud: "aud-roadmap-0001", default_role: "member" } };
 
+/** An instance whose apps each live in a local module of their name, with share and panel as the owner's instance.yaml settings. */
 function inst(settings, apps) {
   const dir = mkdtempSync(join(tmpdir(), "inst-"));
-  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["core"], settings: { timezone: "Europe/London", owner_name: "Sam", owner_email: "Owner@Acme.com", ...settings } }));
-  writeFileSync(join(dir, "apps.yaml"), YAML.stringify({ apps }));
+  const owned = {};
+  for (const a of apps) {
+    const { app, settings: s } = splitApp(a);
+    mkdirSync(join(dir, "modules", a.name), { recursive: true });
+    writeFileSync(join(dir, "modules", a.name, "module.yaml"), YAML.stringify({ name: a.name, description: "d", apps: [app] }));
+    if (s) owned[a.name] = s;
+  }
+  writeFileSync(join(dir, "instance.yaml"), YAML.stringify({ product: "0".repeat(40), modules: ["core"], settings: { timezone: "Europe/London", owner_name: "Sam", owner_email: "Owner@Acme.com", ...settings }, ...(Object.keys(owned).length ? { apps: owned } : {}) }));
   mkdirSync(join(dir, "agents"));
   return dir;
 }
@@ -45,6 +53,21 @@ test("edge on: every share.host goes to the gate with its own aud, then a 404; t
   const wider = compile(mods, inst({ edge }, [{ ...roadmap, share: { ...roadmap.share, host: "plan.acme.com" } }]));
   assert.notEqual(hash(out), hash(wider));
   assert.equal(hash(out), hash(compile(mods, inst({ edge }, [roadmap]))));
+});
+
+test("share and panel are the owner's: a module setting one is refused, naming instance.yaml; settings for no app are refused", () => {
+  const dir = inst({ edge }, []);
+  mkdirSync(join(dir, "modules", "roadmap"), { recursive: true });
+  writeFileSync(join(dir, "modules", "roadmap", "module.yaml"), YAML.stringify({ name: "roadmap", description: "d", apps: [roadmap] }));
+  assert.throws(() => compile(mods, dir), /app roadmap: share is the owner's setting: set it in instance\.yaml apps\.roadmap\.share/);
+  assert.throws(() => compile(mods, inst({ edge }, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", port: 4200, share: { host: "notes.acme.com", aud: "aud-notes-0001", viewers: [] } }])), /instance\.yaml apps\.notes\.share: viewers is not a share setting/);
+  const ghost = inst({ edge }, []);
+  writeFileSync(join(ghost, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(ghost, "instance.yaml"), "utf8")), apps: { ghost: { panel: "Ghost" } } }));
+  assert.throws(() => compile(mods, ghost), /instance\.yaml apps\.ghost: no module has an app ghost/);
+  // What an app declares is checked as apps-mcp reads it: a bare key (null) would stop every app there.
+  for (const bad of [{ sources: null }, { actions: [{ name: "Nudge!", does: "x" }] }, { calls: { github: [] } }, { api: { reads: ["/api/stats"] } }, { repo: "https://github.com/acme/notes" }]) assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", ...bad }])), /module notes: app notes: (sources|actions|calls|api needs callers|own_repo is)/);
+  // What it reaches is literal outside the product: a setting can't change it unseen by the card.
+  assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", sources: ["${settings.timezone}"] }])), /module notes: what it hands out is literal/);
 });
 
 test("apply refuses ingress whose target isn't the gate", () => {
@@ -151,7 +174,7 @@ test("without board_hostname and admin_hostname the ingress is unchanged", () =>
 test("setup's cloudflare domain: board, sign-in, My apps and the module door exact, every other name to the gate, then 404", () => {
   const cf = { exposure: "cloudflare", domain: "acme.com", board_hostname: "board.acme.com", admin_hostname: "signin.acme.com", app_login: "password", owner_email: "owner@acme.com", edge: { tunnel_id: TUNNEL, my_apps: { host: "apps.acme.com" } } };
   const primer = { name: "primer", service: "primer", port: 3141, share: {} };
-  const out = edgeConfig(cf, [primer], [])!;
+  const out = edgeConfig(cf, [primer])!;
   assert.deepEqual(out.cloudflared!.ingress.slice(2), [
     { hostname: "apps.acme.com", service: GATE_SOCKET_URL },
     { hostname: "door.acme.com", service: GATE_SOCKET_URL },
@@ -166,7 +189,7 @@ test("setup's cloudflare domain: board, sign-in, My apps and the module door exa
   assert.ok(out.compose.services.gate.volumes.includes("${AIDENHQ_DATA_DIR:-./data}/previews:/previews:ro")); // the doors file
   const opts = { login: "password", exposure: "cloudflare", domain: "acme.com" };
   checkCompiled(out.cloudflared, out.gate, "cloudflare"); // compile's and apply's own check
-  assert.deepEqual(edgeConfig(cf, [], [])!.gate.doors.reserved, ["apps", "board", "door", "signin"]); // door is setup's name, module or not
+  assert.deepEqual(edgeConfig(cf, [])!.gate.doors.reserved, ["apps", "board", "door", "signin"]); // door is setup's name, module or not
   // Exactly this shape: the domain's wildcard last, without Access, password, cloudflare; any other wildcard covers an exact host.
   const ing = out.cloudflared!.ingress;
   const swap = [...ing.slice(0, 2), ing[4], ing[2], ing[3], ing[5]];
@@ -174,10 +197,10 @@ test("setup's cloudflare domain: board, sign-in, My apps and the module door exa
   assert.throws(() => checkIngress(out.cloudflared, { ...opts, login: "access" }), /Access|last rule/);
   assert.throws(() => checkIngress(out.cloudflared, { ...opts, domain: "" }), /covers an exact gate host/);
   assert.throws(() => checkIngress({ ...out.cloudflared, ingress: [...ing.slice(0, 4), { hostname: "*.com", service: GATE_SOCKET_URL }, ing[5]] }, opts), /hostname \*\.com/);
-  assert.throws(() => edgeConfig({ ...cf, app_login: "access", edge: { ...cf.edge, team_domain: "acme.cloudflareaccess.com", my_apps: { host: "apps.acme.com", aud: "a" } } }, [primer], []), /app_login password/);
-  assert.throws(() => edgeConfig({ ...cf, exposure: "public" }, [primer], []), /exposure cloudflare/);
+  assert.throws(() => edgeConfig({ ...cf, app_login: "access", edge: { ...cf.edge, team_domain: "acme.cloudflareaccess.com", my_apps: { host: "apps.acme.com", aud: "a" } } }, [primer]), /app_login password/);
+  assert.throws(() => edgeConfig({ ...cf, exposure: "public" }, [primer]), /exposure cloudflare/);
   // The fallback to local keeps the tunnel's My apps and the module door (the gate's own port), with no domain routes.
-  const local = edgeConfig({ ...cf, exposure: "local", domain: undefined, board_hostname: undefined, admin_hostname: undefined }, [primer], [])!;
+  const local = edgeConfig({ ...cf, exposure: "local", domain: undefined, board_hostname: undefined, admin_hostname: undefined }, [primer])!;
   assert.deepEqual(local.cloudflared!.ingress, [{ hostname: "apps.acme.com", service: GATE_SOCKET_URL }, { service: "http_status:404" }]);
   assert.deepEqual(local.gate.hosts, { localhost: { app: "primer", port: 3141, door: true, origin: `http://localhost:${GATE_PORT}` } });
   assert.equal(local.gate.doors, undefined); // local app doors' http origin would be every shared host's too

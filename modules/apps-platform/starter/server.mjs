@@ -1,4 +1,6 @@
-// App server: serves the built React app (dist/) and its JSON API with no runtime dependencies (node:http only).
+// App server: serves the built React app (dist/) and its JSON API (node:http; the only runtime dependency is pg, for src/server/db.ts).
+// - Data: `import { ready, query, sql } from "./src/server/db.ts"` (node runs the .ts as it is), `await ready()` before listen() applies
+//   migrations/*.sql, and `src/server/sources.ts` reads the warehouse sources the app declares. See the README, "Data".
 // - GET /api/health answers {ok: true, checks: []} (the apps platform's health check; add data checks to `checks`).
 // - /api/items is the example API: replace ITEMS with the app's real store and keep the shapes the page reads.
 // - Every page gets a strict CSP: scripts and styles from 'self' only, plus a fresh nonce for the few <style> tags Radix

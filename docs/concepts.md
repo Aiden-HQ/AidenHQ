@@ -31,8 +31,9 @@ handbooks, connection services, apps and a `compose.yaml`. The instance lists th
 local modules in the instance repo are always on.
 
 **Instance repo.** Your private repo holding everything specific to your deployment: `instance.yaml` (the pinned
-`product:` commit, enabled `modules`, `settings`, limited `overrides`), `apps.yaml` (your apps) and `modules/<name>/`
-(local modules: agents, skills and routines defined just for you). The product repo (this one) is shared; the instance repo is yours. Secrets are in
+`product:` commit, enabled `modules`, `settings`, limited `overrides`, and `apps.<name>`: who each app is shared with)
+and `modules/<name>/` (local modules: agents, skills, routines and apps defined just for you). An app is always part of
+a module, beside the agent that owns it. The product repo (this one) is shared; the instance repo is yours. Secrets are in
 neither: they live in the vault on the server.
 
 **Connections.** Each external system (Google Workspace, Slack, GitHub, Glean, Jira, Primer, Grafana, ClickHouse) is
@@ -64,7 +65,8 @@ small tools. Each runs sandboxed with no host access unless its registry entry g
 can be shared with colleagues through the gate. See [design/access.md](design/access.md).
 
 **Warehouse.** A shared Postgres (`modules/warehouse`) that every source writer ingests into (`src_slack`,
-`src_github`, `src_jira`, `src_docs`, `src_meetings`, ...) and apps can read. Agents query it read-only. See
+`src_github`, `src_jira`, `src_docs`, `src_meetings`, ...). Agents query it read-only; an app reads only the sources its
+entry declares (`sources: [github]`), through its own warehouse login. See
 [design/sources.md](design/sources.md).
 
 **Board.** The owner's daily web surface (`services/board`): tasks, chats with agents, approvals, connections, apps,

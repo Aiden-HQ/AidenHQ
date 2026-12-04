@@ -1,5 +1,5 @@
 // A module app's source is the host's product checkout at the instance's pin (git.ts fetchAll), never a GitHub repo the
-// org allow-list (github_orgs) governs: on a stock install with no orgs, app_deploy/app_create must still accept it.
+// org allow-list (github_orgs) governs: on a stock install with no orgs, app_deploy must still accept it.
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

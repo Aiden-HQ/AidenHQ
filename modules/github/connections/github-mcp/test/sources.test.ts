@@ -219,7 +219,7 @@ it("src_github: an org dropped from the configured list gets one retired ingest_
   const { store, held, retired, deleted } = retireStore(["acme", "kept"]);
   await syncPass(store, { account: async () => ({ user: false, projects: false }), request: async () => ({ items: [] }) } as any, ["kept"], { info: () => {}, warn: () => {} } as any)();
 
-  expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }]);
+  expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }, { source: "github", scope: "velocity:acme", error: null, status: "retired" }]); // the org's sync and its velocity pass
   expect(deleted.sort()).toEqual(["board:acme/1", "issues:acme", "prs:acme"]);
   expect([...held.keys()].filter((s) => s.includes("acme"))).toEqual([]);
   expect([...held.keys()].filter((s) => s.includes("kept")).sort()).toEqual(["board:kept/1", "issues:kept", "org:kept", "prs:kept"]);
@@ -242,7 +242,7 @@ it("src_github: an org name compares case-insensitively, and a removed org's his
   // Removed: a marker under both spellings, so whichever the failed history used, it is retired.
   const gone = retireStore(["Acme"]);
   await syncPass(gone.store, { account: async () => ({ user: false, projects: false }), request: async () => ({ items: [] }) } as any, [], { info: () => {}, warn: () => {} } as any)();
-  expect(gone.retired.map((r) => r.scope).sort()).toEqual(["org:Acme", "org:acme"]);
+  expect(gone.retired.map((r) => r.scope).sort()).toEqual(["org:Acme", "org:acme", "velocity:Acme", "velocity:acme"]);
   expect(gone.deleted.sort()).toEqual(["board:Acme/1", "issues:Acme", "prs:Acme"]);
 });
 
@@ -256,7 +256,7 @@ it("src_github: an org records its own scope row before its first request, so an
 
   // Removed with no orgs left to sync: the retirement sweep still runs and retires it.
   await syncPass(store, failing, [], { info: () => {}, warn: () => {} } as any)();
-  expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }]);
+  expect(retired).toEqual([{ source: "github", scope: "org:acme", error: null, status: "retired" }, { source: "github", scope: "velocity:acme", error: null, status: "retired" }]);
   expect(deleted).toEqual(["org:acme"]);
 });
 

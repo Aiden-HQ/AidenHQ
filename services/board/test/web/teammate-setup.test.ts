@@ -32,7 +32,7 @@ const settings = {
     { key: "ui_testing", module: "design", title: "Apps the UI Reviewer tests", value: { apps: [app("invoices"), app("hiring-board"), app("crm-lite"), app("notes")] }, set: true, known: true, switch: false, doc: "The apps the UI Reviewer tests." },
     { key: "app_login", module: "design", title: "App login", value: "access", set: true, known: true, switch: false, doc: "How people sign in to apps." },
   ],
-  agents: [], choices: { heartbeatHours: [], models: [] }, approvals: { pending: 0 }, updates: null,
+  agents: [], choices: { heartbeatHours: [], models: [] }, skills: { available: [], everyAgent: [] }, approvals: { pending: 0 }, updates: null,
 };
 
 let root: Root | undefined;

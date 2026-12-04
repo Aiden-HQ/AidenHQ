@@ -137,6 +137,9 @@ export interface Compiled {
   mcp_servers?: Record<string, { url?: string; command?: string; setup?: string; tools?: { read?: string[]; write?: string[]; destructive?: string[] } }>;
   agents?: Record<string, CompiledAgent>;
   routines?: Record<string, CompiledRoutine>;
+  /** Every enabled module's skill by id, and the ids on the every-agent list (overrides.all.skills.add). */
+  skills?: Record<string, { description?: string }>;
+  all_skills?: string[];
 }
 interface GrantsAgent {
   key: string;
@@ -300,6 +303,7 @@ export function settingsView(s: Sources) {
     agents,
     // What the Agents page offers: the heartbeat hours compile accepts, and every model already in use (a datalist).
     choices: { heartbeatHours: HEARTBEAT_HOURS, models: [...new Set([...Object.values(c.agents ?? {}).flatMap((a) => [a.model, ...(a.models ?? [])]), ...Object.values(c.routines ?? {}).map((r) => r.model)].filter((m): m is string => Boolean(m)))].sort() },
+    skills: { available: Object.entries(c.skills ?? {}).map(([id, v]) => ({ id, description: v.description ?? "" })).sort((a, b) => a.id.localeCompare(b.id)), everyAgent: c.all_skills ?? [] },
     approvals: { pending: s.pendingApprovals },
     updates: s.updates ?? null,
     // The owner's Message channels can list any installed channel module by its module id; the default order is a starting

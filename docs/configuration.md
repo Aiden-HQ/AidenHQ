@@ -27,7 +27,7 @@ kernel and the modules it was tested with. Third-party modules load from their o
 | `routines` | Scheduled, webhook- or event-triggered runs for an agent: `title`, `agent`, `description`, `concurrency`, `schedules`, `status`, `model` (see below) and `event` and `wake`: `event` is a selector (`connection` plus the keys of `subscribes` below), read from the kernel's event log; the agent must hold one of the connection's `events.reads` tools (any event connection's, for `connection: "*"`). A routine with `event` and no schedule is live: a run starts as matching events arrive (at most one in flight; the next run takes what came meanwhile). One with `schedules` reads its events on its schedule, unless it also says `wake: live`; a schedule longer than 3 days between runs is refused (the log keeps 3 days). An event routine takes no `webhook`, is `skip_if_active`, and its task ends with `New events for this routine: read them with routine_events, ack each page you finish`: the run reads page by page and acknowledges each page it finished. `webhook: true`: setup makes a signed trigger and writes its address and signing secret to the vault as `<module>_<routine>_webhook_url` and `_secret` (`-` becomes `_`), names the module owns; its caller reads those files. |
 | `kind`, `needs`, `uses`, `web_search`, `group`, `sample` | A recipe (`kind: recipe`, the Library's small module): exactly one routine, run as an existing agent, and no `agents`, `services`, `apps` or `connections` of its own. `needs`: the connection modules it needs connected (`name?` optional). `uses`: every tool its run calls, in the grant shape `connection: read \| [tools]` (`connection?` dropped when the agent holds nothing there; `notify` included); `read` is the agent's own read tools there, and a listed tool the agent doesn't hold fails compile. Compile writes them to the routine (`tools`) and the agent's grants entry (`routines.<key>.tools`), and the kernel gives a run of that routine only the agent's grants ∩ these, no jobcaps; a later job on such a run's task whose routine no longer resolves gets no tools. A recipe's routine may read the event log on its schedule (`event:` with `schedules`, see `routines`; never `wake: live`): the connection belongs to a module in its `needs`, its `uses` lists one of the connection's `events.reads` tools, and compile gives the run `routine_events` itself (never list it in `uses`), which reads only that selector; its install plan says what it reads. `web_search: true`: its run may search the web (its install plan says so); a recipe without it runs with web search off. `group`: its Library section (`start-your-day`, `code`, `follow-ups`, `meetings`, `week`). `sample`: what it sends, at most 400 characters (required on official). |
 | `connections` | MCP servers, keyed by a name of lowercase letters, digits and `_` (a-z, 0-9, `_`; compile refuses any other, because the launcher routes a job's MCP calls only at `/c/<name>/mcp`): `url` (or `command`/`args`), `bearer_token_env_var`, `guide` (shown to agents), `setup` (how to set it up, shown on the board's Settings, Connections), and `tools: { read: [...], write: [...], destructive: [...], named: [...] }` (`destructive`, optional: tools that delete; compile refuses a tool named like delete, trash, remove or purge under `read` or `write`. `named`, optional: `read` tools a grant must name, kept out of the `read` shorthand; a tool tagged `named` without `read`, or with `write` or `destructive`, is a compile error. `signed`, optional: `{ <write or destructive tool>: <argument> }`, a sending tool's message-text argument, where an agent's call carries its signature, setting `agent_signature`, appended by the kernel before the record is filed; a write kind names its own as `signs: <args property>`, `kernel/src/signature.ts`). `events`, optional: `{ resource, kinds, filter: [keys], reads: [read tools] }`, what its source module sends the kernel's event log: `filter` lists the selector keys a reader may use (`kind`, `author`, `label`, `contains`, `bot`, `data.<key>`), `reads` the read tools an agent must hold to read it; routines and modules read it through a selector. `health_probes`, optional: `<name>: { tool, args }`, one of its `read` tools called with fixed arguments as the narrowest agent granted it; the host's health check asks by name (`POST /v1/health/probe`), and the answer is ok or the error, never the tool's output. `upstream`, optional: a vendor's remote MCP server with no code (see "Remote MCP connections" below). |
-| `apps` | Apps for `apps-mcp`: `name`, `owner`, `port`, `stateful`, `expose`, `caps`, `limits` (memory, cpus and pids per service; default `1g`, 1 CPU and 512 pids), `secrets`, `repo`, `path`. |
+| `apps` | Apps for `apps-mcp` ("Apps" below): `name`, `owner`, `port`, `stateful`, `expose`, `caps`, `limits` (memory, cpus and pids per service; default `1g`, 1 CPU and 512 pids), `secrets`, `database`, `api`, `sources`, `calls`, `actions`, and where its code is: `path` (a folder of the module) or `own_repo` (its own repository, + `branch`, `path` in that repo). Never `share` or `panel` (the owner's, in instance.yaml). |
 | `services` | Its containers (spec §5.11, `kernel/schemas/services.json`; any other field fails compile): `run: { <svc>: { image (by digest) or build (a folder in the module), command, entrypoint, env, secrets, port, ui_port (127.0.0.1 only), tmp, user, read_only, data, state, egress, links, join, on_demand, cpus, memory, pids } }` and `data: true`. Each becomes `<module>-<svc>` (the old name stays a network alias) with all capabilities dropped, `no-new-privileges`, a read-only root, the module's own network `aidenhq-mod-<module>` (internal) and, with `egress`, its own egress network. `data` mounts folders of `data/modules/<module>/`; `state` the module's own vault dir (`secrets.state: true`); `env` reads `${secrets.<own>}` (its file path). `join` names a module it `requires`; `links` (root services and networks) come only from the closed lists in `scripts/modules.ts`. |
 | `secrets` | `provided` (secrets the module owns but doesn't generate) and `state: true` (its vault dir `modules/<module>/`, read-write). A secret is one module's; a root secret only through the legacy list. A provided entry `{ name, setup: { label, pattern, help?, required?, address?, suggest? } }` is asked for in the board's setup flow for the module (the gateway's `openrouter_key` on the kernel's first-run model step, `/setup/model`, when OpenRouter is chosen) or on its sign-in's Connect, and written to the vault once it matches `pattern` (anchored); `required` while the vault has none. `address: true` marks a per-company address, not a credential: Connect shows the saved one again and, when the vendor refuses the sign-in, asks for it again with the vendor's message (the kernel shows only a bare https value). `suggest` (with `address`) is that address with one `{company}`, e.g. `https://{company}.lightdash.cloud/api/v1/mcp`: Connect prefills it from the signed-in email's domain (its first label; never a free mail domain) when the result fits `pattern`. |
 | `data_version` | With `services.data: true`: the format of `data/modules/<module>/`, an integer (default 0). The module migrates its own data at startup, forward only, and bumps this with each migration. Compile writes it to `data/modules/<module>/.data_version` before compose starts the module and refuses to start code whose `data_version` is below that marker; an apply snapshots the dir first, and `ops/rollback.sh` puts it back ([operations](operations.md#apply-upgrade-rollback)). |
@@ -163,10 +163,9 @@ A private git repo (one per owner), checked out on the host and pointed to by `A
 
 ```
 instance.yaml                 product pin, modules, settings, overrides
-apps.yaml                     apps agents created (read and written by apps-mcp)
 agents/<key>.md               extra rules appended to that module agent's handbook
 agents/<key>/AGENTS.md        a module agent's handbook fork (with overrides.agents.<key>.handbook_fork)
-modules/<name>/               a local module: the instance's own agents, skills and routines (below)
+modules/<name>/               a local module: the instance's own agents, skills, routines and apps (below)
 owner/profile.md              how the owner works, in every crew handbook and chat lane
 ```
 
@@ -264,8 +263,10 @@ outcomes:
 - `skills/<name>/SKILL.md` in a module: a skill in Codex's format (`name`, which is its folder's name, and a one-line
   `description`), with id `<module>.<name>`. A SKILL.md or prompt over 10,000 characters fails compile for an official module and warns for a local or marketplace one (an engine
   cuts a longer read); the detail goes in `references/<name>.md` beside `SKILL.md`, which an apply lands with the skill. An agent gets exactly the skills it lists: its effective list is
-  `(skills ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
-  agent, local or module. Membership and grants select nothing. A listed skill of an available module that isn't enabled
+  `(skills ∪ overrides.all.skills.add ∪ overrides.agents.<key>.skills.add) − overrides.agents.<key>.skills.remove`, the one override shape for every
+  agent, local or module. `overrides.all.skills.add` (`{ add: [ids] }`, set in the board's Settings → Skills) gives skills to every agent
+  (a brand kit, a writing style); the skill's own description says when it applies, and a skill declaring connection `tools` fails
+  compile naming it unless every agent is granted them. Compile lists the ids under `all_skills:` in `config/paperclip.yaml`. Membership and grants select nothing. A listed skill of an available module that isn't enabled
   is dropped. Compile lists every enabled skill under `skills:` in `config/paperclip.yaml` and each agent's effective list
   under its own `skills:`; an id no available module has, `when`/`unless` on a skill, two skills of
   one name for one agent, or a skill folder outside its module fail compile. Engineer jobs get theirs in the engine
@@ -368,6 +369,37 @@ owns an app); the Fleet Steward has one. Without one an agent delegates to its d
 and the chief of staff (role `kernel.fleet-admin`) to anyone in its company (`delegateIds`, kernel/src/outcomes.ts). After editing `kernel/src/proxy.ts`,
 run `node scripts/sync-shared.ts`.
 
+## Apps
+
+An app is always part of a module (official or local): its module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts`)
+is its one definition, beside the agent that owns it (`owner`), its routines and its grants. New apps start from the
+`app` template (`modules/agent-builder/templates/app`: its code in its own agents-org repository). An app's code is either in its module's folder (`path:`; deployed from
+the applied commit, built in a build box for a local module) or in its own repository (`own_repo:`, with `branch:` and `path:` inside it; deployed from that branch's head like any repo app, with pull request
+previews for the agents org's repos). A module app's `repo:` only names where its source is published.
+
+The owner's settings for an app live in `instance.yaml`, never in a module:
+
+```yaml
+apps:
+  roadmap:
+    share: { host: roadmap.example.com, aud: <Access AUD>, default_role: member }   # people reach it through the gate
+    panel: Roadmap                                                                  # pinned in the board's nav
+```
+
+Compile merges them into the one registry (`config/apps.modules.yaml`, which apps-mcp reads) before the edge, port and
+connection checks, and refuses a module that sets `share` or `panel`, an unknown key, or settings for an app no module has
+(an app of a module that is off keeps them). `access.roles` (which agents may read the app) stays in the module.
+
+What an app reaches is declared on its entry and shown as authority lines on its module's apply card: `sources` (warehouse
+sources it reads), `calls` (connection tools its code calls as the app: `{ <connection>: [tools] }`), `actions` (`{ name,
+inputs, does }`: requests people send its owning agent) and `api.reads` (GET path prefixes agents read); a change to who an
+app is shared with is a line too. These are declarations: the platform doesn't grant them to the app yet.
+
+An instance still holding the old `apps.yaml` compiles each entry as the app of a local module of its name (or
+`<name>-app` when another module has that name), with its `share` and `panel` as the owner's settings, so nothing changes for
+its apps; the kernel files the move itself (`scripts/compiler/apps-move.ts`): one reviewed apply that writes those modules and
+settings and removes `apps.yaml`. No apply may add `apps.yaml` back.
+
 ## The web and apps' pages
 
 - **Web search** is live for every agent's jobs (the kernel's admission). An agent turns it off with `web_search: disabled`
@@ -443,6 +475,7 @@ Set under `settings:` in `instance.yaml`. The board's Settings (gear in the top 
 | `computers_max` | kernel | no | host RAM in GB / 1.5, 4 to 64 | How many computers agent jobs run at once (1 to 64). Unset, compile works it out from the host: 8 GB gives 5, 16 GB 10, 32 GB 21, 64 GB 42. |
 | `github_fleet_org` | github | no | | The GitHub org the fleet's repositories live in: bare `create-repo` names and `@agents` grants resolve to it. Unset: they live on this server (`local`). A change is the owner's. |
 | `github_orgs` | github | no | `[]` | GitHub orgs or users, besides the fleet org, the owner allows: the apps platform builds trusted apps from their repos (private ones through the code host) and `create-repo` creates repositories there at Tier 0. |
+| `github_warehouse_coverage` | github | no | `[]` | What the warehouse's velocity data covers (`src_github` PR reviews, timeline, size, checks, releases, deployments, default-branch commits): org or user names (all their repos but forks and archived ones) or `owner/repo`, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. A newly covered repo gets 90 days of baseline rows within the background rate reserve. An owner named here that isn't in `github_orgs` or the fleet org gets velocity data only (no issues or boards). |
 | `autonomy` | kernel | no | `off` (`ops/setup.sh` writes `full` for a new install) | Tiered approvals: `off` = every write is the owner's card, the AI reviewer reading Tier 1 first (its reject is final; also the pause switch); `tier0` = Tier 0 runs at once, the AI reviewer only notes its verdict on Tier 1; `full` = the reviewer decides Tier 1. A new install starts at `full`; the reviewer's exit test (`modules/ai-reviewer/scripts/reviewer-eval.ts`) gates every change to the reviewer. Changing it is itself a Tier 2 apply. |
 | `spend_day_usd`, `spend_month_usd` | kernel | no | `50`, `1000` | The install's spend limit on every model call (agents, check jobs, the AI reviewer, completion checks, CI review, source writers, side chat): USD per day and per calendar month (midnight in the owner's `timezone`), enforced in the kernel's model gateway. Past either, a call gets 402 `cap_reached` and the owner is told once per limit, period and value (no card); the board's header shows today's spend against the day limit. Raising one is the owner's at every autonomy; lowering is the panel's. |
 | `task_usd` | kernel | no | `20` | What an agent's calls on one task may spend, install-wide (a chat or routine task: per owner's day). Past it that task's calls get 402 and the delegator is told once (a wake notice on the parent task, else the owner); admission holds new jobs on it. Raising it is the owner's. |
@@ -498,10 +531,7 @@ Copy `.env.example` to `.env`. It holds host paths and endpoints, never agent-ed
 - Identity and paths: `PUID`/`PGID`, `AIDENHQ_SECRETS_DIR` (the vault view), `AIDENHQ_DATA_DIR`, `AIDENHQ_INSTANCE_DIR`.
   The Paperclip image only runs as uid 1000, so the AidenHQ user's uid must be 1000; `ops/setup.sh` refuses an install
   whose service user has another uid.
-- `AIDENHQ_INSTANCE_PUSH_URL`: where apps-mcp pushes instance changes. It defaults to
-  `https://github.com/<fleet org>/aidenhq-instance.git` (written through the code host's `commit` op as the owner) when
-  `github_fleet_org` is set, else the
-  instance checkout's `origin` remote; `ops/setup.sh` sets it to a local bare repo (`AIDENHQ_INSTANCE_REMOTE`).
+- `AIDENHQ_INSTANCE_REMOTE`: a local instance repo's bare repo (`ops/setup.sh` makes it), which codehost-local serves.
 - Apps: `DOCKER_GID`, `WORK_COMPANY_ID`, `APPS_URL_BASE` (apps are served at `<base>:<port>`: the apps node's address,
   `https://<APPS_TS_HOSTNAME>.<tailnet>.ts.net`), `APPS_TS_HOSTNAME` (the apps' own tailnet node, default `aidenhq-apps`).
 - Meetings: `TRANSCRIPTS_DIR`, `VAULT_DIR`, `VAULT_FOLDERS`, `KNOWLEDGE_BASES`.

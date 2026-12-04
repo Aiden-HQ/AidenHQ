@@ -18,8 +18,9 @@ code lives.
 
 ## What agents get
 
-Read access through apps' `warehouse_query`, with `source_new` and `source_ack` for the source tools (see
-`apps-platform`). Each app with `database: warehouse` gets its own role and schema. Source summaries are a pointer,
+Agents read through apps-mcp's `warehouse_query`, with `source_new` and `source_ack` for the source tools (see
+`apps-platform`). Each app with `database: warehouse` gets its own role and schema, and reads a source's views only when its
+entry declares that source (`sources: [github]`, see `apps-platform`). Source summaries are a pointer,
 never evidence: agents read the live record before acting. Task search is the board's only: its rows grant agents nothing.
 
 ## New installs

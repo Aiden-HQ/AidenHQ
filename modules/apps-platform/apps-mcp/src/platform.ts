@@ -4,8 +4,9 @@ import { randomBytes } from "node:crypto";
 import { readFileSync, renameSync, writeFileSync } from "node:fs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
+import { dbName, dropPreviewDatabase, provisionDatabase, WAREHOUSE } from "./database.js";
 import { SOURCES_SQL, sourcesProvisioner } from "./warehouse-sources.js";
+import { APP_SOURCES_SQL, appLogins, appSourcesProvisioner } from "./app-sources.js";
 import { createEngine, NOTHING_STARTED, type Engine, type ProbeOutcome } from "./deploy.js";
 import { composeRuntime, type Runtime } from "./runtime.js";
 import type { kubeRuntime } from "./kube-runtime.js";
@@ -46,8 +47,7 @@ interface PlatformConfig {
   /** Hosted: where apps run (kube-runtime.ts) and how their images build (local-build.ts contextBuilder). */
   kube?: ReturnType<typeof kubeRuntime>;
   buildContext?: (b: { app: string; service: string; dir: string }) => Promise<string>;
-  registryPath: string;
-  modulesRegistryPath: string;
+  registryPath: string; // the compiled registry (config/apps.modules.yaml)
   appsData: string;
   secretsDir: string;
   hostSecretsDir: string;
@@ -74,7 +74,7 @@ interface PlatformConfig {
 export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: string) => void; info: (o: object, m: string) => void }) {
   const sign = agentSigner(cfg.identityKeyFile);
   const store = openStore(cfg.dbPath);
-  const apps = (): App[] => loadRegistry(cfg.registryPath, cfg.modulesRegistryPath);
+  const apps = (): App[] => loadRegistry(cfg.registryPath);
   const find = (name: string): App => apps().find((a) => a.name === name) ?? (() => { throw new Error(`unknown app ${name}`); })();
   const healthy = new Map<string, boolean>();
   // Each app's quality checks from its last probe (quality.ts): findings only, never part of `healthy`.
@@ -114,6 +114,15 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     // Ready over TCP: on a fresh volume the image first runs its init scripts on a socket-only server, which must finish first.
     container: () => rt.execIn(WH, ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "warehouse", "-d", WAREHOUSE.db], { timeout: 15_000 })
       .then(() => rt.instanceOf(WH), () => undefined),
+    run: superSql,
+    log,
+  });
+  // The grants for the sources apps declare (app-sources.ts): every tick, and right after a login is provisioned.
+  const provisionAppSources = appSourcesProvisioner({
+    points: process.env.WAREHOUSE_POINTS_FILE ?? "/config/points/warehouse.json",
+    sql: APP_SOURCES_SQL,
+    logins: () => appLogins(apps(), store.previews()),
+    container: () => rt.execIn(WH, ["pg_isready", "-q", "-h", "127.0.0.1", "-U", "warehouse", "-d", WAREHOUSE.db], { timeout: 15_000 }).then(() => rt.instanceOf(WH), () => undefined),
     run: superSql,
     log,
   });
@@ -176,7 +185,15 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     check: (app, declared) => checkApp(app, declared),
     identity: (app) => identityCheck(app),
     expose: () => syncEdge().catch((err) => log.warn({ err: String(err) }, "apps node sync failed")),
-    provisionDb: (app) => provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql }),
+    provisionDb: async (app) => {
+      await provisionDatabase(app, { secretsDir: cfg.secretsDir, sql: superSql });
+      // Its declared sources are set up and readable before it starts (its startup may query them): until then the deploy is
+      // refused before anything runs, and the reconcile loop retries it.
+      if (app.sources.length) {
+        await provisionSources();
+        await provisionAppSources(dbName(app.name));
+      }
+    },
     log,
     // One event per deploy row: the kernel's log dedupes on (connection, id), so a retry is one event and a redeploy another.
     deployed: (app, e) => (cfg.event?.({ connection: "apps", kind: "app.deployed", resource: app.name, id: `deploy:${e.id}`, data: { sha: e.sha } }) ?? Promise.resolve())
@@ -627,6 +644,6 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     }
     return renderWith(network, script, input, timeout, before);
   };
-  return { provisionSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, cfg, commit };
+  return { provisionSources, provisionAppSources, previewUrl, previewOff, gateTestUser, dropPreviewDb, healthFailure, appAnswered, noAutoRollback, sign, checkNow, qualityOf, qualityFor, syncEdge, node, nodeState: () => ({ up: nodeUp, ...(nodeLogin ? { login_url: nodeLogin } : {}) }), warehouse, render, canaryRun, lookup, auditView, auditApi, viewTarget, targetApi, sendApi, runPlan, store, engine, probe, apps, find, status, cached, refresh, errors, listing, raise, cfg, commit };
 }
 export type Platform = ReturnType<typeof createPlatform>;

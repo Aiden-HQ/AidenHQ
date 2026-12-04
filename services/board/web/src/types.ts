@@ -396,7 +396,7 @@ export interface AppRow {
   url?: string;
   /** Serves a port but its browser door doesn't open (yet): why, in words for the owner (older apps-mcp: true). */
   unpublished?: string | boolean;
-  /** Pinned into the nav under this label (apps.yaml `panel`). */
+  /** Pinned into the nav under this label (instance.yaml `apps.<name>.panel`). */
   panel?: string;
   incident?: { opened_at: string; kind: string; detail: string };
   stats?: { cpu_pct: number; mem_bytes: number; mem_limit_bytes: number };
@@ -534,6 +534,7 @@ export type SettingChange =
   | { kind: "pin"; name: string; sha: string | null }
   | { kind: "marketplace"; op: "add" | "update" | "remove"; name: string; source?: { source: "github"; repo: string }; sha?: string }
   | { kind: "grants"; agent: string; connection: string; tools: string[] | null }
+  | { kind: "all_skills"; add?: string[]; remove?: string[] }
   | { kind: "share"; module: string; repo: string; ref: string; source: string; base: string; digest: string };
 /** POST /api/modules/share/preview (kernel/src/module-share.ts): exactly what a share would send, where, and what blocks it. */
 export interface SharePreview {
@@ -634,6 +635,8 @@ export interface SettingsData {
   settings: SettingRow[];
   agents: AgentSettings[];
   choices: { heartbeatHours: number[]; models: string[] };
+  /** Every skill an agent can have, and the ones every agent gets (instance.yaml overrides.all.skills.add). */
+  skills: { available: { id: string; description: string }[]; everyAgent: string[] };
   approvals: { pending: number };
   /** Release updates (services/board/src/settings.ts UpdatesView); null when the instance pins its product by hand. */
   updates: UpdatesData | null;

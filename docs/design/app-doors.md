@@ -37,7 +37,7 @@ opens it can put the node on their own tailnet). The link is on the board's Apps
 `sameOrigin`, `exactOrigin`, redirects and sign-out, the kernel's handoff target check and apps-mcp's app URL all build
 origins from it.
 
-**Door hosts are dynamic.** `app_create` commits `apps.yaml` without an apply, so doors aren't compiled per app.
+**Door hosts are dynamic.** Doors follow the apps apps-mcp serves, not the compile, so they aren't compiled per app.
 `gate.json` has `doors: { base, file, signin }` (`base`: `localhost` or `<ip-with-dashes>.sslip.io`; `signin`: the admin
 listener's URL). apps-mcp (`src/doors.ts`) writes the file (`doors.json` beside its previews file in `data/previews`,
 `{ "<app>": <port> }`) from the exposed apps it serves, once healthy. The gate maps `<app>.<base>` to that port: the name

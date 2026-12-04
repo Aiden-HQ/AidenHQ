@@ -461,7 +461,7 @@ const settingsData = () => ({
       { title: "Repeats: WOR-812", task: "WOR-812", summary: "Every Monday 09:00", paused: false, next: ahead(2000) },
       { title: "Repeats: WOR-790", task: "WOR-790", summary: "Every 2 weeks on Friday 17:00", paused: true },
     ],
-  }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, approvals: { pending: 2 },
+  }], choices: { heartbeatHours: [1, 4, 24], models: ["deepseek-flash", "gpt-luna"] }, skills: { available: [], everyAgent: [] }, approvals: { pending: 2 },
   updates: homeMock.updates === "diverged"
     ? { current: { name: "2026.11.29.4", product: "9f3c1a7e5b20d4c8a1f6e2b9d7c3a5e8f1b4d6c2" }, running: { name: null, product: "c71d08b4e92f3a6c5d1e8b7f2a4c9d0e6b3f5a17", generation: 412 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.29.4", outcome: "failed", why: "the health check failed", at: ago(150), by: "auto-update" } }
     : { current: { name: "2026.11.19", product: "9c1496b" }, running: { name: "2026.11.19", product: "9c1496b", generation: 410 }, auto: true, timezone: "Asia/Dubai", checkedAt: ago(60), available: null, error: null, last: { release: "2026.11.19", outcome: "installed", at: ago(1300), by: "auto" } },

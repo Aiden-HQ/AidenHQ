@@ -9,6 +9,7 @@ import { VIEW_CHUNKS } from "./queries";
 import { useEvents } from "./events";
 import { PhoneApp } from "./PhoneApp";
 import { ConnectionsPage, RowsSkeleton } from "./SettingsConnections";
+import { SkillsPage } from "./SettingsSkills";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
 import { SettingsCard, type RowOpts } from "./SettingsForm";
 import { Changes, IN_FLIGHT, Page, Toasts } from "./settings-ui";
@@ -236,6 +237,8 @@ function Pane({ cat, add, data, conns, session, onSignIn, can, checking, check }
     }
     case "notifications":
       return <NotificationsPage rows={rows("notifications")} all={data.settings} conns={conns} installed={data.channels ?? []} owner={session?.account?.owner === true} onSignIn={onSignIn} />;
+    case "skills":
+      return <SkillsPage data={data} />;
     case "autonomy":
       return <AutonomyPage data={data} card={card("autonomy", { autonomy: { sub: "How much of Tier 1 the AI reviewer decides.", labels: { off: "Off", tier0: "Tier 0", full: "Full" } } })} />;
     case "spend":

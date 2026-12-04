@@ -6,6 +6,7 @@ export const CATEGORIES = [
   { key: "general", name: "General", group: "You" },
   { key: "notifications", name: "Notifications", group: "You" },
   { key: "modules", name: "Modules", group: "Agents" },
+  { key: "skills", name: "Skills", group: "Agents" },
   { key: "autonomy", name: "Autonomy", group: "Agents" },
   { key: "model", name: "Model provider", group: "Agents" },
   { key: "spend", name: "Spend", group: "Agents" },
