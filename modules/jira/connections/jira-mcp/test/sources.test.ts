@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { syncBoards, syncChangelogs, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
+import { DDL, syncBoards, syncChangelogs, syncHistory, syncJira, syncUserEmails } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The writer side against a fake store: what lands, and with which baseline flag (the SQL itself was smoke-run on postgres:17).
@@ -122,6 +122,16 @@ it("src_jira changelog: a site without Jira Software (no sprint field) still rea
   expect(writes[1]!.row.to_value).toBeNull(); // an item with no toString key stores null, not Object.prototype.toString
   const throttled = async (_tool: string, args: Record<string, any>) => (args.view === "evidence" ? { isError: true, content: [{ type: "text", text: "429 rate limited" }] } : json({ issues: [], isLast: true }));
   await expect(syncChangelogs(store, throttled, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0)).rejects.toThrow(/waits/);
+});
+
+it("src_jira views: every exposed view carries the common columns, so a consumer can skip the baseline history", () => {
+  const cols = (view: string) => DDL.slice(DDL.indexOf(`VIEW src_jira.${view} AS`)).split(";")[0]!.match(/\b[a-z_]+\b(?=,|\s+FROM)/g) ?? [];
+  for (const view of ["issues", "sprints", "boards", "board_sprints", "changes", "issue_changelog", "confluence_pages"]) {
+    const common = view === "changes" ? "baseline" : "baseline, first_seen_at";
+    for (const c of common.split(", ")) expect(cols(view)).toContain(c);
+  }
+  // Appended, not inserted: an existing view is replaced, never dropped and recreated.
+  expect(DDL).toMatch(/VIEW src_jira\.issue_changelog AS\s+SELECT [^;]*\bseq, ingested_at, baseline, first_seen_at FROM/);
 });
 
 it("src_jira boards: boards, their filter and project keys, and board sprints land as baseline; a tool error is thrown for the ingest run", async () => {
