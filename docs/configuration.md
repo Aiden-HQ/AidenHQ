@@ -426,7 +426,7 @@ routines and heartbeats run as their modules declare, each routine that needs a 
 model call through the gateway stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task
 at `task_usd`, 20 USD) until the owner raises it (settings below). Typical daily spend: one owner's full fleet ran about
 $30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive part is GPT Sol advisor calls. Raise the
-limits accordingly for a full fleet. The board's Costs page shows the real figures. A job on an engine that calls its vendor itself (the Claude plan provider) is not metered per call: the kernel reserves a job budget and settles it from the engine's report ([engine-claude](../modules/engine-claude/README.md)). Paperclip shows OpenRouter runs as
+limits accordingly for a full fleet. The board's Costs page shows the real figures. A job on an engine that calls its vendor itself (the Claude plan provider) is not metered per call: the kernel reserves a job budget against the same limits and settles it from the engine's report ([engine-claude](../modules/engine-claude/README.md)). Paperclip shows OpenRouter runs as
 unpriced, so Paperclip budgets stay at 0 (any budget pauses the agent at $0); spend is limited in the kernel's gateway.
 
 ## Settings reference

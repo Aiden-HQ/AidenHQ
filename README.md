@@ -59,17 +59,17 @@ Aiden leads a team, and the team is yours to extend.
 
 What makes the agents powerful is the Agent OS under them. Each agent gets its own computer, its own memory, only the tools
 you grant it, and a team to hand work to. Every write an agent makes (a push, a deploy, a message, a config change)
-passes an approval gate that code enforces, below the model (a git push by an agent in a repo where the GitHub App is
-installed is the documented exception: [conventions-safety-delivery](docs/conventions-safety-delivery.md)).
+passes an approval gate that code enforces, below the model (the documented exception: in a repo where the GitHub App is installed, an agent's job pushes and writes pull requests with a
+repo-narrowed token: [conventions-safety-delivery](docs/conventions-safety-delivery.md)).
 
 ## Trust
 
 - **Approvals in code.** Merges, deploys, config changes and messages sent as you are approval records, decided once. Code decides the risk: some run at once, an AI reviewer settles others, and the rest wait for your tap.
 - **Its own computer.** Every agent job runs in an isolated container.
 - **Only the tools you grant.** Each tool is read or write, and every call is checked against the agent's grants.
-- **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it. Calls
-  made by a Claude plan's own engine are budgeted per job instead.
-- **Your data and secrets stay on your server,** in an encrypted vault, and agents are never handed your sign-ins. The
+- **One spend limit.** Model calls stop at the install's limit (default $50 a day, $1000 a month) until you raise it. A job on a Claude plan's own
+  engine reserves a job budget against the same limits.
+- **Your data stays on your server,** and your secrets sit in an encrypted vault; agents are never handed your sign-ins. The
   prompts a model reads go to your model provider (OpenRouter by default, with zero data retention); choose it before you
   connect sensitive accounts.
 - **Everything in git.** Agents, handbooks and settings live in your private instance repo, so every change can be read and
