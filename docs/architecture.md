@@ -83,7 +83,9 @@ type, open OAuth routes and decide rule are in [access](design/access.md#the-aid
   (the board link that signs a service in; secrets and vendor OAuth never pass through the model), `apps`, `costs`, `teammates`.
   Writes: `ask` (message Aiden or an agent; waits up to `wait_seconds`, 20 by default, 50 at most, then says to read it later with
   `get_task`), `create_task`, `update_task`, `decide` (cards by id plus the digest read), `change_settings` (every typed settings
-  change; returns at once with the record id, tier and state), `update`, plus the onboarding tools. Each module page adds an
+  change; returns at once with the record id, tier and state), `update`, plus the onboarding tools. The build tools let the owner's own Claude build an app or teammate in AidenHQ's format
+  ([Build in Claude](design/build-in-claude.md)): `build_guide`, `build_kit` and `source_sample` (reads) and `propose_module` (a write: a
+  local module as one card). Each module page adds an
   opener tool and the page's own tools (MCP Apps).
 - **Results** are short text plus `structuredContent` with an `outputSchema`; agent-authored and external text is fenced as data.
   Read tools carry `readOnlyHint`; writes keep their tiers, and `WRITE_TOOLS` re-checks the bearer with the kernel on every write.

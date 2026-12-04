@@ -389,6 +389,10 @@ export interface AppRow {
   /** Newest first: which commits were deployed (at: epoch ms), by whom, and how each ended (healthy, failed, build_failed, rolled_back). */
   deploys?: { sha: string; at: number; by: string; status: string }[];
   owner?: string;
+  /** What the app's module declares (registry fields; absent when its module declares none). */
+  sources?: string[];
+  calls?: Record<string, string[]>;
+  actions?: { name: string; inputs?: string[]; does: string }[];
   url?: string;
   /** Serves a port but its browser door doesn't open (yet): why, in words for the owner (older apps-mcp: true). */
   unpublished?: string | boolean;

@@ -35,7 +35,7 @@ import { notePrTask } from "./pr-tasks.ts";
 
 import { packBundle, type OpsContext } from "./ops.ts";
 import { copyBoxBundle, publishRef } from "@aidenhq/sdk/box-bundle";
-import { SETTINGS_PATHS } from "@aidenhq/sdk/instance-paths";
+import { MODULE_FILE, SETTINGS_PATHS } from "@aidenhq/sdk/instance-paths";
 import { noteKept } from "./tidy.ts";
 import * as setupWrite from "./setup.ts";
 import { digestOf, upsertMarketplace } from "./share.ts";
@@ -402,6 +402,13 @@ export function createService(o: Options) {
       const shown = [...Object.keys(files).sort().map((p) => `--- ${a.module}/${p} (${Buffer.byteLength(files[p]!)} bytes)\n${files[p]}`), ...removed].join("\n");
       return { state: { ...base, repo: d.s.slug, ref: String(a.ref), base: String(a.base) }, facts: { target: `${d.s.slug} ${a.ref}`, sentence: `Publish the ${a.module} module to ${d.s.slug} (\`${a.ref}\`), as previewed.`, diff: shown } };
     }
+    if (kind.endsWith(".publish_app")) {
+      if (!access.connected()) throw fail(503, "GitHub isn't connected");
+      const s = slugOf(a.repo);
+      const files: { path: string; text: string }[] = Array.isArray(a.files) ? a.files : [];
+      const shown = [...files.map((f) => `--- ${f.path} (${Buffer.byteLength(f.text)} bytes)\n${f.text}`), ...(Array.isArray(a.delete) ? a.delete.map((p: string) => `--- ${p} (deleted)`) : [])].join("\n");
+      return { state: { ...base, repo: s.slug, ref: String(a.branch) }, facts: { target: `${s.slug} ${a.branch}`, sentence: `Publish the app's code to ${s.slug} on branch ${a.branch} and open a pull request: ${String(a.title).slice(0, 120)}`, diff: shown } };
+    }
     if (kind.endsWith(".create_repo")) {
       const repo = slugOf(a.repo).slug;
       // Never a quiet switch to `local`: a repo for GitHub while GitHub is signed out is refused, saying so.
@@ -610,6 +617,7 @@ export function createService(o: Options) {
       if (rec.kind.endsWith(".setup")) return access.connected() ? setupWrite.run(api, async (op) => { const actor = await actorOn(String(rec.args?.repo ?? ""), op); return (method: string, path: string, body?: unknown) => apiAs(actor, method, path, body); }, rec.args) : { ok: false, text: "GitHub isn't connected: ask again once it is." };
       // Nor is a share: it is bound to the tip the owner previewed, so it runs now or he previews again.
       if (rec.kind.endsWith(".publish_module")) return access.connected() ? publishModule(rec.args) : { ok: false, text: "GitHub isn't connected: preview again once it is." };
+      if (rec.kind.endsWith(".publish_app")) return access.connected() ? publishApp(rec.args) : { ok: false, text: "GitHub isn't connected: the owner's Claude proposes it again once it is." };
       // An approval or an enqueue is never held: its adoption and head are read again by the next round, which files a new one.
       if (/\.(approve|enqueue|repair)$/.test(rec.kind) && !access.connected()) return { ok: false, text: "GitHub isn't connected: the next round asks again once it is." };
       // GitHub signed out, or signed out mid-write: the approved record waits (held.json) and runs once by id after the reconnect.
@@ -2077,6 +2085,37 @@ export function createService(o: Options) {
     log("module published", { repo: s.slug, ref: a.ref, module: a.module, sha });
     return { ok: true, text: `Published the ${a.module} module to ${s.slug} \`${a.ref}\` at ${sha.slice(0, 12)}.`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
   }
+  /**
+   * An app's code change from the owner's own Claude (publish_app): the app's repo is created when absent, the files and deletions
+   * are one commit on a new branch off its default head (only the head the proposer read: a moved one fails it), and a pull request
+   * opens with the ship label so CI, code review and ship take it. Earlier build/ pull requests of the repo are closed as superseded.
+   */
+  async function publishApp(a: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }) {
+    const s = slugOf(a.repo);
+    await createRepo(s);
+    const def = await defaultBranch(s.slug);
+    const files = Object.fromEntries(a.files.map((f) => [f.path, f.text]));
+    const sha = await commitOnHead(s.slug, "the app builder", `${a.title}\n\nProposed by the owner's own Claude (propose_module).`, async (_dir, head) => {
+      if (a.base && head !== a.base) throw fail(409, `${s.slug}'s ${def} moved since the proposal read it (${head.slice(0, 12)}, not ${a.base.slice(0, 12)}): read it again and propose against the new head`);
+      return { ...Object.fromEntries((a.delete ?? []).filter((p) => !Object.hasOwn(files, p)).map((p) => [p, null])), ...files };
+    });
+    const dir = await cache(s, "ws");
+    await push(await actorOn(s.slug, "push"), dir, ["push", "--quiet", "--no-verify", remote(s.slug), `${sha}:refs/heads/${a.branch}`]);
+    const pr = await apiAs(await actorOn(s.slug, "pr"), "POST", `/repos/${s.slug}/pulls`, { title: a.title, body: a.body, head: a.branch, base: def });
+    // The ship label hands the PR to ship: it merges on green CI and review. Best effort: a missing label write leaves a PR the owner can hand over.
+    // ignore: labelling is best effort; the PR stands
+    await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(pr.number)}/labels`, { labels: ["ship"] }).catch(() => undefined);
+    // An earlier proposal's open pull request on this repo is superseded by this one (matching its module card's closing).
+    // ignore: closing the earlier pull requests is best effort; the new one stands
+    const open = await apiAs(await actorOn(s.slug, "pr"), "GET", `/repos/${s.slug}/pulls?state=open&per_page=100`).catch(() => []);
+    for (const old of (Array.isArray(open) ? open : []).filter((x: any) => /^build\/[0-9a-f]{12}$/.test(String(x.head?.ref)) && x.head.ref !== a.branch && Number(x.number) !== Number(pr.number))) {
+      // ignore: one earlier pull request that can't be closed doesn't undo the new one
+      await apiAs(await actorOn(s.slug, "issue"), "POST", `/repos/${s.slug}/issues/${Number(old.number)}/comments`, { body: `superseded by #${Number(pr.number)}` }).catch(() => undefined);
+      await apiAs(await actorOn(s.slug, "pr"), "PATCH", `/repos/${s.slug}/pulls/${Number(old.number)}`, { state: "closed" }).catch(() => undefined);
+    }
+    log("app published", { repo: s.slug, branch: a.branch, pr: pr.number });
+    return { ok: true, text: `Opened ${pr.html_url ?? `https://github.com/${s.slug}/pull/${pr.number}`} (branch ${a.branch}, ship label).`, objects: [`github:${s.slug.toLowerCase()}@${sha}`] };
+  }
   const trainCommit = (repo: string, path: string, edit: (text: string) => string, message: string, base?: string) =>
     commitOnHead(repo, "release train", message, async (dir, head, def) => {
       // The bump is built on exactly the instance revision the compile preflight passed, never a main that moved since.
@@ -2091,7 +2130,9 @@ export function createService(o: Options) {
     if (!same(s.slug, o.instanceRepo)) throw fail(403, `a settings change writes only the instance repo (${o.instanceRepo ?? "not set"}), not ${s.slug}`);
     const files: Record<string, string | null> = b.files && typeof b.files === "object" && !Array.isArray(b.files) ? b.files : {};
     const paths = Object.keys(files);
-    if (!paths.length || paths.some((p) => !SETTINGS_PATHS.test(p) || (files[p] !== null && typeof files[p] !== "string"))) throw fail(400, "files: instance config paths, each a text or null");
+    // A settings change writes config paths; a module proposal (propose_module, branch module/<name>-<hash>) the files of one local module.
+    const allowed = String(b.branch ?? "").startsWith("module/") ? MODULE_FILE : SETTINGS_PATHS;
+    if (!paths.length || paths.some((p) => !allowed.test(p) || (files[p] !== null && typeof files[p] !== "string"))) throw fail(400, "files: instance config paths or a module's files, each a text or null");
     const message = String(b.message ?? "").slice(0, 2000);
     const sha = await commitOnHead(s.slug, "settings", message || "settings", async (_dir, head, def) => {
       if (head !== String(b.base ?? "")) throw fail(409, `the instance's ${def} moved on since the change was read; try again`);

@@ -1,6 +1,7 @@
 import { usePoll } from "./settings-ui";
-import type { AppAdmins } from "./api";
-import { openAsk } from "./AskAiden";
+import { useBuildInClaude } from "./build-in-claude";
+import { useEffect, useState } from "react";
+import { api, type AppAdmins } from "./api";
 import { QUERIES, useQuery } from "./queries";
 import { Updating } from "./Skeleton";
 import type { AppRow } from "./types";
@@ -61,6 +62,7 @@ export function AppsView({ app, onSignIn }: { app?: string; onSignIn: () => void
     <Page>
       <PageHeader
         title="Apps"
+        actions={<NewApp onSignIn={onSignIn} />}
         sub={
           <>
             {!data ? "Checking your apps…" : !apps.length ? "Nothing deployed yet." : `${running} of ${apps.length} running${sick ? `, ${sick} need${sick > 1 ? "" : "s"} attention` : ""}. Agents build, deploy and look after them.`}
@@ -78,13 +80,67 @@ export function AppsView({ app, onSignIn }: { app?: string; onSignIn: () => void
       {!data ? (
         !error && <TileGrid>{[0, 1, 2].map((i) => <div key={i} className="apps-skeleton" aria-hidden />)}</TileGrid>
       ) : !apps.length ? (
-        !data.error && <EmptyState action={<Button variant="primary" onClick={() => openAsk({ chat: "" })}>Ask Aiden</Button>}>No apps yet. Ask Aiden for one; it shows here once it is deployed.</EmptyState>
+        !data.error && <EmptyState>No apps yet. Use New app to describe one, or Build in Claude to build it with your own Claude; it shows here once it is deployed.</EmptyState>
       ) : (
         <TileGrid>
           {apps.map((a) => <AppTile key={a.name} a={a} admins={admins(a.name)} />)}
         </TileGrid>
       )}
     </Page>
+  );
+}
+
+/** New app opens the App builder's page with the composer ready (the way "+ New agent" opens the Architect's); Build in Claude copies the prompt for the owner's own Claude. One primary: New app, or Build in Claude when no agent builds apps. */
+function NewApp({ onSignIn }: { onSignIn: () => void }) {
+  const { data } = useQuery(QUERIES.builders, onSignIn);
+  const claude = useBuildInClaude("app", "What should the app do? (You can leave this empty.)");
+  const builder = data?.app;
+  const describe = () => {
+    const text = window.prompt("Describe the app…", "I need an app that ");
+    if (text?.trim() && builder) location.hash = `#/team/${builder.key}?text=${encodeURIComponent(text.trim())}`;
+  };
+  return (
+    <>
+      {builder && <Button variant="primary" onClick={describe}>New app</Button>}
+      <Button variant={builder ? undefined : "primary"} onClick={() => void claude.start()}>Build in Claude</Button>
+      <div className="bic-panel">{claude.panel}</div>
+    </>
+  );
+}
+
+/** What an app can do, from its module's declaration: the sources it reads, the connection tools it calls, the buttons that ask its agent. Only what its module declares. */
+function Declared({ a }: { a: AppRow }) {
+  const calls = Object.entries(a.calls ?? {});
+  const none = <span className="ui-none">none declared</span>;
+  return (
+    <Section title="What it can do" hint="Read from its module: what the app is allowed to read, call and ask for.">
+      <Card>
+        <Facts
+          items={[
+            ["Looked after by", a.owner ? <a key="o" href={`#/team/${a.owner}`}>{a.owner}</a> : <span className="ui-none">no agent</span>],
+            ["Reads", a.sources?.length ? <Tags key="s">{a.sources.map((s) => <Tag key={s}>{s}</Tag>)}</Tags> : none],
+            ["Calls", calls.length ? <Tags key="c">{calls.flatMap(([c, tools]) => tools.map((t) => <Tag key={`${c}.${t}`}>{`${c}: ${t}`}</Tag>))}</Tags> : none],
+            ["Actions", a.actions?.length ? <ul key="x" className="apps-actions">{a.actions.map((x) => <li key={x.name}><b>{x.name}</b>: {x.does}</li>)}</ul> : none],
+          ]}
+        />
+      </Card>
+    </Section>
+  );
+}
+
+/** The app's newest container logs (apps-mcp's app_logs), read once when the page opens. App-authored text, shown as text. */
+function RecentLogs({ name }: { name: string }) {
+  const [logs, setLogs] = useState<string | undefined>();
+  const [error, setError] = useState("");
+  useEffect(() => {
+    let live = true;
+    api.appLogs(name).then((r) => live && setLogs(r.logs), (e: Error) => live && setError(e.message));
+    return () => { live = false; };
+  }, [name]);
+  return (
+    <Section title="Recent logs" hint="The newest lines its containers printed.">
+      {error ? <Banner tone="warn">Couldn't read the logs: {error}</Banner> : logs === undefined ? <div className="apps-skeleton" aria-busy="true" /> : logs.trim() ? <pre className="apps-logs" tabIndex={0}>{logs.trim().split("\n").slice(-60).join("\n")}</pre> : <EmptyState>Nothing logged yet.</EmptyState>}
+    </Section>
   );
 }
 
@@ -143,6 +199,7 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
   const s = appStatus(a);
   const note = doorNote(a, secureCookies);
   const mem = a.stats ? a.stats.mem_bytes / (a.stats.mem_limit_bytes || 1) : 0;
+  const claude = useBuildInClaude("app", `What should change in ${a.name}? (You can leave this empty.)`);
   return (
     <Page className={hueClass(a.name)}>
       <PageHeader
@@ -157,8 +214,14 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
           </>
         }
         sub={a.url ? <a className="apps-url" href={a.url} target="_blank" rel="noreferrer noopener">{a.url.replace(/^https?:\/\//, "")}</a> : note}
-        actions={<OpenAction a={a} secureCookies={secureCookies} primary />}
+        actions={
+          <>
+            <OpenAction a={a} secureCookies={secureCookies} primary />
+            <Button onClick={() => void claude.start("", a.name)}>Improve in Claude</Button>
+          </>
+        }
       />
+      {claude.panel}
       {a.incident && (
         <Banner tone="danger">
           <b>Incident ({a.incident.kind})</b>, opened {agoLabel(a.incident.opened_at)}: {a.incident.detail}
@@ -167,6 +230,7 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
       {a.url && note && <Banner tone="warn">{note}</Banner>}
       <div className="ui-split">
         <div>
+          <Declared a={a} />
           <Section title="Deploys" count={a.deploys?.length ?? 0} hint="Newest first: which commit, by whom, and how it ended.">
             {a.deploys?.length ? (
               <div className="ui-rows">
@@ -183,6 +247,7 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
               <EmptyState>Not deployed yet. The DevOps Engineer deploys it once its first change is merged.</EmptyState>
             )}
           </Section>
+          <RecentLogs name={a.name} />
         </div>
         <div>
           <Section title="Health">
@@ -211,7 +276,6 @@ function AppPage({ a, admins, secureCookies = keepsSecureCookies() }: { a: AppRo
             <Card>
               <Facts
                 items={[
-                  ["Looked after by", a.owner ?? <span className="ui-none">no agent</span>],
                   ["Deploys", a.auto_deploy === false ? "When an agent asks" : "Each merged change"],
                   !!a.repo && ["Source", <code key="r">{a.repo}</code>],
                   !!a.panel && ["In the nav", a.panel],
