@@ -140,6 +140,22 @@ it("a digest appends the kernel's confirmed connection needs, and says so when i
   expect((await run(async () => { throw new Error("kernel down"); }, false)).out).toBe("");
 });
 
+// A release found after the 9:00 digest installs that night, before the next digest: the availability notice still queued is
+// superseded by the install, so the owner is never told it will install tonight and that it already has (AidenHQ#2684).
+it("an install notice drops the same release's queued availability line", async () => {
+  const cfg = { timezone: "UTC" };
+  const store = openStore(":memory:");
+  const at = Date.UTC(2026, 10, 17, 10);
+  const available = "AidenHQ 2026.11.3 is available. It installs tonight between 2:00 AM and 5:00 AM (Asia/Dubai). To install it now or see what changed, open Settings > Instance.";
+  await notify({ store, transports: [], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text: available }, undefined, at);
+  const installed = "AidenHQ is updated to 2026.11.3 (from 2026.11.2). What changed: Updates install themselves. Every change: https://github.com/Aiden-HQ/AidenHQ/compare/abc...def";
+  await notify({ store, transports: [], attention: cfg, send: async () => ({ sent: true }) }, { kind: "owner", text: installed }, undefined, at + 60_000);
+  let out = "";
+  await flushDigest(store, cfg, async (t) => ((out = t), true), Date.UTC(2026, 10, 18, 9));
+  expect(out).not.toContain("is available");
+  expect(out).toContain("is updated to 2026.11.3");
+});
+
 // A failed connection read is not "no needs": the day's slot stays open, so a kernel restart at 9:00 doesn't cost the owner that
 // day's reconnect link until tomorrow (AidenHQ#2684 review).
 it("a failed connection read leaves the day's slot open, so the next tick retries it", async () => {
@@ -385,6 +401,24 @@ it("a chat digest splits a whole notice longer than the channel's ceiling, so it
   expect(sent.every((s) => Array.from(s.m.text).length <= 3000)).toBe(true);
   expect(sent.map((s) => s.m.text).join("\n")).toContain("compare/abc...def");
   expect(sent.map((s) => s.m.text).join("\n")).toContain("after the long one");
+  expect(JSON.parse(store.getKv("digest:queue")!)).toEqual([]);
+});
+
+// Task IDs become links before the split measures: a digest of short task updates that fits unlinked can run past a chat's
+// ceiling once linked and be clipped while the batch is marked delivered (AidenHQ#2684 review).
+it("a chat digest is measured after task links, so linked updates cannot overflow the channel", async () => {
+  const cfg = { timezone: "UTC" };
+  const at = Date.UTC(2026, 10, 17, 9);
+  const store = openStore(":memory:");
+  // ~115 short updates: each `WOR-nnn` becomes `[WOR-nnn](#/t/WOR-nnn)` on send, so the linked digest is well over 3000 while
+  // the unlinked one is under it (the split must measure after linking).
+  for (let n = 0; n < 115; n++) queueDigest(store, { agent: "Worker", text: `done on WOR-${100 + n}` }, at - 1000);
+  const sent: { to: string; m: { text: string } }[] = [];
+  const d: Deps = { store, transports: ["slack"], send: async (to, m) => (sent.push({ to, m }), { sent: Array.from(m.text).length <= 3000 }) };
+  expect(await flushDigest(store, cfg, (t) => sendDigest(d, t), at)).toBe(true);
+  expect(sent.length).toBeGreaterThan(1);
+  expect(sent.every((s) => Array.from(s.m.text).length <= 3000)).toBe(true);
+  for (let n = 0; n < 115; n++) expect(sent.map((s) => s.m.text).join("\n")).toContain(`WOR-${100 + n}`);
   expect(JSON.parse(store.getKv("digest:queue")!)).toEqual([]);
 });
 

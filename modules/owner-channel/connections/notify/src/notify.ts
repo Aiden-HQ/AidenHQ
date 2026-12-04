@@ -388,11 +388,15 @@ const digestParts = (text: string, to: string): string[] => {
  * batch lands, not just the head of a truncated body. */
 export const sendDigest = async (d: Pick<Deps, "send" | "transports">, text: string): Promise<boolean | "off"> => {
   let down = false;
+  // Link task IDs before measuring: a `WOR-123` becomes `[WOR-123](#/t/WOR-123)`, so a part that fits unlinked can run past the
+  // channel's ceiling once linked (Telegram truncates past 3,500) while the batch is still marked delivered. Linking first is safe:
+  // linkTasks leaves an existing link as written.
+  const linked = linkTasks(text);
   for (const t of d.transports) {
-    const parts = digestParts(text, t);
+    const parts = digestParts(linked, t);
     let sent = 0;
     for (const part of parts) {
-      const r = await d.send(t, { kind: "digest", text: linkTasks(part) }).catch(() => ({ sent: false, off: false }));
+      const r = await d.send(t, { kind: "digest", text: part }).catch(() => ({ sent: false, off: false }));
       if (r.sent) { sent++; continue; }
       if (!r.off) down = true;
       break;

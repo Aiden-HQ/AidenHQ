@@ -268,8 +268,14 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     // Marked told only once the notice went out (a kernel blip is retried on the next tick); a flag that recovers loses the mark
     // with its open entry, so a genuinely new incident is told again.
     // The keys are the detector's own (a group and a slug or id), never an agent's text: backticks and line breaks stripped.
-    const named = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120)).join("`, `");
-    const text = `The Fleet Steward's health flags have not reached it for a day (\`${named}\`).`;
+    // Named keys are capped so the line fits a phone notification's 300-character body: a long list would be clipped there, and the
+    // flags past the cut were still marked told. The count says how many there were, so none is silently left out.
+    const cleaned = unheard.map((k) => k.replace(/[^\w.:#/@-]+/g, " ").trim().slice(0, 120));
+    const shown: string[] = [];
+    for (const k of cleaned) if ([...shown, k].join("`, `").length <= 160) shown.push(k); else break;
+    const more = cleaned.length - shown.length;
+    const named = `${shown.map((k) => `\`${k}\``).join(", ")}${more > 0 ? `, and ${more} more` : ""}`;
+    const text = `The Fleet Steward's health flags have not reached it for a day (${named}).`;
     if (await notify(text).then(() => true, () => false)) for (const key of unheard) s.open[key]!.told = true;
   }
   // A jammed gate (a PR on code review, an approval card with the AI reviewer, an answered wait that never resumed) stays closed for
@@ -766,13 +772,20 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       if (decide.forget) {
         forgetTold("dispatch-stalled", []);
         d.kv.set("dispatch_healthy_since", "");
+        d.kv.set("dispatch_incident", "");
         return [];
       }
       if (!stalled) return [];
       const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)}).`;
-      // Each incident gets its own router dedupe key: two stalls an hour apart with the same count and rounded age hash to the same
-      // text, and the router would drop the second page while `announce` recorded it as told. The oldest waiting wake dates the stall.
-      if (decide.page) await announce("dispatch-stalled", text, (x) => d.owner?.(x, `steward:dispatch-stalled:${w.waiting!.oldest_at ?? ""}`));
+      // Each stall episode gets its own router dedupe key. Not the text (same count and rounded age hash alike) and not the oldest
+      // waiting wake either: that wake outlives a healthy spell, so two episodes would share a key and the router would drop the
+      // second page as a duplicate while `announce` recorded it as told. The episode id is minted when a stall starts, kept while it
+      // stands (so a failed send retries with the same key), and cleared when the recovery window forgets the incident.
+      if (decide.page) {
+        let id = d.kv.get("dispatch_incident") ?? "";
+        if (!id) { id = String(t); d.kv.set("dispatch_incident", id); }
+        await announce("dispatch-stalled", text, (x) => d.owner?.(x, `steward:dispatch-stalled:${id}`));
+      }
       return [{ key: "stalled", critical: true, reason: text }];
     },
     // Orphaned work: the kernel's task state (nothing running, filed or waiting on the task: unpolled, orphaned, unknown or

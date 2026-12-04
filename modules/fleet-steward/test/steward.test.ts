@@ -989,8 +989,6 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
     return c.dispatch();
   };
   const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment" };
-  // A later outage: its oldest waiting wake is newer, so it is a distinct incident with a distinct router key.
-  const stalledAgain = { count: 3, oldest_at: minsAgo(30), oldest_cause: "comment" };
   const healthy = { count: 0, oldest_at: null, oldest_cause: null };
   await run(stalled, ago(2), 0);
   await run(stalled, ago(2), 60); // an hour into the same stall
@@ -1001,13 +999,14 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   await run(stalled, ago(2), 160);
   assert.equal(sent.length, 1, "a blip inside the stall does not re-page");
   await run(healthy, ago(0.1), 180); // healthy for a while
+  await run(healthy, ago(0.1), 180);
   await run(healthy, ago(0.1), 220); // past the 30-minute recovery window
-  await run(stalledAgain, ago(2), 220); // a genuinely new stall
+  // A genuinely new stall whose OLDEST WAITING WAKE IS UNCHANGED (it outlived the healthy spell): its router key must still differ,
+  // or the router drops the page as a duplicate inside its hour and `announce` records it as told (AidenHQ#2684 review).
+  await run(stalled, ago(2), 220);
   assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
-  // Each page carries the router a key of its own incident, not one hashed from the text: two stalls an hour apart with the same
-  // count and rounded age would otherwise collide in the router's one-hour dedupe and be dropped while `announce` recorded a page.
   assert.equal(keys.length, 2, "two incidents, two pages");
-  assert.notEqual(keys[0], keys[1], "and each has its own router dedupe key");
+  assert.notEqual(keys[0], keys[1], "each episode has its own router dedupe key, even when the oldest waiting wake is unchanged");
 });
 
 // A flag filed to a task is heard already, so it is never counted unheard; a recovered flag loses its mark with its open entry,
@@ -1035,4 +1034,14 @@ test("a filed flag is not counted unheard, and a recovery clears its mark so the
   // Recovery (the group now checks and finds nothing) removes the open entry, mark and all.
   await tick(kv, { x: async () => [] }, async () => true, async () => {}, new Date(NOW + 60_000));
   assert.equal(detectorState(kv).open["x:y"], undefined, "a recovered flag leaves nothing behind, its told mark with it");
+
+  // Many unheard flags: the line fits a phone notification's 300-character body, so the list is not clipped with the omitted flags
+  // still marked told; the count says how many were left out.
+  const many = Object.fromEntries(Array.from({ length: 8 }, (_, n) => [`gate:card-${n}-${"x".repeat(30)}`, { reason: "r", at: old, fired: false }]));
+  const kkv = kvFrom(JSON.stringify({ open: many, recovered: [] }));
+  const lines: string[] = [];
+  await tick(kkv, { gate: async () => undefined }, async () => true, async (t) => void lines.push(t), new Date(NOW));
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0]!.length <= 300, `the line fits a push body (${lines[0]!.length})`);
+  assert.match(lines[0]!, /and \d+ more/);
 });

@@ -20,6 +20,9 @@ export function attend(who: { roles: string[] } | undefined, kind: Kind, o: { co
   return !(who?.roles ?? []).includes("kernel.fleet-admin") && !o.conversing && !o.buttons ? { do: "digest" } : { do: "pass" };
 }
 
+/** The release a kernel release notice names: `AidenHQ 2026.11.3 is available. …` or `AidenHQ is updated to 2026.11.3 (from …).` */
+const releaseOf = (text: string): string | undefined => /^AidenHQ (\S+) is available\.?\s/.exec(text)?.[1] ?? /^AidenHQ is updated to (\S+) \(from /.exec(text)?.[1];
+
 export function queueDigest(store: Store, item: Item, now = Date.now()): void {
   // An item waits until a channel takes it, however long that is: it was already acknowledged to the kernel and is in no told
   // ledger, so dropping it would lose it for good (the board's `notify_recent` lists it as queued meanwhile). Only one already on
@@ -27,7 +30,12 @@ export function queueDigest(store: Store, item: Item, now = Date.now()): void {
   // so an item can't forge another agent's line, and a caller-less notice is kept whole (its release notes and "Every change"
   // link), never clipped to an agent line's TOLD_MAX.
   const text = item.text.replace(/\s+/g, " ").trim();
-  const q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !i.told || now - (i.at ?? now) < 26 * 60 * 60_000);
+  let q = (JSON.parse(store.getKv("digest:queue") || "[]") as Item[]).filter((i) => !i.told || now - (i.at ?? now) < 26 * 60 * 60_000);
+  // An install notice supersedes the same release's "is available, it installs tonight": with auto-updates on, a release found after
+  // the 9:00 digest installs that night, and the next digest would otherwise say both that it will install and that it has
+  // (AidenHQ#2684). The install is the fact; drop the stale line still waiting (an already-sent one stays its told line).
+  const installed = /^AidenHQ is updated to /.test(item.text) ? releaseOf(item.text) : undefined;
+  if (installed) q = q.filter((i) => !(i.kind === "owner" && releaseOf(i.text) === installed && /^AidenHQ \S+ is available\./.test(i.text)));
   q.push({ id: randomUUID(), agent: clip(item.agent, 60), ...(item.task ? { task: clip(item.task, 40) } : {}), text: item.whole ? text : clip(text, TOLD_MAX), source: item.source ?? "kernel", kind: item.kind ?? "fyi", at: now, ...(item.told ? { told: true as const } : {}), ...(item.whole ? { whole: true as const } : {}) });
   store.setKv("digest:queue", JSON.stringify(q));
 }
