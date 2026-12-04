@@ -10,12 +10,11 @@
 // and plan again: the same digest, else stale and refiled) → executed. Before the tier, the modules' write.filed checks on the
 // kind run (config/kernel/checks.json, in process: filedRaises): each raises or refuses the write, never lowers it. A conn.tool record is executed by the proxy itself;
 // kernel.apply by the kernel.
-import { readFileSync } from "node:fs";
 import http from "node:http";
-import { createHash } from "node:crypto";
 import { fence } from "../sdk/src/fence.ts";
 import { neutral } from "./channels.ts";
 import { connectorServed, type Connection, type Identity } from "./identity.ts";
+import { httpError, sha256 } from "./http.ts";
 import type { Resolver } from "./net.ts";
 import { UPDATER, canonical, isUpdater, digestOf, type Card, type Rec, type Records, type Requester } from "./records.ts";
 import type { Reviews } from "./reviews.ts";
@@ -94,7 +93,8 @@ export const CONN_TOOL_ARGS_MAX = 100_000;
  * (the reviewer module takes a request up to the same size). Held only while the record is open (records.ts).
  */
 const PLAN_MAX = 64_000_000;
-const fail = (status: number, type: string, message: string, code?: string) => Object.assign(new Error(message), { status, type, ...(code ? { code } : {}) });
+/** `code`: a refusal's stable rule, which the backplane answers as `rule`. */
+const fail = (status: number, type: string, message: string, code?: string) => Object.assign(httpError(status, type, message), code ? { code } : {});
 
 /** The kind's strict args schema: a small subset of JSON Schema, enough for tool arguments and the kernel's kinds. Throws with the first problem. */
 export function validate(s: Schema, v: unknown, at = "args"): void {
@@ -194,7 +194,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
   openRefusals(records.db);
   const waiters = new Map<string, ((r: Rec) => void)[]>();
   const settled = (r: Rec) => { for (const w of waiters.get(r.id) ?? []) w(r); waiters.delete(r.id); };
-  const policy = (k: Kind) => createHash("sha256").update(canonical({ ...k, executor: undefined })).digest("hex").slice(0, 32);
+  const policy = (k: Kind) => sha256(canonical({ ...k, executor: undefined })).slice(0, 32);
   const kindOf_ = (kind: string) => (Object.hasOwn(registry(), kind) ? registry()[kind] : undefined);
 
   /** A code host push or PR for security work, on a repo that doesn't take security PRs: refused (security-prs.ts). */
