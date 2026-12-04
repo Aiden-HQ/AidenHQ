@@ -154,6 +154,8 @@ type State = {
   releases?: { through?: string; after?: string | null; top?: string };
   deployments?: { through?: string; after?: string | null; top?: string };
   checked?: string;
+  /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
+  prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
 const parseState = (c: string | null): State => { try { return c ? JSON.parse(c) : {}; } catch { return {}; } };
 const baselined = (s: State) => !!(s.prs?.done && s.commits?.through && s.releases?.through && s.deployments?.through);
@@ -233,15 +235,32 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   }
   const states = new Map(repos.map((r) => [r.full, parseState(known.get(scopeOf(r))?.cursor ?? null)]));
   // A saved place from before the last column was added: read the baseline window again (releases and deployments walk back from their saved place, so theirs start over too: the older rows land as baseline, never as news).
-  // A rate-limit-bound pass saves its place after every page, so the longer window spreads over passes like any first read.
+  // A rate-limit-bound pass saves its place after every page, so the longer window spreads over passes like any first read. The places before it are kept
+  // (`prior`): a release, deployment or commit created after them while the re-read waits or runs is news, never permanently baseline.
   for (const r of repos) {
     const s = states.get(r.full)!;
     if (s.rev === READ_REV) continue;
-    if (s.prs || s.commits || s.releases || s.deployments) { delete s.prs; delete s.commits; delete s.releases; delete s.deployments; }
+    if (s.prs || s.commits || s.releases || s.deployments) {
+      s.prior = {
+        ...(s.prs?.live ?? s.prs?.began ? { prs: s.prs.live ?? s.prs.began } : {}),
+        ...(s.commits?.through ? { commits: s.commits.through } : {}),
+        ...(s.releases?.through ? { releases: s.releases.through } : {}),
+        ...(s.deployments?.through ? { deployments: s.deployments.through } : {}),
+      };
+      delete s.prs; delete s.commits; delete s.releases; delete s.deployments;
+    }
     s.rev = READ_REV;
   }
   let written = 0;
   const put = async (table: Table, row: Row, baseline: boolean) => void ((await store.upsert(table, row, { baseline })) !== "same" && written++);
+  /**
+   * Whether a re-read row is history: a first read's, unless a re-baseline is running and the row was created after that kind's saved place
+   * (a release, deployment or commit that happened while the re-read waited is news, and stays visible to `source_new`).
+   */
+  const history = (r: Repo, kind: "prs" | "commits" | "releases" | "deployments", createdAt: string | null | undefined, first: boolean) => {
+    const prior = states.get(r.full)!.prior?.[kind];
+    return first && !(prior && createdAt && Date.parse(createdAt) > Date.parse(prior));
+  };
   const over = () => Date.now() >= deadline;
   let cut = false;
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
@@ -275,6 +294,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
 
   const save = async (r: Repo) => {
     const s = states.get(r.full)!;
+    if (s.prior && baselined(s) && !cut) delete s.prior; // the re-baseline finished: what comes next is a plain read of its place
     await store.saveScope(scopeOf(r), JSON.stringify(s), baselined(s));
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
@@ -362,7 +382,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit was skipped");
               continue;
             }
-            await put(COMMIT, row, first); // a failed write ends this repo's read before its place is saved
+            await put(COMMIT, row, history(r, "commits", node.committedDate, first)); // a failed write ends this repo's read before its place is saved
             if (!top || node.committedDate > top) top = node.committedDate;
           }
           if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
@@ -425,7 +445,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
                 log?.warn({ repo: r.full, kind, err: String(err).slice(0, 200) }, "src_github velocity: an item was skipped");
                 continue;
               }
-              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, !through); // a failed write ends the pass before the place is saved
+              await put(kind === "releases" ? RELEASE : DEPLOYMENT, row, history(r, kind, node.createdAt, !through)); // a failed write ends the pass before the place is saved
               if (!newest.get(r.full) || node.createdAt > newest.get(r.full)!) newest.set(r.full, node.createdAt);
             }
             if (reachedOld || !conn.pageInfo?.hasNextPage) {
@@ -468,7 +488,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let retry = false;
         for (const n of conn?.nodes ?? []) {
           if (n?.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          if ((await writePr(r, n, true)) === "retry") retry = true;
+          if ((await writePr(r, n, history(r, "prs", n?.updatedAt, true))) === "retry") retry = true;
         }
         if (retry) { await save(r); break; } // the page is read again next pass (what landed is a no-op then)
         if (old || !conn?.pageInfo?.hasNextPage) { walk.done = true; walk.live ??= walk.began; } // PRs changed while the walk ran are read by the live window, which starts where the walk did
