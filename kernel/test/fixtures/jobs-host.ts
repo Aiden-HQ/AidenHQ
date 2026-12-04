@@ -1,4 +1,4 @@
-// A kernel's job half in its own process, as main.ts runs it (createJobs, adopt at start, detach and exit on SIGUSR2; SIGTERM and SIGINT also kill its jobs), over JOBS_DIR's kernel.db and sandbox.json (kernel/test/jobs.test.ts). Serves POST /run {box, kind} (an admitted job
+// A kernel's job half in its own process, as main.ts runs it (createJobs, adopt at start, detach and exit on SIGUSR2; SIGTERM and SIGINT also kill its jobs), over JOBS_DIR's kernel.db and sandbox.json (kernel/test/jobs-restart.test.ts). Serves POST /run {box, kind} (an admitted job
 // started in that box, as boxes.ts starts one) and the job routes (GET/DELETE /v1/jobs/:id, POST /v1/jobs/:id/input) for the
 // module acme-dispatch. Prints its port.
 import http from "node:http";

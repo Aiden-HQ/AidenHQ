@@ -1,5 +1,5 @@
 // The kernel's apply land on this server (src/apply.ts), on a temp bare repo: a commit lands once, as a compare-and-swap on main.
-// The read and the land of a release pin are kernel/test/updates.test.ts end to end.
+// The read and the land of a release pin are kernel/test/updates-*.test.ts end to end.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
