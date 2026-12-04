@@ -1,6 +1,5 @@
 import { useEffect, useState, type CSSProperties, type MouseEvent, type ReactNode } from "react";
 import { Plan, PlusIcon } from "./components";
-import { useBuildInClaude } from "./build-in-claude";
 import { AttentionStrip } from "./Attention";
 import { useEvents } from "./events";
 import { QUERIES, agentOpenQuery, agentProfileQuery, scorecardQuery, useQuery } from "./queries";
@@ -24,10 +23,10 @@ const STATUS: Record<string, { text: string; tone: "ok" | "bad" | "meh" }> = {
 };
 const runStatus = (status: string) => STATUS[status] ?? { text: status, tone: "meh" as const };
 
-/** "+ New agent": the Agent Architect's page (found by role), its composer pre-filled with what the person needs. */
-function newAgent(key: string) {
+/** "+ New agent": Archie's page, its composer pre-filled with what the person needs. */
+function newAgent() {
   const text = window.prompt("What should the new agent do?", "I need an agent that ");
-  if (text?.trim()) location.hash = `#/team/${key}?text=${encodeURIComponent(text.trim())}`;
+  if (text?.trim()) location.hash = `#/team/architect?text=${encodeURIComponent(text.trim())}`;
 }
 
 type Department = RosterAgent["department"];
@@ -119,8 +118,6 @@ function fold(runs: Finished[]) {
 export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () => void }) {
   const fleet = useQuery(QUERIES.roster, onSignIn);
   const runs = useQuery(QUERIES.agents, onSignIn);
-  const builders = useQuery(QUERIES.builders, onSignIn);
-  const claude = useBuildInClaude("teammate", "What should the teammate do? (You can leave this empty.)");
   const [now, setNow] = useState(Date.now());
   const [open, setOpen] = useState<Set<string>>(new Set());
 
@@ -137,24 +134,16 @@ export function CrewView({ crew, onSignIn }: { crew: Assignee[]; onSignIn: () =>
   const roster = data?.roster ?? fleet.data?.roster;
   const error = runs.error || (!roster ? fleet.error : "");
   const head = (sub: ReactNode) => (
-    <>
     <header className="page-head">
       <div>
         <h1>All agents</h1>
         <p className="page-sub">{sub}</p>
       </div>
       <span className="spacer" />
-      {builders.data?.teammate && (
-        <button className="btn primary" onClick={() => newAgent(builders.data!.teammate!.key)}>
-          <PlusIcon /> New agent
-        </button>
-      )}
-      <button className={`btn${builders.data?.teammate ? "" : " primary"}`} onClick={() => void claude.start()}>
-        Build in Claude
+      <button className="btn primary" onClick={newAgent}>
+        <PlusIcon /> New agent
       </button>
     </header>
-    {claude.panel}
-    </>
   );
   if (!roster)
     return (

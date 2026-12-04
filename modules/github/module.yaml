@@ -277,10 +277,6 @@ writes:
   # publish_module: the owner's share of a local module (docs/design/sharing.md). Only his own board save files it, bound to
   # the preview's digest, source, repo, ref and base; a branch that moved since fails it, and he previews again.
   publish_module: { args: schemas/publish_module.json, floor: 2, filer: owner, stale: fail, card: *card }
-  # publish_app: an app's code change from the owner's own Claude (propose_module, docs/design/build-in-claude.md): one commit on a
-  # build/<hash> branch of the app's own repo in the fleet org (created when absent) and its PR with the ship label. Tier 0: it only opens a PR,
-  # which CI, the mandatory code review and ship then gate (plan.ts keeps the org, product and instance refusals).
-  publish_app: { args: schemas/publish_app.json, floor: 0, card: *card }
 # github_service_key: the kernel's bearer for github-mcp (both connections). github_auth_token: the kernel's, for its sign-in.
 # codehost_github_token: the code host's own token (the kernel knows the module by it; the name it had as codehost-github).
 # Compile creates them when missing.

@@ -35,8 +35,6 @@ export const QUERIES = {
   roster: q("agents.roster", api.roster),
   agents: q("agents", api.agents),
   apps: q("apps", api.apps),
-  // The agents that build (the App builder, the Agent Architect), found by role: New app and New agent open their page.
-  builders: q("build-builders", api.buildBuilders, false),
   // Who may open each app (emails): memory only.
   appAccess: q("app-admins", accountsApi.appAdmins, false),
   modules: q("modules", api.modules),

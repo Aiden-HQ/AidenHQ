@@ -308,7 +308,7 @@ const lineage = (identifier: string) => {
 };
 
 const apps = () => mock.empty ? [] : [
-  { name: "invoices", healthy: true, state: "running", sha: "4e1a9c2", deployed_at: now - 3_600_000, deployed_by: "Engineer", auto_deploy: true, repo: "acme-agents/invoices", owner: "app-agent", sources: ["github", "slack"], calls: { github_official: ["pull_request_read", "issue_write"], slack_live: ["slack_post"] }, actions: [{ name: "nudge_reviewer", inputs: ["pr"], does: "Ping the requested reviewer about this PR" }, { name: "close_stale", inputs: [], does: "Close invoices with no activity for 90 days" }], url: "https://invoices.example.com", stats: { cpu_pct: 2.1, mem_bytes: 120e6, mem_limit_bytes: 512e6 }, deploys: [{ sha: "4e1a9c2", at: now - 3_600_000, by: "Engineer", status: "healthy" }] },
+  { name: "invoices", healthy: true, state: "running", sha: "4e1a9c2", deployed_at: now - 3_600_000, deployed_by: "Engineer", auto_deploy: true, repo: "acme-agents/invoices", owner: "Engineer", url: "https://invoices.example.com", stats: { cpu_pct: 2.1, mem_bytes: 120e6, mem_limit_bytes: 512e6 }, deploys: [{ sha: "4e1a9c2", at: now - 3_600_000, by: "Engineer", status: "healthy" }] },
   { name: "roadmap", healthy: true, state: "running", sha: "b81f0d3", deployed_at: now - 86_400_000, deployed_by: "Engineer", repo: "acme-agents/roadmap", url: "https://roadmap.example.com", panel: "Roadmap", stats: { cpu_pct: 0.4, mem_bytes: 80e6, mem_limit_bytes: 512e6 } },
   { name: "hiring", healthy: false, state: "crashed", sha: "c09e1aa", deployed_at: now - 7_200_000, deployed_by: "Engineer", repo: "acme-agents/hiring", incident: { opened_at: ago(30), kind: "crash", detail: "Exited with code 1 three times in five minutes" } },
 ];
@@ -908,8 +908,6 @@ function route(method: string, url: URL): [number, unknown] {
     case "/api/agents": return [200, { sessions: [{ id: "s1", agent: "Engineer", agentId: "a3", state: "working", startedAt: ago(12), said: "Running the export tests", run: { identifier: "WOR-790", title: "Ship the invoices app's export" }, tasks: [] }, { id: "s2", agent: "Nora", agentId: "a7", state: "working", startedAt: ago(3), said: "Summarising the leadership sync", run: { identifier: "WOR-840", title: "Summarise yesterday's leadership sync and file the four action items with their owners" }, tasks: [] }], finished: [], roster }];
     case "/api/apps": return [200, { apps: apps() }];
     case "/api/app-admins": return [200, { apps: [] }];
-    case "/api/build/builders": return [200, { app: { key: "app-maintainer", name: "Iris" }, teammate: { key: "architect", name: "Archie" } }];
-    case "/api/build/prompt": return [200, { template: readFileSync(new URL("../../../../modules/apps-platform/prompts/build-in-claude.md", import.meta.url), "utf8").trim() }];
     case "/api/modules": return [200, { modules: modules(), advisories: [] }];
     case "/api/marketplaces": return [200, { marketplaces: mock.empty ? [] : [{ name: "agents", source: "https://github.com/acme/agents.git", sha: "a1b2c3d", modules: 12, newer: true, latest: { sha: "f".repeat(40), date: ago(60 * 24 * 9) } }, { name: "tools", source: "https://github.com/acme/tools.git", sha: "b1b2c3d", modules: 3, newer: false }] }];
     case "/api/settings": return [200, settingsData()];
@@ -1012,7 +1010,6 @@ createServer((req, res) => {
     return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(readFileSync(new URL("../../../../modules/code-review/service/src/page.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js")));
   }
   // A module-shipped teammate face (the board's GET /api/faces/<key>): one neutral fixture.
-  if (/^\/api\/apps\/[a-z-]+\/logs$/.test(url.pathname)) return res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ logs: Array.from({ length: 14 }, (_, i) => `2026-12-04T09:${String(10 + i).padStart(2, "0")}:02Z app  GET /api/health 200 ${3 + i}ms`).join("\n") }));
   if (url.pathname === "/api/faces/acme-bot") return res.writeHead(200, { "content-type": "image/svg+xml", "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox" }).end(readFileSync(new URL("./acme-bot.svg", import.meta.url)));
   if (url.pathname.startsWith("/api/faces/")) return res.writeHead(404).end();
   if (url.pathname === "/api/pages/notes/frame") return res.writeHead(200, { "content-type": "text/html; charset=utf-8", "content-security-policy": FRAME_CSP }).end(exampleView());

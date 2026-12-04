@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { newRowsSql, sourceAck, sourceNew, sourceSample, warehouseQuery, type WarehouseDeps } from "../src/sources.js";
+import { newRowsSql, sourceAck, sourceNew, warehouseQuery, type WarehouseDeps } from "../src/sources.js";
 
 // The cursor belongs to the calling agent (its Paperclip id) and the read's filter, starts a day back, and moves only by
 // source_ack. The SQL itself was smoke-run as the readonly login on postgres:17.
@@ -70,22 +70,4 @@ it("warehouse_query never returns its connection to the pool", async () => {
   };
   expect(await run("ok")).toEqual([true]);
   expect(await run("fails")).toEqual([true]);
-});
-
-// The owner's Claude's source_sample: one real view, a few newest rows, long text cut, never a query of its own.
-it("sourceSample reads only a known view, caps rows and text, and says it cut", async () => {
-  const sent: string[] = [];
-  const d: WarehouseDeps = {
-    pool: {
-      connect: async () => ({ query: async (q: any) => (typeof q === "string" ? { rows: [] } : (sent.push(q.text), { rows: [{ n: "1", r: JSON.stringify({ channel_id: "C1", text: "x".repeat(900) }) }] })), release: () => undefined }) as any,
-      query: (async () => ({ rows: [] })) as any,
-    },
-    sql: async () => "",
-  };
-  const r = await sourceSample(d, "slack", "messages", 50);
-  expect(sent[0]).toContain("FROM src_slack.messages");
-  expect(sent[0]).toContain("LIMIT 10");
-  expect(r.rows[0]!.text).toBe(`${"x".repeat(200)}…`);
-  expect(r.truncated).toBe(true);
-  await expect(sourceSample(d, "slack", "messages; DROP TABLE x", 5)).rejects.toThrow(/no readable view/);
 });

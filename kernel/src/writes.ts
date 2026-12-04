@@ -13,7 +13,7 @@
 import http from "node:http";
 import { fence } from "../sdk/src/fence.ts";
 import { neutral } from "./channels.ts";
-import { connectorServed, type Connection, type Identity } from "./identity.ts";
+import { appTools, connectorServed, type Connection, type Identity } from "./identity.ts";
 import { httpError, sha256 } from "./http.ts";
 import type { Resolver } from "./net.ts";
 import { UPDATER, canonical, isUpdater, digestOf, type Card, type Rec, type Records, type Requester } from "./records.ts";
@@ -55,6 +55,8 @@ export type Bind = "repo" | "ref" | "commit";
  */
 export type Kind = { module: string; floor: Tier; /** The arg that is message text an agent sends to people: signed before the plan (signature.ts). */ signs?: string; filed_by?: string[]; binds?: Bind[]; filer?: "owner"; stale?: "fail"; tools: string[]; card?: Partial<Card>; args?: Schema; executor?: { url: string; auth_secret: string; rev?: string } };
 /** A plan (executor@1's, or the kernel's own planner's). */
+/** An app write's idempotency key, and the digest of the call it was first used for (oncePerKey). */
+type AppKey = { idem: string; asked: string };
 type Plan = { args: unknown; targets?: { [k: string]: unknown }; facts?: { [k: string]: unknown }; raise?: Raise; paths?: unknown; card?: { [k: string]: string }; satisfied?: { evidence: string }; review?: ReviewContext };
 /** A write.filed check as config/kernel/checks.json holds it (`<module>.<id>`): the kinds it runs on. */
 type FiledCheck = { module: string; at: string; kinds?: string[]; mode?: unknown };
@@ -146,7 +148,7 @@ function planPaths(p: unknown): string[] | null {
   return out.length ? out.slice(0, 500) : null;
 }
 
-export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], sign, log = () => {} }: {
+export function createWrites({ records, registry, connections, secret, resolver, reviews, autonomy = () => "full", repos = () => ({}), reviewNow = () => {}, closed = () => false, checks = () => ({}), filedChecks = {}, securityPrs, onTask, taskIdentifier, replay, native = {}, planners = {}, executors = () => ({}), resume = [], sign, appCalls = () => undefined, log = () => {} }: {
   records: Records; registry: () => { [kind: string]: Kind }; connections: () => { [c: string]: Connection }; secret: (n: string) => string; resolver: Resolver;
   /** The bound reviewer module (reviews.ts): every record's review goes there. */
   reviews?: Reviews;
@@ -190,6 +192,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
   resume?: string[];
   /** An agent's message text with its signature appended (signature.ts signer). */
   sign?: (agent: { key: string; name: string }, text: string) => string;
+  /** An app's calls now (the grants table): an approved write of an app runs only while the app still holds its tool. */
+  appCalls?: (app: string) => Record<string, string[]> | undefined;
   log?: (msg: string, f?: { [k: string]: unknown }) => void;
 }) {
   openRefusals(records.db);
@@ -197,6 +201,14 @@ export function createWrites({ records, registry, connections, secret, resolver,
   const settled = (r: Rec) => { for (const w of waiters.get(r.id) ?? []) w(r); waiters.delete(r.id); };
   const policy = (k: Kind) => sha256(canonical({ ...k, executor: undefined })).slice(0, 32);
   const kindOf_ = (kind: string) => (Object.hasOwn(registry(), kind) ? registry()[kind] : undefined);
+  /** Why an app's approved write of a kind no longer runs: the tool it called (`via`) is no longer its, or no longer this kind's (proxy.ts replay checks a conn.tool's). */
+  const appRevoked = (r: Rec) => {
+    if (r.requester?.kind !== "app" || r.kind === CONN_TOOL) return undefined;
+    const via = r.requester.via ?? "", dot = via.indexOf(".");
+    const [c, t] = [via.slice(0, dot), via.slice(dot + 1)];
+    const held = dot > 0 && Boolean(appCalls(r.requester.name)?.[c]?.includes(t)) && appTools(connections()[c]).has(t) && Boolean(kindOf_(r.kind)?.tools.includes(via));
+    return held ? undefined : `Not run: ${via || r.kind} is no longer granted to the app ${r.requester.name}.`;
+  };
 
   /** A code host push or PR for security work, on a repo that doesn't take security PRs: refused (security-prs.ts). */
   async function securityGate(kind: string, k: Kind, task: string, targets: Record<string, unknown>) {
@@ -262,6 +274,26 @@ export function createWrites({ records, registry, connections, secret, resolver,
     return { ...args, [field]: out };
   };
   const sessionOf = (who: Identity) => who.kind === "run" && Boolean(who.job) && who.roles.includes("kernel.session");
+  /**
+   * An app's write is one record per idempotency key on its task, whatever its tier: a retry is that record (never a second run),
+   * and two writes with the same arguments under different keys are two writes. `asked`: the digest of the call as the app made
+   * it, before any plan rewrote it. A retry that raced the first past this check is the record the key's unique index kept.
+   */
+  const repeatOf = (task: string, key: AppKey) => {
+    const p = records.byIdem(task, key.idem);
+    if (p && p.asked !== key.asked) throw fail(409, "conflict", `the idempotency key ${key.idem} names another call (${p.id}): use a new key for a new write`);
+    // A stale record refiled stands for it now: its status is the write's.
+    return p ? { ...records.current(p.id)!, repeat: true as const } : undefined;
+  };
+  async function oncePerKey(task: string, key: AppKey | undefined, filing: () => Promise<Rec> | Rec): Promise<Rec & { repeat?: true }> {
+    const before = key && repeatOf(task, key);
+    if (before) return before;
+    try { return await filing(); } catch (e) {
+      const won = key && /UNIQUE constraint failed: records\.task, records\.idem/.test(String((e as Error)?.message)) ? repeatOf(task, key) : undefined;
+      if (won) return won;
+      throw e;
+    }
+  }
   const requesterOf = (who: Identity, task: string): Requester => ({ agent: who.agent ?? "", key: who.key ?? "", name: who.name ?? "", roles: who.roles, kind: who.kind, ...(task ? { task } : {}), ...(who.run ? { run: who.run } : {}), ...(who.module ? { module: who.module } : {}), ...(who.model ? { model: who.model } : {}) });
   const conn = (connection: string) => (Object.hasOwn(connections(), connection) ? connections()[connection] : undefined);
 
@@ -395,10 +427,10 @@ export function createWrites({ records, registry, connections, secret, resolver,
    * Plan, tier, card and file. Tier 0 comes back claimed (the caller executes it); `satisfied` comes back done. `stale`: the claimed
    * record this re-files, closed stale naming the record that stands for it, together with its filing.
    */
-  async function file(kind: string, k: Kind, requester: Requester, args: unknown, task: string, evidence?: unknown, workspace?: string, ownerSave = false, session = false, stale?: { id: string; text: string }): Promise<Rec> {
+  async function file(kind: string, k: Kind, requester: Requester, args: unknown, task: string, evidence?: unknown, workspace?: string, ownerSave = false, session = false, stale?: { id: string; text: string }, key?: AppKey): Promise<Rec> {
     const { base, satisfied, filed } = await prepare(kind, k, requester, args, task, evidence, workspace, ownerSave, session);
     if (satisfied !== undefined) {
-      const r = records.file({ ...base, tier: 0, state: "claimed" }, stale);
+      const r = records.file({ ...base, ...key, tier: 0, state: "claimed" }, stale);
       records.finish(r.id, true, `Nothing to do: ${satisfied.slice(0, 1000)}`);
       return records.get(r.id)!;
     }
@@ -408,7 +440,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
     // while it is at least as strict. A stricter one replaces it only while it waits for the reviewer; a
     // record with the owner or approved stays as it is. Another requester's record is never touched: this one is its own.
     const who = (q: Requester) => `${q.kind}|${q.agent}|${q.key}|${q.module ?? ""}`;
-    const same = t.tier > 0 ? records.open(task, kind, digestOf(base)).find((r) => who(r.requester) === who(requester)) : undefined;
+    // An app's write is one record per idempotency key instead (oncePerKey), and its stale re-filing its own successor.
+    const same = t.tier > 0 && requester.kind !== "app" ? records.open(task, kind, digestOf(base)).find((r) => who(r.requester) === who(requester)) : undefined;
     if (same && same.tier >= t.tier) {
       // The record is this request, so it is on the task by the identifier this call resolved: one filed before the lookup
       // (or before it could resolve) would otherwise keep `identifier: null`, and the code host's guard stay closed on it.
@@ -418,7 +451,7 @@ export function createWrites({ records, registry, connections, secret, resolver,
       return records.get(same.id)!;
     }
     if (same?.state === "review") records.close(same.id, "cancelled", "replaced by the same request at a stricter tier");
-    return fileRecord(t, stale);
+    return fileRecord({ ...t, ...key }, stale);
   }
 
   // Records this process is executing (a restart's reconcile never calls them unknown; a drain waits for them), and approved
@@ -636,6 +669,8 @@ export function createWrites({ records, registry, connections, secret, resolver,
     const r = records.get(id)!;
     try {
       if (!open) return void records.finish(id, false, "Not run: the task is closed, so a leftover request runs nothing.");
+      const revoked = appRevoked(r);
+      if (revoked) return void records.finish(id, false, revoked);
       // Queued before the agent-signing upgrade: its stored text carries no signature (the approval decided on exactly that text,
       // so it is never rewritten under it, nor sent unsigned). It gets its own fresh review, signed, and this record stops here.
       const unsigned = unsignedText(r, k);
@@ -750,14 +785,17 @@ export function createWrites({ records, registry, connections, secret, resolver,
     kindOf,
     shownOutcome,
     /** POST /v1/writes, and the proxy for a tool mapped to a kind. */
-    async request(who: Identity, { kind: asked, args: given, task, evidence }: { kind: string; args: unknown; task?: string; evidence?: unknown }): Promise<Rec> {
+    async request(who: Identity, { kind: asked, args: given, task, evidence, idem, via }: { kind: string; args: unknown; task?: string; evidence?: unknown; idem?: string; via?: string }): Promise<Rec & { repeat?: true }> {
       const { kind, k, t, args } = admit(who, asked, given, task);
+      // The call as the app made it (before its signature or any plan): a retry asks the same whatever the settings say now.
+      const key = idem ? { idem, asked: sha256(canonical({ kind, via, args: given })) } : undefined;
       // A kernel job's last write attempt is on its row: the reason it was refused at plan time, or nothing once one went through
       // (dispatch blocks the task of a run that ended on a refusal).
       // The refusal's kind and source are the kernel's own, as it routed them: a code an executor sends never vouches for itself,
       // and the module alone is too broad (another of its kinds could return the same code).
       const mark = (why: string | null, code?: string, at?: string, source?: string) => { if (who.job) markRefusal(records.db, who.job, why, code, at, source); };
-      const r = await file(kind, k, requesterOf(who, t), args, t, evidence, who.workspace || undefined, false, sessionOf(who)).catch((e: { status?: number; message?: string; code?: string }) => { if (e?.status === 422) mark(`${kind}: ${e.message}`.slice(0, 1000), e.code, kind, k.module); throw e; });
+      const r = await oncePerKey(t, key, () => file(kind, k, { ...requesterOf(who, t), ...(who.kind === "app" && via ? { via } : {}) }, args, t, evidence, who.workspace || undefined, false, sessionOf(who), undefined, key)).catch((e: { status?: number; message?: string; code?: string }) => { if (e?.status === 422) mark(`${kind}: ${e.message}`.slice(0, 1000), e.code, kind, k.module); throw e; });
+      if (r.repeat) return r;
       mark(null);
       if (r.state === "claimed") await execute(r, k);
       return r;
@@ -857,20 +895,14 @@ export function createWrites({ records, registry, connections, secret, resolver,
       const call = { kind: CONN_TOOL, module: c.module, args: { connection, tool, arguments: args ?? {}, ...(c.revision !== undefined ? { revision: c.revision } : connector && c.remote ? { destination: upstreamOf(c, secret) } : {}) }, targets: {}, executor: { module: c.module }, policy: "" };
       // A repeat of one carded call (same task, arguments and requester), while it waits, runs, or ran in the last 10 minutes, is
       // that record: one call, one card, one run, but never a record of a lower tier than this call needs. Tier 0 runs inline and is never carded, so it files every time.
-      // An app's write is one record per idempotency key, whatever its tier: a retry is that record (never a second run), and two
-      // writes with the same arguments under different keys are two writes.
-      if (idem) {
-        const prior = records.byIdem(record, idem);
-        if (prior && prior.digest !== digestOf(call)) throw fail(409, "conflict", `the idempotency key ${idem} names another call (${prior.id}): use a new key for a new write`);
-        if (prior) return { ...prior, repeat: true };
-      }
-      if (t.tier > 0 && !idem) {
+      const key = idem ? { idem, asked: digestOf(call) } : undefined;
+      if (t.tier > 0 && !key) {
         const digest = digestOf(call);
         const by = (q: Requester) => `${q.kind}|${q.agent}|${q.key}|${q.module ?? ""}`;
         const prior = [...records.open(record, CONN_TOOL, digest), ...records.ran(record, CONN_TOOL, digest, new Date(Date.now() - 10 * 60_000).toISOString())].find((r) => r.tier >= t.tier && by(r.requester) === by(requester));
         if (prior) return prior;
       }
-      return fileRecord({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), ...(idem ? { idem } : {}), tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state });
+      return oncePerKey(record, key, () => fileRecord({ ...call, card: t.cap ? { ...card, reason: capText(t.cap) } : card, requester, task: record, ...(identifier ? { identifier } : {}), ...key, tier: t.tier, merit: t.merit, rule: t.rule ?? null, cap: t.cap ?? null, state: t.state }));
     },
     outcome: outcomeOf,
     waiting: waitOf,

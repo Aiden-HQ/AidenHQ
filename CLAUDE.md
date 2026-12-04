@@ -57,7 +57,7 @@ line here. Docs say how the product works now: no history notes; history goes to
   `app-doors.md`, `app-identity.md`), approvals and settings (`approvals.md`, `settings-changes.md`), code
   (`code-review.md`, `github-identity.md`, `codehost-local.md`, `sandboxing.md`, `codex-openrouter-engine.md`, `sessions.md`,
   `conversational-engineers.md`), agents and the fleet (`agent-coach.md`), setup
-  (`guided-setup.md`, `build-in-claude.md`, `connections-simple.md`, `release-updates.md`, `featureful-start.md`,
+  (`guided-setup.md`, `connections-simple.md`, `release-updates.md`, `featureful-start.md`,
   `minimal-core-install.md`), data (`flow.md`, `flow-insights.md`, `monitoring.md`, `sources.md`, `task-search.md`), UI
   (`board-ui.md`, `agent-work-board.md`, `agent-and-module-pages.md`, `design-system.md`), hosting on Kubernetes (`hosted.md`).
 - Designs in flight: `docs/superpowers/specs/`. Once built, the design goes into the live doc above and the spec moves to

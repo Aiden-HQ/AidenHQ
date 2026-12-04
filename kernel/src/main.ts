@@ -60,7 +60,6 @@ import { createIdentity, type Connection, type Grant, type Jobcap } from "./iden
 import { createAdvisories } from "./advisories.ts";
 import { hostFetch } from "../../scripts/compiler/sources.ts";
 import { createResolver } from "./net.ts";
-import { createAppRepo } from "./app-repo.ts";
 import { CODEHOST, CODEHOSTS, covers, createCodehost, hostOf, localFacts, type OpsGrant } from "./codehost.ts";
 import { createConnectionHealth, createHealthProbe } from "./health.ts";
 import { createProxy } from "./proxy.ts";
@@ -308,8 +307,10 @@ const securityPrs = createSecurityPrs({
   issue: async (id) => { const r = await cpApi(`/api/issues/${encodeURIComponent(id)}`); if (r.status === 404) return undefined; if (!r.ok) throw new Error(`control plane GET issue → ${r.status}`); return r.json() as never; },
   agents: () => grantsTable().agents ?? {}, listed: () => modulesFile().repos?.security_prs ?? {}, agentsOrgs: () => repos().agentsOrgs ?? [],
 }).refusal;
+const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
 const writes = createWrites({
   records, registry, connections, secret, resolver, reviews, onTask, log, replay: (r) => replay(r as never), repos, securityPrs,
+  appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined),
   sign: signer(modulesFile),
   // A write a module or the kernel files on a named task records that task's identifier (there is no job row to take it
   // from): the control plane's own read of the task (task-identifier.ts). None when the task answers without one; a failed
@@ -332,7 +333,6 @@ const writes = createWrites({
 // Connect on first use (connection-state.ts): built below once notify, wakes and idle are; the proxy reads it late-bound.
 let connectionState: ConnectionState | undefined;
 // Apps as callers (app-principal.ts): their `calls:`, owner and app task from the grants table, read on every call.
-const appGrants = () => (grantsTable().apps ?? {}) as Record<string, AppGrant>;
 const appPrincipal = createAppPrincipal({ db: records.db, apps: appGrants });
 const proxy = createProxy({ whoami, grants: () => grantsTable().agents ?? {}, appCalls: (a) => (Object.hasOwn(appGrants(), a) ? appGrants()[a]?.calls : undefined), connections, asserter, resolver, secret, writes, needs: () => connectionState, log,
   notice: (text, key) => notify.queue({ kind: "alert", text, dedupe_key: key }),
@@ -511,8 +511,6 @@ once(() => void reviewLoop.tick(), 5_000);
 const brake = createBrake({ db: records.db, owner: ownerApi, timezone: () => modulesFile().owner?.timezone });
 // The owner's typed settings changes from the board and agents' changes to themselves (settings-change.ts): written by the
 // instance repo's code host, filed as a kernel.apply.
-const appRepoOf = () => (appRepo ||= createAppRepo((m, op, b) => codehost.ask(m, op, b)));
-let appRepo: ReturnType<typeof createAppRepo> | undefined;
 const settingsChange = createSettingsChanges({
   product: repo, configDir, instanceRepo: () => repos().instance, main: checkoutMain(instanceDir), tree: checkoutTree(instanceDir), log,
   // ignore: a task that can't be read is unknown
@@ -521,16 +519,6 @@ const settingsChange = createSettingsChanges({
   filed: (task) => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 50, { task, kinds: ["kernel.apply"] }).some((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name),
   write: applyHost.codehost.write,
   file: (args, task, requester, owner) => writes.fileKernel("kernel.apply", { args, task, requester: requester ?? SETTINGS, ...(owner ? { owner } : {}) }),
-  // An app's own repo through the code host's read ops, under apps-platform's `codehost:` grant (codehost is built below).
-  appRepo: { head: (r) => appRepoOf().head(r), files: (r) => appRepoOf().files(r), file: (r, p) => appRepoOf().file(r, p) },
-  publishApp: async (args, task) => { const r = await writes.fileKernel("github.publish_app", { args, task, requester: SETTINGS }); return { id: r.id, tier: r.tier, state: r.state }; },
-  // propose_module: the instance's own settings-filed applies, to find a retry's card and close a superseded one.
-  proposals: {
-    list: () => records.list(["review", "owner", "approved", "claimed", "done", "failed", "rejected", "stale", "cancelled", "unknown"], 200, { kinds: ["kernel.apply"] })
-      .filter((r) => r.requester.kind === SETTINGS.kind && r.requester.name === SETTINGS.name)
-      .map((r) => ({ id: r.id, branch: String((r.args as { branch?: unknown }).branch ?? ""), state: r.state, tier: r.tier, sha: String((r.args as { sha?: unknown }).sha ?? "") })),
-    close: (id, text) => records.close(id, "cancelled", text),
-  },
   provider: () => gw.provider().provider,
   providerModule: providerModuleOf,
   credentialAccount: async (c) => {
@@ -1336,7 +1324,7 @@ every(() => { if (ops.paused() && !ops.offboarded()) ops.enforce().catch((e) => 
 // Hosted names its own address (none by default: the pod has no such bridge).
 const appsAddr = env("AIDENHQ_APPS_TOOLS_LISTEN", hosted ? "" : "10.231.7.1:3133");
 let appsBound = false;
-const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.get(id), log });
+const appsListener = createAppsListener({ principal: appPrincipal, proxy: (req, res, c, as) => proxy(req, res, c, as), record: (id) => records.current(id), log });
 const appsCheck = () => {
   try { appPrincipal.prune(); } catch (e) { log("app credentials not pruned", { err: errText(e) }); }
   if (!appsBound && appsAddr && Object.values(appGrants()).some((g) => Object.keys(g?.calls ?? {}).length)) { appsBound = true; listen(appsAddr, false, (req, res) => (ops.offboarded() ? void res.writeHead(403, { "content-type": "text/plain" }).end("this instance is offboarded") : void appsListener(req, res))); }

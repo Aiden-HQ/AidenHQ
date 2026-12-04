@@ -1031,11 +1031,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (c.tools.owner != null && (typeof c.tools.owner !== "object" || Array.isArray(c.tools.owner) || Object.entries<unknown>(c.tools.owner).some(([t, v]) => !(c.tools.destructive ?? []).includes(t) || !["on", "off"].includes(String(v))))) fail(`connection ${k}: tools.owner maps its destructive tools to on or off`);
       // `signed`: a sending tool -> its message-text argument, where an agent's call carries its signature (kernel/src/signature.ts).
       if (c.tools.signed != null && (typeof c.tools.signed !== "object" || Array.isArray(c.tools.signed) || Object.entries<unknown>(c.tools.signed).some(([t, a]) => ![...c.tools.write, ...(c.tools.destructive ?? [])].includes(t) || typeof a !== "string" || !a))) fail(`connection ${k}: tools.signed maps its write or destructive tools to their message-text argument`);
-      // `app`: the tools an app's own code may call (kernel/src/app-principal.ts); absent, its reads. A tool that reads its caller's agent (its key, its tasks, its memory) is left off.
+      // `app`: the tools an app's own code may call (kernel/src/app-principal.ts); absent, all its tools. Set only when a tool reads its caller's agent (its key, its tasks, its memory): that one is left off.
       if (c.tools.app != null && (!Array.isArray(c.tools.app) || c.tools.app.some((t: string) => ![...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])].includes(t)))) fail(`connection ${k}: tools.app lists only its own tagged tools`);
-      // A write kind's tool is filed by an agent's job (writes.ts request), never by an app.
-      const kinded = (c.tools.app ?? []).filter((t: string) => Object.values<Obj>(def.writes ?? {}).some((w) => (w?.tools ?? []).includes(t)));
-      if (kinded.length) fail(`connection ${k}: tools.app can't list ${kinded.join(", ")}: a write kind's tool is an agent's`);
       if (c.tools.named != null && (!Array.isArray(c.tools.named) || c.tools.named.some((t: string) => typeof t !== "string" || !t))) fail(`connection ${k}: tools.named must be a list of its read tools`);
       // `named` only narrows a read tool out of the read shorthand: tagging a write/destructive tool named, or a tool named without read, would make the tag stand for a tool the read path forwards.
       for (const t of c.tools.named ?? []) {
@@ -1776,7 +1773,7 @@ export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): 
   return checkedCalls(at, def.calls, paperclip);
 }
 
-/** `calls:` (connection -> [tools]) checked against the enabled connections: each a tagged tool (`conn?` dropped while nothing serves it); for an app, each one its connection lets apps call (`tools.app`, else its reads). */
+/** `calls:` (connection -> [tools]) checked against the enabled connections: each a tagged tool (`conn?` dropped while nothing serves it); for an app, each one its connection lets apps call (`tools.app`, else all). */
 function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false): Record<string, string[]> | undefined {
   const out: Record<string, string[]> = {};
   for (const [raw, tools] of Object.entries<unknown>(calls)) {
@@ -1784,7 +1781,7 @@ function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false): Reco
     if (!c) { if (raw.endsWith("?")) continue; fail(`${at}.${conn}: no enabled module serves that connection`); }
     const tagged = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
     if (!Array.isArray(tools) || !tools.length || tools.some((t) => !tagged.includes(t))) fail(`${at}.${conn} is a list of its tools (${tagged.slice(0, 6).join(", ")}…)`);
-    const open = c.tools.app ?? c.tools.read;
+    const open = c.tools.app ?? tagged;
     const shut = app ? (tools as string[]).filter((t) => !open.includes(t)) : [];
     if (shut.length) fail(`${at}.${conn}: ${shut.join(", ")} ${shut.length === 1 ? "isn't a tool" : "aren't tools"} ${conn} lets apps call (its tools.app: ${open.slice(0, 6).join(", ") || "none"})`);
     out[conn] = [...(tools as string[])];

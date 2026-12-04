@@ -106,7 +106,7 @@ export function sender(d: {
       // An agent's forward can't carry its signature (a native forward sends the source's message): refused here, before a card,
       // so the agent learns why. Approval re-plans the record, so a forward queued before this rule never runs either. A module
       // filing for itself is no agent and keeps its forward.
-      if (req.requester?.kind === "run" && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
+      if ((req.requester?.kind === "run" || req.requester?.kind === "app") && a.action === "forward") throw new Error(FORWARD_UNSIGNED);
       const chat = await td.invoke<any>({ _: "getChat", chat_id: Number(a.chat_id) });
       if (chat.type?._ === "chatTypeSecret") throw new Error("secret chats aren't supported");
       if (d.excluded?.has(Number(a.chat_id)) || (a.action === "forward" && d.excluded?.has(Number(a.from_chat_id)))) throw new Error("this chat is excluded (telegram_exclude_chats)");

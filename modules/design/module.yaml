@@ -103,6 +103,8 @@ connections:
       read: [ design_runs, design_run, design_image, design_evidence_put, design_run_finish, design_apps, design_issue_note, design_overview ]
       # design_configure only proposes (the owner's Save files it); design_pass_stop closes a pass's task.
       write: [ design_run_start, design_pass_start, design_configure, design_pass_stop ]
+      # app: what an app's code may call (kernel/src/app-principal.ts); a run and a pass belong to the calling agent.
+      app: [ design_runs, design_run, design_image, design_apps, design_overview ]
 # Job tools a pass's box calls (the kernel's POST /v1/jobtools/module/design/<op> forwards { op, body, caller } with the service key, jobtools.ts): login releases the app's supplied login to the pass's ui-review process; app-session gets an AidenHQ app's read-only test-user session for it.
 providers:
   jobtools:

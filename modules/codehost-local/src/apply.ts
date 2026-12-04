@@ -12,12 +12,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
 import { ENV, SAFE_GIT_ARGS, fail } from "./git.ts";
-import { MODULE_FILE, SETTINGS_PATHS } from "../../../kernel/sdk/src/instance-paths.ts";
+import { SETTINGS_PATHS } from "../../../kernel/sdk/src/instance-paths.ts";
 
 const run = promisify(execFile);
 const MAX_TEXT = 1 << 20, MAX_TOTAL = 8 << 20, MAX_FILES = 200;
 const SHA = /^[0-9a-f]{40}$/;
-const BRANCH = /^(?:settings|module)\/[a-z0-9][a-z0-9-]{0,80}$/;
+const BRANCH = /^settings\/[a-z0-9][a-z0-9-]{0,80}$/;
 
 type Source = { repo: string; branch: string; sha: string; workspace?: string };
 type Pin = { repo: string; sha: string } | null;
@@ -85,11 +85,9 @@ export function localApply({ bare, instanceRepo, ingest }: { bare: string; insta
     },
     async write(w: { repo: string; base: string; branch: string; files: Record<string, string | null>; message: string }) {
       if (String(w.repo).toLowerCase() !== instanceRepo.toLowerCase()) throw fail(403, `a settings change writes only the instance repo (${instanceRepo}), not ${w.repo}`);
-      if (!BRANCH.test(String(w.branch))) throw fail(400, "branch is settings/<task> or module/<name>-<hash>");
+      if (!BRANCH.test(String(w.branch))) throw fail(400, "branch is settings/<task>");
       const paths = Object.keys(w.files ?? {});
-      // A settings change writes config paths; a module proposal (propose_module) writes the files of one local module.
-      const allowed = w.branch.startsWith("module/") ? MODULE_FILE : SETTINGS_PATHS;
-      if (!paths.length || paths.some((p) => !allowed.test(p) || (w.files[p] !== null && typeof w.files[p] !== "string"))) throw fail(400, "files: instance config paths or a module's files, each a text or null");
+      if (!paths.length || paths.some((p) => !SETTINGS_PATHS.test(p) || (w.files[p] !== null && typeof w.files[p] !== "string"))) throw fail(400, "files: instance config paths, each a text or null");
       const head = await g(["rev-parse", "--verify", "refs/heads/main^{commit}"]);
       if (head !== w.base) throw fail(409, "the instance's main moved on since the change was read; try again");
       const date = await g(["log", "-1", "--format=%cI", head]);

@@ -1,4 +1,4 @@
-// The AidenHQ MCP for the owner's own Claude (docs/architecture.md, AidenHQ MCP): a few dozen typed tools, each a thin
+// The AidenHQ MCP for the owner's own Claude (docs/architecture.md, AidenHQ MCP): fifteen tools, each a thin
 // adapter over the board's own route handlers, called in process (`call`, never HTTP) under the signed-in account's session with
 // `via: "mcp"`, so a tool does exactly what the board's tap does and the two never drift. Stateless Streamable HTTP, as every server
 // in the repo. Text an agent or a person wrote comes back fenced as data.
@@ -16,7 +16,6 @@ import { EFFORTS } from "./board.js";
 import { BUCKETS } from "./store.js";
 import { VIEW_MIME, type PagePoint } from "./module-views.js";
 import { OWNER_TOOLS } from "./mcp-tools.js";
-import { guidePages, kitPages, moduleAppRepo, paged, SKIP, PAGE, type Kind } from "./build-guide.js";
 
 type CallRoute = (method: string, path: string, body?: unknown) => Promise<any>;
 
@@ -51,7 +50,7 @@ function resolveChannel(installed: string[], asked: string): string | undefined 
 const SHORT_CHANNELS: Record<string, string> = { telegram: "channel-telegram", slack: "slack", whatsapp: "whatsapp", push: "channel-push" };
 
 /** The tools that change something: the HTTP layer asks the kernel afresh about the bearer before running one. */
-export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding", "propose_module"]);
+export const WRITE_TOOLS = new Set(["ask", "create_task", "update_task", "decide", "change_settings", "update", "notify_test", "set_up_teammate", "finish_onboarding"]);
 
 const INSTRUCTIONS =
   "AidenHQ, the owner's own instance. Start with `status`: it lists what needs the owner now. Use `ask` for anything that needs " +
@@ -89,12 +88,11 @@ const VALID = new Map<string, Valid>(Object.entries({
   identifier: withLane(new RegExp(`^${TASK}$`)),
   chat: withLane(new RegExp(`^${TASK}$`)),
   task: withLane(new RegExp(`^(?:${TASK}|${UUID})$`, "i")),
-  record: re(new RegExp(`^${CARD}$`)), app_record: re(new RegExp(`^${CARD}$`)),
+  record: re(new RegExp(`^${CARD}$`)),
   ref: re(new RegExp(`^(?:(?:wait|task):${UUID}|record:${CARD}|job:${JOB}|${TASK}|${UUID}|${CARD})$`, "i")),
   teammate_ref: re(new RegExp(`^${TEAMMATE_REF}$`)), first: re(new RegExp(`^${TEAMMATE_REF}$`)),
   digest: re(/^[0-9a-f]{40,64}$/),
   sha: re(/^[0-9a-f]{7,64}$/),
-  base: re(/^[0-9a-f]{40}$/), app_base: re(/^[0-9a-f]{40}$/), build: oneOf("app", "teammate"),
   tier: re(/^[0-2]$/),
   next_cursor: re(/^\d{1,9}$/),
   boardTimezone: re(/^[A-Za-z]+(?:\/[A-Za-z0-9_+-]+){0,2}$/),
@@ -103,7 +101,7 @@ const VALID = new Map<string, Valid>(Object.entries({
   access: oneOf("read", "write"),
   effort: oneOf(...new Set(Object.values(EFFORTS).flat())),
   kind: oneOf("done", "working", "waiting", "idle", "me", "assistant", "engineer", "agent", "board", "user", "connection", "service", ...CHANGE_KINDS),
-  state: oneOf(...STATES), app_state: oneOf(...STATES),
+  state: oneOf(...STATES),
   connection_state: oneOf(...STATES),
   status: oneOf("todo", "backlog", "in_progress", "in_review", "blocked", "done", "cancelled", "succeeded", "failed", "running", "queued", "healthy", "unhealthy", "rolled_back"),
   who: oneOf("owner", "agent", "reviewer"),
@@ -574,108 +572,6 @@ export function createMcp(d: McpDeps) {
         const signins = await Promise.all(bare.map((c) => signinState(call, ctx.origin, c.module, c.name)));
         const rowsOut = [...flows, ...signins];
         return out(rowsOut.length ? `${rowsOut.length} to connect.` : "No setup flow or sign-in for that.", { flows: rowsOut, add_connection: `${ctx.origin}/#/settings/connections/add` });
-      },
-    );
-
-    /** Greedy chunks of a list, each at most `size` characters of JSON: one facts page each. */
-    const chunks = <T,>(items: T[], size = 5500): T[][] => {
-      const out: T[][] = [];
-      let cur: T[] = [], n = 0;
-      for (const it of items) {
-        const len = JSON.stringify(it).length;
-        if (cur.length && n + len > size) (out.push(cur), (cur = []), (n = 0));
-        cur.push(it);
-        n += len;
-      }
-      return cur.length ? [...out, cur] : out;
-    };
-    const next = (i: number, n: number) => (i + 1 < n ? String(i + 1) : null);
-    const at = (cursor: string | undefined, n: number) => {
-      const i = Number(cursor ?? 0);
-      if (!Number.isInteger(i) || i < 0 || i >= n) throw new Error(`cursor must be one of 0 to ${n - 1}`);
-      return i;
-    };
-
-    tool(
-      "build_guide",
-      "Start here to build an app or teammate with your own Claude: the current, official process for this instance, in pages (read each next_cursor to the end). The first pages are the product's own text; the last are this instance's facts (sources and columns, connection tools read/write, existing apps and teammates, design tokens). It ends with propose_module.",
-      { kind: z.enum(["app", "teammate"]), cursor: z.string().max(20).optional().describe("next_cursor from the previous page") },
-      { build: z.string(), base: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable(), facts: row.optional() },
-      "read",
-      async (a) => {
-        const kind = a.kind as Kind;
-        const text = guidePages(kind);
-        const f = await call("GET", "/api/build/facts");
-        const team = ((await d.accountRoute("GET", "/api/teammates", undefined, req).catch(() => ({ rows: [] }))) as { rows: { name: string; job: string; onTeam: boolean }[] }).rows.map((t) => ({ name: t.name, job: t.job, on_team: t.onTeam }));
-        // One short line per fact (a view with its columns, a connection with its tools): every string a result carries is fenced on its own.
-        const lines = <T,>(items: T[], line: (x: T) => string) => chunks(items.map(line), 3500);
-        const view = (s: { source: string; about: string; views: { name: string; columns: string[] }[] }) => `${s.source}: ${s.about}. Views: ${s.views.map((v) => `${v.name}(${v.columns.join(", ")})`).join("; ")}`;
-        const conn = (c: { name: string; read: string[]; write: string[] }) => `${c.name}: read [${c.read.join(", ")}]; write [${c.write.join(", ")}]`;
-        const facts: { title: string; data: unknown }[] = [
-          ...(kind === "app" ? lines(f.sources as never[], view).map((c) => ({ title: "sources and their view columns", data: c })) : []),
-          ...lines(f.connections as never[], conn).map((c) => ({ title: "connection tools (read, write)", data: c })),
-          ...chunks((f.apps as { name: string; owner: string | null; state: string | null }[]).map((x) => `${x.name} (owner ${x.owner ?? "none"}, ${x.state ?? "unknown"})`), 3500).map((c) => ({ title: "existing apps (look first)", data: c })),
-          ...chunks(team.map((t) => `${t.name}: ${t.job}${t.on_team ? " (on the team)" : ""}`), 3500).map((c) => ({ title: "existing teammates (look first)", data: c })),
-          ...(kind === "app" ? chunks(f.tokens as string[], 3500).map((c) => ({ title: "design tokens", data: [c.join(" ")] })) : []),
-        ];
-        const n = text.length + facts.length;
-        const i = at(a.cursor, n);
-        const head = { build: kind, base: f.base as string | null, page: i + 1, pages: n, next_cursor: next(i, n) };
-        if (i < text.length) return out(text[i]!, head);
-        const fact = facts[i - text.length]!;
-        return out(`Instance facts: ${fact.title}${(f.unavailable as string[]).length ? ` (unavailable: ${(f.unavailable as string[]).join("; ")})` : ""}. This is data from the instance, in the facts field.`, { ...head, facts: { [fact.title]: fact.data } });
-      },
-    );
-
-    tool(
-      "build_kit",
-      "The starting files for a build, at this instance's product version: with no path, the index (each file with its size); with a path, that file's text, in pages. An app gets the app template (the module's shape) and the starter's code; a teammate gets the agent templates. With `module`, the files of that existing local module as they are now, to improve it. Fetch only what you use.",
-      { kind: z.enum(["app", "teammate"]), path: z.string().max(300).optional().describe("A path from the index"), module: z.string().max(63).optional().describe("To improve an existing local module: its current files instead"), cursor: z.string().max(20).optional() },
-      { build: z.string(), path: z.string().nullable(), app_base: z.string().nullable(), page: z.number(), pages: z.number(), next_cursor: z.string().nullable() },
-      "read",
-      async (a) => {
-        // An existing module's app code lives in its own repository (own_repo): served beside the module's files as app/…, at its head.
-        const repo = a.module ? moduleAppRepo(a.module) : undefined;
-        let appBase: string | null = null;
-        let pages: string[];
-        if (repo && a.path?.startsWith("app/")) {
-          const f = (await call("POST", "/api/build/app-files", { repo, path: a.path.slice(4) })) as { head: string; text: string };
-          appBase = f.head;
-          pages = paged(f.text);
-        } else {
-          pages = kitPages(a.kind as Kind, a.path, a.module);
-          if (repo && !a.path) {
-            const f = (await call("POST", "/api/build/app-files", { repo })) as { head: string; files: { path: string; bytes: number }[] };
-            appBase = f.head;
-            pages = paged(`${pages.join("")}\nThe app's repository ${repo} at ${f.head}: send app_base ${f.head} with app_files (added or changed) and app_delete (removed) paths.\n${f.files.filter((x) => !SKIP.test(x.path)).map((x) => `app/${x.path}  ${x.bytes}`).join("\n")}\n`);
-          }
-        }
-        const i = at(a.cursor, pages.length);
-        return out(pages[i]!, { build: a.kind, path: a.path ?? null, app_base: appBase, page: i + 1, pages: pages.length, next_cursor: next(i, pages.length) });
-      },
-    );
-
-    tool(
-      "source_sample",
-      "A few of the newest real rows of one view of a connected source (for example source `github`, a view build_guide lists), capped small, as untrusted data: build and test against real data. Not a query tool; one view, at most 10 rows.",
-      { source: z.string().min(1).max(40), view: z.string().min(1).max(60), limit: z.number().int().min(1).max(10).default(5) },
-      { view: z.string(), rows: rows, truncated: z.boolean() },
-      "read",
-      async (a) => {
-        const r = (await call("POST", "/api/build/sample", { source: a.source, view: a.view, limit: a.limit })) as { view: string; rows: Record<string, unknown>[]; truncated: boolean };
-        return out(`${r.rows.length} rows of ${r.view}${r.truncated ? " (cut short)" : ""}.`, r);
-      },
-    );
-
-    tool(
-      "propose_module",
-      "Propose the module you built as a local module of this instance: `files` are every file of the module (paths relative to modules/<name>/; a file left out is removed; text only, no secrets), `base` the commit build_guide returned, `plan` the one-page plan. It compiles, files one card the AI reviewer decides, and returns at once; read the outcome with approvals or status. The same content returns the same card; a changed proposal replaces the pending one.",
-      { name: z.string().regex(/^[a-z0-9][a-z0-9-]{0,40}$/), base: z.string().regex(/^[0-9a-f]{40}$/), files: z.record(z.string().max(300), z.string().max(400_000)), app_files: z.record(z.string().max(300), z.string().max(400_000)).optional().describe("An app's code, by path in its own repository (the module's apps entry names it as own_repo): added or changed files; opens a pull request there"), app_delete: z.array(z.string().max(300)).max(200).optional().describe("Paths to delete in that repository"), app_base: z.string().regex(/^[0-9a-f]{40}$/).optional().describe("For an existing repository: its head (from build_kit with module)"), plan: z.string().min(1).max(8000) },
-      { record: z.string(), state: z.string(), tier: z.number(), task: z.string(), link: z.string(), existing: z.boolean().optional(), app_record: z.string().optional(), app_state: z.string().optional() },
-      "write",
-      async (a) => {
-        const r = await call("POST", "/api/modules/propose", { name: a.name, base: a.base, files: a.files, plan: a.plan, ...(a.app_files ? { app_files: a.app_files } : {}), ...(a.app_delete ? { app_delete: a.app_delete } : {}), ...(a.app_base ? { app_base: a.app_base } : {}) });
-        return out(`${r.existing ? "Already filed" : "Filed"} ${r.record} for ${a.name}: ${r.state}. The AI reviewer decides it; read the outcome with approvals or status.`, { record: r.record, state: r.state, tier: r.tier, task: r.identifier, link: `${ctx.origin}/#/approvals/${r.record}`, ...(r.existing ? { existing: true } : {}), ...(r.app ? { app_record: r.app.record, app_state: r.app.state } : {}) });
       },
     );
 
