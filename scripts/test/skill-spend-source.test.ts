@@ -34,5 +34,9 @@ for (const path of skills) {
       /query_prometheus/.test(flat) && /intraday/.test(flat),
       `${path}: keep query_prometheus on the prometheus datasource for the live intraday series only`,
     );
+    assert.ok(
+      /recorded ledger/i.test(flat) && /not a verified total|settled calls/i.test(flat),
+      `${path}: label every spend figure as recorded ledger spend (settled calls, not a verified total) — summary.spend cannot verify a $0 while calls are still settling`,
+    );
   });
 }

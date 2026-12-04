@@ -27,9 +27,10 @@ description: "Works the day's deep-look log lines, gives every owner interruptio
    `sum by (kind) (aidenhq_gateway_spend_usd_today)`; each value is that owner day's last sampled total, not its final bill (a call settling after the last scrape is in none of them). Per day, `check`
    plus `ci-code-review` is CI/check spend, `agent` is agent work, the rest is fleet overhead. Cross-check yesterday with
    `aidenhq_gateway_install_spend_usd{period="day"}` at the same boundary (the counter the caps enforce; where it is higher,
-   the excess is in-flight reservations, not billed spend). One line: "Spend: $X yesterday, $Y/day over 7 days; top agents
-   A $a, B $b, C $c; sampled split check $A / agent $B / other $C." The split is sampled from the gauge, not the ledger:
-   label it sampled and never present it as a breakdown of the `summary.spend` totals. Without a `prometheus` grant (no
+   the excess is in-flight reservations, not billed spend). One line: "Spend (recorded ledger, settled calls; not a verified
+   total): $X yesterday, $Y/day over 7 days; top agents A $a, B $b, C $c" — with "; sampled split check $A / agent $B /
+   other $C" only when the gauge samples are there. The split is sampled from the gauge, not the ledger: label it sampled
+   and never present it as a breakdown of the `summary.spend` totals. Without a `prometheus` grant (no
    grafana or monitoring module) keep the numeric yesterday and 7-day figures and say the live intraday series needs
    monitoring. When a figure is genuinely missing, name which one; never write "Spend: unavailable" while `fleet_status`
    returns the figures. A verified `0` is a figure, not a missing one. When `summary` comes back dropped (`truncated`

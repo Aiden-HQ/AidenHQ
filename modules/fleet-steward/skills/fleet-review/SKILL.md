@@ -41,8 +41,11 @@ description: "Groups the week's recurring failures into at most 3 rule proposals
      It matches the billed total within cents on a quiet boundary; where it is higher, the excess is calls in flight at
      00:00Z, held against the cap but not billed (2026-11-24: counter $516.53, billed $370.14). Report the sampled split
      separately, against its own sampled total, name the counter, and never add the two.
-   - **Say it:** the week's total and daily average, the split with each share (2026-11-20…26: $2,007.97, $286.85/day;
-     check+CI $1,522.89, 76%; agent $455.21, 23%; other $29.86), and the one or two costliest days with what drove them.
+   - **Say it:** yesterday, the 7-day average and the top agents, labelled as recorded ledger spend (settled calls, not a
+     verified total), then the week's total and daily average built from them. Only when the Prometheus samples are there,
+     add the split with each share (2026-11-20…26: $2,007.97, $286.85/day; check+CI $1,522.89, 76%; agent $455.21, 23%;
+     other $29.86) and the one or two costliest days with what drove them; without them say the live intraday series needs
+     monitoring and leave the split and costliest days out, since `summary.spend` carries no per-day or per-kind amounts.
 
 7. **Summarize:** `task_search` marker `fleet-review:<date>`; exists, stop. Else `task_create` `Fleet review — <date>`, that
    marker, `dedupe_closed: true`, label `report` (skill `owner-triage`, Reports), **no `assignee`** (owner's board), with measures, causes, proposals, matched fixes. If new,
