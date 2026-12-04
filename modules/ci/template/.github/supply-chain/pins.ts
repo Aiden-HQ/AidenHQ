@@ -80,11 +80,12 @@ function declareSource(text: string, at: string, state: State): void {
   else if (/^https?:\/\//.test(w[0]!) && w.length === 3) { state.sources.push(w.join(" ")); state.repo = true; }
   else state.apt.push(`${at}: \`# apt-source: ${m[1]}\` is neither \`<debian|ubuntu> <suite>\` nor \`<repository url> <suite> <component>\``);
 }
-// The line to add for a Dockerfile stage: its base image's distro when the FROM tag names a suite (`debian:bookworm-slim`,
-// `node:24-bookworm`, `ubuntu:noble`), else a template to fill in.
 // A command that writes a repository file or runs add-apt-repository adds a repository, declared or not: an unpinned install
 // after it, in the same command, is an apt problem.
-const ADDS_REPO = /(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\/etc\/apt\/sources\.list\.d\/|\badd-apt-repository\b(?!\s+(?:-r\b|--remove\b))/;
+const WRITES_REPO = /(?:>>?|\btee\s+(?:-a\s+)?)\s*["']?\/etc\/apt\/sources\.list\.d\//;
+const ADD_REPO = /\badd-apt-repository\b(?!\s+(?:-r\b|--remove\b))/;
+// The line to add for a Dockerfile stage: its base image's distro when the FROM tag names a suite (`debian:bookworm-slim`,
+// `node:24-bookworm`, `ubuntu:noble`), else a template to fill in.
 const SUITES: Record<string, string> = { sid: "debian", forky: "debian", trixie: "debian", bookworm: "debian", bullseye: "debian", buster: "debian", resolute: "ubuntu", questing: "ubuntu", plucky: "ubuntu", oracular: "ubuntu", noble: "ubuntu", jammy: "ubuntu", focal: "ubuntu" };
 const suggestion = (from?: string) => {
   const suite = from?.split(/[:@-]/).find((p) => SUITES[p]);
@@ -192,7 +193,8 @@ function commands(text: string, at: string, state: State, pins: Pin[], problems:
   }
   let installs = false;
   // The argument list runs to the next `&`/`|`/`;`, but `2>&1` is a redirect, not the end of the command.
-  const added = ADDS_REPO.exec(unquoted(cmd))?.index ?? Infinity;
+  // (quoted text, blanked in place so offsets agree, is a message, not a command)
+  const added = Math.min(WRITES_REPO.exec(cmd)?.index ?? Infinity, ADD_REPO.exec(cmd.replace(/'[^']*'|"[^"]*"/g, (q) => " ".repeat(q.length)))?.index ?? Infinity);
   for (const m of cmd.replace(/\d*>&\d+/g, (d) => " ".repeat(d.length)).matchAll(/\bapt(?:-get)?\s+(?:-\S+\s+)*install\s+([^;&|]*)/g)) {
     // A redirect is its own token (`> /dev/null`, `2>&1`), and one glued to the last argument is still one, but the
     // digits of `pkg=1.2.3>/dev/null` belong to the version, not to a file descriptor.

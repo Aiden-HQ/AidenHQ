@@ -222,6 +222,8 @@ test("pins: apt sources are declared per Docker stage, distro pockets or a repos
   const added = (order: string) => scanFile("Dockerfile", `RUN ${order}\n`).apt;
   assert.deepEqual(added("apt-get install -y curl && echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list"), []);
   assert.match(added("echo 'deb https://v.example/apt s main' > /etc/apt/sources.list.d/v.list && apt-get install -y tool")[0], /apt install tool after an apt repository is declared or added/);
+  assert.match(added("echo 'deb https://v.example/apt s main' > \"/etc/apt/sources.list.d/v.list\" && apt-get install -y tool")[0], /apt install tool after/);
+  assert.deepEqual(added("echo 'add-apt-repository later' && apt-get install -y tool"), []);
   assert.deepEqual(added("add-apt-repository --remove ppa:x/y && apt-get install -y tool"), []);
   // A declaration inside a shell heredoc is read like any other.
   const heredoc = scanFile("Dockerfile", "RUN bash <<'EOF'\n# apt-source: debian bookworm\napt-get install -y tool=1.0\nEOF\n");
