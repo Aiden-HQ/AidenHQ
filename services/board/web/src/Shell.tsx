@@ -57,14 +57,14 @@ const HREF: Record<NavView, string> = {
 };
 export const hrefOf = (v: NavView) => HREF[v];
 /** A module's page (board.pages): Team lists them after its own, from the modules' declarations. */
-export const pageHref = (p: PageRow) => `#/team/m/${p.id}`;
+const pageHref = (p: PageRow) => `#/team/m/${p.id}`;
 /** A module page's view is "page": its section is Team. */
 const sectionOf = (view: string) => SECTIONS.find((t) => t.views.includes(view as NavView) || (view === "page" && t.name === TEAM));
 /** The section's pages to list: Sessions only while the sessions module is on. */
 const viewsOf = (sec: { views: NavView[] }, sessions?: boolean) => sec.views.filter((v) => v !== "sessions" || sessions);
 
 const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform);
-export const paletteKey = isMac ? "⌘K" : "Ctrl K";
+const paletteKey = isMac ? "⌘K" : "Ctrl K";
 export const askKey = isMac ? "⌘J" : "Ctrl J";
 
 /** The chief of staff's face, for Ask Aiden (the roster's front agent; seeded when it isn't loaded yet). */
@@ -244,7 +244,7 @@ export function BottomBar({ view, needs, working, onNav, panels, pages, go, sess
 }
 
 type Entry = { id: string; kind: string; label: string; hint?: string; icon: IconName; run: () => void };
-export type PaletteEntry = Entry;
+type PaletteEntry = Entry;
 
 /** Characters of `q` in order inside `s`; earlier, tighter and word-start matches score higher. -1: no match. */
 function score(s: string, q: string): number {

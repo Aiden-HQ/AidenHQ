@@ -18,11 +18,11 @@ export const WEB_NETWORK = "aidenhq-computers";
 export const CANARY_NETWORK = "aidenhq-canary";
 /** Replace the identity token wherever the page could have echoed it back (or an error quoted it). */
 const redact = (s: string, secret?: string) => (secret ? s.replaceAll(secret, "***") : s);
-export const SNAPSHOT_CAP = 20_000;
+const SNAPSHOT_CAP = 20_000;
 export const RENDER_TIMEOUT_MS = 45_000; // the script exits itself at 40 s; docker run gets a little more
 const WIDTHS = { min: 320, max: 1920, default: 1280 };
 
-export interface RenderRequest { url: string; width: number; screenshot: boolean; web: boolean; headers?: Record<string, string> }
+interface RenderRequest { url: string; width: number; screenshot: boolean; web: boolean; headers?: Record<string, string> }
 export interface ViewResult { error?: string; status: number; url: string; title: string; timed_out: boolean; snapshot: string; truncated: boolean; png?: string }
 /** Runs the renderer on a docker network (`container:<id>` or a named network; hosted `app:<name>` or WEB_NETWORK) and returns its result.
  * `before` runs once the browser is about to start (hosted: once its pod runs), so an identity token minted there isn't
@@ -82,7 +82,7 @@ export function isPublicIp(ip: string): boolean {
 export type Lookup = (host: string) => Promise<{ address: string }[]>;
 
 /** http(s), no userinfo, ≤2k, and every address the host resolves to is public. */
-export async function checkWebUrl(raw: string, lookup: Lookup): Promise<URL> {
+async function checkWebUrl(raw: string, lookup: Lookup): Promise<URL> {
   if (raw.length > 2000) throw new Error("url too long (max 2000)");
   let u: URL;
   try {

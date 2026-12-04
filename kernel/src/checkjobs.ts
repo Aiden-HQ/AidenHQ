@@ -1,4 +1,4 @@
-// Check jobs (one-way spec §4.2a): a repo's checks (its fast check, its tests, the reviewer eval, a module's contract kit) run as
+// Check jobs: a repo's checks (its fast check, its tests, the reviewer eval, a module's contract kit) run as
 // credential-free jobs in a computer, never in a process that holds a credential, and come back as a receipt the kernel signs. A
 // module with role kernel.checks (codehost-github, dispatch) asks for one at POST /v1/checks; the code host verifies the receipt
 // before it lands (POST /v1/receipts/verify).
@@ -111,17 +111,15 @@ export type Recipe = {
   keep?: true;
 };
 export type Recipes = Record<string, Recipe>;
-/** The eval's spec (the code host builds it): the product repo and its commits under test, judging and supplying the change's cases. */
-export type EvalSpec = { repo: string; judge_commit: string; subject_commit: string; cases_from: string; policy_hash: string };
 /** `hash` binds the spec (every field: base, profile, …) and the recipe itself (its files too); `result`, when the recipe writes one,
  * the sha256 of the result's exact bytes. */
 export type Receipt = { v: 1; check: string; repo: string; head: string; run: Run; judge: string | null; policy: string | null; hash: string; verdict: "pass" | "fail"; ran: boolean; summary: string; at: string; result?: string; sig: string };
 /** What a receipt must be bound to for the caller: the eval's judge and policy too. `none`: the caller's policy accepts a fast
  * check's "nothing to run" (the repo's base declares no check); without it, a receipt of a check that didn't run is refused. */
-export type Binding = { repo: string; head: string; run: Run; judge?: string; policy?: string; none?: boolean; result?: string };
+type Binding = { repo: string; head: string; run: Run; judge?: string; policy?: string; none?: boolean; result?: string };
 /** `result`: the recipe's result object (data: made from the repo's text); `billed_usd`: its model token's spend by the gateway's
  * ledger (a failed run's too; a running check's so far); both null for other recipes. */
-export type CheckView = { /** The result was cleared by retention (retention.ts): a re-ask of a result recipe runs it again. */ expired?: true; id: string; repo: string; head: string; run: Run; state: string; receipt: Receipt | null; error: string | null; version: number; result: Record<string, unknown> | null; billed_usd: number | null;
+type CheckView = { /** The result was cleared by retention (retention.ts): a re-ask of a result recipe runs it again. */ expired?: true; id: string; repo: string; head: string; run: Run; state: string; receipt: Receipt | null; error: string | null; version: number; result: Record<string, unknown> | null; billed_usd: number | null;
   /** Its last end was a spend limit ("day", "month", …): a budget outcome, not the change's failure (a later ask runs it again);
    * null when it didn't end at one. A reader may wait on it; nothing refuses a merge for it. */
   capped: string | null;
@@ -132,7 +130,7 @@ export type CheckView = { /** The result was cleared by retention (retention.ts)
 
 /** Where a check's folders are in its box: the snapshot (read-write, thrown away after) and the kernel's out folder. */
 export const BOX_WORKSPACE = "/workspace";
-export const BOX_OUT = "/aidenhq-out";
+const BOX_OUT = "/aidenhq-out";
 /** A box's run as the row keeps it, so the next kernel can follow it: its box, its detached process, its log and its deadline. */
 export type BoxRun = { container: string; pid: number; log: string; deadline: number;
   /** When `launch` obtained the box (epoch ms). */
@@ -204,14 +202,14 @@ const FIELDS = ["v", "check", "repo", "head", "run", "judge", "policy", "hash", 
 const mac = (secret: string, r: Omit<Receipt, "sig">) => createHmac("sha256", secret).update(JSON.stringify([...FIELDS.map((k) => r[k]), ...(r.result === undefined ? [] : [r.result])])).digest("hex");
 
 /** Signs a receipt with the kernel's receipt_secret (kernel-only). */
-export function signReceipt(secret: string, r: Omit<Receipt, "sig" | "v">): Receipt {
+function signReceipt(secret: string, r: Omit<Receipt, "sig" | "v">): Receipt {
   if (!secret) throw new CheckError(503, "no-receipt-secret", "the kernel has no receipt_secret");
   const body = { v: 1 as const, ...r };
   return { ...body, sig: mac(secret, body) };
 }
 
 /** Whether `r` is a genuine passing receipt for exactly `want` (the eval's judge and policy too); else why not. */
-export function verifyReceipt(secret: string, r: unknown, want: Binding): { ok: true } | { ok: false; why: string } {
+function verifyReceipt(secret: string, r: unknown, want: Binding): { ok: true } | { ok: false; why: string } {
   const x = r as Receipt | null;
   if (!secret) return { ok: false, why: "the kernel has no receipt_secret" };
   if (!x || typeof x !== "object" || x.v !== 1 || typeof x.sig !== "string" || FIELDS.some((k) => !(k in x))) return { ok: false, why: "not a receipt" };
@@ -228,7 +226,7 @@ export function verifyReceipt(secret: string, r: unknown, want: Binding): { ok: 
 }
 
 /** A small regular file under a folder the box wrote: never through a link, a FIFO or a device. Undefined otherwise. */
-export function smallFile(file: string, max = 4 << 20): string | undefined {
+function smallFile(file: string, max = 4 << 20): string | undefined {
   let fd: number;
   try { fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK); } catch { return undefined; }
   try {
@@ -250,7 +248,7 @@ function noLinks(root: string, rel: string) {
 
 // The judging rules (from the runner's eval gate, deleted at the big switch).
 /** The cases the judge runs: every base case at its base version, new ones as written, a changed one twice (`.head.json`: its fixture, the base's expectations). */
-export function judgedCases(base: Map<string, string>, head: Map<string, string>, expect: string[]): Map<string, string> {
+function judgedCases(base: Map<string, string>, head: Map<string, string>, expect: string[]): Map<string, string> {
   const out = new Map(base);
   for (const [name, text] of head) {
     if (name.endsWith(".head.json")) throw new Error(`${name}: \`.head.json\` is reserved for the judge's own variants of changed cases`);

@@ -32,14 +32,14 @@ export interface Placement {
   by?: string;
 }
 
-export interface NewIssue {
+interface NewIssue {
   id: string;
   createdAt: string;
   /** Paperclip's own status: tasks already in Paperclip's backlog start in Backlog. */
   status: string;
 }
 
-export interface ScheduledMove {
+interface ScheduledMove {
   date: string;
   bucket: Bucket;
   position: "top" | "bottom";

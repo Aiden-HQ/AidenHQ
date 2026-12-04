@@ -6,7 +6,7 @@ import { safeEqual } from "./http.ts";
 import type { IncomingMessage } from "node:http";
 import * as client from "openid-client";
 
-export const OIDC_COOKIE = "__Host-aidenhq-oidc";
+const OIDC_COOKIE = "__Host-aidenhq-oidc";
 const COOKIE_TTL_S = 600;
 
 type Request = Pick<IncomingMessage, "headers">;
@@ -16,7 +16,7 @@ export class OidcRefusal extends Error {
   constructor(status: number, message: string) { super(message); this.status = status; }
 }
 
-export interface OidcOptions {
+interface OidcOptions {
   issuer: string;
   clientId: string;
   ownerSubject: string;
@@ -125,7 +125,7 @@ const MFA_ACR: RegExp[] = [
  * `acr`. Only a positive claim counts: a provider's policy can fall back to a password, and a lone passwordless method (an `otp`-only
  * login, or a bare fingerprint) is not a second factor. An unknown value is no proof.
  */
-export function secondFactor(amr: unknown, acr: unknown): boolean {
+function secondFactor(amr: unknown, acr: unknown): boolean {
   const methods = (Array.isArray(amr) ? amr : typeof amr === "string" ? [amr] : []).filter((m): m is string => typeof m === "string").map((m) => m.toLowerCase());
   if (methods.includes("mfa")) return true;
   // A password and any other method: the provider recorded both (pwd + otp, pwd + hwk, ...). A lone otp/totp/hwk is one method, not two.
@@ -135,7 +135,7 @@ export function secondFactor(amr: unknown, acr: unknown): boolean {
 }
 
 /** How a discovery document says the client's secret is sent: Basic unless it names POST and not Basic, or names no secret method at all (an absent list is Basic, every major issuer's default). */
-export function clientAuth(methods: readonly string[] | undefined): "client_secret_basic" | "client_secret_post" {
+function clientAuth(methods: readonly string[] | undefined): "client_secret_basic" | "client_secret_post" {
   const m = (methods ?? []).map(String);
   if (m.includes("client_secret_basic")) return "client_secret_basic";
   if (!m.length) return "client_secret_basic";

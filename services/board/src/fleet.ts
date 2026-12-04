@@ -135,7 +135,7 @@ function asks(text: string, at: number, q: string, verb: RegExp, named: string):
 const APPS_URL = (process.env.APPS_MCP_URL ?? "http://apps-mcp:8090").replace(/\/$/, "");
 
 /** apps-mcp's internal token (the file at APPS_INTERNAL_TOKEN_FILE), shared by the board and apps-mcp only; "" when unset. */
-export function appsToken(): string {
+function appsToken(): string {
   try {
     return readFileSync(process.env.APPS_INTERNAL_TOKEN_FILE ?? "", "utf8").trim();
   } catch {

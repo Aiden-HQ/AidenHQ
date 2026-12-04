@@ -107,7 +107,7 @@ function dayStart(date: string, zone: string): number | undefined {
 }
 
 /** `date` (YYYY-MM-DD) when it is a real calendar date, else a throw naming it: `2026-02-30` must not roll to March. */
-export function calendarDate(date: string): string {
+function calendarDate(date: string): string {
   const t = /^\d{4}-\d{2}-\d{2}$/.test(date) ? Date.parse(`${date}T00:00:00Z`) : NaN;
   if (Number.isNaN(t) || new Date(t).toISOString().slice(0, 10) !== date) throw new Error(`day ${date} is not a calendar date`);
   return date;

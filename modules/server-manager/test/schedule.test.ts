@@ -1,4 +1,4 @@
-// The schedule (spec §12): due times in the instance's timezone with DST read by the wall clock, missed runs coalesced, a weekly pass
+// The schedule: due times in the instance's timezone with DST read by the wall clock, missed runs coalesced, a weekly pass
 // and a check in one slot run once as the larger, and one durable record per slot so a restart cannot start the same slot twice.
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -44,7 +44,7 @@ test("a service restart mid-slot cannot start the same slot again: the record is
   assert.deepEqual(new SlotStore(d).unfinished(), []);
 });
 
-// §12 — a crash between `start` and `finish` must not lose the slot for good: the next process releases it, so it is due again and
+// A crash between `start` and `finish` must not lose the slot for good: the next process releases it, so it is due again and
 // its record re-derives the set from the host. Without the release a missed weekly full pass waits a whole week.
 test("a slot a dead process started and never finished is released at startup, so it is due again", () => {
   const d = dir();

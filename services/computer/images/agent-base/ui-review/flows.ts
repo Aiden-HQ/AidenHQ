@@ -21,7 +21,7 @@ const PERSONAS: Record<PageKind, string> = {
 
 type Check = { page: string; what: string; to?: string };
 
-export function flowsFor(page: Page, controls: string[], persona: string): string[] {
+function flowsFor(page: Page, controls: string[], persona: string): string[] {
   const chunks: string[][] = [];
   for (let i = 0; i < controls.length; i += MAX_STEPS - 1) chunks.push(controls.slice(i, i + MAX_STEPS - 1));
   if (!chunks.length) chunks.push([]);

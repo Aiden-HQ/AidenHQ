@@ -1132,7 +1132,7 @@ test("a skipped or cancelled aggregate is no verdict: ship reads the run that ju
   // A cancelled aggregate is no verdict either: GitHub reports `cancelled` for a job an in-flight run cancelled before it started.
   assert.deepEqual(decide(data(), H, ctx([gate("CANCELLED", 6)])), { do: "wait", why: "the aggregate that judged its head was superseded; waiting for the run that replaces it (`ci-required`)" },
     "a cancelled gate waits, so a superseded run posts no false red and no false green");
-  // Unchanged from #1812: a newest green over an older cancelled run merges.
+  // Unchanged: a newest green over an older cancelled run merges.
   assert.equal(decide(data(), H, ctx([gate("CANCELLED", 1), gate("SUCCESS", 2)])).do, "merge");
   // A suite's own skipped result is legitimate (the change didn't touch it): only the gate's skip is no verdict.
   assert.equal(decide(data(), H, { queue: false, approve: false, required: ["packages (2)"], checks: [gate("SKIPPED", 3, "packages (2)"), gate("SUCCESS", 4)] }).do, "merge",
@@ -1325,7 +1325,7 @@ test("the record's wait is the whole queue's: one PR leaving its wait never clea
 });
 
 test("a PR cut at 100 files is read page by page: non-image files with a skipped image scan merge, an image on a later page does not", async (t) => {
-  // Aiden-HQ/AidenHQ#1955: a PR over 100 files is truncated by `files(first: 100)`, and the truncation alone used to read as
+  // A PR over 100 files is truncated by `files(first: 100)`, and the truncation alone used to read as
   // "changes an image". The gate now reads every page first, so a skip over ordinary files is no image change and an image
   // definition past the first page is caught.
   const plain = Array.from({ length: 100 }, (_, i) => `src/f${i}.ts`);

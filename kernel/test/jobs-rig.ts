@@ -49,9 +49,9 @@ export function sandbox() {
   const dies = engine("dies.mjs", `console.log(JSON.stringify({ type: "noise" }));\nconsole.error("Error: thread/resume failed: no rollout found for thread id s-gone; OPENROUTER_API_KEY=sk-or-v1-abc123 Bearer sk-or-v1-def456 run ahqj_body.sig");\nprocess.exit(1);`);
   // An engine that answers and is then killed by its box: a final is recorded before the non-zero exit.
   const killed = engine("killed.mjs", `emit({ t: "final", text: "the answer was said" });\nprocess.exit(137);`);
-  // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced (#2525).
+  // A run whose docker exec died with 128 and the bare WaitPID EOF in its log, as the sandbox's OOM kill surfaced.
   const oom = engine("oom.mjs", `console.error('Failed (exit code 128): waiting on pid 19: waiting on PID 19 in sandbox "box-1": urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
-  // A run that reports its steps (as a real engine's tool calls do) and is then OOM-killed: what #2579's message must quote.
+  // A run that reports its steps (as a real engine's tool calls do) and is then OOM-killed: what the message must quote.
   const burst = engine("burst.mjs", `emit({ t: "progress", steps: [{ at: "2026-12-03T17:34:00Z", kind: "tool", text: "read kernel/src/jobs.ts" }, { at: "2026-12-03T17:35:40Z", kind: "tool", text: "write /tmp/hs/probe.test.ts" }, { at: "2026-12-03T17:35:50Z", kind: "tool", text: "run bun test /tmp/hs/probe.test.ts" }] });\nconsole.error('Failed (exit code 128): waiting on pid 19: urpc method "containerManager.WaitPID" failed: EOF');\nprocess.exit(128);`);
   // A run whose docker exec lost its daemon mid-turn (dockerd restarted): it had said something, then Docker's own error.
   const daemon = engine("daemon.mjs", `emit({ t: "final", text: "working on it" });\nconsole.error("Error response from daemon: No such exec instance: 2eeaa37a");\nprocess.exit(1);`);

@@ -22,7 +22,7 @@ export const CONNECTOR_MODULE = "connections";
 export const RESEARCHER = "kernel.researcher";
 const CHIEF = "kernel.fleet-admin";
 const CLASSES = ["read", "write", "destructive"] as const;
-export type Klass = (typeof CLASSES)[number];
+type Klass = (typeof CLASSES)[number];
 export type Access = { access: "read" | "write"; destructive?: string[] };
 export type Def = {
   kind: "mcp" | "http"; label: string; url: string;
@@ -36,7 +36,7 @@ export type Def = {
   /** Each on tool's schema as Test or Refresh last saw it, when the owner confirmed it: what a later change is measured against. */
   seen?: Record<string, unknown>;
 };
-export type Schema_ = { name: string; description?: string; inputSchema?: unknown };
+type Schema_ = { name: string; description?: string; inputSchema?: unknown };
 type Row = { name: string; def: string; revision: number; updated_at: string };
 
 const ARGS: Schema = { type: "object", additionalProperties: false, required: ["op", "name", "base"], properties: {
@@ -49,7 +49,7 @@ export const LISTED_KIND_DECL: Kind = { module: "kernel", floor: 0, filer: "owne
 const refuse = (status: number, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const str = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
 /** HTTP's two tools (the connector serves them): `get` reads unless every call is reviewed; `request` always writes. */
-export const HTTP_TOOLS = ["get", "request"];
+const HTTP_TOOLS = ["get", "request"];
 
 /** A body's definition, strictly: anything else is refused, never dropped. */
 export function parseDef(b: Record<string, any>): Def {
@@ -81,7 +81,7 @@ export function parseDef(b: Record<string, any>): Def {
 
 const WHERE = { path: { type: "string", description: "Path on the API's host, e.g. /v1/items" }, query: { type: "object", description: "Query parameters" } };
 /** An HTTP API's tools as agents see them (the connector serves the same two), with the owner's notes fenced as data. */
-export function httpSchemas(d: Def): Schema_[] {
+function httpSchemas(d: Def): Schema_[] {
   // Cut before fencing, so the whole description (fence included) stays within a schema's 4,000 characters.
   const notes = d.guide ? `\n\nThe owner's notes on this API:\n${fence(d.guide.slice(0, 3000), "connection-notes")}` : "";
   return [
@@ -91,7 +91,7 @@ export function httpSchemas(d: Def): Schema_[] {
 }
 
 /** A tool's class as the kernel gates it: an HTTP `get` with "review every call" on is a write. */
-export const classOf = (d: Def, t: { name: string; class: Klass }): Klass => (d.kind === "http" && t.name === "get" && d.review_all ? "write" : t.class);
+const classOf = (d: Def, t: { name: string; class: Klass }): Klass => (d.kind === "http" && t.name === "get" && d.review_all ? "write" : t.class);
 
 /** The tools an access reaches: reads, the writes with `write`, a destructive tool only by name. */
 export function reach(d: Def, g: Access | undefined): string[] {

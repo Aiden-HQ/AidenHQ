@@ -12,8 +12,8 @@ const hash = (m: unknown) => createHash("sha256").update(JSON.stringify(m)).dige
 const isMap = (v: unknown): v is Record<string, unknown> => Boolean(v) && typeof v === "object" && !Array.isArray(v);
 
 /** Slack's limits on the two names a create gives the app: the bot display name builds the @handle (cut to 21), the app name is at most 35. */
-export const BOT_NAME_MAX = 21;
-export const APP_NAME_MAX = 35;
+const BOT_NAME_MAX = 21;
+const APP_NAME_MAX = 35;
 
 /** The instance's slug for a Slack app's name: lowercased, outside `a-z0-9-` becomes `-`, no leading or trailing `-`; `instance_name` preferred, `owner_name` the fallback. */
 export function slugOf(name: string | undefined): string {
@@ -24,7 +24,7 @@ export function slugOf(name: string | undefined): string {
 }
 
 /** Whether the app already has a bot user: its @handle is fixed from the first install, so its name is never set again. */
-export function hasBotUser(manifest: unknown): boolean {
+function hasBotUser(manifest: unknown): boolean {
   return isMap(manifest) && isMap(manifest.features) && isMap(manifest.features.bot_user);
 }
 
@@ -68,7 +68,7 @@ export function withBoardCallback(manifest: unknown, boardUrl?: string): unknown
 }
 
 /** The manifest of an agent's dedicated app: the advanced one without what only the instance's app uses (owner user token and events, the `/aiden` command, PKCE sign-in). */
-export function agentManifest(advanced: unknown): unknown {
+function agentManifest(advanced: unknown): unknown {
   if (!isMap(advanced)) return advanced;
   const oauth = isMap(advanced.oauth_config) ? advanced.oauth_config : {};
   const scopes = isMap(oauth.scopes) ? oauth.scopes : {};
@@ -87,7 +87,7 @@ export function agentManifest(advanced: unknown): unknown {
 }
 
 /** An agent app's names: the app is "<Agent> · AidenHQ" (35 at most) and its bot is the agent's own name (21 at most, which Slack builds the @handle from). */
-export function agentNamed(manifest: unknown, agentName: string): unknown {
+function agentNamed(manifest: unknown, agentName: string): unknown {
   if (!isMap(manifest)) return manifest;
   const name = agentName.trim() || "Agent";
   return {
@@ -97,7 +97,7 @@ export function agentNamed(manifest: unknown, agentName: string): unknown {
   };
 }
 
-export const CONFIG_TOKEN = /^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$/;
+const CONFIG_TOKEN = /^xoxe\.xoxp-[A-Za-z0-9-]{20,400}$/;
 const APP_ID = /^A[A-Z0-9]{6,20}$/;
 
 const WORDS: Record<string, string> = {

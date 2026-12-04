@@ -10,7 +10,7 @@ import type { TimeFormat } from "./clock.js";
 import { legacyCron } from "./legacy-cadence.js";
 import { DEFAULT_TIME, describeCron, isRefusal, parseSchedule, refusalText, scheduleSpec, type ScheduleSpec } from "@aidenhq/sdk/schedule";
 
-export const RECURRING_LABEL = "recurring";
+const RECURRING_LABEL = "recurring";
 /** Title prefix of a board-made routine: setup (scripts/retire-agents.ts) leaves routines with it alone. */
 export const ROUTINE_PREFIX = "Repeats: ";
 const TRIGGER_LABEL = "repeats";

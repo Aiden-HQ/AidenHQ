@@ -8,7 +8,7 @@ import type * as Td from "./tdlib-types.js";
 
 export type Line = { label: string; value: string; state: "ok" | "warn" | "error" };
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: boolean; since: string; detail?: string; login?: string; lines?: Line[] };
-export type DeviceView = {
+type DeviceView = {
   state: "idle" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
   detail?: string; qr?: string; secret?: { label: string; hint?: string };
 };
@@ -32,11 +32,11 @@ export interface Auth {
   setProgress(fn: () => Line | undefined): void;
 }
 
-export const REVOKED = /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/;
+const REVOKED = /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/;
 const ATTEMPT_MS = 300_000;
 const NOTICE = "Telegram signed AidenHQ out (the session was ended in Telegram, or the account was deactivated). Reconnect it on the board: Connections, Telegram.";
 
-export const toMe = (u: Td.user): Me => ({ user_id: u.id, usernames: u.usernames?.active_usernames ?? [], name: [u.first_name, u.last_name].filter(Boolean).join(" ") });
+const toMe = (u: Td.user): Me => ({ user_id: u.id, usernames: u.usernames?.active_usernames ?? [], name: [u.first_name, u.last_name].filter(Boolean).join(" ") });
 
 export function createAuth(o: {
   /** Whether api_id and api_hash are set (read on each call: the board writes them while the service runs). */

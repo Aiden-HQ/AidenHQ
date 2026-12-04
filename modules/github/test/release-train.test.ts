@@ -185,7 +185,7 @@ test("a lasting refusal to file the apply closes the bump's task cancelled with 
 });
 
 /**
- * The compile preflight (#1730): before a bump is committed or filed, the instance at its main is compiled against the target
+ * The compile preflight: before a bump is committed or filed, the instance at its main is compiled against the target
  * product. A target that doesn't compile is never filed — logged with the target sha and the compiler's own first message —
  * and its tip is over, so the train waits for the next merge. A target that compiles files as before. A check that throws is
  * transient: nothing is filed, nothing is closed, and the next poll asks again with the same tip.
@@ -306,7 +306,7 @@ test("a filing restored without a preflight is checked before it commits, on its
 
 /**
  * A filing restored with a saved commit but no base (a state the previous version could leave) was never preflighted: the commit
- * is only this service's train ref, never pushed, so filing its card would file an unchecked bump — the #1730 break. It is
+ * is only this service's train ref, never pushed, so filing its card would file an unchecked bump — the break the compile check exists to catch. It is
  * checked now; a refusal files no card and settles the task it restored.
  */
 /**

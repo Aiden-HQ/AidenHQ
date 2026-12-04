@@ -1,11 +1,11 @@
-// A reboot and the consent that binds it (spec §6, §10, §11.11-12): need from the host's own flag, the quiet window in the instance's timezone (wraps midnight when it ends before it starts), a pending id over the boot ID,
+// A reboot and the consent that binds it: need from the host's own flag, the quiet window in the instance's timezone (wraps midnight when it ends before it starts), a pending id over the boot ID,
 // kernel and package set, consent that expires 12 hours after it was granted, and a come-back proof that is the boot ID changing, never SSH answering.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { jsonFile, type JsonFile } from "@aidenhq/sdk/json-file";
 import { TIMEOUTS, type Connection } from "./ssh.ts";
 
-export const minutesOf = (hhmm: string) => {
+const minutesOf = (hhmm: string) => {
   const m = /^([01][0-9]|2[0-3]):([0-5][0-9])$/.exec(hhmm);
   if (!m) throw new Error(`not a time: ${hhmm}`);
   return Number(m[1]) * 60 + Number(m[2]);
@@ -20,9 +20,9 @@ export function inWindow(start: string, end: string, at: Date, timeZone: string)
   return from === to ? true : from < to ? now >= from && now < to : now >= from || now < to;
 }
 
-export interface RebootPackage { name: string; version: string }
+interface RebootPackage { name: string; version: string }
 
-/** The pending reboot id (§6): a hash of the boot ID, running kernel, installed kernel awaiting boot and each reboot-triggering package with its installed version. Names alone would not do: a second update
+/** The pending reboot id: a hash of the boot ID, running kernel, installed kernel awaiting boot and each reboot-triggering package with its installed version. Names alone would not do: a second update
  * to the same package leaves boot ID, `uname -r` and names unchanged, so an approval could ride it. Any change makes it a different reboot. */
 export function pendingId(i: { boot_id: string; kernel: string; kernel_awaiting: string; reboot_pkgs: RebootPackage[] }): string {
   const pkgs = [...i.reboot_pkgs]
@@ -33,7 +33,7 @@ export function pendingId(i: { boot_id: string; kernel: string; kernel_awaiting:
   return createHash("sha256").update([i.boot_id.trim(), i.kernel.trim(), i.kernel_awaiting.trim(), pkgs].join("\n")).digest("hex");
 }
 
-/** Consent lasts 12 hours from when it was granted (§6); after that the pending reboot is dropped and reported, never held. */
+/** Consent lasts 12 hours from when it was granted; after that the pending reboot is dropped and reported, never held. */
 export const CONSENT_MS = 12 * 60 * 60 * 1000;
 
 export interface Consent {
@@ -72,7 +72,7 @@ export class ConsentStore {
     });
   }
 
-  /** The decision a live consent rests on: same pending id and pinned host key, decided inside 12 hours, not yet spent. A deferred approved reboot is refiled for the next window without asking twice (§6). */
+  /** The decision a live consent rests on: same pending id and pinned host key, decided inside 12 hours, not yet spent. A deferred approved reboot is refiled for the next window without asking twice. */
   decided(machine: string, pending: string, fingerprint: string, at = new Date()): Consent | undefined {
     const c = this.get(machine);
     if (!c || c.pending !== pending || !c.decided_at) return undefined;
@@ -99,9 +99,9 @@ export class ConsentStore {
   }
 }
 
-export interface RebootState { boot_id: string; kernel: string; kernel_awaiting: string; reboot_pkgs: RebootPackage[]; needed: boolean }
+interface RebootState { boot_id: string; kernel: string; kernel_awaiting: string; reboot_pkgs: RebootPackage[]; needed: boolean }
 
-export const REBOOT_READ = {
+const REBOOT_READ = {
   bootId: ["cat", "/proc/sys/kernel/random/boot_id"],
   kernel: ["uname", "-r"],
   rebootPkgs: ["cat", "/var/run/reboot-required.pkgs"],
@@ -110,16 +110,16 @@ export const REBOOT_READ = {
 } as const;
 
 /** The dpkg frontend lock, taken non-blocking and `--verbose` (which puts "failed to get lock" on stderr, telling a lock conflict from another failure): a package writer holding it means no state read or reboot while versions may change. */
-export const DPKG_LOCK_NOWAIT = ["sudo", "-n", "flock", "--verbose", "-n", "-x", "/var/lib/dpkg/lock-frontend"] as const;
+const DPKG_LOCK_NOWAIT = ["sudo", "-n", "flock", "--verbose", "-n", "-x", "/var/lib/dpkg/lock-frontend"] as const;
 
 /** Every lock on the host by path: apt and dpkg use fcntl locks that `flock(1)` neither takes nor sees on Linux, so a manual or unattended-upgrades transaction is found with `lslocks` (sudo resolves root's paths). */
-export const HELD_LOCKS = ["sudo", "-n", "lslocks", "-n", "-r", "-o", "PATH"] as const;
+const HELD_LOCKS = ["sudo", "-n", "lslocks", "-n", "-r", "-o", "PATH"] as const;
 
-export const aptBusy = (lslocks: string) => /^\/var\/lib\/(dpkg\/lock|apt\/lists\/lock)/m.test(lslocks);
+const aptBusy = (lslocks: string) => /^\/var\/lib\/(dpkg\/lock|apt\/lists\/lock)/m.test(lslocks);
 
 export class RebootLocked extends Error {}
 
-export function parseInstalledVersions(text: string): Map<string, string> {
+function parseInstalledVersions(text: string): Map<string, string> {
   const out = new Map<string, string>();
   for (const line of text.split("\n")) {
     const [name, version] = line.trim().split(/\s+/);
@@ -133,7 +133,7 @@ export function parseInstalledVersions(text: string): Map<string, string> {
 }
 
 /** The installed kernel image(s) the next boot would load: concrete `linux-image-…` packages except the running one (meta packages are not a release), sorted. */
-export function awaitingKernel(running: string, installed: Map<string, string>): string {
+function awaitingKernel(running: string, installed: Map<string, string>): string {
   const bare = (name: string) => name.replace(/:[a-z0-9-]+$/i, "");
   const runningPkgs = new Set([`linux-image-${running}`, `linux-image-unsigned-${running}`]);
   return [...installed.entries()]
@@ -166,7 +166,7 @@ export async function readRebootState(c: Connection, opts: { lock?: boolean } = 
   return { boot_id: boot, kernel, kernel_awaiting: awaitingKernel(kernel, versions), reboot_pkgs, needed: flag.code === 0 };
 }
 
-/** Whether a deferred reboot should be filed now (§6): a machine with a live consent (a patch needed a reboot not done inside the window) is filed once the window is open, unless that pending id was already filed
+/** Whether a deferred reboot should be filed now: a machine with a live consent (a patch needed a reboot not done inside the window) is filed once the window is open, unless that pending id was already filed
  * (a second file would be a second reboot for one approval). The 12 h expiry bounds it. */
 export function rebootDue(i: { quiet_start: string; quiet_end: string }, consent: Consent | undefined, at: Date, timeZone: string): string | undefined {
   if (!consent) return undefined;
@@ -178,9 +178,9 @@ export function rebootDue(i: { quiet_start: string; quiet_end: string }, consent
 }
 
 /** The one reboot command: a fixed argv under the non-blocking dpkg lock, so a package writer still running makes it refuse instead of rebooting a different state. */
-export const REBOOT_ARGV = [...DPKG_LOCK_NOWAIT, "systemctl", "reboot"];
+const REBOOT_ARGV = [...DPKG_LOCK_NOWAIT, "systemctl", "reboot"];
 
-/** Rebooting (§11.11-12): the window is rechecked at the moment of the reboot; the boot ID is polled every 5 s up to 900 s and only a changed boot ID is done, since a host that never went down still answers SSH. */
+/** Rebooting: the window is rechecked at the moment of the reboot; the boot ID is polled every 5 s up to 900 s and only a changed boot ID is done, since a host that never went down still answers SSH. */
 export async function rebootAndProve(c: Connection, i: { before: string; window: { start: string; end: string }; timeZone: string; at?: Date }): Promise<{ ok: true; boot_id_after: string } | { ok: false; reason: string; boot_id_after?: string }> {
   const at = i.at ?? new Date();
   if (!inWindow(i.window.start, i.window.end, at, i.timeZone)) return { ok: false, reason: `outside the quiet window ${i.window.start}–${i.window.end} (${i.timeZone}): the reboot waits for it` };

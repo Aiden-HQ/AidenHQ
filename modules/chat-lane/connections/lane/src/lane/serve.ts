@@ -91,7 +91,7 @@ export function startLaneTelegram(o: { lane: Lane; agents: () => Record<string, 
   return setInterval(check, 30_000).unref();
 }
 
-export interface WakeDeps {
+interface WakeDeps {
   store: LaneStore;
   lane: Lane;
   agents: () => Record<string, LaneAgent>;
@@ -107,7 +107,7 @@ export interface WakeDeps {
  * its task's agent — unless the task has finished, in which case the wake is released and nothing is filed. Due wakes are taken (marked fired) first so two passes never file one twice; one that fails to be delivered is released and retried next pass.
  * The same pass runs what the lane owes (lane.tick).
  */
-export async function wakePass(o: WakeDeps): Promise<void> {
+async function wakePass(o: WakeDeps): Promise<void> {
   for (const w of o.store.takeDue()) {
     try {
       if (w.chat && o.agents()[w.agent])

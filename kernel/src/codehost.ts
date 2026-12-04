@@ -79,7 +79,7 @@ const PLAIN = /^[\w.-]+\/[\w.-]+$/, ORG = /^[\w.-]+$/;
  * A grant's repo entry with its @ name resolved: none when the kernel has no such repo, one per fleet org for @agents/. A
  * resolved value is a plain owner/name (or org): a `*` only ever comes from the grant as written, which the owner saw.
  */
-export function resolveRepo(p: string, r: KernelRepos): string[] {
+function resolveRepo(p: string, r: KernelRepos): string[] {
   if (p === "@instance") return r.instance && PLAIN.test(r.instance) ? [r.instance] : [];
   if (p === "@product") return r.product && PLAIN.test(r.product) ? [r.product] : [];
   if (p === "@orgs") return (r.orgs ?? []).filter((o) => ORG.test(o)).map((o) => `${o}/*`);
@@ -88,14 +88,14 @@ export function resolveRepo(p: string, r: KernelRepos): string[] {
   return [p];
 }
 /** A runner grant's org entry with its @ name resolved (the grant as written may also be a plain org name or `*`). */
-export function resolveOrg(p: string, r: KernelRepos): string[] {
+function resolveOrg(p: string, r: KernelRepos): string[] {
   if (p === "@agents") return r.agentsOrgs ?? [];
   if (p === "@product") return r.product && PLAIN.test(r.product) ? [r.product.split("/")[0]!] : [];
   if (p === "@orgs") return r.orgs ?? [];
   return [p];
 }
 /** The kernel's repos; `agentsOrgs`: one per enabled code host (the GitHub fleet org, `local` with codehost-local). */
-export type KernelRepos = { instance?: string; product?: string; agentsOrgs?: string[]; orgs?: string[]; listed?: string[] };
+type KernelRepos = { instance?: string; product?: string; agentsOrgs?: string[]; orgs?: string[]; listed?: string[] };
 
 /** Whether a grant's repos cover `slug` (owner/name, or owner/* for an org-wide token). */
 export function covers(slug: string, repos: string[] = [], r: KernelRepos = {}): boolean {
@@ -183,7 +183,7 @@ function shape(op: string, b: Record<string, unknown>, paths: string[] = [], set
 }
 
 /** codehost-local's ops, in process (modules/codehost-local/src). */
-export type LocalOps = { snapshot(repo: string, ref: string): Promise<Answer>; bundle(repo: string): Promise<{ file: string; done: () => void }> };
+type LocalOps = { snapshot(repo: string, ref: string): Promise<Answer>; bundle(repo: string): Promise<{ file: string; done: () => void }> };
 
 export function createCodehost({ grants, repos, kind, secret, resolver, local = () => undefined, noteObject = () => {}, recordNeed = () => {}, clearNeed = () => {} }: {
   grants: () => OpsGrant[];

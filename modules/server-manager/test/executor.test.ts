@@ -1,6 +1,6 @@
-// The two typed write kinds end to end (spec §3, §6, §10, §11), driven by a stand-in ssh answering the recorded Ubuntu fixture: plan
+// The two typed write kinds end to end, driven by a stand-in ssh answering the recorded Ubuntu fixture: plan
 // reads the host and proposes the exact set or the pending reboot; execute re-derives it and refuses a stale or changed one before
-// anything runs. §6's records, §13's wakes and §10's re-pin are asserted here too. No host is touched, and no key leaves a temp file.
+// anything runs. The records, the wakes and the re-pin are asserted here too. No host is touched, and no key leaves a temp file.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -64,7 +64,7 @@ function fakeHost(i: { simulate?: string; estimate?: string; audit?: string; aud
     ["apt-cache policy", { out: g("apt-cache policy") }],
     ["systemctl list-units", { out: i.units ?? g("systemctl list-units --type=service --state=running --no-legend --plain") }],
     ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -s install", { out: i.simulate ?? g("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4") }],
-    // The estimate is its own `--print-uris` read (§11.3): the fixture's is real apt 2.8.4 output. `null` proves the refusal path.
+    // The estimate is its own `--print-uris` read: the fixture's is real apt 2.8.4 output. `null` proves the refusal path.
     ["sudo -n env LC_ALL=C LANG=C LANGUAGE=C DEBIAN_FRONTEND=noninteractive apt-get --print-uris install", { out: i.estimate ?? g("apt-get --print-uris install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4") }],
     ["sudo -n apt-get update", { out: "" }],
     ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get install", { out: "Setting up libc6...\nSetting up openssl...\n" }],
@@ -79,7 +79,7 @@ function fakeHost(i: { simulate?: string; estimate?: string; audit?: string; aud
     'if (pinned && !fs.existsSync(pinned)) fs.writeFileSync(pinned, "host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + String.fromCharCode(10));',
     'const at = args.findIndex((a) => a.includes("@"));',
     "const raw = args.slice(at + 1).join(\" \");",
-    // The dpkg lock guard (§11.9) is stripped for the lookup only, so every expected command below is the same words it was.
+    // The dpkg lock guard is stripped for the lookup only, so every expected command below is the same words it was.
     'const cmd = raw.split("flock -w 600 -x /var/lib/dpkg/lock-frontend ").join("").split("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ").join("");',
     `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cmd: raw, key: args.includes("-i") }) + "\\n");`,
     `if (${JSON.stringify(i.lockBusy ?? false)} && raw.startsWith("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ")) { process.stderr.write("flock: failed to get lock" + String.fromCharCode(10)); process.exit(1); }`,
@@ -162,7 +162,7 @@ test("execute installs exactly the approved list with the -s simulation first, a
   assert.ok(sim >= 0 && inst > sim, "the exact -s simulation runs before the install");
   assert.equal(calls[inst], "sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade -y -o DPkg::Lock::Timeout=600 -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4 tzdata=2024b-1ubuntu1.1");
   assert.ok(!calls.some((c) => /dist-upgrade|do-release-upgrade|\bupgrade$/.test(c) && !c.startsWith("apt-get -s")), "never a bare upgrade");
-  // §6: the reboot the run needs files its own record, and the outcome names it.
+  // The reboot the run needs files its own record, and the outcome names it.
   assert.deepEqual(filed.map((f) => f.kind), ["server-manager.reboot"]);
   assert.match(out.text, /Reboot needed: yes/);
   assert.equal(wakes.length, 0);
@@ -188,7 +188,7 @@ test("§11.7-8 the services' start times are read before the install, so a maint
   await ex.execute({ id: "k-0123456789abcdef", kind: "server-manager.patch", args: plan.args, digest: "d", idempotency_key: "i", tier: 0 } as never);
   const calls = h.read().map((c) => c.cmd);
   const install = calls.findIndex((c) => c.startsWith("sudo -n flock -w 600 -x /var/lib/dpkg/lock-frontend env DEBIAN_FRONTEND=noninteractive apt-get install --only-upgrade"));
-  const firstStart = calls.findIndex((c) => c.startsWith("systemctl show -p ActiveEnterTimestamp"));
+  const firstStart = calls.findIndex((c) => c.startsWith("systemctl show --timestamp=utc -p ActiveEnterTimestamp"));
   assert.ok(firstStart >= 0 && firstStart < install, "every unit's start time is read before the install, not after it");
 });
 
@@ -231,7 +231,7 @@ test("execute refuses to install a plan the exact-list simulation says changes s
   assert.match(wakes[0]!.title, /patch run stopped/);
 });
 
-// §11.1 — the check that the plan is the whole change runs on the *exact list's* simulation, never the wider inventory one. A host
+// The check that the plan is the whole change runs on the *exact list's* simulation, never the wider inventory one. A host
 // that also has an ordinary update must not have that update rejected as "outside the approved list" for a security-only record.
 test("§11.1 a security record installs on a host that also has ordinary updates: the exact simulation decides, not the inventory", async () => {
   const h = fakeHost();
@@ -281,6 +281,8 @@ test("plan for a reboot binds a pending id over the boot ID, kernel and packages
   // An auto machine files at its floor.
   const auto = await createExecutor(deps(h).d).plan({ kind: "server-manager.reboot", args: { machine: "vm-one" }, requester: module(), task: "" } as never);
   assert.equal(auto.raise, undefined);
+  // A deferred reboot that names another pending id (the host rebooted since) files nothing.
+  await assert.rejects(createExecutor(deps(h).d).plan({ kind: "server-manager.reboot", args: { machine: "vm-one", pending_id: "0".repeat(64) }, requester: module(), task: "" } as never), /pending reboot changed/);
 });
 
 test("execute refuses a reboot whose pending id no longer matches, and one outside its quiet window, before rebooting", async () => {
@@ -331,7 +333,7 @@ test("§6 apt's own fcntl lock (invisible to flock) refuses the reboot", async (
   assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing rebooted");
 });
 
-// §6, §11.12 — a reboot the scheduler filed for one window, and the owner approved after that window closed, is deferred *and*
+// A reboot the scheduler filed for one window, and the owner approved after that window closed, is deferred *and*
 // re-armed: the "already filed for this pending id" mark is cleared, so the next window files it again instead of the approval
 // silently expiring unused. Without the re-arm `rebootDue` answers nothing for every later window.
 test("§6 a reboot deferred outside its window re-arms, so the next window files it again", async () => {
@@ -383,7 +385,7 @@ test("§6 a reboot record whose policy no longer matches the machine refuses, be
   assert.ok(!h.read().some((c) => c.cmd.includes("systemctl reboot")), "nothing is rebooted on a stale authorisation");
 });
 
-// §12 — one write per machine at a time, across both kinds: a reboot must never land while the same host's dpkg is unpacking.
+// One write per machine at a time, across both kinds: a reboot must never land while the same host's dpkg is unpacking.
 test("§12 a patch and a reboot for one machine do not overlap: the reboot waits for the patch's connection to close", async () => {
   const h = fakeHost();
   const { d } = deps(h);
@@ -409,7 +411,7 @@ test("§12 a patch and a reboot for one machine do not overlap: the reboot waits
   assert.ok(calls.lastIndexOf("uname -r") > install, "the reboot's reads happened after the patch's install, so the two never overlapped");
 });
 
-// §6 — an "ask me first" machine reboots only on the owner's decision: a Tier 0 record with no decision on record refuses.
+// An "ask me first" machine reboots only on the owner's decision: a Tier 0 record with no decision on record refuses.
 test("§6 an ask-first reboot refuses a Tier 0 record with no owner decision, and runs on the Tier 2 one", async () => {
   const h = fakeHost();
   const { d } = deps(h);
@@ -426,7 +428,7 @@ test("§6 an ask-first reboot refuses a Tier 0 record with no owner decision, an
   assert.doesNotMatch(high.text, /asks before it reboots|no owner decision/, "a Tier 2 record is not refused for want of a decision");
 });
 
-// §11.1 — the executor refiles a patch whose refresh moved the set, because the kernel's pre-run re-plan saw the old index.
+// The executor refiles a patch whose refresh moved the set, because the kernel's pre-run re-plan saw the old index.
 test("§11.1 a stale patch is refiled by the executor for the set the refresh showed", async () => {
   const h = fakeHost();
   const { d, filed } = deps(h);

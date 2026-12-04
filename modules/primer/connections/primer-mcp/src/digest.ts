@@ -3,7 +3,7 @@
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { fence } from "@aidenhq/sdk/fence";
 
-export const DIGEST_TOOL = "primer_get_digest";
+const DIGEST_TOOL = "primer_get_digest";
 
 export function fenceDigest(result: CallToolResult, name: string): CallToolResult {
   if (name !== DIGEST_TOOL || result.isError || !Array.isArray(result.content)) return result;

@@ -8,7 +8,7 @@ export type PullRequest = {
   /** author_association, and whether the author is this instance's own App: code review's risk tiers read the author kind from it. `elevated`: raised to COLLABORATOR because the author has write access (a private org member reads CONTRIBUTOR through the App). */
   association: string; own: boolean; elevated?: true;
 };
-export type PrFile = { path: string; previous?: string; additions: number; deletions: number };
+type PrFile = { path: string; previous?: string; additions: number; deletions: number };
 const FILES_MAX = 3000;
 export type Permission = "admin" | "maintain" | "write" | "triage" | "read" | "none";
 
@@ -22,21 +22,21 @@ const ROLE_FAILED_TTL = 60_000;
 /** Past this the permission reads stop holding a PR read and raw associations go back (reads keep running into the cache). */
 const ELEVATE_WAIT = 5_000;
 
-export function repoArg(v: string | null): string {
+function repoArg(v: string | null): string {
   const m = (v ?? "").match(REPO);
   if (!m || m[1] === "." || m[1] === ".." || m[2] === "." || m[2] === "..") throw new GitHubRefused("repo must be owner/name");
   return `${m[1]}/${m[2]}`;
 }
-export function numberArg(v: string | null): number {
+function numberArg(v: string | null): number {
   const n = Number(v);
   if (!/^[1-9][0-9]{0,9}$/.test(v ?? "") || !Number.isSafeInteger(n)) throw new GitHubRefused("number must be a positive integer");
   return n;
 }
-export function shaArg(v: string | null): string {
+function shaArg(v: string | null): string {
   if (!/^[0-9a-f]{40}$/.test(v ?? "")) throw new GitHubRefused("sha must be 40 hex characters");
   return v!;
 }
-export function loginArg(v: string | null): string {
+function loginArg(v: string | null): string {
   if (!v || !LOGIN.test(v)) throw new GitHubRefused("login is not a GitHub login");
   return v;
 }

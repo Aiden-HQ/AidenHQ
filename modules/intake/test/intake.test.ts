@@ -290,7 +290,7 @@ test("intake_decide accepts one full queue batch and refuses more than the batch
   await assert.rejects(async () => tool.run({ decisions: Array.from({ length: BATCH_ITEMS + 1 }, (_, i) => ({ item: `x${i}`, outcome: "nothing" })) }, caller), new RegExp(`at most ${BATCH_ITEMS} entries`));
 });
 
-// Intake's backlog digest is one per owner-local day (AidenHQ#2684): a second batch the same day adds no second digest, and the
+// Intake's backlog digest is one per owner-local day: a second batch the same day adds no second digest, and the
 // next owner-local day produces a new one.
 test("intake's backlog digest dedupes to one per owner-local day", () => {
   const prev = process.env.OWNER_TIMEZONE;
@@ -326,7 +326,7 @@ test("intake's backlog digest dedupes to one per owner-local day", () => {
   }
 });
 
-// `digested_today` counts what went into today's digest, on the owner's clock, not a UTC-day tally. (AidenHQ#2684)
+// `digested_today` counts what went into today's digest, on the owner's clock, not a UTC-day tally.
 test("digested_today counts each day's digested items on the owner's day", () => {
   const prev = process.env.OWNER_TIMEZONE;
   process.env.OWNER_TIMEZONE = "Asia/Dubai";

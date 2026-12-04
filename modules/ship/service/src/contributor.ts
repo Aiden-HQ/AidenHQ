@@ -13,11 +13,11 @@ export interface PrRow {
   review_requested: boolean;
   waiting_on_author: string | null;
 }
-export interface MaintainerPrBatch {
+interface MaintainerPrBatch {
   repos: { repo: string; quiet_pr_days: number; prs?: PrRow[]; error?: string }[];
 }
 type Prs = (only?: string[]) => Promise<MaintainerPrBatch>;
-export interface PrTask {
+interface PrTask {
   number: number;
   kind: "nudge" | "close";
   /** What waits on the author (a red check, a requested change, a conflict), or null for a draft with nothing asked yet. */
@@ -38,7 +38,7 @@ interface Nudge {
 }
 
 /** What a quiet PR is due. Only a human's PR the author is being waited on counts (one waiting on a review is a maintainer's to answer). Quiet: no author activity for `staleDays` (a draft: twice). A nudge is due once; then a close at the nudge's own `close_at` (older nudges: `at` plus the current window), so lowering `quiet_pr_days` never closes before the promised date. Author activity after the nudge clears it. */
-export function prDue(pr: PrRow, nudge: Nudge | undefined, staleDays: number, now: number): "nudge" | "close" | undefined {
+function prDue(pr: PrRow, nudge: Nudge | undefined, staleDays: number, now: number): "nudge" | "close" | undefined {
   if (pr.author_kind !== "human" || pr.review_requested || (!pr.draft && pr.waiting_on_author === null)) return undefined;
   const window = staleDays * DAY * (pr.draft ? 2 : 1);
   if (!nudge) return now - Date.parse(pr.last_author_activity) >= window ? "nudge" : undefined;
@@ -47,7 +47,7 @@ export function prDue(pr: PrRow, nudge: Nudge | undefined, staleDays: number, no
   return !nudge.closed && now >= closes ? "close" : undefined;
 }
 
-export const nudgeDeadline = (now: number, staleDays: number, draft: boolean) => now + staleDays * DAY * (draft ? 2 : 1);
+const nudgeDeadline = (now: number, staleDays: number, draft: boolean) => now + staleDays * DAY * (draft ? 2 : 1);
 
 // Key kept so promised nudges keep their dates.
 const PR_STATE_KEY = "maintainer_prs";
@@ -136,8 +136,8 @@ export function contributorPrs(o: { url: string; token: () => string; repos: () 
 }
 
 /** The nudge's words: fixed text naming only what waits and the date (a PR's title, body and comments are a stranger's words). */
-export const nudgeText = (t: PrTask) => `This pull request is waiting on its author: ${t.waiting ?? "it is still a draft"}. Still working on this? Push or reply by ${t.close_by} to keep it open.`;
-export const closeText = (repo: string) => `Closed for inactivity. Reopen it if you pick it back up. If the change is still wanted, [file an issue](https://github.com/${repo}/issues/new) describing it.`;
+const nudgeText = (t: PrTask) => `This pull request is waiting on its author: ${t.waiting ?? "it is still a draft"}. Still working on this? Push or reply by ${t.close_by} to keep it open.`;
+const closeText = (repo: string) => `Closed for inactivity. Reopen it if you pick it back up. If the change is still wanted, [file an issue](https://github.com/${repo}/issues/new) describing it.`;
 
 /** Ship's own nudge or close of a quiet PR as the owner through github's ship routes: a nudge is a comment; a close is a comment, then the PR closed. */
 export function contributorPrAct(o: { comment: (repo: string, n: number, text: string) => Promise<boolean>; close: (repo: string, n: number) => Promise<boolean> }): FirePr {

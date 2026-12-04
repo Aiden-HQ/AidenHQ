@@ -183,7 +183,7 @@ describe("home", () => {
     await expect(call("POST", "/api/home/snooze", { id: key, on: true, date: today })).rejects.toThrow(/^400 /);
     await expect(call("POST", "/api/home/snooze", { id: key, on: true })).rejects.toThrow(/^400 /);
   });
-  // Bug #2143: the task page's Snooze (api.schedule with `park`) parks the task in a scheduled move, which Home never reads, so a
+  // the task page's Snooze (api.schedule with `park`) parks the task in a scheduled move, which Home never reads, so a
   // snoozed task stays in Needs you. Home's own snooze (home_snoozes, the control) hides it.
   it("a task snoozed from its page (a parked scheduled move) leaves Needs you", async () => {
     const ids = async () => (await call("GET", "/api/home")).needs.map((n: { id: string }) => n.id);

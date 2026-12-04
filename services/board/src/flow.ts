@@ -1,4 +1,4 @@
-// The Flow page's reads (web/src/Flow.tsx): the kernel's GET /v1/flow (kernel/src/flow.ts, docs/design/flow.md §5), read the way
+// The Flow page's reads (web/src/Flow.tsx): the kernel's GET /v1/flow (kernel/src/flow.ts), read the way
 // runs.ts reads /v1/work: summary (bottlenecks, DORA, churn, fleet, insights), idle items, one item's waterfall, and the journeys
 // (docs/design/flow-insights.md: the timeline, a piece of work's or a PR's). Seconds throughout.
 import { kernelCall } from "./kernel-client.js";
@@ -30,7 +30,7 @@ export interface FlowSummary {
   };
   /** The journey the insights are over (the asked one, else the first declared one with items). */
   journey?: string | null;
-  /** The journey analytics (docs/design/flow-insights.md §3); null when no journey has items. */
+  /** The journey analytics; null when no journey has items. */
   insights?: Insights | null;
 }
 
@@ -97,7 +97,7 @@ export interface JourneyList extends JourneyInfo {
 
 export type JourneySort = "recent" | "slowest" | "rounds";
 
-export interface JourneyQuery {
+interface JourneyQuery {
   journey: string;
   since: string;
   to: string;
@@ -129,7 +129,7 @@ export interface Waterfall {
   idle: { start: string; end: string | null; reason: string; blocked_on?: string; holder: string | null }[];
 }
 
-export interface FlowQuery {
+interface FlowQuery {
   since: string;
   to: string;
   scope?: string;

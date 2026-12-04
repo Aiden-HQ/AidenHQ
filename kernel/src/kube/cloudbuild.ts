@@ -13,7 +13,7 @@ const TOKEN_FILE = "/var/run/secrets/aidenhq-builds/token";
 const BUILD_S = 30 * 60, BROKER_DOWN_MS = 5 * 60_000;
 const fail = (msg: string, extra: { build?: boolean } = {}): never => { throw Object.assign(new Error(`local image: ${msg}`), extra); };
 
-export type BrokerDeps = { url: string; token?: () => string; fetch?: typeof fetch; pollMs?: number };
+type BrokerDeps = { url: string; token?: () => string; fetch?: typeof fetch; pollMs?: number };
 
 export function brokerBuild(d: BrokerDeps) {
   const f = d.fetch ?? fetch, pollMs = d.pollMs ?? 5000;

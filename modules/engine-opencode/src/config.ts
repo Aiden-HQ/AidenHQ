@@ -2,7 +2,7 @@
 import { join } from "node:path";
 import type { JobSpec } from "../sdk/types.ts";
 
-export interface OpencodeConfig {
+interface OpencodeConfig {
   $schema: string;
   autoupdate: false;
   share: "disabled";

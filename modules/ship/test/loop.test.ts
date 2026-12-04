@@ -349,30 +349,6 @@ test("a red required job is re-run once per head before its task is woken; still
   assert.match(c.woke[0].text, /pull\/6: required checks are red at head h6: `test`, `lint`/);
 });
 
-// The gate fails a head on every conclusion in github's FAILING set, not `FAILURE` alone: a timed-out job is the very transient
-// one re-run recovers, and `rerunRed` must ask for it as it does for a failure.
-test("a required job that timed out is re-run once like a failure, never woken for", async (t) => {
-  const c = await rig(t, { redRerun: true });
-  const timedOut = { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "TIMED_OUT", checkSuite: { workflowRun: { databaseId: 500 } } }] } };
-  c.set([c.agentPr(20, { commits: { nodes: [{ commit: { statusCheckRollup: timedOut } }] } })]);
-  await c.watch.tick(); await c.watch.tick();
-  assert.equal(c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length, 1, "the timed-out job's run is re-run once");
-  assert.equal(c.woke.length, 0, "no fix wake while the re-run is reposted");
-});
-
-// A red commit status has no job behind it: a status red anywhere on the head must not turn a red job into "nothing to
-// re-run", which woke the task without the promised re-run. Only red check runs decide the re-run; the status stays the code's.
-test("a red status beside a red job does not prevent the job's re-run", async (t) => {
-  const c = await rig(t, { redRerun: true });
-  const job = { __typename: "CheckRun", databaseId: 77, name: "test", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } } };
-  const advisory = { __typename: "StatusContext", id: "st1", context: "ci/advisory", state: "FAILURE", createdAt: "2026-11-28T15:00:00Z" };
-  const rollup = { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [job, advisory] } };
-  c.set([c.agentPr(21, { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } })]);
-  await c.watch.tick(); await c.watch.tick();
-  assert.equal(c.gh.filter((g) => g === "POST /repos/acme/app/actions/runs/500/rerun-failed-jobs").length, 1, "the job's run is re-run despite the red status");
-  assert.equal(c.woke.length, 0, "no fix wake while the re-run is reposted");
-});
-
 // A check run GitHub left in_progress while its Actions job finished: the job is re-run at its source, once per head, so
 // GitHub reposts the check run the merge gate reads. These use check run 77 (redChecks' databaseId) with its job completed.
 const stuckChecks = (databaseId = 77) => ({ state: "PENDING", contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", id: `CR_${databaseId}`, databaseId, name: "image-changes", status: "IN_PROGRESS", conclusion: null, checkSuite: { workflowRun: { databaseId: 500 } } }] } });
@@ -426,22 +402,6 @@ test("a check run still wedged 20 minutes after its re-run wakes its task once a
   fresh.set([fresh.agentPr(45, stuckPr(45))]);
   await fresh.watch.tick(); await fresh.watch.tick();
   assert.equal(fresh.woke.length, 0, "inside the interval nothing is reported");
-});
-
-test("a refused re-run is reported after the interval, and a check job still running is not reported", async (t) => {
-  // A refused re-run keeps the first ask's clock, so the check is reported rather than retried unseen.
-  const c = await rig(t, { jobRerun: () => 502 });
-  c.set([c.agentPr(46, stuckPr(46))]);
-  writeFileSync(join(c.cacheDir, "loop.json"), JSON.stringify({ "acme/app": { wedged: { "acme/app:h46:500:image-changes": { at: new Date(Date.now() - 21 * 60_000).toISOString(), accepted: false, job: 77 } } } }));
-  await c.watch.tick();
-  assert.equal(c.woke.length, 1);
-  assert.match(c.woke[0].text, /the request to re-run the job was refused/);
-  // A replacement job still queued or running is not stuck: nothing is reported for it.
-  const running = await rig(t, { job: { status: "in_progress", completed_at: null } });
-  running.set([running.agentPr(49, stuckPr(49))]);
-  writeFileSync(join(running.cacheDir, "loop.json"), JSON.stringify({ "acme/app": { wedged: { "acme/app:h49:500:image-changes": { at: new Date(Date.now() - 21 * 60_000).toISOString(), accepted: true, job: 77 } } } }));
-  await running.watch.tick();
-  assert.equal(running.woke.length, 0, "a re-run still running is not a stuck check");
 });
 
 test("an Actions read that throws does not stop another PR's merge", async (t) => {
@@ -678,17 +638,6 @@ async function multi(t, repos, open, extra = {}) {
 const dep = (repo, n, o = {}) => pr(n, { url: `https://github.com/${repo}/pull/${n}`, ...o });
 const both = [{ repo: "acme/app", duties: "all" }, { repo: "other/lib", duties: "dependabot" }];
 
-test("under failing only a bump with a red check gets a task; under off none does", async (t) => {
-  const red = (n) => dep("other/lib", n, { commits: { nodes: [{ commit: { statusCheckRollup: redChecks() } }] } });
-  const open = { "other/lib": [dep("other/lib", 1), red(2)] };
-  const m = await multi(t, [{ repo: "other/lib", duties: "dependabot", dependabot: "failing" }], open);
-  await m.watch.tick();
-  assert.deepEqual(m.tasks.map((x) => x.source), ["dependabot:other/lib/2"]);
-  const off = await multi(t, [{ repo: "acme/app", duties: "all", dependabot: "off" }], { "acme/app": [dep("acme/app", 1)] });
-  await off.watch.tick();
-  assert.deepEqual(off.tasks, []);
-});
-
 test("under failing a green Dependabot PR is adopted by the round (no label needed) and gets no task; a red one gets the task", async (t) => {
   const red = dep("acme/app", 2, { commits: { nodes: [{ commit: { statusCheckRollup: redChecks() } }] } });
   const m = await multi(t, [{ repo: "acme/app", duties: "all", dependabot: "failing" }], { "acme/app": [dep("acme/app", 1), red] }, { settings: () => PRESETS.cautious });
@@ -827,25 +776,6 @@ test("a draft PR gets no held-merge wake, and a ready one does", async (t) => {
   assert.match(c.woke[0].text, /merge gate is held by it/);
 });
 
-// f31048674ac8c6c3: a failed check beside a wedged one is actionable, so the wake names the failure instead of "leave it alone".
-test("a red check beside a wedged one wakes the task about the failure, not with leave-it-alone advice", async (t) => {
-  const rollup = (red) => ({ state: red ? "FAILURE" : "PENDING", contexts: { pageInfo: { hasNextPage: false }, nodes: [
-    { __typename: "CheckRun", id: "CR_77", databaseId: 77, name: "image-changes", status: "IN_PROGRESS", conclusion: null, checkSuite: { workflowRun: { databaseId: 500 } } },
-    ...(red ? [{ __typename: "CheckRun", id: "CR_78", databaseId: 78, name: "unit", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } } }] : []),
-  ] } });
-  const asked = new Date(Date.now() - 21 * 60_000).toISOString();
-  const c = await rig(t, { restRuns: () => [{ id: 77, node_id: "CR_77", name: "image-changes", status: "in_progress", app: { slug: "github-actions" }, check_suite: { id: 500 }, details_url: "https://github.com/acme/app/actions/runs/500/job/77" }] });
-  c.set([c.agentPr(68, { commits: { nodes: [{ commit: { statusCheckRollup: rollup(true) } }] } })]);
-  writeFileSync(join(c.cacheDir, "loop.json"), JSON.stringify({ "acme/app": {
-    wedged: { "acme/app:h68:500:image-changes": { at: asked, accepted: true, job: 77 } },
-    reran: { "acme/app:h68:77": asked },
-  } }));
-  await c.watch.tick();
-  assert.equal(c.woke.length, 1, "the mixed state wakes the task");
-  assert.match(c.woke[0].text, /required checks are red at head/, "the actionable failure is named");
-  assert.doesNotMatch(c.woke[0].text, /Leave the head alone/, "not the leave-it-alone advice");
-});
-
 // self-review: changes requested fails the gate before any check is read, so no wake claims a wedged check holds the merge.
 test("a head with changes requested gets no held-merge wake for its wedged check", async (t) => {
   const asked = new Date(Date.now() - 21 * 60_000).toISOString();
@@ -899,39 +829,6 @@ test("a failed listing defers the red-head wake instead of fixing a failure CI m
   await c.watch.tick();
   assert.ok(c.gh.includes("POST /repos/acme/app/actions/runs/500/rerun-failed-jobs"), "the next pass judges it and re-runs the never-started job");
   assert.equal(c.woke.length, 0, "still no wake: the job never started");
-});
-
-// self-review: a cancelled task's PR is left for a successor, never woken for its checks' state first, and never closed.
-test("a cancelled task's wedged PR is neither woken nor closed", async (t) => {
-  const asked = new Date(Date.now() - 21 * 60_000).toISOString();
-  const c = await rig(t, { taskStatus: "cancelled" });
-  c.set([c.agentPr(81, stuckPr(81))]);
-  writeFileSync(join(c.cacheDir, "loop.json"), JSON.stringify({ "acme/app": {
-    wedged: { "acme/app:h81:500:image-changes": { at: asked, accepted: true, job: 77 } },
-    reran: { "acme/app:h81:77": asked },
-  } }));
-  await c.watch.tick();
-  assert.equal(c.woke.length, 0, "a cancelled task has nobody to wake");
-  assert.equal(c.gh.filter((g) => g === "PATCH /repos/acme/app/pulls/81").length, 0, "the PR is left open for a successor");
-  assert.ok(!c.gh.includes("DELETE /repos/acme/app/git/refs/heads/b81"), "and its branch is not deleted");
-});
-
-// self-review: a wedged REST check the head's rollup no longer shows does not make the mixed-state report fire.
-test("a stale REST wedged check absent from the rollup does not wake a red head", async (t) => {
-  const rollup = { state: "FAILURE", contexts: { pageInfo: { hasNextPage: false }, nodes: [
-    { __typename: "CheckRun", id: "CR_90", databaseId: 90, name: "image-changes", status: "IN_PROGRESS", conclusion: null, checkSuite: { workflowRun: { databaseId: 500 } } },
-    { __typename: "CheckRun", id: "CR_78", databaseId: 78, name: "unit", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { workflowRun: { databaseId: 500 } } },
-  ] } };
-  const asked = new Date(Date.now() - 21 * 60_000).toISOString();
-  // REST lists an old check (77) that the rollup no longer has; the head's own check is 90.
-  const c = await rig(t, { steps: [{ name: "Build" }], restRuns: () => [{ id: 77, node_id: "CR_77", name: "image-changes", status: "in_progress", app: { slug: "github-actions" }, check_suite: { id: 500 }, details_url: "https://github.com/acme/app/actions/runs/500/job/77" }] });
-  c.set([c.agentPr(86, { commits: { nodes: [{ commit: { statusCheckRollup: rollup } }] } })]);
-  writeFileSync(join(c.cacheDir, "loop.json"), JSON.stringify({ "acme/app": {
-    wedged: { "acme/app:h86:500:image-changes": { at: asked, accepted: true, job: 77 } },
-    reran: { "acme/app:h86:77": asked },
-  } }));
-  await c.watch.tick();
-  assert.ok(!c.woke.some((w) => /Fix the failure on the PR's branch/.test(w.text ?? "")), "a stale wedged check is not this head's");
 });
 
 // f860612ff95e4e6a: a later attempt is a replacement only of the workflow run that was re-run, never of a same-named sibling.

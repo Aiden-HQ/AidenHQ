@@ -16,7 +16,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { ensureColumns } from "./schema.ts";
 
 /** A key's window: `maxAge` past which it is stale (and a pending one written again), `prune` the key prefix whose expired rows go with it. */
-export type OnceOptions = { maxAge?: number; prune?: string };
+type OnceOptions = { maxAge?: number; prune?: string };
 
 export function createOnce(db: DatabaseSync) {
   db.exec("CREATE TABLE IF NOT EXISTS pc_writes (key TEXT PRIMARY KEY, result TEXT, at INTEGER NOT NULL, pending TEXT)");

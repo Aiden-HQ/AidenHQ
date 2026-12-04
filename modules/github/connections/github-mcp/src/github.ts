@@ -84,7 +84,7 @@ const GRAPHQL_DOCS = new Set<string>([...Object.values(GRAPHQL), ...Array.from({
 
 export class GitHubRefused extends Error {}
 
-export class GitHubHttpError extends Error {
+class GitHubHttpError extends Error {
   constructor(readonly status: number, message: string) { super(message); }
 }
 
@@ -128,12 +128,12 @@ export function parseRef(input: { url?: string; repo?: string; number?: number }
   throw new Error("give an issue or pull request URL (https://github.com/owner/repo/issues/12), owner/repo#12, or repo (owner/repo) and number");
 }
 
-export interface ProjectRef {
+interface ProjectRef {
   org: string;
   number: number;
 }
 
-export function parseProject(url: string): ProjectRef {
+function parseProject(url: string): ProjectRef {
   const m = url.trim().match(new RegExp(`^(?:(?:https?://)?(?:www\\.)?github\\.com/)?orgs/(${NAME})/projects/(${NUM})(?:[/?#].*)?$`));
   if (!m) throw new Error("give an organization project URL (https://github.com/orgs/owner/projects/16); user projects aren't supported");
   return { org: m[1]!, number: Number(m[2]) };
@@ -754,7 +754,7 @@ export class GitHub {
   }
 }
 
-export interface IssueCreated {
+interface IssueCreated {
   objects: string[];
   repo: string;
   number: number;

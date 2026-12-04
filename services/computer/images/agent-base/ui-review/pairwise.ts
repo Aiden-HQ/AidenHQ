@@ -10,7 +10,7 @@ const schema = {
   properties: { better: { type: "string", enum: ["A", "B"] }, reasons: { type: "array", maxItems: 3, items: { type: "string" } }, regression: { type: "string" } },
 };
 
-export type FixCheck = { wins: [number, number]; accepted: boolean };
+type FixCheck = { wins: [number, number]; accepted: boolean };
 
 export async function fixCheck(o: { before: string; after: string; width: number; model: string; samples?: 3; taste?: string; base?: string; key?: string }): Promise<FixCheck> {
   const k = o.samples ?? 3;

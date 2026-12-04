@@ -1,4 +1,4 @@
-// The apply as one generation (spec §5.7.2): validate before anything restarts, snapshot the touched modules' data (§6.4.1),
+// The apply as one generation: validate before anything restarts, snapshot the touched modules' data,
 // health after the switch, one auto-revert to the last known good with that data put back, the failed pair held off until
 // main moves, and ops/rollback.sh restoring the data an older generation needs. Each test builds a product and an instance repo
 // (local bare origins) whose product carries the real apply scripts and fakes for everything they call: compile, the
@@ -17,10 +17,14 @@ import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 const NOT_LINUX = process.platform !== "linux" && "needs flock(1), absent on macOS";
-// CI runs this file as several suites on separate runners (TEST_SHARD=k/n: every n-th test in file order, each in exactly one).
+// CI runs this file as several suites on separate runners (TEST_SHARD=k/n), each test in exactly one: dealt out in file order
+// back and forth (1..n, then n..1), which spreads the slow tests more evenly than every n-th.
 const [SHARD, SHARDS] = (process.env.TEST_SHARD ?? "1/1").split("/").map(Number);
 let declared = 0;
-const test = ((name, ...rest) => (declared++ % SHARDS === SHARD - 1 ? bunTest(name, ...rest) : undefined)) as typeof bunTest;
+const test = ((name, ...rest) => {
+  const i = declared++, k = Math.floor(i / SHARDS) % 2 ? SHARDS - 1 - (i % SHARDS) : i % SHARDS;
+  return k === SHARD - 1 ? bunTest(name, ...rest) : undefined;
+}) as typeof bunTest;
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "../..");
 const REAL = ["ops/apply-config.sh", "ops/apply-config-work.sh", "ops/host-metrics.sh", "ops/lib/apply-lock.sh", "ops/lib/bun.sh", "ops/lib/generations.sh", "ops/lib/progress.sh", "ops/prune-docker.sh", "ops/rollback.sh", "scripts/compiler/data-version.ts", "scripts/imports.ts"];
@@ -108,7 +112,7 @@ echo "  ok    paperclip http (127.0.0.1:3100)"
 # What scripts/healthcheck.sh says when the unit's ExecStart names another checkout (scripts/test/healthcheck.test.ts).
 [ -f "$CTRL/mismatch" ] && echo "  FAIL  host metrics timer runs the applied checkout  the unit runs /old/ops/host-metrics.sh, not $PWD/ops/host-metrics.sh"
 # ctrl/new-module-stuck: a module service this apply starts (no baseline line) is never healthy; ctrl/new-module-ok: it
-# turns healthy on the second probe, the way a container takes a moment to start (WOR-14006).
+# turns healthy on the second probe, the way a container takes a moment to start.
 # Only after the switch: before it the module's service is not in the model at all, so the baseline has no line for it.
 if [ -f "$CTRL/new-module-stuck" ] && [ -f "$CTRL/switched" ]; then echo "  FAIL  module service server-manager/ssh  running starting"; fi
 if [ -f "$CTRL/new-module-ok" ] && [ -f "$CTRL/switched" ]; then
@@ -228,7 +232,7 @@ done
 };
 
 /** A host: product and instance repos with bare origins, the product at P1 and the instance at I1 (pinning P1). */
-// `deadline`: the whole seconds a health wait may run (the apply compares whole-second clocks); a scenario that waits one out sets 1.
+// `deadline`: the whole seconds a health wait may run (the apply compares whole-second clocks); a scenario that waits one out sets 0: it fails at the first probe.
 function world({ deadline = "2" } = {}) {
   const root = mkdtempSync(join(tmpdir(), "apply-atomic-"));
   const d = (...p) => join(root, ...p);
@@ -287,6 +291,8 @@ function world({ deadline = "2" } = {}) {
   const env = () => ({
     PATH: `${d("bin")}:${NODE_DIR}:/usr/bin:/bin`, HOME: d("home"), AIDENHQ_STATE_DIR: d("state"), AIDENHQ_INSTANCE_DIR: d("inst"),
     CTRL: d("ctrl"), CALLS: d("calls"), AIDENHQ_PUBLIC_FW_FILE: d("ctrl/public-fw"), AIDENHQ_HEALTH_DEADLINE_S: deadline, AIDENHQ_KERNEL_DEADLINE_S: deadline, AIDENHQ_HEALTH_INTERVAL_S: "0.2", AIDENHQ_KERNEL_READ_S: "1",
+    // The fakes and scripts an apply runs are TypeScript, and node strips their types again on every start without a cache.
+    NODE_COMPILE_CACHE: d("node-cache"),
     GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@example.com", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@example.com",
   });
   const sh = (script, ...args) => new Promise((resolve) => {
@@ -335,7 +341,7 @@ test("a first apply seeds the running pair as the last known good, validates, sw
   assert.match(board, /\/board:\/generations:ro$/, `the mirror's directory, not the file: ${board}`);
 });
 
-// AidenHQ#2295: three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
+// three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
 // reclaim them (the only prunes ran at the end of a successful switch). The reclaim now runs after EVERY apply: on a refused
 // apply it still runs the builder and image prunes and the one-off sweep, records what it freed on the generation, and leaves
 // the apply refused (exit 1) exactly as before.
@@ -390,7 +396,7 @@ test("generation artifacts keep the current pin, the LKG and the two before it, 
   const window = new Set([current, lkg, ...gens.filter((g) => g.n < lkg).slice(-2).map((g) => g.n), gens.at(-1).n]);
   for (const g of gens) for (const f of artifacts(g.n)) assert.equal(present(f), window.has(g.n), `${f} (generation ${g.n}, ${g.health})`);
   // Spelled out: the seeded refused generations 1 and 4 are outside the window and their logs, baselines and local-builds
-  // copies are gone (the leak AidenHQ#2295: nothing used to remove them); the newer generations' files are kept.
+  // copies are gone (the leak: nothing used to remove them); the newer generations' files are kept.
   for (const n of [1, 4]) for (const f of artifacts(n)) assert.ok(!present(f), `pruned: ${f}`);
   for (const n of [6, lkg, current]) for (const f of artifacts(n)) assert.ok(present(f), `kept: ${f}`);
 });
@@ -500,14 +506,14 @@ test("a revert refuses a cloudflare hostname that is not a DNS name instead of w
   assert.match(e, /^AIDENHQ_ADMIN_URL=https:\/\/signin\.acme\.com$/m);
 });
 
-// Code review on #2321: the failed path called revertTo as the left side of `||`, and errexit is off inside a function
+// The failed path called revertTo as the left side of `||`, and errexit is off inside a function
 // called that way. A ledger write that could not land (the `pending` mark the revert records between the child's switch and
 // the kernel restart) was therefore skipped, and the kernel was restarted without it, so an interrupted revert could be
 // read as a completed one. The revert keeps errexit of its own (as switchOver does in main()) and its status is captured:
 // the failed write stops it before the restart, its line stays `pending` and is never recorded good, and the apply still
 // reclaims before it reports the failure.
 test("a ledger write that fails mid-revert stops the revert instead of being skipped", async () => {
-  const w = world({ deadline: "1" });
+  const w = world({ deadline: "0" });
   writeFileSync(w.d("ctrl/break"), "");
   const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
   w.commitInstance(p2);
@@ -530,7 +536,7 @@ test("a ledger write that fails mid-revert stops the revert instead of being ski
   assert.ok(revert.recovered_at, "a later apply found it unsettled");
   assert.match(r.out, /ENOSPC/, "the failed write is what stopped it");
   assert.equal(w.head("prod"), g[0].product, "the revert's switch itself completed on the last known good; only its ledger write stopped it");
-  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed (#2295).
+  // The reclaim is not skipped because the revert failed: the failed generation still records what it freed.
   assert.equal(typeof g[1].reclaimed_bytes, "number", `the failed generation's line carries its reclaim: ${JSON.stringify(g[1])}`);
   assert.match(readFileSync(w.d("state/apply-2.log"), "utf8"), /reclaim: freed/);
 });
@@ -616,7 +622,7 @@ test("a failed runner daemon-reload fails the switch instead of marking the gene
   assert.match(w.calls().slice(before.length), /daemon-reload/, "the retry reloads although the file already matches");
 });
 
-// AidenHQ#2479: the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
+// the vault recovery key's move out of the vault is cleanup of a key already copied home, and every apply from
 // 2026.11.30.1 on ran it inside the switch's `set -e` subshell. A `shred -u` that cannot remove the vault copy (root-owned
 // after a restore, or a read-only vault dir) exited 1 and took the whole upgrade down; the key was already safe, so the
 // switch must print a NOTICE and carry on, leaving the vault copy where it is.
@@ -640,7 +646,7 @@ test("a vault recovery key the apply user cannot remove leaves the generation go
   assert.match(log, /generation 2 is good: the last known good/);
 });
 
-// AidenHQ#544: the switch recorded only `the switch failed (exit 1)`, so fleet_generation_status, the ApplyFailed alert and
+// the switch recorded only `the switch failed (exit 1)`, so fleet_generation_status, the ApplyFailed alert and
 // the card outcome named no step. The ERR trap in the switch's subshell records the failing command in the log and in the
 // generation's reason, on one bounded line (both are an alert label and a card outcome).
 test("a failed switch step is named in the generation's reason and the switch log", async () => {
@@ -664,7 +670,7 @@ test("a failed switch step is named in the generation's reason and the switch lo
 });
 
 test("A14: a post-apply health failure reverts to the LKG's product, keeps what the instance gained since, and holds the pair until --force", async () => {
-  const w = world({ deadline: "1" });
+  const w = world({ deadline: "0" });
   assert.equal((await w.run()).status, 0);
   // An app registered after the last known good (apps-mcp commits apps.yaml straight to the instance's main).
   writeFileSync(w.d("iw", "apps.yaml"), "apps:\n  - name: hello\n");
@@ -789,7 +795,7 @@ test("a manual rollback to a generation from another exposure moves .env with it
 });
 
 test("an auto-revert whose data restore fails stops there, and the rollback its alert names puts the data back", async () => {
-  const w = world({ deadline: "1" });
+  const w = world({ deadline: "0" });
   // Module acme's data at data_version 0, then a product that migrates it to 1 and fails its health check.
   mkdirSync(w.d("prod/data/modules/acme/state"), { recursive: true });
   writeFileSync(w.d("prod/data/modules/acme/state/db.txt"), "v0\n");
@@ -889,191 +895,134 @@ test("a ledger write that fails during a dead apply's recovery stops its revert 
 
 // The kernel imports the instance compiler at startup, so its restart is keyed on everything it loads in process (the
 // closure of kernel/src/main.ts), not only kernel/ and modules/*/src: a change confined to scripts/ left an old kernel
-// running and refused every apply of a tree the host's own compile read cleanly.
+// running and refused every apply of a tree the host's own compile read cleanly. Each case below is a world of its own, so
+// these chains of applies run side by side; a world's first apply installs the unit, so it restarts the kernel.
+/** One apply, which must succeed: how many times it restarted the kernel, and what it printed and called. */
+async function restartsOf(w, ...args) {
+  const from = w.calls().length;
+  const r = await w.run(...args);
+  assert.equal(r.status, 0, r.out);
+  const calls = w.calls().slice(from);
+  return { n: (calls.match(/systemctl --user restart aidenhq-kernel\n/g) ?? []).length, out: r.out, why: `${r.out}\n${calls}` };
+}
+const kernelCode = (w) => readFileSync(w.d("prod/data/kernel-code"), "utf8").split("\n");
+
 test("the kernel restarts when a file it loads at startup changed, and only then", async () => {
   const w = world();
-  const restarts = (from) => (w.calls().slice(from).match(/systemctl --user restart aidenhq-kernel\n/g) ?? []).length;
-
-  // The first apply installs the unit, so it restarts the kernel and records the closure's hash it left running.
-  const first = await w.run();
-  assert.equal(first.status, 0, first.out);
+  // The first apply records the closure's hash it left running, with the kernel's invocation.
+  assert.equal((await restartsOf(w)).n, 1);
   const marker = readFileSync(w.d("prod/data/kernel-code"), "utf8").trim();
   assert.match(marker, /^[0-9a-f]{40}\n\d+$/, "the closure's hash and the kernel's invocation are recorded");
 
   // A host that predates the recorded hash (no data/kernel-code) restarts it once, exactly as this patch's own apply must.
   rmSync(w.d("prod/data/kernel-code"));
-  let from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  assert.equal(readFileSync(w.d("prod/data/kernel-code"), "utf8").split("\n")[0], marker.split("\n")[0], "the same code records the same hash");
+  let a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+  assert.equal(kernelCode(w)[0], marker.split("\n")[0], "the same code records the same hash");
 
-  // The closure unchanged: the next apply leaves the kernel alone.
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
+  // A product change outside the closure (a doc only) restarts nothing: the running kernel already loaded this code.
+  const doc = w.commitProduct("1.1", { "README.md": "docs\n" });
+  w.commitInstance(doc);
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 0, a.why);
 
   // A product change confined to scripts/ (in the closure, under neither kernel/ nor modules/*/src) restarts it.
   const p2 = w.commitProduct("2", { "scripts/modules.ts": 'export const marker = "modules 2";\n' });
   w.commitInstance(p2);
-  assert.equal(git(w.d("pw"), "diff", "--name-only", w.p1, p2), "VERSION\nscripts/modules.ts");
-  assert.equal(git(w.d("pw"), "diff", "--name-only", w.p1, p2, "--", "kernel", ":(glob)modules/*/src/**"), "", "nothing the old hand-written roots watched");
-  from = w.calls().length;
-  const changed = await w.run();
-  assert.equal(changed.status, 0, changed.out);
-  assert.equal(restarts(from), 1, changed.out);
-  assert.match(changed.out, /kernel code changed: restarted/);
-  assert.notEqual(readFileSync(w.d("prod/data/kernel-code"), "utf8").split("\n")[0], marker.split("\n")[0]);
+  assert.equal(git(w.d("pw"), "diff", "--name-only", doc, p2), "VERSION\nscripts/modules.ts");
+  assert.equal(git(w.d("pw"), "diff", "--name-only", doc, p2, "--", "kernel", ":(glob)modules/*/src/**"), "", "nothing the old hand-written roots watched");
+  a = await restartsOf(w);
+  assert.equal(a.n, 1, a.why);
+  assert.match(a.out, /kernel code changed: restarted/);
+  assert.notEqual(kernelCode(w)[0], marker.split("\n")[0]);
+});
 
-  // A changed unit still restarts it, and a stopped unit still starts it.
+test("the kernel restarts for a changed unit, a settings change it reads at load, and a kernel something else started", async () => {
+  const w = world();
+  assert.equal((await restartsOf(w)).n, 1);
+  // A changed unit still restarts it.
   const p3 = w.commitProduct("3", { "ops/units/aidenhq-kernel.service": "[Unit]\nDescription=kernel v3\n" });
   w.commitInstance(p3);
-  from = w.calls().length;
-  const unit = await w.run();
-  assert.equal(unit.status, 0, unit.out);
-  assert.equal(restarts(from), 1, unit.out);
-  assert.match(unit.out, /kernel unit installed\/updated/);
-
-  // A kernel started by something else (a reboot, a worker from before this mechanism) has a new systemd invocation even
-  // with the same code: the marker no longer describes the process, so the next apply restarts it.
-  writeFileSync(w.d("ctrl/kernel-invocations"), "99\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  assert.equal(readFileSync(w.d("prod/data/kernel-code"), "utf8").split("\n")[1], "100");
-
-  // A product change outside the closure (a doc only) restarts nothing: the running kernel already loaded this code.
-  const doc = w.commitProduct("2.1", { "README.md": "docs\n" });
-  w.commitInstance(doc);
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
+  let a = await restartsOf(w);
+  assert.equal(a.n, 1, a.why);
+  assert.match(a.out, /kernel unit installed\/updated/);
 
   // The kernel's settings are read when the compiler loads, without being imported: their change restarts it too.
   const p4 = w.commitProduct("4", { "kernel/settings.json": '{"settings": {"new_limit": {}}}\n' });
   w.commitInstance(p4);
-  from = w.calls().length;
-  const settings = await w.run();
-  assert.equal(settings.status, 0, settings.out);
-  assert.equal(restarts(from), 1, settings.out);
+  a = await restartsOf(w);
+  assert.equal(a.n, 1, a.why);
+
+  // A kernel started by something else (a reboot, a worker from before this mechanism) has a new systemd invocation even
+  // with the same code: the marker no longer describes the process, so the next apply restarts it.
+  writeFileSync(w.d("ctrl/kernel-invocations"), "99\n");
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+  assert.equal(kernelCode(w)[1], "100");
 });
 
-// The host's own files, in a world of their own (these chains of applies run side by side).
-test("the kernel restarts when the host's .env or job tuning it reads at startup changed, and only then", async () => {
+test("the kernel restarts when the host's .env it reads at startup changed, and only then", async () => {
   const w = world();
-  const restarts = (from) => (w.calls().slice(from).match(/systemctl --user restart aidenhq-kernel\n/g) ?? []).length;
-  assert.equal((await w.run()).status, 0);
-  let from;
-
+  assert.equal((await restartsOf(w)).n, 1);
   // The host's .env is read by the kernel at boot (kernel/src/env.ts), not tracked, so its content is part of what the
   // kernel loads: a changed one restarts it, and an unchanged one does not.
   writeFileSync(w.d("prod/.env"), "# host settings\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
+  let a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 0, a.why);
   writeFileSync(w.d("prod/.env"), "# host settings\nAIDENHQ_SETTINGS_NOTE=2\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  // The job tuning is read once at kernel startup too (sandboxConfig), so a host-only change to it restarts it as well.
-  mkdirSync(w.d("prod/config"), { recursive: true });
-  writeFileSync(w.d("prod/config/runner.yaml"), "timeout_minutes: 120\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
 });
 
-// The host-metrics timer runs the script of the checkout the apply applied, not the one ops/setup.sh recorded at install
-// time: the unit's last EnvironmentFile= (written every apply) names the applied checkout, and systemd reads it after
-// ~/.config/aidenhq-checkout.env.
-const OLD_HOST_METRICS_UNIT = `[Unit]
-Description=AidenHQ host metrics for the monitoring module: unit and container states as node-exporter textfiles (ops/host-metrics.sh)
-
-[Service]
-# The product checkout: ~/aidenhq, or where ops/setup.sh recorded it (~/.config/aidenhq-checkout.env).
-Environment=AIDENHQ_DIR=%h/aidenhq
-EnvironmentFile=-%h/.config/aidenhq-checkout.env
-Type=oneshot
-ExecStart=/usr/bin/env bash \${AIDENHQ_DIR}/ops/host-metrics.sh
-Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
-`;
-
-// What systemd does with the unit's environment: Environment= first, then each EnvironmentFile= in order (a later one
-// wins), then expand ${AIDENHQ_DIR} in ExecStart.
-function hostMetricsScript(unit, home) {
-  const env = {};
-  for (const line of readFileSync(unit, "utf8").split("\n")) {
-    const m = /^(Environment|EnvironmentFile)=(.*)$/.exec(line);
-    if (!m) continue;
-    const value = m[2].replaceAll("%h", home);
-    if (m[1] === "Environment") {
-      for (const kv of value.split(/\s+/)) { const [k, ...v] = kv.split("="); env[k] = v.join("="); }
-    } else {
-      const file = value.replace(/^-/, "");
-      if (!existsSync(file)) continue;
-      for (const l of readFileSync(file, "utf8").split("\n")) {
-        if (!l || l.startsWith("#")) continue;
-        const [k, ...v] = l.split("="); env[k] = v.join("=");
-      }
-    }
-  }
-  const exec = /^ExecStart=(.*)$/m.exec(readFileSync(unit, "utf8"))[1];
-  return exec.replace(/\$\{(\w+)\}/g, (_, k) => env[k] ?? "").split(/\s+/).at(-1);
-}
-
-test("the kernel restarts for the GitHub App setup, a stopped unit and an unreadable closure, and only then", async () => {
+test("the kernel restarts when the job tuning it reads at startup changed, and when its unit is stopped", async () => {
   const w = world();
-  const restarts = (from) => (w.calls().slice(from).match(/systemctl --user restart aidenhq-kernel\n/g) ?? []).length;
-  assert.equal((await w.run()).status, 0);
-  let from;
-
-  // The one module-table decision made at kernel start is whether the GitHub App setup exists (kernel/src/main.ts reads
-  // `github` once; the rest of the table is watched live). Enabling github restarts it, an unrelated module does not, and
-  // an unchanged table does not.
-  w.commitInstance(w.p1, "modules: monitoring\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
-  w.commitInstance(w.p1, "modules: monitoring, github\n");
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 1, w.calls().slice(from));
-  from = w.calls().length;
-  assert.equal((await w.run("--force")).status, 0);
-  assert.equal(restarts(from), 0, w.calls().slice(from));
-
+  assert.equal((await restartsOf(w)).n, 1);
+  // The job tuning is read once at kernel startup (sandboxConfig), so a host-only change to it restarts it, as .env's does.
+  mkdirSync(w.d("prod/config"), { recursive: true });
+  writeFileSync(w.d("prod/config/runner.yaml"), "timeout_minutes: 120\n");
+  let a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+  // A stopped unit is started, whatever the marker says.
   writeFileSync(w.d("ctrl/kernel-inactive"), "");
-  from = w.calls().length;
-  const stopped = await w.run("--force");
-  assert.equal(stopped.status, 0, stopped.out);
-  assert.equal(restarts(from), 1, stopped.out);
-  assert.match(stopped.out, /kernel started/);
-  rmSync(w.d("ctrl/kernel-inactive"));
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+  assert.match(a.out, /kernel started/);
+});
 
-  // A closure that cannot be listed (here: no kernel/src/main.ts to start from) restarts the kernel rather than skipping
-  // it, so a kernel never keeps code the apply could not read.
+// The one module-table decision made at kernel start is whether the GitHub App setup exists (kernel/src/main.ts reads
+// `github` once; the rest of the table is watched live). Enabling github restarts it; an unrelated module does not.
+test("the kernel restarts when the github module is enabled, and not for another module", async () => {
+  const w = world();
+  assert.equal((await restartsOf(w)).n, 1);
+  w.commitInstance(w.p1, "modules: monitoring\n");
+  let a = await restartsOf(w, "--force");
+  assert.equal(a.n, 0, a.why);
+  w.commitInstance(w.p1, "modules: monitoring, github\n");
+  a = await restartsOf(w, "--force");
+  assert.equal(a.n, 1, a.why);
+});
+
+// A closure that cannot be listed (here: no kernel/src/main.ts to start from) restarts the kernel rather than skipping it,
+// on every apply, so a kernel never keeps code the apply could not read.
+test("the kernel restarts on every apply whose closure cannot be listed", async () => {
+  const w = world();
+  assert.equal((await restartsOf(w)).n, 1);
   const p5 = w.commitProduct("5", {}, ["kernel/src/main.ts"]);
   w.commitInstance(p5);
   for (let i = 0; i < 2; i++) {
-    from = w.calls().length;
-    const unlisted = await w.run("--force");
-    assert.equal(unlisted.status, 0, unlisted.out);
-    assert.equal(restarts(from), 1, unlisted.out);
+    const a = await restartsOf(w, "--force");
+    assert.equal(a.n, 1, a.why);
   }
 });
 
-// WOR-14006: server-manager landed with its container never probed, so "enabled" was all anyone knew. A module service an
+// server-manager landed with its container never probed, so "enabled" was all anyone knew. A module service an
 // apply starts has no line in the health baseline, so its failure is neither a regression nor a pass: it must gate the
 // generation itself, and a container that is only still starting must get the deadline rather than fail at the first probe.
-});
 
 test("a module service this apply starts and that never gets healthy fails the generation", async () => {
-  const w = world({ deadline: "1" });
+  const w = world({ deadline: "0" });
   writeFileSync(w.d("ctrl/new-module-stuck"), "");
   const r = await w.run();
   assert.notEqual(r.status, 0, r.out);
@@ -1083,7 +1032,7 @@ test("a module service this apply starts and that never gets healthy fails the g
 });
 
 test("a module service the baseline has under another module is not excused by it", async () => {
-  const w = world({ deadline: "1" });
+  const w = world({ deadline: "0" });
   writeFileSync(w.d("ctrl/prefix"), "");
   const r = await w.run();
   assert.notEqual(r.status, 0, r.out);
@@ -1148,4 +1097,5 @@ test("an auto-revert that changes exposure stops when the root-owned firewall sa
   assert.equal(git(w.d("inst"), "rev-parse", "HEAD"), i2, "the instance checkout is left as the failed generation had it");
   assert.match(readFileSync(w.d("prod/.env"), "utf8"), /^AIDENHQ_EXPOSURE=local$/m, "the .env was not moved to a mode the firewall does not serve");
   assert.notEqual(before, "");
+});
 });

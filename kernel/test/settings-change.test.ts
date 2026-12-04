@@ -269,4 +269,6 @@ test("the owner's every-agent skill list: checked against the compiled skills, w
   const on = plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\n");
   assert.deepEqual(YAML.parse(on).overrides, { all: { skills: { add: ["library.brand"] } } });
   assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", remove: ["library.brand"] }], on)), { product: "x" });
+  // The first save on an instance whose overrides section is empty.
+  assert.deepEqual(YAML.parse(plan([{ kind: "all_skills", add: ["library.brand"] }], "product: x\noverrides:\n  all:\n    skills:\n")).overrides.all.skills.add, ["library.brand"]);
 });

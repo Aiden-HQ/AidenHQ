@@ -15,7 +15,7 @@ const WAKE_NOTICE = "<!-- aidenhq-wake -->";
  * conversation from (a grading note is not the assignee's last word).
  */
 const SYSTEM_NOTE = /<!-- aidenhq-notice -->/;
-export const systemNote = (body: unknown) => SYSTEM_NOTE.test(String(body ?? ""));
+const systemNote = (body: unknown) => SYSTEM_NOTE.test(String(body ?? ""));
 
 export interface Issue {
   id: string; identifier?: string; title?: string; description?: string | null; status?: string; parentId?: string | null;

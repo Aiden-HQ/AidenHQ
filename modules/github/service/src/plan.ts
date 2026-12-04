@@ -47,7 +47,7 @@ const REJECT = (rule: string, reason: string): Part => ({ tier: 2, rule, reason,
 const same = (a: unknown, b: unknown) => String(a ?? "").toLowerCase() === String(b ?? "").toLowerCase();
 const orgOf = (repo: unknown) => String(repo).split("/")[0];
 const GITHUB = /(^|\/)\.github\//;
-/** The org codehost-local owns (docs/design/codehost-local.md §2): its repos are bare repos on this server. */
+/** The org codehost-local owns: its repos are bare repos on this server. */
 export const LOCAL_ORG = "local";
 /** A repo on this server (codehost-local's org): Git and GitHub reads can't serve it. */
 export const isLocal = (repo: unknown) => same(orgOf(repo), LOCAL_ORG);
@@ -75,7 +75,7 @@ export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }):
 }
 
 /** Why a write for an adopted PR is refused, or undefined: ship isn't installed or the adoption is gone or newer (ship-generation), a hold doesn't admit it (ship-generation), it isn't for the PR's own branch or task (ship-scope), the head lives in a fork (ship-fork), or the head moved off the one the write names (ship-head-moved). Refusals, never waits: the next round reads the PR again. A `stalled` hold is the one exception, only for the push that resumes it (at the expected head, onto the PR's own branch, filed on the adoption's task); approve, enqueue and merge stay refused on any hold. */
-export function shipRefusal(x: Ship, ref: string): Part | undefined {
+function shipRefusal(x: Ship, ref: string): Part | undefined {
   if (x.current === undefined) return REJECT("ship-generation", `${ref}: the ship module isn't installed, so no adoption can be checked`);
   if (x.current === null) return REJECT("ship-generation", `${ref} isn't adopted by ship (handed back, stopped or never handed over)`);
   if (x.current !== x.generation) return REJECT("ship-generation", `${ref}: generation ${x.generation} is stale, the adoption is at ${x.current}`);

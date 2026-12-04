@@ -32,7 +32,7 @@ export function ciDrain(rows: { unit: string; active: string; sub?: string }[], 
 
 interface Paused { pausedAt?: string; routines?: Record<string, string[]>; units?: string[] }
 
-export function mergePaused(prev: Paused | undefined, next: Paused) {
+function mergePaused(prev: Paused | undefined, next: Paused) {
   const routines: Record<string, string[]> = { ...(prev?.routines ?? {}) };
   for (const [company, ids] of Object.entries(next.routines ?? {})) routines[company] = [...new Set([...(routines[company] ?? []), ...ids])];
   const units = [...new Set([...(prev?.units ?? []), ...(next.units ?? [])])];

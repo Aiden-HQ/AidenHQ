@@ -9,7 +9,7 @@ import { cap } from "./format";
 
 export type Buckets = Record<Bucket, Card[]>;
 
-export const isMine = (c: Card) => c.assignee === "me";
+const isMine = (c: Card) => c.assignee === "me";
 
 /** The owner's own tasks in each bucket (`keep`: a search's filter). */
 export const mineOf = (items: Buckets, keep: (c: Card) => boolean = () => true): Buckets =>

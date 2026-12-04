@@ -26,14 +26,14 @@ export const quoted = (s: string) => (/^[“"]/.test(s) ? s : `“${s}”`);
 
 /** The name the owner typed for a teammate before its module was on (a rename waits for the apply): this tab only. */
 const NAME_KEY = (ref: string) => `aidenhq.teammate-name.${ref}`;
-export function pendingName(ref: string): string | null {
+function pendingName(ref: string): string | null {
   try {
     return sessionStorage.getItem(NAME_KEY(ref));
   } catch {
     return null;
   }
 }
-export function holdName(ref: string, name: string | null) {
+function holdName(ref: string, name: string | null) {
   try {
     if (name) sessionStorage.setItem(NAME_KEY(ref), name);
     else sessionStorage.removeItem(NAME_KEY(ref));

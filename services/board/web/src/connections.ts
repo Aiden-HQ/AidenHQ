@@ -12,7 +12,7 @@ export interface Probe {
   lastOkAt?: string;
 }
 /** One row a module's sign-in reports about itself (GitHub: what works, what an org blocks, the rate limit); rendered as given. */
-export interface SignInLine {
+interface SignInLine {
   label: string;
   value: string;
   /** An ISO instant shown after `value` in the viewer's local time (GitHub: when the rate limit resets). */
@@ -52,7 +52,7 @@ export interface SignIn {
   /** One app for the whole instance (Slack, slack_events: http): the Add-a-workspace path is not offered. */
   hosted?: boolean;
 }
-export interface GoogleState {
+interface GoogleState {
   accounts: { email: string; primary: boolean; state: string; since: string; detail?: string; missing?: string[] }[];
   error?: string;
   /** Whether a Google app (OAuth client) is set up; false sends the owner to its setup. */

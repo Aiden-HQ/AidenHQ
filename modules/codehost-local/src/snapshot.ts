@@ -8,7 +8,7 @@ import { ENV, SAFE_GIT_ARGS, fail, git } from "./git.ts";
 
 const SHA = /^[0-9a-f]{40}$/;
 
-export type Tarball = Readable & { statusCode: number; headers: Record<string, string> };
+type Tarball = Readable & { statusCode: number; headers: Record<string, string> };
 
 export function localSnapshot({ bare }: { bare: (repo: string) => string }) {
   return async (repo: string, ref: string): Promise<Tarball> => {

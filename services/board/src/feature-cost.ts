@@ -12,7 +12,7 @@ export const FEATURE_DEPTH = 8;
 const MAX_TASKS = 300;
 
 /** One task's model calls (the kernel's runs report): their count and dollars, and its kernel jobs (every agent run is one) and their wall time. */
-export interface TaskUsage {
+interface TaskUsage {
   issueId: string;
   calls: number;
   usd: number;

@@ -49,7 +49,7 @@ interface MeetingRow {
   html_link: string | null;
 }
 
-export interface MeetingsSource {
+interface MeetingsSource {
   db: Pick<DatabaseSync, "prepare"> & Pick<DatabaseSync, "exec">;
   vault: Pick<Vault, "exists" | "read">;
 }

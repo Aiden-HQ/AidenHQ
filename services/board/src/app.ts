@@ -4016,7 +4016,7 @@ function bearerMatches(header: string | undefined, token: string): boolean {
 
 const ConnName = z.string().regex(/^[a-z][a-z0-9]{1,30}$/, "a name is 2 to 31 lower-case letters and digits, starting with a letter");
 /** The kernel's guide limit (parseDef): over it the docs are not dropped, the save is refused, so the form states the same limit. */
-export const GUIDE_MAX = 20_000;
+const GUIDE_MAX = 20_000;
 /** A connection the connector serves: a form's name, or a compiled one's (a local module's `upstream:` may use `_`, or start with a digit). */
 const RouteName = z.string().regex(/^[a-z0-9_][a-z0-9_-]{0,62}$/, "that isn't a connection name");
 const DraftAuthSchema = z.object({ mode: z.enum(["oauth", "header", "none"]), header: z.string().regex(/^[A-Za-z0-9-]{1,100}$/).optional(), value: z.string().max(8000).optional(), client_id: z.string().max(500).optional(), client_secret: z.string().max(2000).optional() }).strict();

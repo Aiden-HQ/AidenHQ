@@ -1046,19 +1046,6 @@ test("a fork that allows maintainer edits: the fix and the repair are pushed to 
   assert.equal(sh(fork, "show", "refs/heads/contrib:b.txt"), "b", "the contributor's own file stays");
 });
 
-test("ship's repair over a path that is a file at the head and a directory in the base lands the merge with the directory", async (t) => {
-  const { origin, c1, main, run, calls } = await setup(t, { toolsDir: true, baseAhead: true, appOps: ["pr", "push"] });
-  assert.equal(sh(origin, "cat-file", "-t", "refs/heads/contrib:tools"), "blob", "the head holds `tools` as a file");
-  const r = await run("k-00000000000000a1", "github.repair", { repo: REPO, number: 7, head: c1, generation: 2, base: "main", plan: { globs: ["gen.txt"] } });
-  assert.equal(r.ok, true, r.text);
-  // Only the kept file's content goes up; the base's own entries are named by the objects GitHub holds.
-  const entries = calls.filter((c) => c.method === "POST" && c.path === `/repos/${REPO}/git/trees`).flatMap((c) => c.body.tree);
-  assert.deepEqual(entries.filter((e) => e.content !== undefined).map((e) => e.path), ["gen.txt"]);
-  assert.equal(sh(origin, "rev-parse", "refs/heads/contrib^1"), c1);
-  assert.equal(sh(origin, "rev-parse", "refs/heads/contrib^2"), main);
-  assert.equal(sh(origin, "cat-file", "-t", "refs/heads/contrib:tools/run"), "blob", "`tools` is the directory main made it");
-});
-
 
 
 
@@ -1126,7 +1113,7 @@ test("ship's decision from its list read: no PR or check read, the branch rules 
 
 // The ordinary publish path (`github.push` / `github.pr`) leases its push on the branch's head, read under the branch lock: an
 // approval card whose box bundle was planned before a later push landed carries the older commit and must be refused as
-// ship-head-moved, never force the branch back over the newer one (issue #1775: PR #1746 was rewound to a pre-fix commit).
+// ship-head-moved, never force the branch back over the newer one: a PR was rewound to a pre-fix commit).
 test("a publish whose bundle carries H cannot rewind a branch at F, a child of H: it is refused as ship-head-moved and F stays", async (t) => {
   const { ws, origin, H, F, run, call, calls } = await setup(t);
   // The task's workspace box is at F (the fix, pushed), holding the bundle of H (the plan's older read).

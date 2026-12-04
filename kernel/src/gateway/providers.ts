@@ -103,7 +103,7 @@ export type SigninDeps = AdapterDeps & {
 };
 
 /** config/providers.json: by id, each provider's module, its folder (from the product root) and its adapter and sign-in files. */
-export type ProviderEntry = { id: string; module: string; dir: string; adapter: string; signin?: string; label?: string; default?: boolean };
+type ProviderEntry = { id: string; module: string; dir: string; adapter: string; signin?: string; label?: string; default?: boolean };
 
 /**
  * Every provider module's adapter, the default one first. A module's adapter file exports createAdapter(deps). None (no
@@ -162,7 +162,7 @@ export function providerFile(file: string, fallback: () => ProviderState) {
   };
 }
 
-export function readProvider(file: string): ProviderState {
+function readProvider(file: string): ProviderState {
   const j = JSON.parse(readFileSync(file, "utf8")) as ProviderState;
   if (!j || typeof j.provider !== "string" || !j.provider || !j.picks || typeof j.picks !== "object") throw new Error(`${file}: not a provider state ({provider, picks})`);
   return j;

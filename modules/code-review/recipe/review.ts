@@ -86,7 +86,7 @@ const LENSES = [
 ];
 
 
-export function areaOf(text: string | undefined) {
+function areaOf(text: string | undefined) {
   let j: { id?: unknown; name?: unknown; files?: unknown };
   try { j = JSON.parse(text || "{}"); } catch { throw new Error("the area isn't JSON"); }
   if (j.files === undefined) return undefined;
@@ -258,7 +258,7 @@ export function guidance(baseTree: string | undefined, paths: string[]) {
 }
 
 const FINDING = `{"severity": "important" | "nit", "path": "src/a.ts", "line": 12, "end_line": 14, "title": "...", "failure_scenario": "<important only: the input or state, and the wrong result>", "why": "...", "evidence": "...", "fix_brief": "...", "same_as": "<an already reported id, only when it restates that one>"}`;
-export function finderPrompt(lens: string) {
+function finderPrompt(lens: string) {
   return `Review the change: the diff from its base to its head (start with the diff tool, stat: true). Your lens: ${lens}.
 Report a finding only when it is a real problem, discrete and actionable, that the author would fix if told, and you found the
 code it affects with the tools: open each file and check the exact lines before reporting. Severity is as the brief says.
@@ -271,7 +271,7 @@ When you are done, your final message is only this JSON, nothing before or after
 }
 
 /** The verifier's task: the candidates, fenced (they were made from the repo's text), each to confirm or drop. */
-export function verifierPrompt(candidates: Placed[], marker = `DATA-${randomBytes(12).toString("hex")}`) {
+function verifierPrompt(candidates: Placed[], marker = `DATA-${randomBytes(12).toString("hex")}`) {
   const list = candidates.map((f) => ({ id: f.id, severity: f.severity, path: f.path, line: f.line, title: f.title, why: f.why, evidence: f.evidence }));
   return `Verify these candidate findings on this change. For each, open the file at the head with the tools and check the exact
 lines: confirm it only when the problem is really there at that place (an important one only when it meets the brief's definition of
@@ -283,7 +283,7 @@ When you are done, your final message is only this JSON: {"confirmed": [{"id": "
 }
 
 /** The recheck's task: the previous findings, fenced (made from the repo's text), each still there or gone at the head. */
-export function recheckPrompt(previous: unknown, marker = `DATA-${randomBytes(12).toString("hex")}`) {
+function recheckPrompt(previous: unknown, marker = `DATA-${randomBytes(12).toString("hex")}`) {
   return `These findings were reported on an earlier head of this change. For each, open the file at the head with the tools and
 check whether the problem is still there. Code may have moved or been renamed: when the file or the lines are gone, search
 the head for the code before deciding. Say "fixed" only when you found where the code is now (or that it was removed) and the

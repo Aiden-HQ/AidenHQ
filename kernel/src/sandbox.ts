@@ -6,7 +6,7 @@ import { basename, dirname, join, normalize, relative, resolve } from "node:path
 
 const repoRoot = resolve(import.meta.dirname, "../..");
 
-export interface EngineEntry {
+interface EngineEntry {
   /** `dir` is the module's folder in this tree (product checkout, instance checkout, or sources cache). */
   tree?: "product" | "instance" | "sources";
   module: string; dir: string; bin: string; kind: string; label?: string; live_input?: boolean; gateway?: boolean; box?: boolean;
@@ -159,7 +159,7 @@ function skillCopyFailure(s: Skill, err: unknown) {
 
 export const SESSION = /^[\w.:-]{1,200}$/;
 
-export interface JobClaims { agentId?: string | null; issueId?: string | null; at?: number }
+interface JobClaims { agentId?: string | null; issueId?: string | null; at?: number }
 
 /** One connection a job's engine reaches: the box gateway's proxy, the run token as X-Agent-Key. */
 export type McpServer = { name: string; url: string; token_env: "AIDENHQ_RUN_TOKEN"; tools: string[]; tool_timeout_s?: number };

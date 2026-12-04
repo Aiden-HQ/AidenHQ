@@ -112,9 +112,9 @@ export function workspacesFile(path: string, state?: StateOptions) {
     },
   };
 }
-export type WorkspacesFile = ReturnType<typeof workspacesFile>;
+type WorkspacesFile = ReturnType<typeof workspacesFile>;
 
-export async function whoIs(token: string, fetchImpl: typeof fetch = fetch): Promise<{ team_id: string; user_id: string; name?: string; domain?: string }> {
+async function whoIs(token: string, fetchImpl: typeof fetch = fetch): Promise<{ team_id: string; user_id: string; name?: string; domain?: string }> {
   const r = (await (await fetchImpl("https://slack.com/api/auth.test", { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(15_000) })).json()) as Record<string, unknown>;
   if (r.ok !== true || typeof r.team_id !== "string" || typeof r.user_id !== "string") throw new Error(`auth.test: ${String(r.error ?? "no team")}`);
   const domain = typeof r.url === "string" ? /^https:\/\/([a-z0-9.-]+)\.slack\.com\/?$/i.exec(r.url)?.[1] : undefined;
@@ -142,13 +142,13 @@ export async function adoptTokenFile(stateDir: string, ws: WorkspacesFile, clien
   return team;
 }
 
-export const FAN_OUT = new Set(["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users"]);
+const FAN_OUT = new Set(["slack_search_public", "slack_search_public_and_private", "slack_search_channels", "slack_search_users"]);
 const CURSOR = "ws1:";
 const FAN_OUT_MS = 45_000;
 /** The merged answer's budget (tool replies stay under about 8k characters), shared between the workspaces that answered. */
 const REPLY_BUDGET = 7_000;
 
-export const WORKSPACE_ARG = {
+const WORKSPACE_ARG = {
   type: "string",
   description: "Slack workspace (team id, as results name it). Default: the primary; a search covers every workspace when it is left out.",
 } as const;
@@ -168,7 +168,7 @@ export function searchPage(r: CallToolResult): { results: string; next_cursor?: 
   return { results: text };
 }
 
-export interface WorkspacesOptions {
+interface WorkspacesOptions {
   stateDir: string;
   mcpUrl: string;
   log: Logger;

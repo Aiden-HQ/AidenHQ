@@ -51,6 +51,8 @@ test("overrides.all.skills.add gives a skill to every agent, and a per-agent rem
   assert.ok(!removed.agents["chief-of-staff"].skills.includes("acme.nudge"));
   assert.ok(removed.agents["review-chaser"].skills.includes("acme.nudge"));
   assert.deepEqual(removed.all_skills, ["acme.nudge"]);
+  // A saved skill of a module that is off stays on the list the board shows, so it can be removed.
+  assert.deepEqual(compile(product, instance({ overrides: { all: { skills: { add: ["acme.nudge", "maintainer.report-product-bug"] } } } })).paperclip.all_skills, ["acme.nudge", "maintainer.report-product-bug"]);
   // A skill calling connection tools fails compile naming it, unless every agent holds them.
   assert.throws(() => compile(product, instance({ skillMeta: "tools: [ primer.primer_add_collaborator ]\n", overrides: { all: { skills: { add: ["acme.nudge"] } } } })), /skill acme\.nudge calls primer\.primer_add_collaborator.*every-agent list/);
   assert.throws(() => compile(product, instance({ overrides: { all: { skills: { add: ["nowhere.x"] } } } })), /overrides\.all\.skills\.add: unknown skill nowhere\.x/);

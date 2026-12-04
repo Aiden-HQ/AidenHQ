@@ -1,8 +1,8 @@
 // The server-manager service: one container (`server-manager-ssh`), on :8103, holding a server's private key only at connect time
-// and the only thing in the fleet that speaks to a server (spec §2, §4). It serves the MCP connection `server-manager` with the
+// and the only thing in the fleet that speaks to a server. It serves the MCP connection `server-manager` with the
 // config read path (`server_manager_config`, `server_manager_status`), the SSH check (`server_manager_check`), the page's three
 // write actions, its Servers page view and the `validate` hook; the two write kinds' executor@1 route; and the schedule that files a
-// run per due slot (§12) and nothing at all for a fresh install.
+// run per due slot and nothing at all for a fresh install.
 import { createServer } from "node:http";
 import { timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -32,7 +32,7 @@ const moduleToken = () => file(env.SERVERS_TOKEN_FILE);
 // change applies because the kernel applies the settings change by recreating this service with the new value, never mid-process.
 const machines = () => env.SERVERS_MACHINES ?? "[]";
 const stateDir = env.SERVERS_STATE_DIR ?? "/data";
-// The instance's timezone (§12): a due time is the owner's wall clock, never the container's.
+// The instance's timezone: a due time is the owner's wall clock, never the container's.
 const timeZone = () => env.OWNER_TIMEZONE || "UTC";
 const status = new StatusStore(stateDir);
 // The key map (servers_keys) and the transport's paths: read fresh on every check, never cached and never logged.
@@ -113,23 +113,23 @@ createServer(async (req, res) => {
   }
 }).listen(8103, "0.0.0.0", () => {
   log("server-manager listening", { port: 8103, machines: (() => { try { return JSON.parse(machines()).length; } catch { return 0; } })() });
-  // The advertised src_servers views exist from the first boot, before any machine is checked (spec §8).
+  // The advertised src_servers views exist from the first boot, before any machine is checked.
   void ensureSchema(log);
   startSchedule();
 });
 
 /**
- * The schedule (§12): every minute, what each machine is due for now. A fresh install lists no machine and does nothing; a machine
+ * The schedule: every minute, what each machine is due for now. A fresh install lists no machine and does nothing; a machine
  * the owner adds and enables gets its first slot one interval after it is enabled. A slot is recorded durably before its run and
  * marked done after, so a restart cannot start it twice. Each slot checks the machine (a read, no record) and files a patch
  * (security or full) as the module only when the check found something to install, which brings its own executor, tier and
  * audit trail. A patch that needs a reboot files the reboot record itself after it (a Tier 2 card on an
- * "ask me first" machine). No agent run is started for scheduled work (§12).
+ * "ask me first" machine). No agent run is started for scheduled work.
  */
 function startSchedule() {
   const slots = new SlotStore(stateDir);
   const consent = new ConsentStore(stateDir);
-  // §12: a slot a dead process started and never finished is released before the first tick, so it is due again and its record's
+  // A slot a dead process started and never finished is released before the first tick, so it is due again and its record's
   // plan re-derives the set from the host — never replayed blind. Left alone, `dueFor` would treat it as done and a weekly full pass
   // would not come round again for a week.
   for (const r of slots.reconcile()) log("a slot was interrupted; it is due again and its plan re-derives the set", { machine: r.machine, slot: r.slot });
@@ -141,13 +141,13 @@ function startSchedule() {
       const list = readMachines(machines()).machines;
       for (const m of list) {
         if (!m.enabled) continue;
-        // §9's quiet start: the first tick that sees a machine records it, so a weekly pass from before it was listed is never read
+        // Quiet start: the first tick that sees a machine records it, so a weekly pass from before it was listed is never read
         // as missed. Written durably, once, before this tick asks what is due.
         slots.markSeen(m.name);
         const due = dueFor(m, new Date(), timeZone(), slots);
         if (!due) continue;
         if (!slots.start(due)) continue;
-        // A slot is a check first (a read: no record, §6). Only a check that found something this module may install files a
+        // A slot is a check first (a read: no record). Only a check that found something this module may install files a
         // patch record, and a scheduled security patch installs only inside the machine's quiet window; the weekly pass runs at the
         // time the owner set for it. The check also keeps the page's status and the warehouse row current between clicks.
         const prior = status.get(m.name)?.state;
@@ -179,7 +179,7 @@ function startSchedule() {
           await wake({ machine: m.name, title: `Server Manager: a scheduled run did not file on ${m.name}`, body: `${m.name}: the ${due.kind} run due ${due.slot} could not be filed (${String((e as Error).message ?? e).slice(0, 300)}).`, source: `server-manager:schedule-failed:${m.name}:${due.slot}` });
         }
       }
-      // §6: a reboot deferred to the quiet window's start gets its own record. Only a reboot the kernel already *decided* is filed
+      // A reboot deferred to the quiet window's start gets its own record. Only a reboot the kernel already *decided* is filed
       // again — never one a plan merely proposed, and never one past its 12 hours: the sweep below drops those, and `rebootDue`
       // refuses to revive one it finds expired after the service was offline. Filed once per window (`markFiled`), not every minute.
       for (const m of list) {
@@ -193,13 +193,13 @@ function startSchedule() {
         if (!pending) continue;
         try {
           const task = await kernelWrites.holder(m.name, await holderAgent()).catch(() => "");
-          await kernelWrites.file("server-manager.reboot", { machine: m.name }, task || undefined);
+          await kernelWrites.file("server-manager.reboot", { machine: m.name, pending_id: pending }, task || undefined);
           consent.markFiled(m.name, pending);
         } catch (e) {
           log("a deferred reboot did not file", { machine: m.name, err: String((e as Error).message ?? e).slice(0, 200) });
         }
       }
-      // Consent older than 12 h is dropped and the agent told, never held (§6).
+      // Consent older than 12 h is dropped and the agent told, never held.
       for (const m of list) {
         const c = consent.get(m.name);
         if (c && Date.now() - Date.parse(c.granted_at) > 12 * 3600_000) {

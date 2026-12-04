@@ -19,7 +19,7 @@ export const CANARY_PORT = 3132;
 /** The listener's bridge address (scripts/edge.ts TEST_LISTENER_ADDRESS): the only host the canary network reaches. */
 export const CANARY_LISTENER_ADDRESS = "10.231.6.1";
 /** The one-shot browser's own limit: the script exits itself a little earlier. */
-export const CANARY_TIMEOUT_MS = 60_000;
+const CANARY_TIMEOUT_MS = 60_000;
 
 export type CanaryDeps = {
   /** POST /v1/test-session{,/:op} with this module's own token and the caller's in-flight assertion. */

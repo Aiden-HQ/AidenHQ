@@ -41,7 +41,7 @@ import { maxOf } from "./extent.ts";
 
 export const DEBOUNCE_MS = 5_000;
 /** The role a source module holds to say which of its connection's events the owner wrote. */
-export const ATTEST = "kernel.attest-owner";
+const ATTEST = "kernel.attest-owner";
 /** How long a summons waits for its source to answer the 👀 (which is where it says a chat is excluded) before it goes to triage. */
 const REACT_WAIT_MS = 10 * 60_000, ECHO_MS = 10 * 60_000;
 /** How often the pump looks at the tasks of filed summons, to close the rows of the ones that finished. */
@@ -83,7 +83,7 @@ const authorOf = (ev: Pick<SourceEvent, "from_owner" | "author" | "author_name">
  * One conversation: the source's connection, its resource (channel, chat), the thread's root, if any, and the entry point it came
  * in by: the owner's account and the bot in one channel are two conversations, each answered as its own sender.
  */
-export const conversationKey = (connection: string, resource: string, thread?: string | null, entry?: string) => `${connection}|${resource}|${thread ?? ""}${entry ? `|${entry}` : ""}`;
+const conversationKey = (connection: string, resource: string, thread?: string | null, entry?: string) => `${connection}|${resource}|${thread ?? ""}${entry ? `|${entry}` : ""}`;
 /** External text on its way into a task or a model: secrets masked, HTML comments neutralised. */
 const neutral = (v: string) => neutralOnly(maskSecrets(v));
 const fenced = (text: string) => { const f = "`".repeat(maxOf([...text.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${text}\n${f}`; };

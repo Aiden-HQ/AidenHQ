@@ -21,10 +21,10 @@ import type { Engine } from "./deploy.js";
 import type { CodeHostOps } from "./codehost.js";
 import type { PreviewRow, Store } from "./store.js";
 
-export const PER_APP = 3;
+const PER_APP = 3;
 export const previewName = (app: string, pr: number): string => `${app}-pr-${pr}`;
 /** A shared app's preview host, under its own (modules/apps-platform/gate/gate.ts derives it back the same way). */
-export const previewHost = (host: string, pr: number): string => `pr-${pr}.${host}`;
+const previewHost = (host: string, pr: number): string => `pr-${pr}.${host}`;
 
 /** The parent app as its PR's preview runs it (see the top of this file). */
 export function previewApp(app: App, pr: number, port: number): App {

@@ -1,4 +1,4 @@
-// K6, the write lifecycle (spec §5.3) for every write kind: the modules' (manifest `writes:`, compiled to
+// K6, the write lifecycle for every write kind: the modules' (manifest `writes:`, compiled to
 // config/kernel/writes.json), the kernel's own (kinds.ts), and the implicit kind conn.tool (a write or destructive tool
 // mapped to no kind). Filing: grant check → plan → args schema → tier (K5) → card → record. A module kind is planned by its
 // executor (executor@1, sdk/src/executor.ts: a module's service, or one the kernel runs in process, codehost-local's);
@@ -57,9 +57,9 @@ export type Kind = { module: string; floor: Tier; /** The arg that is message te
 /** A plan (executor@1's, or the kernel's own planner's). */
 type Plan = { args: unknown; targets?: { [k: string]: unknown }; facts?: { [k: string]: unknown }; raise?: Raise; paths?: unknown; card?: { [k: string]: string }; satisfied?: { evidence: string }; review?: ReviewContext };
 /** A write.filed check as config/kernel/checks.json holds it (`<module>.<id>`): the kinds it runs on. */
-export type FiledCheck = { module: string; at: string; kinds?: string[]; mode?: unknown };
+type FiledCheck = { module: string; at: string; kinds?: string[]; mode?: unknown };
 /** A write.filed check's code, run in process on a filing: its verdict (`ok`, `raise` tier 1 or 2, or `deny`) raises or refuses, never lowers. */
-export type FiledCheckFn = (input: { kind: string; args: unknown; paths: unknown; facts: { productRepo?: string } }) => { verdict: string; tier?: number; rule?: string; reason?: string };
+type FiledCheckFn = (input: { kind: string; args: unknown; paths: unknown; facts: { productRepo?: string } }) => { verdict: string; tier?: number; rule?: string; reason?: string };
 /** The kernel's own planner for one of its kinds (kernel.apply: apply-tier.ts), in place of an executor's plan. */
 export type Planner = (b: { kind: string; args: unknown; requester: Requester; task: string; workspace?: string }) => Promise<Plan>;
 export const CONN_TOOL = "conn.tool";
@@ -137,7 +137,7 @@ const literal = (c: Partial<Card>) => Object.fromEntries(Object.keys(c).filter((
 export const fenced = (text: string) => { const f = "`".repeat(maxOf([...text.matchAll(/`+/g)].map((m) => m[0].length + 1), 3)); return `${f}\n${text}\n${f}`; };
 export const MARKER = "<!-- aidenhq-approval -->";
 /** Marks a comment as a wake notice too: dispatch reads it as data that wakes the agent, never the owner's words (escalate.ts). */
-export const WAKE_MARK = "<!-- aidenhq-wake -->";
+const WAKE_MARK = "<!-- aidenhq-wake -->";
 const MODEL = /^~?(?:[\w.-]+\/)?[\w.:-]+$/;
 
 /** A plan's `paths` ([{repo, files: [{path}]}], code host plans) as `repo:path` strings, kept on the record for task search. */

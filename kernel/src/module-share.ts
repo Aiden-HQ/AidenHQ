@@ -15,7 +15,7 @@ type Dict = Record<string, any>;
 export type Finding = { file: string; rule: "secret-value" | "setting-value" | "memory-fact" | "profile-fact" | "secret-shaped" | "local-reference" | "symlink" | "too-big" | "not-portable"; detail: string };
 /** `scripts`: the code it carries (every file but module.yaml and Markdown); `builds`: its services an importer builds from it. */
 export type Export = { module: string; source: string; files: Record<string, string>; notShared: { path: string; why: string }[]; findings: Finding[]; isolation: "trusted" | "untrusted"; scripts: string[]; builds: string[]; grants: Record<string, string[]>; digest: string };
-export type ExportDeps = {
+type ExportDeps = {
   /** The kernel's checkout of the instance repo, and the commit exported. */
   instanceDir: string; sha: string;
   /** config/modules.json and config/paperclip.yaml as compiled. */
@@ -25,7 +25,7 @@ export type ExportDeps = {
   /** The instance repo (owner/name): a reference to it is local. */
   instanceRepo?: string;
 };
-export class ShareRefused extends Error { status = 422; }
+class ShareRefused extends Error { status = 422; }
 
 const MAX_FILES = 100, MAX_BYTES = 512 * 1024;
 /** A file's path, as a publish may write it (modules/github/schemas/publish_module.json). */
@@ -41,7 +41,7 @@ const forms = (v: string) => [v, Buffer.from(v).toString("base64").replace(/=+$/
 const scalars = (v: unknown): string[] => (v === null || v === undefined ? [] : typeof v === "object" ? Object.values(v as Dict).flatMap(scalars) : [String(v)]);
 
 /** The portable content of local module `name` at `d.sha`, with what isn't shared and why, and the scan's findings. */
-export async function exportModule(name: string, d: ExportDeps): Promise<Export> {
+async function exportModule(name: string, d: ExportDeps): Promise<Export> {
   const entry = d.catalog.find((m) => m.name === name);
   if (entry?.tier !== "local") throw new ShareRefused(`${name} isn't a local module: only the instance's own modules are shared`);
   const prefix = `modules/${name}/`;

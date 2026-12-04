@@ -109,7 +109,7 @@ const dataDir = resolve(repo, env("AIDENHQ_DATA_DIR") ?? "data");
 if (!stage) for (const d of ["apps-edge/state", "apps-edge/serve", "previews", "codehost", ...out.dataDirs]) mkdirSync(join(dataDir, d), { recursive: true });
 // The job workspaces, before compose bind-mounts them into the code host (Docker would make a missing one as root).
 if (!stage) mkdirSync(join(hostDirs(repo).work_dir, "tasks"), { recursive: true });
-// Code never starts on data newer than it (spec §6.4.1): staged, only checked; for real, each data module's marker is set to its data_version before compose starts it.
+// Code never starts on data newer than it: staged, only checked; for real, each data module's marker is set to its data_version before compose starts it.
 try { for (const [m, d] of Object.entries(out.dataModules)) checkDataVersion(m, d.data_version, join(dataDir, "modules", m), !stage); } catch (e) { die((e as Error).message); }
 // The security scanner's copy of the app registry (its data dir, read-only there): no module mounts the instance checkout.
 if (!stage && out.compose.services["security-scanner"]) writeFileSync(join(dataDir, "modules/security/registry/apps.yaml"), existsSync(join(instanceDir, "apps.yaml")) ? readFileSync(join(instanceDir, "apps.yaml")) : "apps: []\n");

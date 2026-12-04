@@ -38,7 +38,7 @@ export function createTaskStateRead({ file, stages, agent, polled = () => true, 
       FROM facts WHERE type = 'task.status_changed') WHERE n = 1`).all() as { subject: string; at: string; st: string }[];
     return rows.filter((r) => r.subject.startsWith("task:") && (!CLOSED.has(r.st) || (closedSince !== undefined && Date.parse(r.at) >= closedSince))).map((r) => r.subject.slice(5));
   }
-  /** Identifiers (WOR-1) to ids, from their task.created; anything else is taken as an id. */
+  /** Identifiers to ids, from their task.created; anything else is taken as an id. */
   function resolve(xs: string[]): string[] {
     const byIdent = new Map(chunked((m) => `SELECT subject, json_extract(data, '$.identifier') AS ident FROM facts WHERE type = 'task.created' AND json_extract(data, '$.identifier') IN (${m})`, xs, (r) => [r.ident as string, (r.subject as string).slice(5)] as const));
     return [...new Set(xs.map((x) => byIdent.get(x) ?? x))];

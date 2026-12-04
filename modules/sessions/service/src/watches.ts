@@ -3,7 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-export type WatchState = "armed" | "fired" | "cancelled";
+type WatchState = "armed" | "fired" | "cancelled";
 export type Match = { number: number; merged?: boolean };
 export type Watch = { id: string; task: string; agent: string; connection: string; kind: string; resource: string; match: Match; note: string; state: WatchState; fired_by: string | null; at: number; notice: string | null; sent: number };
 type Row = Omit<Watch, "match"> & { match: string };

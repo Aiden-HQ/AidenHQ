@@ -30,7 +30,7 @@ export function tapBlock(m: Pick<Message, "actions" | "answer" | "head">): Recor
   };
 }
 
-export interface PressDeps {
+interface PressDeps {
   owner: () => string | undefined;
   store: Pick<Kv, "get" | "set" | "del">;
   claim: (task: string, since: string, delivery: string) => Promise<"ok" | "stale" | "taken">;

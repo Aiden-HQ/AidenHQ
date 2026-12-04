@@ -4,7 +4,7 @@
 import { timingSafeEqual } from "node:crypto";
 import type { IncomingMessage } from "node:http";
 
-export const READ_ROLE = "apps.read";
+const READ_ROLE = "apps.read";
 
 const bearer = (req: IncomingMessage) => (req.headers.authorization ?? "").replace(/^Bearer\s+/i, "");
 export const bearerIs = (req: IncomingMessage, token: string): boolean => {

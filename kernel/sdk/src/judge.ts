@@ -1,4 +1,4 @@
-// Shared judge pieces (design §4.4): the AI reviewer and grader keep their own contracts, prompts and credentials, and share the allowed models (provider roles, read once per review), the cross-family choice and the one schema-bound model call over the Responses reader.
+// Shared judge pieces: the AI reviewer and grader keep their own contracts, prompts and credentials, and share the allowed models (provider roles, read once per review), the cross-family choice and the one schema-bound model call over the Responses reader.
 // Canonical copy; byte-identical copies live at src/aidenhq-sdk/judge.ts in the reviewer and grading services: edit this one, then run `node scripts/sync-shared.ts`.
 import { ModelError, respondLoop, type FnTool } from "./responses.ts";
 import type { Usage } from "./provider.ts";

@@ -44,7 +44,7 @@ const textOf = (v: unknown) => (Array.isArray(v) ? v.join(", ") : v === null || 
 const multi = (s: SettingRow) => Array.isArray(effective(s)) && Boolean(s.values?.length);
 const isChoice = (s: SettingRow) => Boolean(s.values?.length) && !multi(s);
 /** A map, or a list of maps (maintainer_repos, ship, code_review): a feature page edits it, never a row of text. */
-export const isStructured = (s: SettingRow) => {
+const isStructured = (s: SettingRow) => {
   const v = effective(s);
   return Boolean(v) && typeof v === "object" && (!Array.isArray(v) || v.some((x) => x && typeof x === "object"));
 };

@@ -41,7 +41,7 @@ export function kernelClient(url: string, token: string, { timeoutMs = 30_000, f
 }
 export type KernelClient = ReturnType<typeof kernelClient>;
 
-/** A fact a module sends the kernel (POST /v1/facts, docs/design/flow.md §2). The kernel sets the actor; never send one. */
+/** A fact a module sends the kernel (POST /v1/facts). The kernel sets the actor; never send one. */
 export type FactIn = { type: string; subject: string; version: string; at: string; task?: string | null; source?: "live" | "backfill"; data?: Record<string, unknown> };
 
 /** A module's fact emitter: `emit` queues and returns at once; the queue is sent every `everyMs` (≤ 500 per call); a refused batch (4xx) is dropped and logged, an untaken one (5xx, network) kept for the next flush, so emitting never fails or slows the module. Deterministic ids make resends harmless. `flush` sends now (tests, shutdown) and retries once if the send failed. `stop` clears the timer. */

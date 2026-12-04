@@ -7,7 +7,7 @@ import type { Kv } from "@aidenhq/sdk/sqlite";
 
 export const CHANNEL = /^[CG][A-Z0-9]{6,}$/;
 const AGENT = /^[a-z][a-z0-9-]{0,63}$/;
-export type Binding = { agent: string; by: string; at: number };
+type Binding = { agent: string; by: string; at: number };
 export type Agents = () => Promise<Record<string, { key?: string }>>;
 
 export const bindings = (store: Kv) => ({

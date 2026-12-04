@@ -1,5 +1,5 @@
 // Accounts and the kernel pages (lean 3a): the board's auth.db moves into the kernel with the owner's account and TOTP,
-// the owner signs in on the admin listener and decides a card there; adversarial checks A6 and A7 (spec §8.9).
+// the owner signs in on the admin listener and decides a card there; adversarial checks A6 and A7.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, createHmac } from "node:crypto";

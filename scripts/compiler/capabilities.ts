@@ -7,7 +7,7 @@ const list = (v: unknown): unknown[] => (v == null ? [] : Array.isArray(v) ? v :
 const filled = (v: unknown) => (Array.isArray(v) ? v.length > 0 : isMap(v) ? Object.keys(v).length > 0 : v != null);
 
 /** What only a product module may request: `keys` (host access, merge authority, check receipts, board env, kernel hooks), `providers` (reviewer, model adapters, owner channels), `roles` (product-only kernel roles), `bypasses` (skip the AI reviewer or the vendor-return fence), `ownAgentsOnly` (prompts/default grants landing on other modules' agents; `when.fields.module: <itself>` is open). */
-export const CONTROL_PLANE = {
+const CONTROL_PLANE = {
   keys: ["privileged", "codehost", "check_jobs", "board_env", "checks"],
   providers: ["reviewer", "models", "channel"],
   roles: Object.keys(KERNEL_ROLES).filter((r) => KERNEL_ROLES[r]!.product),
@@ -15,7 +15,7 @@ export const CONTROL_PLANE = {
   ownAgentsOnly: ["prompts", "default_grants"],
 } as const;
 
-export function controlPlaneUses(name: string, def: Obj): string[] {
+function controlPlaneUses(name: string, def: Obj): string[] {
   const out: string[] = [];
   for (const k of CONTROL_PLANE.keys) if (filled(def[k])) out.push(k);
   for (const p of CONTROL_PLANE.providers) if (isMap(def.providers) && def.providers[p] != null) out.push(`providers.${p}`);

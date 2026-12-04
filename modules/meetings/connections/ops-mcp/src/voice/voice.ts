@@ -5,7 +5,7 @@ import type { Logger } from "../util/log.js";
 import { localParts } from "../util/time.js";
 import type { Vault } from "../vault/vault.js";
 
-export const LESSONS_HEADING = "Lessons";
+const LESSONS_HEADING = "Lessons";
 
 const NEW_NOTE = `# Writing Voice
 

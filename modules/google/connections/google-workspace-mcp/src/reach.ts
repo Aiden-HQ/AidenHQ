@@ -91,7 +91,7 @@ export class ReachState {
 
 // ------------------------------------------------------------------------------------------------ identities
 
-export type Sender = { email: string; name?: string; primary: boolean; verified: boolean };
+type Sender = { email: string; name?: string; primary: boolean; verified: boolean };
 /** Each account's send-as list (`users.settings.sendAs`), kept 5 minutes. */
 export class Identities {
   private readonly cache = new Map<string, { at: number; list: Sender[] }>();
@@ -189,7 +189,7 @@ export class SendLedger {
 // ------------------------------------------------------------------------------------------------ messages as events
 
 /** What the kernel's event log takes (kernel/src/events.ts SourceEvent, with the reach fields). */
-export type ReachEvent = { connection: "google_workspace"; resource: string; id: string; kind: "message"; author: string; author_name?: string; text: string; bot: false; url: string; thread: string; from_owner: boolean; data: { subject: string }; to_agent: string; entry: string; truncated?: true };
+type ReachEvent = { connection: "google_workspace"; resource: string; id: string; kind: "message"; author: string; author_name?: string; text: string; bot: false; url: string; thread: string; from_owner: boolean; data: { subject: string }; to_agent: string; entry: string; truncated?: true };
 
 /** The event id of a message as seen through one address: `<account>:<message id>:<address>`, so two agents cc'd on one mail are two events. */
 export const eventId = (account: string, message: string, address: string) => `${account}:${message}:${address}`;
@@ -198,7 +198,7 @@ export function parseEventId(id: string): { account: string; message: string; ad
   return account && message && address && !rest.length ? { account, message, address } : undefined;
 }
 /** The conversation's resource and entry-point id for one address on one account. */
-export const resourceOf = (account: string, address: string) => `${account}:${address}`;
+const resourceOf = (account: string, address: string) => `${account}:${address}`;
 export const entryOf = (account: string, address: string) => `gmail:${account}:${address}`;
 export function parseResource(resource: string): { account: string; address: string } | undefined {
   const i = resource.indexOf(":");
@@ -244,7 +244,7 @@ const HEADER_START = /^\s*(?:from|von|de|da|van|fra|od|差出人|发件人|寄�
 const HEADER_FIELD = /^\s*(?:sent|date|to|subject|cc|gesendet|datum|an|betreff|envoy[ée]|envoy[ée]e|à|objet|enviado|fecha|para|asunto|inviato|data|a|oggetto|verzonden|aan|onderwerp|送信日時|宛先|件名|日時|主题|收件人|发送时间)\s*[:：]/i;
 
 /** The new words of a message: the quoted history cut away (a `>` line, indented or not, `On … wrote:`, an original-message or forward rule). */
-export function newWords(text: string): string {
+function newWords(text: string): string {
   const out: string[] = [];
   const lines = text.replace(/\r/g, "").split("\n");
   for (let i = 0; i < lines.length; i++) {

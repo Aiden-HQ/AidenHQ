@@ -6,7 +6,7 @@ export interface Redo {
 
 const CONSOLE = "https://console.cloud.google.com";
 /** One link that turns on every API the product uses (Docs reads multi-tab documents; Sheets and Slides are written and read). */
-export const ENABLE_APIS = `${CONSOLE}/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com`;
+const ENABLE_APIS = `${CONSOLE}/flows/enableapi?apiid=calendar-json.googleapis.com,drive.googleapis.com,gmail.googleapis.com,docs.googleapis.com,sheets.googleapis.com,slides.googleapis.com`;
 
 /** A client ID starts with its Cloud project's number. */
 const projectOf = (clientId: string | undefined) => /^(\d+)-/.exec(clientId ?? "")?.[1];

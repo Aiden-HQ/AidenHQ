@@ -15,7 +15,7 @@ import type { Passes, Login } from "./passes.ts";
 
 export type JobCaller = { agent: string; roles: string[]; task: string; task_module: string | null; task_source: string | null };
 type Answer = { status: number; body: Record<string, unknown> };
-export type MintSession = (assertion: string, app: string) => Promise<{ status: number; json: Record<string, unknown> }>;
+type MintSession = (assertion: string, app: string) => Promise<{ status: number; json: Record<string, unknown> }>;
 const refuse = (why: string): Answer => ({ status: 403, body: { error: why } });
 
 /** RFC 6238 (SHA-1, 30 s, 6 digits) from a base32 seed: the current code, never the seed. */

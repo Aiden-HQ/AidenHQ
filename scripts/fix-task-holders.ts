@@ -13,7 +13,7 @@ interface Agent { id: string; key: string; roles?: string[]; owner?: boolean }
 const LOG_MARKER = /<!-- source:(review-log|chat-task):([\w-]+) -->/;
 
 /** The plan for a company's open tasks: `moves` ({task, to, why}), `setup` (log tasks the next apply hands to agents) and `undecided`. */
-export function holderPlan(tasks: Task[], agents: Agent[], owner: string) {
+function holderPlan(tasks: Task[], agents: Agent[], owner: string) {
   const byId = new Map(agents.map((a): [string, Agent] => [a.id, a]));
   const byKey = new Map(agents.map((a): [string, Agent] => [a.key, a]));
   const auditor = agents.find((a) => a.roles?.includes("kernel.fleet-audit"));

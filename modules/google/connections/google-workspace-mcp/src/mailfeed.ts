@@ -1,4 +1,4 @@
-// Gmail as an event source: one reader per connected mailbox, on Gmail's History API, every 20 s (spec 2026-11-30-intake-events-design §2).
+// Gmail as an event source: one reader per connected mailbox, on Gmail's History API, every 20 s.
 // Each poll reads `history.list` from the mailbox's saved History id, every page, and turns what it finds into events for the kernel's
 // log (`post` puts them in the module's durable outbox, main.ts); only then is the terminal History id saved, so a poll that fails
 // anywhere starts again from the same place and an event is never lost (an id seen before is skipped, never posted twice).

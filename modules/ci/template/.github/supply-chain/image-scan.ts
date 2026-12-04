@@ -234,7 +234,7 @@ export function readAccepted(text: string, now = Date.now()): { entries: Accepte
 }
 
 /** The accepted ids for one scanned reference: entries for the same image name and the same digest (the tag is ignored). */
-export function acceptedFor(ref: string, entries: Accepted[]) {
+function acceptedFor(ref: string, entries: Accepted[]) {
   const digest = (r: string) => /@(sha256:[0-9a-f]{64})$/.exec(r)?.[1];
   const same = (img: string) => nameOf(img) === nameOf(ref) && digest(img) !== undefined && digest(img) === digest(ref);
   return [...new Set(entries.filter((e) => same(e.image)).map((e) => e.id))];

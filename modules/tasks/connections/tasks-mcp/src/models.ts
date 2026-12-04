@@ -7,12 +7,12 @@
 import { dataBlock as fence } from "@aidenhq/sdk/fence";
 import { ModelError, respond } from "@aidenhq/sdk/responses";
 
-export const ADVISOR_MODEL = "role:advisor";
+const ADVISOR_MODEL = "role:advisor";
 export const FLASH = "role:default";
-export const ADVISOR_CALLS = 5;
-export const FANOUT_ITEMS = 25;
+const ADVISOR_CALLS = 5;
+const FANOUT_ITEMS = 25;
 const ITEM_MAX = 8000;
-export const QUESTION_MAX = 2000;
+const QUESTION_MAX = 2000;
 export const CONTEXT_MAX = 24_000;
 const BRIEF_MIN = 40;
 const PARALLEL = 8;

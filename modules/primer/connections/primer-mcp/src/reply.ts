@@ -9,7 +9,7 @@ export type Reply = { document_id: string; thread_id: string; body?: string };
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
-export function normaliseReply(a: any): Reply {
+function normaliseReply(a: any): Reply {
   const thread_id = str(a?.thread_id ?? a?.threadId);
   const document_id = str(a?.document_id ?? a?.documentId);
   if (!thread_id || !document_id) throw new Error("a reply needs a document_id and a thread_id");

@@ -16,7 +16,7 @@ export const log = { info() {}, warn() {}, error() {} };
 export const tmpDir = () => mkdtempSync(join(tmpdir(), "wa-live-"));
 
 /** A scripted in-process client: records every call, answers from `answers`, and can emit events. */
-export function scriptedWa(answers: Partial<Record<WaCall, (args: any) => any>> = {}) {
+function scriptedWa(answers: Partial<Record<WaCall, (args: any) => any>> = {}) {
   const calls: { call: string; args: any }[] = [];
   let handler: (e: WaEvent) => Promise<void> | void = () => undefined;
   const client: WaClient = {

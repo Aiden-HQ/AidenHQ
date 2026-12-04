@@ -55,7 +55,7 @@ export interface Combo {
   harness?: string; skills?: SkillRef[]; tools?: string[];
   max_cost_usd?: number;
 }
-export interface EngineInput {
+interface EngineInput {
   prompt: string; instructions: string; model: string; effort: string; root: string; base: string; minutes?: string | number; scratch: string;
   own?: boolean;
   /** The merge base (trusted): where an engine that reads repo config takes it from. */
@@ -75,13 +75,13 @@ export interface EngineResult { message: string; read: boolean; calls?: Call[]; 
 /** `whole`: a read through the shell (`git diff`) whose output came back whole, of the paths after `--` or, with none, all. */
 export type Call = { tool: string; path?: string; from?: number; stat?: boolean; whole?: boolean };
 /** A shell command that reads the change's diff over the review's range (`git diff <base>..HEAD`, `<base>...HEAD` or `<base> HEAD`; not a listing such as --stat or --name-only), as the reads it makes: one per path after `--`, or the whole diff. Any other range reads something else: no read. */
-export function shellDiff(command: unknown, base: string): Call[] {
+function shellDiff(command: unknown, base: string): Call[] {
   const c = String(command ?? "").replace(/^\s*cd\s+\S+\s*&&\s*/, ""); // `cd <repo> && git diff …`
   if (!/^\s*git\b[^|;&<>]*\bdiff\b/.test(c) || /[|;&<>]/.test(c)) return [];
   // The range ends the command or what precedes ` -- <paths>`: `git diff <base> HEAD src/x` names paths without `--`, which isn't a whole-diff read (nor one counted per path).
   const range = c.split(/\s--\s/)[0]!;
-  // Not a diff read (options only, never paths): a listing with no patch (--no-patch, -s in any bundle, --quiet, --exit-code, --check) or output written to a file.
-  if (/--(stat|numstat|shortstat|name-only|name-status|summary|dirstat|raw|no-patch|quiet|check|exit-code|output)\b|\s-[A-Za-z]*s[A-Za-z]*(?=\s|$)/.test(range)) return [];
+  // Not a diff read (options only, never paths): a listing with no patch (--no-patch, -s in any bundle, --quiet, --exit-code, --check) output written to a file, or a filter that leaves files out (--diff-filter, -G, -S, --relative).
+  if (/--(stat|numstat|shortstat|name-only|name-status|summary|dirstat|raw|no-patch|quiet|check|exit-code|output|diff-filter|relative|skip-to|rotate-to)\b|\s-[GSO]\S*|\s-[A-Za-z]*s[A-Za-z]*(?=\s|$)/.test(range)) return [];
   if (!/^[0-9a-f]{7,40}$/.test(base) || !new RegExp(`(^|\\s)${base.slice(0, 7)}[0-9a-f]*(\\.\\.\\.?|\\s+)HEAD\\s*$`).test(range)) return [];
   const paths = c.split(/\s--\s/)[1]?.trim().split(/\s+/).map((x) => x.replace(/^['"]|['"]$/g, "")).filter(Boolean) ?? [];
   return paths.length ? paths.map((path) => ({ tool: "diff", path, whole: true })) : [{ tool: "diff", whole: true }];
@@ -195,7 +195,7 @@ async function skillEngine(i: EngineInput): Promise<EngineResult> {
 }
 
 /** What a skill's run is told on top of the brief. Left alone on a large change, a model ran a sampled pass instead of the skill's workflow ("a full multi-agent pass is not practical here"), never dispatched its sub-agents, tried to read the skill's files with the repo tools (which read only the repository) and took the read-only shell as a ban on the skill's own run files. */
-export const skillRun = (cwd: string, target?: "tree" | "pr") => `You run an installed review skill, and its own workflow is this review. Run it in full as its files say, whatever the size of ${target === "tree" ? "the assigned area (every tracked file, git ls-files: all of it is the intended scope)" : "the change"}: every stage and step, the sub-agents it dispatches (your agent tool; where it names an agent type you don't have, use the general-purpose one), its verifiers and its run files. The run has the time and budget for the whole workflow, so a sampled or lead-only pass in its place is not this review. The skill's files are outside the repository: read them with the shell. Your working directory (${cwd}, a throwaway checkout of the head) and /tmp are yours to write in, for the skill's run files; leave the review's own checkout as it is.`;
+const skillRun = (cwd: string, target?: "tree" | "pr") => `You run an installed review skill, and its own workflow is this review. Run it in full as its files say, whatever the size of ${target === "tree" ? "the assigned area (every tracked file, git ls-files: all of it is the intended scope)" : "the change"}: every stage and step, the sub-agents it dispatches (your agent tool; where it names an agent type you don't have, use the general-purpose one), its verifiers and its run files. The run has the time and budget for the whole workflow, so a sampled or lead-only pass in its place is not this review. The skill's files are outside the repository: read them with the shell. Your working directory (${cwd}, a throwaway checkout of the head) and /tmp are yours to write in, for the skill's run files; leave the review's own checkout as it is.`;
 
 /** A finished skill run as the review takes it: the restated answer says, per skill in order, whether it reviewed the code and all of it. One that reviewed only part (a sampled pass, steps left out) keeps its findings and leaves the review incomplete, as does one that didn't review at all (stopped, failed, asked, found nothing). None that reviewed anything, or an answer that doesn't say, is no review. A run that reviewed counts as read, its coverage untracked. */
 type Said = { skill?: unknown; ran?: unknown; partial?: unknown; why?: unknown }[];
@@ -322,12 +322,12 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : stopped(last.r, last.said) };
 }
 
-export const CLAUDE_SETTINGS = { sandbox: { enabled: false } };
+const CLAUDE_SETTINGS = { sandbox: { enabled: false } };
 
 /** How Claude Code says a tool's output didn't come back whole: persisted to a file with a preview shown, at the start of the
  * result (never a word inside the diff itself). */
 const CUT = /^\s*(<persisted-output>|Output too large|\[?\d+ (characters|lines) truncated)/i;
-export const cutShort = (content: unknown) =>
+const cutShort = (content: unknown) =>
   CUT.test((typeof content === "string" ? content : Array.isArray(content) ? content.map((b) => (typeof b?.text === "string" ? b.text : "")).join("\n") : "").slice(0, 400));
 
 // Claude Code's repo tools are ours (the same read-only MCP server codex gets), named mcp__repo__<tool>.
@@ -428,7 +428,7 @@ const DEPTH: Record<string, string> = { low: "light", medium: "normal", high: "n
 // doesn't list (DeepSeek Flash lists low, high and max: medium was refused as a config error). The effort's depth is DEPTH's.
 const REASONING: Record<string, string> = { low: "low", medium: "high", high: "high", xhigh: "max", max: "max" };
 
-export function genieFindings(v: GenieReview) {
+function genieFindings(v: GenieReview) {
   return [...(v.findings ?? []), ...(v.summaryOnlyFindings ?? [])].filter((f) => f.publication !== "suppressed" && typeof f.path === "string" && Number.isInteger(f.anchor?.line)).map((f) => ({
     severity: GENIE_SEVERITY[String(f.severity)] ?? "nit", path: f.path, line: f.anchor!.line, title: String(f.title ?? ""),
     failure_scenario: String(f.failureMode ?? ""), why: String(f.whyThisMatters ?? ""), evidence: String(f.evidence?.changedCode ?? ""), fix_brief: String(f.suggestedFix ?? ""),
@@ -460,9 +460,9 @@ async function codegenie({ model, effort, root, base, minutes, scratch, own, tru
 }
 
 type NativeFinding = { title?: string; body?: string; priority?: number; code_location?: { absolute_file_path?: string; line_range?: { start?: number; end?: number } } };
-export type NativeReview = { findings?: NativeFinding[]; overall_correctness?: string; overall_explanation?: string };
+type NativeReview = { findings?: NativeFinding[]; overall_correctness?: string; overall_explanation?: string };
 
-export function nativeReview(rollouts: string[]): NativeReview | undefined {
+function nativeReview(rollouts: string[]): NativeReview | undefined {
   let found: NativeReview | undefined;
   for (const text of rollouts) for (const l of text.split("\n")) {
     if (!l.includes("ExitedReviewMode")) continue;
@@ -474,7 +474,7 @@ export function nativeReview(rollouts: string[]): NativeReview | undefined {
 
 /** codex review's findings as our finder JSON: P0-P2 important, P3 (or none) a nit; its absolute paths made relative to `roots`.
  * Its body is the why: an important one's failure scenario is the body's "Failure scenario:" line the brief asks for (clean). */
-export function nativeFindings(v: NativeReview, roots: string[]) {
+function nativeFindings(v: NativeReview, roots: string[]) {
   return (v.findings ?? []).flatMap((f) => {
     const p = f.code_location?.absolute_file_path, start = f.code_location?.line_range?.start, end = f.code_location?.line_range?.end;
     if (typeof p !== "string" || !Number.isInteger(start)) return [];
@@ -493,7 +493,7 @@ const codexEnv = (home: string) => ({ PATH: String(process.env.PATH), HOME: home
  * The codex config for both codex engines: the model through the gateway, the access policy (a read-only permission profile with
  * the network on, the shell inheriting no credential), nothing of the repo loaded; `repo`: the repo tools as its MCP server.
  */
-export function codexConfig({ model, effort, url, instructions, repo }: { model: string; effort: string; url: string; instructions: string; repo?: { root: string; base: string } }) {
+function codexConfig({ model, effort, url, instructions, repo }: { model: string; effort: string; url: string; instructions: string; repo?: { root: string; base: string } }) {
   const q = (s: unknown) => JSON.stringify(String(s)); // a TOML basic string is a JSON string
   return `model = ${q(model)}
 model_provider = "review"
@@ -543,7 +543,7 @@ args = [${[join(HERE, "review-tools.ts"), repo.root, repo.base].map(q).join(", "
 }
 
 /** The git environment for a checkout whose branch wrote its own .gitattributes and config, shared by gitSafe and codex's shell so the review and the coverage check see the same diff: attributes from the empty tree (never the work tree's, which could mark a file -diff or set a filter or driver), no system or global config, no attributes file. */
-export function gitEnv(): Record<string, string> {
+function gitEnv(): Record<string, string> {
   const empty = execFileSync("git", ["hash-object", "-t", "tree", "/dev/null"], { encoding: "utf8" }).trim();
   return { GIT_ATTR_SOURCE: empty, GIT_ATTR_NOSYSTEM: "1", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0",
     GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.attributesFile", GIT_CONFIG_VALUE_0: "/dev/null" };
@@ -553,7 +553,7 @@ export function gitSafe(cwd: string, args: string[], extraEnv: Record<string, st
 }
 
 /** The review's time was used up before it began to ask (the one allowance covers preparing the patch and the copy too). */
-export const PREP_TIMEOUT = "preparing the review ran out of time";
+const PREP_TIMEOUT = "preparing the review ran out of time";
 const timeLeft = (deadline: number) => { const ms = deadline - Date.now(); if (ms <= 0) throw new Error(PREP_TIMEOUT); return ms; };
 function gitBy(deadline: number, root: string, args: string[], extraEnv: Record<string, string> = {}) {
   try { return gitSafe(root, args, extraEnv, Number.isFinite(deadline) ? Math.ceil(timeLeft(deadline)) : undefined); } catch (e) { if ((e as { code?: string }).code === "ETIMEDOUT") throw new Error(PREP_TIMEOUT); throw e; }

@@ -4,7 +4,7 @@ import { existsSync, renameSync } from "node:fs";
 import { join } from "node:path";
 
 // Stale only when the logs show exactly that refusal and no postgres runs in the (restarting) container.
-export const isStalePidRefusal = (logs: string, psOutput: string) =>
+const isStalePidRefusal = (logs: string, psOutput: string) =>
   /Refusing to reuse PostgreSQL: its data directory belongs to another instance/.test(logs) && !/\bpostgres\b/.test(psOutput);
 
 export function recoverStalePid({ repo, dataDir, env }: { repo: string; dataDir: string; env: NodeJS.ProcessEnv }) {

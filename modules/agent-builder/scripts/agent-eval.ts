@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Roster-merge eval ("not weaker", design §4.5): each case is replayed through the old agent's handbook and the merged
+// Roster-merge eval: each case is replayed through the old agent's handbook and the merged
 // agent's (its mission plus the routine's skill), on the real model, and the write calls each one plans are checked.
 // Run by hand on the host, never in CI:
 //   OPENROUTER_API_KEY=$(cat ~/.config/aidenhq/openrouter_eval_key) node agent-builder/scripts/agent-eval.ts <module>/test/evals/<agent> [case-substring]

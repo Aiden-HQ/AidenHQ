@@ -24,7 +24,7 @@ import { pinOwner } from "@aidenhq/sdk/pin-owner";
 import { bumpInstance, trainDescription, trainStep } from "./release.ts";
 
 export type Commit = { repo: string; sha: string; subject: string };
-export type TrainOptions = {
+type TrainOptions = {
   /** Whether GitHub is connected; the poll waits while it isn't. */
   connected?: () => boolean;
   dir: string; productRepo: string; instanceRepo: string; windowMinutes: number;
@@ -167,7 +167,7 @@ export function createReleaseTrain(o: TrainOptions) {
     // A filing with no `base` was written before the preflight existed (a bump held by a process running the previous code), or its
     // base was dropped because main moved. It is checked now, never filed on a verdict it never had — including one that already
     // carries a saved `sha`: that commit is only this service's train ref (`refs/train/<sha>`), never pushed, so the bump is still
-    // uncommitted on the instance, and filing its card would be exactly the #1730 break. A filing that has a base passed the check;
+    // uncommitted on the instance, and filing its card would be exactly the break the compile check exists to catch. A filing that has a base passed the check;
     // it is committed and filed as before.
     if (!s.filing || s.filing.to !== to || !s.filing.base) {
       if (!s.filing || s.filing.to !== to) edit(text); // refused before a task is filed for it
@@ -189,7 +189,7 @@ export function createReleaseTrain(o: TrainOptions) {
         }
       }
       // The target must compile the instance it would pin, before anything is committed or filed: the apply's own staged
-      // compile against the target product (#1730). A target that doesn't is never tried again (the next merge files the next
+      // compile against the target product. A target that doesn't is never tried again (the next merge files the next
       // attempt, at a target that may compile); a check that couldn't run throws and is retried on the next poll with no state
       // touched, so nothing is closed for a transient failure.
       const compiled = await o.compile(to);

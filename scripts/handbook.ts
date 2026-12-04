@@ -7,7 +7,7 @@ import type { Obj } from "./modules.ts";
 import { computerSection } from "./computers.ts";
 import { defaultCache } from "./compiler/sources.ts";
 
-export function readInside(dir: string, path: unknown, what: string) {
+function readInside(dir: string, path: unknown, what: string) {
   const root = existsSync(dir) ? realpathSync(dir) : "";
   const real = root && typeof path === "string" && existsSync(path) ? realpathSync(path) : "";
   if (!real || !real.startsWith(root + sep)) throw new Error(`${what} must be a file inside ${dir} (got ${path})`);
@@ -60,8 +60,8 @@ function sectionText(cfg: Obj, a: Obj, id: string, { repo, fleetIssues }: { repo
   if (body.includes("{{fleet_issues}}") && !fleetIssues) throw new Error(`section ${id}: the Fleet issues task is missing`);
   return body.replaceAll("{{fleet_issues}}", fleetIssues!);
 }
-/** Module sections compile picked for this agent that load always (spec §3.1 `prompts`), as [id, text]; `lane`: only those marked for the chat lane. */
-export function promptParts(cfg: Obj, a: Obj, { repo, fleetIssues, lane = false }: { repo: string; fleetIssues?: string; lane?: boolean }): [string, string][] {
+/** Module sections compile picked for this agent that load always, as [id, text]; `lane`: only those marked for the chat lane. */
+function promptParts(cfg: Obj, a: Obj, { repo, fleetIssues, lane = false }: { repo: string; fleetIssues?: string; lane?: boolean }): [string, string][] {
   return (a.prompts ?? []).filter((id: string) => !lane || cfg.prompts?.[id]?.lane).map((id: string): [string, string] => [id, sectionText(cfg, a, id, { repo, fleetIssues })]);
 }
 

@@ -13,15 +13,15 @@
 // a green change still merges without a nudge. That is `missing` (the check couldn't run, or not yet asked), never `red`.
 import type { Rec } from "./records.ts";
 
-export type OpenChange = {
+type OpenChange = {
   repo: string; number: number; url: string; head: string; base: string; task?: string;
   checks: { ok: boolean; pending: boolean; missing?: boolean }[];
 };
 /** What the control plane says of the task a change names (the kernel reads the assignee and whether it is closed). */
-export type ChangeTask = { status?: string; assigneeAgentId?: string | null };
+type ChangeTask = { status?: string; assigneeAgentId?: string | null };
 
 /** Whether this change's merge should be filed now: open, green, its task open and assigned, and not asked for at this head/base. */
-export function shouldAskMerge(
+function shouldAskMerge(
   c: OpenChange,
   task: ChangeTask | undefined,
   prior: { args?: unknown; targets?: Record<string, unknown> }[],
@@ -34,7 +34,7 @@ export function shouldAskMerge(
 }
 
 /** Whether this change needs a check started again: one is missing (never asked, or it couldn't run) on this head and base. */
-export const needsCheck = (c: OpenChange) => c.checks.some((x) => x.missing === true);
+const needsCheck = (c: OpenChange) => c.checks.some((x) => x.missing === true);
 
 /** When this process last asked for a check again, by change, head and base: the throttle spans passes, not one pass. */
 const restarts = new Map<string, number>();

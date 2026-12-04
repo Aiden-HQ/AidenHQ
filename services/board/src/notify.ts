@@ -22,4 +22,4 @@ export function startNotify(kernel: { url: string; token: string }, log: { warn(
 }
 
 /** Where alerts go instead (tests). */
-export const onOwnerAlert = (fn: Sink): void => void (sink = fn);
+const onOwnerAlert = (fn: Sink): void => void (sink = fn);

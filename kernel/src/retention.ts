@@ -16,7 +16,7 @@ import { readFileSync } from "node:fs";
 import type { DatabaseSync } from "node:sqlite";
 import { inTx } from "./factlog.ts";
 
-export const KERNEL_DAYS = 14, PAPERCLIP_RUN_DAYS = 7, PAPERCLIP_ACTIVITY_DAYS = 30;
+const KERNEL_DAYS = 14, PAPERCLIP_RUN_DAYS = 7, PAPERCLIP_ACTIVITY_DAYS = 30;
 const DAY = 864e5, BATCH = 100, PAUSE_MS = 25, ARG_MAX = 1000, SAID_MAX = 500;
 export const EXPIRED_NOTE = `(expired: the detail of a finished write is kept ${KERNEL_DAYS} days)`;
 /** What a cleared check result is: views read it as "expired" (checkjobs.ts), never as a result. */
@@ -45,7 +45,7 @@ export function keptArgs(args: string): string {
   return args.length <= ARG_MAX ? args : "null";
 }
 /** A card with its details replaced by the note, and the files its diff names (the paths work.ts reads for a record that has none). */
-export function keptCard(card: string): { card: string; paths: string[] } {
+function keptCard(card: string): { card: string; paths: string[] } {
   const c = json(card);
   if (!c || typeof c !== "object" || typeof c.details !== "string") return { card, paths: [] };
   const paths = [...new Set([...c.details.matchAll(/^diff --git a\/(\S+) b\//gm)].map((m) => m[1] as string))];
@@ -109,7 +109,7 @@ export async function clearFinished(db: DatabaseSync, { now = Date.now(), stoppi
 }
 
 /** Paperclip's run history and activity log, pruned inside its container (paperclip-prune.mjs): the container has the only client that reaches its embedded Postgres. */
-export function pruneIn(container: string, { stopping = (): boolean => false, run = spawn, runSync = spawnSync }: { stopping?: () => boolean; run?: typeof spawn; runSync?: typeof spawnSync } = {}): Promise<string> {
+function pruneIn(container: string, { stopping = (): boolean => false, run = spawn, runSync = spawnSync }: { stopping?: () => boolean; run?: typeof spawn; runSync?: typeof spawnSync } = {}): Promise<string> {
   const script = readFileSync(new URL("./paperclip-prune.mjs", import.meta.url));
   return new Promise((ok, no) => {
     const stop = `/tmp/aidenhq-prune-${randomBytes(6).toString("hex")}.stop`;

@@ -234,4 +234,3 @@ export function createFleetOps({ db, owner, roles, services, running, stop, note
     else db.prepare("DELETE FROM fleet_pauses WHERE target = ?").run(target);
   }
 }
-export type FleetOps = ReturnType<typeof createFleetOps>;

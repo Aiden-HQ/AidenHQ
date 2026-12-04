@@ -6,7 +6,7 @@
 import { script } from "./scripts.js";
 
 /** PROBE's error codes → its class: a refused connection, no DNS answer, a reset, an unreachable address. Anything else is `request-failed`. */
-export const ERROR_CLASSES = {
+const ERROR_CLASSES = {
   ECONNREFUSED: "connection-refused",
   ENOTFOUND: "no-dns-answer",
   EAI_AGAIN: "no-dns-answer",
@@ -33,7 +33,7 @@ export function probeFailure(r: { stdout?: string; exit?: number; killed?: boole
   return `health probe failed: ${cls}`;
 }
 
-export const MAX_CHECKS = 20;
+const MAX_CHECKS = 20;
 const NAME = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,59}$/;
 
 export interface Check { name: string; ok: boolean; count: number | null; sample: string | null }

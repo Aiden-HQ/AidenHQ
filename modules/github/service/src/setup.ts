@@ -2,7 +2,7 @@
 import { withFooter, withTrailer } from "@aidenhq/sdk/attribution";
 
 export type Api = (method: string, path: string, body?: unknown) => Promise<any>;
-export type SetupArgs = { repo: string; files: Record<string, string>; allow: string[]; title: string; body: string; base?: string; base_head?: string; supersede?: { number: number; head: string }[] };
+type SetupArgs = { repo: string; files: Record<string, string>; allow: string[]; title: string; body: string; base?: string; base_head?: string; supersede?: { number: number; head: string }[] };
 const fail = (status: number, message: string) => Object.assign(new Error(message), { status });
 const enc = (path: string) => path.split("/").map(encodeURIComponent).join("/");
 const SHA = /^[0-9a-f]{40}$/;

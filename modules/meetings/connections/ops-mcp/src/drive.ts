@@ -6,7 +6,7 @@ import { mcp } from "@aidenhq/sdk/tools-client";
 import { UserFacingError } from "./util/errors.js";
 
 export interface DriveFile { id?: string; name?: string; mimeType?: string; modifiedTime?: string; webViewLink?: string }
-export interface DrivePage { file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number; account?: string }
+interface DrivePage { file: DriveFile; revision: string; text: string; truncated: boolean; next_offset?: number; account?: string }
 /** One drive_read_file page. */
 export type DriveRead = (args: { id: string; offset: number; account?: string }, signal: AbortSignal) => Promise<DrivePage>;
 export interface DriveDocument { file: DriveFile; revision: string; text: string; account?: string }

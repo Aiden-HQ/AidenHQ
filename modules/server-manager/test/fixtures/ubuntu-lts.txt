@@ -137,8 +137,8 @@ After this operation, 3072 B disk space will be freed.
 
 ### dpkg --audit
 
-### systemctl show -p ActiveEnterTimestamp --value cron.service
+### systemctl show --timestamp=utc -p ActiveEnterTimestamp --value cron.service
 Sun 2026-11-23 04:31:02 UTC
 
-### systemctl show -p ActiveEnterTimestamp --value ssh.service
+### systemctl show --timestamp=utc -p ActiveEnterTimestamp --value ssh.service
 Sun 2026-11-23 04:31:02 UTC
