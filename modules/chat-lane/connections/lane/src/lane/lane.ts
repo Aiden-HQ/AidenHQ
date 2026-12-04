@@ -98,14 +98,44 @@ function beforeUnclosedArgument(raw: string): string {
   const arg = open.findIndex((t, i) => i > call && CALL_ARG.has(t.name));
   if (arg >= 0) return raw.slice(0, open[arg]!.at);
   // The OpenAI/Nous spelling carries its arguments as JSON after the tool's name (`<tool_call>glean{"query":…`) with no
-  // argument tags; a call still open at the end was cut off inside that payload, which is markup, not the reply's words. The
-  // innermost open call is the one whose payload is being written, so a `<tool_calls>` wrapper does not hide it.
+  // argument tags. The innermost open call is the one whose payload is being written, so a `<tool_calls>` wrapper does not hide
+  // it. A balanced payload is a whole call: only it goes, and the prose after it is the reply's own words. An unbalanced one
+  // was cut off by the output limit, so the rest of the text is its payload and the call's tag is where the reply ends.
   for (let i = open.length - 1; i >= call; i--) {
     if (!CALL_ROOT.has(open[i]!.name)) continue;
-    const after = raw.slice(raw.indexOf(">", open[i]!.at) + 1);
-    if (/^\s*[\w.:-]*\s*[{[]/.test(after.slice(0, 200))) return raw.slice(0, open[i]!.at);
+    const from = raw.indexOf(">", open[i]!.at) + 1;
+    const json = jsonPayload(raw, from);
+    if (json === undefined) continue; // no JSON payload after this call: it is not the spelling that writes one
+    // The call goes whole: the line break the reply put before it goes too, and the prose after it keeps its own break, so
+    // "Here you go\n<call>{…}\nThe answer." reads as "Here you go\nThe answer.".
+    const head = raw.slice(0, open[i]!.at).replace(/[ \t]*\r?\n$/, "");
+    const tail = raw.slice(json).replace(/^[ \t]+/, "");
+    return head + (head && tail && !tail.startsWith("\n") ? "\n" : "") + tail;
   }
   return raw;
+}
+/** Where a call's JSON payload ends (just past the balanced value), or the reply's length when it was cut off, or undefined
+ * when no JSON payload follows. Strings and escapes are respected, so a `}` inside an argument value never closes it early. */
+function jsonPayload(raw: string, from: number): number | undefined {
+  const lead = /^[ \t]*[\w.:-]*[ \t]*/.exec(raw.slice(from, from + 200))?.[0];
+  if (lead === undefined) return undefined;
+  const at = from + lead.length;
+  if (raw[at] !== "{" && raw[at] !== "[") return undefined;
+  const closing: Record<string, string> = { "{": "}", "[": "]" };
+  const stack: string[] = [];
+  let quoted = false;
+  for (let i = at; i < raw.length; i++) {
+    const ch = raw[i]!;
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+      continue;
+    }
+    if (ch === '"') quoted = true;
+    else if (ch === "{" || ch === "[") stack.push(closing[ch]!);
+    else if (ch === stack.at(-1)) { stack.pop(); if (!stack.length) return i + 1; }
+  }
+  return raw.length; // cut off inside the payload: everything after the call's tag is its unfinished arguments
 }
 const JUDGE =
   "You check one chat reply to an ask. Answer DEFERRED if the reply does not give what was asked but only says the work is being done, will be done or will follow later (\"On it\", \"Summarizing it now\", \"I'll get back to you\"). Answer FINAL if it gives the answer, asks a clarifying question, confirms something done or declines. One word.";

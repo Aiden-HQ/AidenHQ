@@ -249,6 +249,17 @@ describe("a cut-off call's half-written argument is not posted as prose", () => 
     expect(m.texts().at(-1)).toBe(text);
   });
 
+  it("a complete JSON call with no closing tag keeps the answer written after it", async () => {
+    const text = "Here you go\n<tool_call>search{\"query\":\"HR\"}\nI couldn't find the directory.";
+    const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
+    const store = openLaneStore(":memory:");
+    const m = memChat();
+    const lane = makeLane({ memory: async () => "", store, chat: m.chat, agents: () => ({ aria: agent }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [], call: async () => "" }, telegram: async () => {} });
+    m.chat.said(agent, "tg-1", "find the HR directory", "telegram");
+    await lane.poke("aria");
+    expect(m.texts().at(-1)).toBe("Here you go\nI couldn't find the directory.");
+  });
+
   it("a tool tag quoted with double backticks is not a call, so a later named <parameter> keeps its words", async () => {
     const text = "Use ``<tool_call>`` to start. The <parameter> tag takes a name attribute.";
     const gw = await serve((req, res) => { req.resume().on("end", () => { res.writeHead(200, { "content-type": "text/event-stream" }); res.end(`data: ${JSON.stringify({ type: "response.completed", response: { model: "m", output: [{ type: "message", content: [{ type: "output_text", text }] }], usage: { input_tokens: 1, output_tokens: 1 } } })}`); }); });
