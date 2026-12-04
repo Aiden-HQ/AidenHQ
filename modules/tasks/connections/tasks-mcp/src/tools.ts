@@ -1759,10 +1759,12 @@ const TOOLS: Record<string, Tool> = {
           const last = await postLeadingParts(issue, `${feedbackMark()}${body}`);
           await api("POST", `/api/issues/${issueRef(issue)}/comments`, { body: last });
           // The control plane's PATCH takes no expected status, so a close landing around it isn't refused there: the read-back decides.
-          const after = await patchIssue(issue, { status: "todo" }).then(() => api("GET", `/api/issues/${issueRef(issue)}`)).catch((err: Error) => {
-            throw new Error(`Refused: the comment is posted, but the reopen could not be confirmed (${String(err.message ?? err).slice(0, 200)}). Read the task's status before retrying: a retry posts the comment again.`);
+          const why = (err: Error) => String(err.message ?? err).slice(0, 200);
+          const moveError = await patchIssue(issue, { status: "todo" }).then(() => "", why);
+          const after = await api("GET", `/api/issues/${issueRef(issue)}`).catch((err: Error) => {
+            throw new Error(`Refused: the comment is posted, but the reopen could not be confirmed (${[moveError, why(err)].filter(Boolean).join("; ")}). Read the task's status before retrying: a retry posts the comment again.`);
           });
-          if (["done", "cancelled"].includes(after.status)) throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} is still ${after.status}: the reopen did not land. File a new task for anything still wanted.`);
+          if (["done", "cancelled"].includes(after.status)) throw new Error(`Refused: the comment is posted, but ${after.identifier ?? issue} is still ${after.status}: the reopen did not land${moveError ? ` (${moveError})` : ""}. File a new task for anything still wanted.`);
           return { reopened: true, ...(await brief(after)) };
         }
       }

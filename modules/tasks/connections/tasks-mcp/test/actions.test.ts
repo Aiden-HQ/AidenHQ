@@ -117,7 +117,7 @@ test("task_comment reopen refuses when a close wins the race, with the comment p
   }
 });
 
-test("task_comment reopen says the comment is posted when the move fails", async () => {
+test("task_comment reopen reads the task back when the move fails, and says the comment is posted", async () => {
   const failMove = (req, res) => {
     let body = "";
     req.on("data", (d) => (body += d));
@@ -138,8 +138,7 @@ test("task_comment reopen says the comment is posted when the move fails", async
   const { call } = bridge({ handler: failMove, agents: { me: { key: "cos" }, eng: { key: "engineer-openrouter" } }, agent: "me", task: "cur" });
   const r = parse(await call("task_comment", { issue: "WOR-5", body: "Please pick this up again.", reopen: true }));
   assert.equal(r.out, undefined);
-  assert.match(r.error, /the comment is posted, but the reopen could not be confirmed \(.*upstream/);
-  assert.match(r.error, /a retry posts the comment again/);
+  assert.match(r.error, /the comment is posted, but WOR-5 is still done: the reopen did not land \(.*upstream/);
 });
 
 test("task_finish with issue closes a task the caller holds, refuses another's", async () => {
