@@ -443,6 +443,17 @@ test("a refile of the same task, kind and content sends no second 'Approval need
   const two = k.records.file({ kind: "kernel.apply", module: "kernel", args: { sha: "b".repeat(40), files: ["instance.yaml"] }, targets: {}, executor: { module: "kernel" }, policy: "p", tier: 2, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: [], kind: "run" }, task: "t-9", identifier: "WOR-9", state: "owner" });
   assert.notEqual(two.id, one.id);
   assert.deepEqual(await take(), []);
+  // A stale close of the announced card names its successor: the same change filed again is not a second "Approval needed".
+  const heir = k.records.file({ kind: "kernel.apply", module: "kernel", args: { sha: "c".repeat(40), files: ["instance.yaml"] }, targets: {}, executor: { module: "kernel" }, policy: "p", tier: 2, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: [], kind: "run" }, task: "t-9", identifier: "WOR-9", state: "owner" });
+  k.records.db.prepare("UPDATE records SET state = 'stale', next = ? WHERE id = ?").run(heir.id, two.id);
+  assert.deepEqual(await take(), [], "a stale successor of the announced card sends nothing");
+  // Once the attempt ends (its land failed, the owner decided), a fresh attempt is a new message: the mark does not swallow the
+  // retry, and its dedupe key names the new card, so the router's window does not hold it back either.
+  k.records.db.prepare("UPDATE records SET state = 'failed' WHERE id IN (?, ?)").run(one.id, heir.id);
+  const retried = k.records.file({ kind: "kernel.apply", module: "kernel", args: { sha: "c".repeat(40), files: ["instance.yaml"] }, targets: {}, executor: { module: "kernel" }, policy: "p", tier: 2, content, card: { sentence: "Change a setting.", changes: "", reads: "", cost: "", details: "" }, requester: { agent: "ag-cos", key: "chief-of-staff", name: "Aiden", roles: [], kind: "run" }, task: "t-9", identifier: "WOR-9", state: "owner" });
+  const again = await take();
+  assert.deepEqual(again.map((m) => m.card.id), [retried.id]);
+  assert.equal(again[0].dedupe_key, `change:t-9:kernel.apply:${content}:${retried.id}`);
 });
 
 test("a card waiting on the owner names its task, what was asked and why it is his; an unreadable task leaves them empty", async (t) => {

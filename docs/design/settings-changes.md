@@ -66,6 +66,12 @@ number setting that declares none is any finite number (and, as before, not belo
    limits, sign-in and exposure, `agent_signature`, `auto_update`, `backup_repository` in kernel/settings.json; a module may
    declare its own, as google_send_needs_owner and the GitHub trust scope, github_orgs and github_fleet_org, do), a grants override that gives an agent a tool it lacked, and a write
    check or the reviewer that stops running (both sides compiled, so a local module turned off counts). On approval the code host lands exactly that commit and the apply runs `ops/apply-config.sh`.
+   The same unchanged change from an agent path is one card: the record carries the change's own content key (a sha256 over
+   the planned files' sorted `path\0newText`), and a second call while that card is still open (`review`, `owner`, `approved`,
+   `claimed`) returns it instead of writing a new branch and commit. A card whose base is no longer main cannot land, so it is
+   closed and the change is filed on the main just read. The owner notice is keyed on task + kind + content, so a refile or a
+   stale successor announces nothing again; once the attempt ends (a failed land, a decision) a fresh attempt does announce.
+   The owner's veto binds on that content key, so a rejected change refiled on a new commit is his card again.
 6. An owner-decided change's task closes with its apply's outcome notice (one delivery, `notices.ts` `close`: done when it
    landed, cancelled with the output when it failed), so it never waits on the owner. The Settings and Code review pages show
    progress from the apply record (filed, applying, applied or failed, with the output), then the connection's live status; for

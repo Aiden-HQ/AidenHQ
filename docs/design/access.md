@@ -100,8 +100,9 @@ The board's `/mcp` (bearer-only, never cookies) lets an admin's own Claude or Co
   password and TOTP sign-in; token, register and revoke are protocol endpoints.
 - **Decide rule.** A card is decided by channel token, or by a signed-in admin through the board (the one approvals UI:
   his board session on a card's Approve or Reject, one card or a batch, or his MCP token at its `/mcp`), each through the
-  kernel's `/v1/owner/decide` as `account:<id>` (`stale:account:<id>` closes a dead or duplicate card and is never a veto),
-  always against the digest the client read. The kernel's old approval addresses (`/`, `/approvals`, `/approvals/<id>`)
+  kernel's `/v1/owner/decide` as `account:<id>`, always against the digest the client read. `stale: true` closes a dead or
+  duplicate card and is never a veto (stamped `stale:account:<id>`); a card that is still the live request for its change
+  (one with a content key, and no successor) is the Reject it is, so it lands `rejected` as his account. The kernel's old approval addresses (`/`, `/approvals`, `/approvals/<id>`)
   redirect to the board.
 - **Front doors.** `public` (Caddy: all of 443 to the board, all of 8446 to the admin listener) and `tailscale` (the
   same two doors) pass these paths with no change.

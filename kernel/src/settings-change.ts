@@ -548,8 +548,10 @@ type SettingsDeps = {
   filed: (task: string) => boolean;
   write: (w: Write) => Promise<{ sha: string }>;
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
-  /** An agent's open kernel.apply on this task with this change's own content key (the in-flight guard): its card, never a second one. */
-  open?: (task: string, content: string) => { record: string; tier: number; state: string; sha: string } | undefined;
+  /** An agent's open kernel.apply on this task with this change's own content key (the in-flight guard): its card and the main it was written on, never a second one. */
+  open?: (task: string, content: string) => { record: string; tier: number; state: string; sha: string; base?: string } | undefined;
+  /** Closes an open card the same change supersedes (its base moved on): it can no longer land, so the change is filed on the new main. */
+  supersede?: (id: string, text: string) => boolean;
   /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
   proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
   /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
@@ -714,9 +716,12 @@ export function createSettingsChanges(d: SettingsDeps) {
   async function commitOne(repo: string, base: string, taskId: string, issue: Dict, typed: Change[], files: Map<string, string | null>, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
     // One open card per unchanged change: the same content key already waiting (review, owner, approved or claimed) is that
     // card, returned before a branch is written. A card whose own land failed is not open, so a refile after a real failure works.
+    // A card written on an older main can no longer land (the code host refuses a moved base): it is closed as superseded and the
+    // unchanged change is filed on the main this call read, so the caller gets a commit the owner can actually approve.
     if (requester && d.open) {
       const prior = d.open(taskId, changeContent(files));
-      if (prior) return { record: prior.record, tier: prior.tier, state: prior.state, sha: prior.sha };
+      if (prior && (!prior.base || prior.base === base)) return { record: prior.record, tier: prior.tier, state: prior.state, sha: prior.sha };
+      if (prior) d.supersede?.(prior.record, "superseded: the instance's main moved on, so this card could no longer land; the same change is filed on the new main");
     }
     const ident = String(issue.identifier ?? taskId).toLowerCase();
     // An agent may change settings more than once on its task: each change its own branch.

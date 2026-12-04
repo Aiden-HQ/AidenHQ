@@ -515,7 +515,9 @@ export function createApplyPlanner(h: {
     const raise = raises.length ? { ...raises[0]!, reason: raises.map((r) => r.reason).join("; ") } : undefined;
     const card = applyCard(full, details, identity.line);
     return {
-      args: full, targets: { diff: sha256(details), content: readDigest(c) }, content: changeContent(c.files.map((f) => [f, c.texts.head[f] ?? null])), card: card as unknown as Record<string, string>,
+      // `targets.base`: the main this plan read, so an in-flight guard can tell a card that can still land from one whose main
+      // moved on; `targets.content` stays the exact `readDigest` the land compares, and is never touched by the content key.
+      args: full, targets: { diff: sha256(details), content: readDigest(c), ...(c.base ? { base: c.base } : {}) }, content: changeContent(c.files.map((f) => [f, c.texts.head[f] ?? null])), card: card as unknown as Record<string, string>,
       ...(raise ? { raise } : {}),
       // The reviewer reads the roll-up as its own field, never as part of the change.
       ...(commits || reviewed ? { review: { ...(commits ? { productCommits: commits } : {}), ...(reviewed ? { diff: reviewed } : {}) } } : {}),

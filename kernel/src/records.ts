@@ -370,8 +370,12 @@ export function openRecords(file: string, now = () => new Date()) {
       // A successor is a later card of the same content that still stands: only then is this one genuinely dead, and only then
       // does a stale close keep its "not a no on the change" meaning. A card that is still the live request for its content is
       // the owner's ask, and a stale close of it is the reject it looks like — never "not a no on the change".
-      const superseded = Boolean(r.content) && Boolean(db.prepare("SELECT 1 FROM records WHERE rowid > (SELECT rowid FROM records WHERE id = ?) AND task = ? AND kind = ? AND content = ? AND state != 'cancelled' LIMIT 1").get(id, r.task, r.kind, String(r.content)));
-      const to: State = decision === "approve" ? "approved" : stale && superseded ? "stale" : "rejected";
+      // Only a card with a real content key names a successor. Without one (a card filed before content keys existed, or a kind
+      // that has none) a stale close can't tell a duplicate from the live card, so it stays the historical non-veto close: never
+      // a veto the owner didn't mean. It is stale, not rejected, and the plain reject is what records a no.
+      const keyed = Boolean(r.content) && r.content !== "?";
+      const superseded = keyed && Boolean(db.prepare("SELECT 1 FROM records WHERE rowid > (SELECT rowid FROM records WHERE id = ?) AND task = ? AND kind = ? AND content = ? AND state != 'cancelled' LIMIT 1").get(id, r.task, r.kind, String(r.content)));
+      const to: State = decision === "approve" ? "approved" : !stale ? "rejected" : keyed && !superseded ? "rejected" : "stale";
       // A genuine stale close keeps the `stale:` stamp (a close is never a veto or a tap); a coerced one is the owner's reject and
       // is stamped as him, so the veto binds and he is told it was a no.
       const stamp = to === "stale" ? (by.startsWith("stale:") ? by : `stale:${by}`) : by.replace(/^stale:/, "");

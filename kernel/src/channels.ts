@@ -82,8 +82,9 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
     CREATE INDEX IF NOT EXISTS channel_tokens_card ON channel_tokens (card, channel);
     CREATE TABLE IF NOT EXISTS channel_kv (k TEXT PRIMARY KEY, v TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS channel_noticed (card TEXT NOT NULL, digest TEXT NOT NULL, PRIMARY KEY (card, digest));
-    CREATE TABLE IF NOT EXISTS channel_noticed_content (task TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, PRIMARY KEY (task, kind, content));`);
+    CREATE TABLE IF NOT EXISTS channel_noticed_content (task TEXT NOT NULL, kind TEXT NOT NULL, content TEXT NOT NULL, card TEXT NOT NULL, PRIMARY KEY (task, kind, content));`);
   ensureColumns(db, "channel_tokens", { spent: "INTEGER" });
+  ensureColumns(db, "channel_noticed_content", { card: "TEXT NOT NULL DEFAULT ''" });
   // Today's chat being made, by its kv key: concurrent first messages of a day share one creation.
   const opening = new Map<string, Promise<any>>();
   const kv = { get: (k: string) => (db.prepare("SELECT v FROM channel_kv WHERE k = ?").get(k) as { v: string } | undefined)?.v, set: (k: string, v: string) => db.prepare("INSERT INTO channel_kv (k, v) VALUES (?, ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v").run(k, v) };
@@ -475,18 +476,23 @@ export function createChannels({ db, records, writes, once, board, owner, ownerT
       // A mark goes once its card stopped waiting (by the record's own state: the list holds only the newest 200).
       const gone = (db.prepare("SELECT card FROM channel_noticed").all() as { card: string }[]).filter((n) => records.get(n.card)?.state !== "owner").map((n) => n.card);
       if (gone.length) db.prepare("DELETE FROM channel_noticed WHERE card IN (SELECT value FROM json_each(?))").run(JSON.stringify(gone));
-      // One notice per change: a task + kind + content key is announced once, however many times it is refiled onto a new card.
-      // A kind with no content key keeps its card+digest history (channel_noticed, untouched for every other kind). A mark lives
-      // only while an owner card still waits for that content: once the change settles, a later legitimate request announces again.
-      db.prepare(`DELETE FROM channel_noticed_content WHERE NOT EXISTS (SELECT 1 FROM records r WHERE r.state = 'owner' AND r.task = channel_noticed_content.task AND r.kind = channel_noticed_content.kind AND r.content = channel_noticed_content.content)`).run();
-      const keyed = db.prepare("INSERT OR IGNORE INTO channel_noticed_content (task, kind, content) VALUES (?, ?, ?)");
+      // One notice per change: cards waiting together for one task + kind + content are announced once, however many are refiled,
+      // and a stale close that names its successor (the same change filed again) keeps the successor silent. The mark is dropped
+      // once the attempt it announced has ended: the card it named, and every successor it named in turn, left the owner. So a
+      // retry after a failed land announces again, never swallowed. A kind with no content key keeps its card+digest history
+      // (channel_noticed, untouched for every other kind).
+      for (const m of db.prepare("SELECT task, kind, content, card FROM channel_noticed_content").all() as { task: string; kind: string; content: string; card: string }[])
+        if (records.current(m.card)?.state !== "owner") db.prepare("DELETE FROM channel_noticed_content WHERE task = ? AND kind = ? AND content = ?").run(m.task, m.kind, m.content);
+      const keyed = db.prepare("INSERT OR IGNORE INTO channel_noticed_content (task, kind, content, card) VALUES (?, ?, ?, ?)");
       const mark = db.prepare("INSERT OR IGNORE INTO channel_noticed (card, digest) VALUES (?, ?)");
       return live.flatMap((r) => {
         const content = r.content && r.content !== "?" ? r.content : undefined;
-        if (content ? !keyed.run(r.task, r.kind, content).changes : !mark.run(r.id, r.digest).changes) return [];
+        if (content ? !keyed.run(r.task, r.kind, content, r.id).changes : !mark.run(r.id, r.digest).changes) return [];
         const identifier = r.identifier ?? r.task;
         const sentence = r.card.sentence.slice(0, 1000);
-        return [{ kind: "decision" as const, text: `Approval needed · ${identifier}: ${sentence}\nDecide it: ${url(r.id)}`, dedupe_key: content ? `change:${r.task}:${r.kind}:${content}` : `card:${r.id}:${r.digest}`, card: { id: r.id, identifier, sentence, url: url(r.id) } }];
+        // The key names the card: an announcement after an earlier attempt settled is a new message, not one the router's window
+        // holds back. Cards waiting together never reach here twice (the mark above has already taken the content).
+        return [{ kind: "decision" as const, text: `Approval needed · ${identifier}: ${sentence}\nDecide it: ${url(r.id)}`, dedupe_key: content ? `change:${r.task}:${r.kind}:${content}:${r.id}` : `card:${r.id}:${r.digest}`, card: { id: r.id, identifier, sentence, url: url(r.id) } }];
       });
     },
 
