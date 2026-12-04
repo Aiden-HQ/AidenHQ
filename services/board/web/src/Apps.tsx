@@ -46,15 +46,17 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
   async function file(text: string) {
     if (!builder || filing === "busy") return;
     setFiling("busy");
+    let identifier: string;
     try {
-      const { identifier } = await api.newChat(`New app: ${text}`, builder.key);
-      const fresh = (await api.apps()).builds?.find((b) => b.task === identifier);
-      void reload();
-      setFiling("");
-      go(fresh ? `#/apps/${fresh.name}` : `#/t/${identifier}`);
+      ({ identifier } = await api.newChat(`New app: ${text}`, builder.key));
     } catch (e) {
-      setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
+      return setFiling(`Couldn't ask the App builder: ${(e as Error).message}`);
     }
+    // Filed: whatever the lookup says, the request is open, so the owner lands on it (its Studio once the record exists).
+    const fresh = await api.apps().then((r) => r.builds?.find((b) => b.task === identifier), () => undefined);
+    void reload();
+    setFiling("");
+    go(fresh ? `#/apps/${fresh.name}` : `#/t/${identifier}`);
   }
 
   const text = q.trim();
@@ -70,7 +72,6 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
   };
   // Text that names an app opens it (Enter never files a build then); otherwise the new-app rows lead.
   const sections = !data ? [] : found.length ? [open, fresh] : [fresh, open];
-  const note = busy ? "Asking the App builder…" : filing ? <span className="lb-error" role="alert">{filing}</span> : undefined;
 
   const recent = lately(apps, builds);
   const empty = data && !data.error && !apps.length && !builds.length;
@@ -79,7 +80,8 @@ function Launcher({ data, error, admins, reload, onSignIn, go }: { data?: { apps
       <div className="apps-top">
         <h1>Apps</h1>
         <div className="apps-ask">
-          <LaunchBar label="Open or build an app" placeholder="Open an app, or describe a new one…" value={q} onChange={(v) => (setQ(v), filing && !busy && setFiling(""))} sections={sections} note={note} inputRef={input} />
+          <LaunchBar label="Open or build an app" placeholder="Open an app, or describe a new one…" value={q} onChange={(v) => (setQ(v), filing && !busy && setFiling(""))} sections={sections} inputRef={input} />
+          {busy ? <p className="apps-note" role="status">Asking the App builder…</p> : filing && <p className="apps-note apps-error" role="alert">{filing}</p>}
           {claude.panel}
         </div>
       </div>

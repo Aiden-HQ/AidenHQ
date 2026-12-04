@@ -215,9 +215,10 @@ function UseDesign({ build, pick, toast }: { build: BuildRow; pick?: string; toa
       setBusy(false);
     }
   };
+  // One decision: once a pick is sent the button stays done until the designer records it.
   return (
-    <Button variant="primary" disabled={!pick || busy || sent === pick} onClick={() => void go()}>
-      {sent === pick ? "Sent" : "Use this design"}
+    <Button variant="primary" disabled={!pick || busy || !!sent} onClick={() => void go()}>
+      {sent ? "Sent" : "Use this design"}
     </Button>
   );
 }
@@ -275,7 +276,9 @@ function doorNote(a: AppRow, secureCookies: boolean) {
 }
 
 function LivePane({ name, app, who, admins, details, setDetails }: { name: string; app?: AppRow; who: string; admins?: AppAdmins; details: boolean; setDetails: (on: boolean) => void }) {
-  const [noShot, setNoShot] = useState(false);
+  // The address that failed (no screenshot yet): a newer screenshot has a new address, which loads again.
+  const shot = `/api/apps/${name}/shot${app?.shot_at ? `?at=${app.shot_at}` : ""}`;
+  const [failed, setFailed] = useState("");
   const s = app && appStatus(app);
   const note = app && doorNote(app, keepsSecureCookies());
   const toggle = <button type="button" className="link-btn" onClick={() => setDetails(!details)}>{details ? "Back to the app" : "Details: deploys, logs, access"}</button>;
@@ -293,10 +296,10 @@ function LivePane({ name, app, who, admins, details, setDetails }: { name: strin
         {note && <Banner tone="warn">{note}</Banner>}
         {details && app ? (
           <AppDetails a={app} admins={admins} />
-        ) : noShot ? (
+        ) : failed === shot ? (
           <EmptyState>No screenshot yet. It shows here after the App builder checks the app live.</EmptyState>
         ) : (
-          <img className="studio-live-shot" src={`/api/apps/${name}/shot${app?.shot_at ? `?at=${app.shot_at}` : ""}`} alt={`${titleOf(app ?? { name })}, as it looked when last checked`} onError={() => setNoShot(true)} />
+          <img className="studio-live-shot" src={shot} alt={`${titleOf(app ?? { name })}, as it looked when last checked`} onError={() => setFailed(shot)} />
         )}
       </div>
     </>

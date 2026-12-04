@@ -4,10 +4,10 @@ import "./launch-bar.css";
 // The one bar at the top of a launcher page (Apps): type to filter what's there, or to start something new. Its rows open under
 // it in sections; the arrow keys move between rows and Enter runs the highlighted one (the first, unless moved).
 
-export type LaunchRow = { key: string; icon: ReactNode; title: ReactNode; sub?: ReactNode; run: () => void; disabled?: boolean };
+type LaunchRow = { key: string; icon: ReactNode; title: ReactNode; sub?: ReactNode; run: () => void; disabled?: boolean };
 export type LaunchSection = { label: string; rows: LaunchRow[]; empty?: ReactNode };
 
-export function LaunchBar({ label, placeholder, value, onChange, sections, note, inputRef }: { label: string; placeholder: string; value: string; onChange: (v: string) => void; sections: LaunchSection[]; /** A line under the rows: progress or an error. */ note?: ReactNode; inputRef?: React.RefObject<HTMLInputElement | null> }) {
+export function LaunchBar({ label, placeholder, value, onChange, sections, inputRef }: { label: string; placeholder: string; value: string; onChange: (v: string) => void; sections: LaunchSection[]; inputRef?: React.RefObject<HTMLInputElement | null> }) {
   const [open, setOpen] = useState(false);
   const [at, setAt] = useState(0);
   const box = useRef<HTMLDivElement>(null);
@@ -44,6 +44,8 @@ export function LaunchBar({ label, placeholder, value, onChange, sections, note,
           onChange={(e) => (onChange(e.target.value), setOpen(true))}
           onFocus={() => setOpen(true)}
           onKeyDown={(e) => {
+            // An input method's Enter commits its candidate, never a row.
+            if (e.nativeEvent.isComposing) return;
             if (e.key === "Escape") return value ? onChange("") : e.currentTarget.blur();
             if (!shown || !rows.length) return;
             if (e.key === "ArrowDown" || e.key === "ArrowUp") {
@@ -83,7 +85,6 @@ export function LaunchBar({ label, placeholder, value, onChange, sections, note,
               )) : <div className="lb-empty">{s.empty}</div>}
             </div>
           ))}
-          {note && <div className="lb-note" role="status">{note}</div>}
         </div>
       )}
     </div>

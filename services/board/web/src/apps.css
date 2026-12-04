@@ -157,3 +157,5 @@
   .apps-deploy { grid-template-columns: minmax(0, 1fr) auto; row-gap: 2px; padding: 9px 14px; }
   .apps-deploy-by { grid-column: 1; }
 }
+.apps-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.apps-error { color: var(--bad-text); }
