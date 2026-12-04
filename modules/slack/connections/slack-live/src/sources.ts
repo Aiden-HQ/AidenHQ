@@ -418,8 +418,9 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
 
   // Threads an earlier pass couldn't read are retried every pass, whether or not their channel is due; a thread that still fails stays listed.
   // A channel's history line is saved as `<scope>:from` when a read starts with no cursor (its first, or after it was skipped):
-  // what existed then is history, even when Slack lists it late. A channel read before lines existed gets its cursor less the overlap.
-  const lineOf = (scope: string, cursor: string | null | undefined) => synced.get(`${scope}:from`)?.cursor ?? (cursor ? tsAt(Number(cursor) * 1000 - LATE_WINDOW_MS) : undefined);
+  // what existed then is history, even when Slack lists it late. A channel read before lines existed gets its last read less the
+  // overlap (not its cursor: a quiet channel's newest message can be weeks old, and the replies under it were never all stored).
+  const lineOf = (scope: string) => { const st = synced.get(scope); return synced.get(`${scope}:from`)?.cursor ?? (st?.cursor ? tsAt(st.syncedAt - LATE_WINDOW_MS) : undefined); };
   const due = new Set(todo.map((c) => c.id));
   const typeById = new Map(convs.map((c) => [c.id, c.type]));
   let retriedChannels = 0;
@@ -431,7 +432,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const left: string[] = [];
     for (const ts of st.cursor.split(",").filter(Boolean)) {
       try {
-        await readThread(id, typeById.get(id), ts, undefined, Number(lineOf(`${chan}${id}`, synced.get(`${chan}${id}`)?.cursor) ?? Infinity), new Set());
+        await readThread(id, typeById.get(id), ts, undefined, Number(lineOf(`${chan}${id}`) ?? Infinity), new Set());
       } catch (err) {
         const msg = String((err as Error)?.message ?? err);
         if (PERMANENT.test(msg)) { // the channel is unreadable for good (left, archived): its pending threads are dropped, not retried forever
@@ -460,7 +461,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const seen = new Set<string>();
     const threads = new Set<string>();
     const readFrom = tsAt(Date.now()); // messages newer than the reads began (live arrivals) aren't in `seen`, and aren't tombstoned
-    const line = st.cursor ? lineOf(scope, st.cursor)! : tsAt(now);
+    const line = st.cursor ? lineOf(scope)! : tsAt(now);
     if (synced.get(`${scope}:from`)?.cursor !== line) await store.saveScope(`${scope}:from`, line);
     for await (const m of pages(api, "conversations.history", { channel: id, oldest }, "messages")) {
       seen.add(m.ts);

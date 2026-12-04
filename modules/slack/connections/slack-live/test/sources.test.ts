@@ -229,4 +229,19 @@ describe("src_slack", () => {
     await gapSync(store, api, A, 100_060_000 + 7_200_000, undefined, undefined, forward, undefined, undefined, true);
     expect(read).not.toContain("100.0"); // once per start
   });
+
+  it("a channel read before history lines existed takes its last read as its line, not its weeks-old cursor", async () => {
+    const { store, scopes } = fakeStore();
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "quiet", is_channel: true }] };
+      if (method === "conversations.replies") return { ok: true, messages: p.ts === "100.0" ? [{ ts: "100.0", text: "parent", user: "U1" }, { ts: "50000.0", text: "never stored", user: "U2", thread_ts: "100.0" }, { ts: "2000000.0", text: "during the outage", user: "U3", thread_ts: "100.0" }] : [] };
+      return { ok: true, members: [], messages: [] };
+    };
+    scopes.set("T1:channel:C1", { baselined: true, cursor: "100.0", syncedAt: 1_000_000_000 }); // quiet since ts 100, last read at 1,000,000 s
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: "100.0" });
+    const sent: any[] = [];
+    await gapSync(store, api, A, 2_000_000_000, undefined, undefined, async (e) => void sent.push(e), undefined, undefined, true);
+    expect(sent.map((e) => e.text)).toEqual(["during the outage"]);
+    expect(scopes.get("T1:channel:C1:from")?.cursor).toBe("992800.000000");
+  });
 });
