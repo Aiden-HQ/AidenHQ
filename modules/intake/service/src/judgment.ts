@@ -23,20 +23,23 @@ export function createJudgment(store: Store) {
   const q = (sql: string) => store.db.prepare(sql);
   const wake = (batch: string, n: number, announce: number, at: number) =>
     store.enqueue("event", `event:jb:${batch}:${announce}`, { connection: "intake", resource: "queue", kind: "judgment", id: announce ? `jb:${batch}:${announce}` : `jb:${batch}`, data: { batch, items: n } }, at);
-  /** When the conversation's owner wrote after `at`, from the queued rows' own refs: the answer that makes an ask stale. */
-  const answeredAfter = (conv: string, at: number, times: Map<string, number[]>): string | undefined => {
+  /**
+   * When the conversation's owner wrote after the item, from the queued rows' own refs: the answer that makes an ask stale.
+   * One ingest pass gives every event the same `at`, so the log's seq breaks the tie and orders what was drained together.
+   */
+  const answeredAfter = (conv: string, self: { at: number; seq: number }, times: Map<string, [number, number][]>): string | undefined => {
     let list = times.get(conv);
     if (!list) {
       list = [];
       for (const r of q("SELECT refs FROM pending WHERE conv = ?").all(conv) as { refs: string }[]) {
         const e = JSON.parse(r.refs) as Ev;
         const t = e.at ? Date.parse(e.at) : NaN;
-        if (fromOwner(e) && Number.isFinite(t)) list.push(t);
+        if (fromOwner(e) && Number.isFinite(t)) list.push([t, e.seq ?? -1]);
       }
       times.set(conv, list);
     }
-    const later = list.filter((t) => t > at);
-    return later.length ? new Date(Math.max(...later)).toISOString() : undefined;
+    const later = list.filter(([t, seq]) => t > self.at || (t === self.at && seq > self.seq));
+    return later.length ? new Date(Math.max(...later.map(([t]) => t))).toISOString() : undefined;
   };
 
   return {
@@ -71,13 +74,13 @@ export function createJudgment(store: Store) {
       if (!b) return { batch: null, items: [], done: true };
       const rows = q("SELECT rowid AS r, * FROM pending WHERE batch = ? AND state = 'offered' AND rowid > ? ORDER BY rowid").all(b, after) as (Pending & { r: number })[];
       const items: Record<string, unknown>[] = [];
-      const ownerTimes = new Map<string, number[]>();
+      const ownerTimes = new Map<string, [number, number][]>();
       let chars = 0, next = after;
       for (const row of rows) {
         const ev = JSON.parse(row.refs) as Ev;
         const m = q("SELECT task FROM markers WHERE conv = ? AND open = 1").get(row.conv) as { task: string } | undefined;
         const own = ev.at ? Date.parse(ev.at) : NaN;
-        const answered_at = Number.isFinite(own) ? answeredAfter(row.conv, own, ownerTimes) : undefined;
+        const answered_at = Number.isFinite(own) ? answeredAfter(row.conv, { at: own, seq: ev.seq ?? -1 }, ownerTimes) : undefined;
         const item = { item: row.id, conversation: row.conv, connection: ev.connection, resource: ev.resource, kind: ev.kind, author: ev.author, author_name: ev.author_name, at: ev.at,
           url: ev.url, thread: ev.thread, labels: ev.labels, data: ev.data, from_owner: ev.from_owner, truncated: ev.truncated, text: ev.text, ...(answered_at ? { answered: true, answered_at } : {}), ...(m ? { open_task: m.task } : {}) };
         const n = JSON.stringify(item).length;
@@ -92,7 +95,7 @@ export function createJudgment(store: Store) {
     decide(decisions: Decision[], now: number) {
       return store.tx(() => {
         const out = { decided: 0, already: [] as string[], unknown: [] as string[] };
-        const ownerTimes = new Map<string, number[]>();
+        const ownerTimes = new Map<string, [number, number][]>();
         for (const d of decisions) {
           const row = q("SELECT * FROM pending WHERE id = ?").get(d.item) as Pending | undefined;
           if (!row) { out.unknown.push(d.item); continue; }
@@ -101,12 +104,14 @@ export function createJudgment(store: Store) {
           const ev = JSON.parse(row.refs) as Ev;
           // An ask the owner already answered in the thread files nothing: the routine's `owner` outcome is recorded as `nothing`.
           const own = ev.at ? Date.parse(ev.at) : NaN;
-          const stale = d.outcome === "owner" && Number.isFinite(own) && answeredAfter(row.conv, own, ownerTimes) !== undefined;
+          const stale = d.outcome === "owner" && Number.isFinite(own) && answeredAfter(row.conv, { at: own, seq: ev.seq ?? -1 }, ownerTimes) !== undefined;
           const kept = stale ? "nothing" as const : d.outcome;
           const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
           for (const k of keysOf(ev)) q("INSERT INTO decisions (key, outcome, at, item) VALUES (?, ?, ?, ?)").run(k.key, outcome, now, d.item);
           // A task handed to a teammate is theirs: its conversation isn't noted on (a follow-up is judged).
           if (!stale && d.task && kept !== "agent") store.putMarker({ conv: row.conv, task: d.task, key: keysOf(ev)[0]?.key ?? null, name: keysOf(ev)[0]?.name ?? null, author: ev.author ?? null, ...(ev.connection === "google_workspace" ? { account: ev.resource } : {}) }, now);
+          // The routine files a task before it decides: one created for an ask answered since is closed, never left open untracked.
+          if (stale && d.task) store.enqueue("close", `close:${d.task}:${d.item}`, { task: d.task, status: "done", body: "Answered in its conversation before this task was filed." }, now);
           store.count(`decided:${kept}`, now);
           out.decided++;
         }

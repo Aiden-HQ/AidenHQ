@@ -366,9 +366,28 @@ test("a root ask the owner answered in its thread is marked answered and files n
   assert.equal(byItem.get(`slack:${open.id}`)!.answered, undefined, "an ask with no later owner message is not answered");
   // The routine still decides as today; the answered item's `owner` outcome is recorded as nothing and files nothing.
   const rootItem = String(byItem.get(`slack:${root.id}`)!.item);
-  assert.deepEqual(j.decide([{ item: rootItem, outcome: "owner", task: "00000000-0000-4000-8000-000000000001" }], T0 + COALESCE_MS + 2), { decided: 1, already: [], unknown: [] });
-  assert.equal(outbox(s).filter((o) => o.op === "file").length, 0, "no owner task from an answered ask");
+  // The routine files before it decides: a task created for the answered ask is closed, not left open and untracked.
+  const task = "00000000-0000-4000-8000-000000000001";
+  assert.deepEqual(j.decide([{ item: rootItem, outcome: "owner", task }], T0 + COALESCE_MS + 2), { decided: 1, already: [], unknown: [] });
+  const writes = outbox(s);
+  assert.equal(writes.filter((o) => o.op === "file").length, 0, "no owner task from an answered ask");
+  assert.deepEqual(writes.filter((o) => o.op === "close").map((o) => [o.body.task, o.body.status]), [[task, "done"]]);
   assert.equal(s.marker("slack:C9:1790000000.000100"), undefined, "and no marker for a task never filed");
   const decided = s.db.prepare("SELECT outcome FROM decisions WHERE item = ?").all(rootItem) as { outcome: string }[];
   assert.deepEqual(decided.map((d) => d.outcome), ["nothing", "nothing"], "each narrow key records the settled outcome");
+});
+
+// One ingest pass gives every event the same `at`: the log's seq still orders a root ask before the owner's reply, and an
+// unanswered ask in another conversation is not affected.
+test("a root ask and its owner reply drained in one ingest pass are still ordered by seq", () => {
+  const s = fresh();
+  const at = "2026-12-02T16:37:38Z";
+  const root: Ev = { connection: "slack", resource: "C10", id: "C10:1.1", kind: "message", author: "U_DANA", at, seq: 100, text: "Approve?" };
+  const reply: Ev = { connection: "slack", resource: "C10", id: "C10:1.2", kind: "message", author: "U_OWNER", thread: "1.1", from_owner: true, at, seq: 101, text: "Approved." };
+  const own: Ev = { connection: "slack", resource: "C10", id: "C10:2.1", kind: "message", author: "U_OWNER", at, seq: 102, text: "Late thought." };
+  settlePage(s, [root, reply, own], 3, () => ctx(s), T0);
+  const j = createJudgment(s);
+  const items = new Map(j.items(j.cut(T0 + COALESCE_MS + 1)[0], 0).items.map((i) => [String(i.item), i]));
+  assert.equal(items.get(`slack:${root.id}`)!.answered, true, "the earlier seq is answered by a later owner event");
+  assert.equal(items.get(`slack:${own.id}`)!.answered, undefined, "the latest owner event has no later owner event");
 });
