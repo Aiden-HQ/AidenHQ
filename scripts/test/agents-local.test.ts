@@ -71,6 +71,10 @@ test("a local agent compiles like today's instance agent, with no trial", () => 
 
 test("local agents are validated like module agents, and can't take a module agent's key", () => {
   assert.throws(() => compile(product, withAgents({ x: { yaml: { connections: { nope: "read" } } } })), /x: grant to nope, which is not enabled/);
+  // `name?` no module declares is a connection the owner adds on the board: kept for the kernel, in the grant's own shape.
+  const board = compile(product, withAgents({ x: { yaml: { connections: { "acme_api?": "write", "acme_crm?": ["search"] } } } })).paperclip.agents.x;
+  assert.deepEqual([board.listed, board.enabled_tools.acme_api], [{ acme_api: "write", acme_crm: ["search"] }, undefined]);
+  assert.throws(() => compile(product, withAgents({ x: { yaml: { isolation: "untrusted", connections: { "acme_api?": "write" } } } })), /may only read acme_api/);
   assert.throws(() => compile(product, withAgents({ architect: {} })), /duplicate agent: architect/);
   assert.throws(() => compile(product, withAgents({ x: { yaml: { budget: 10 } } })), /agent x: budget is gone: one install limit/);
   assert.throws(() => compile(product, withAgents({ x: { yaml: { reports_to: "nobody" } } })), /x: reports_to nobody, which is not enabled/);

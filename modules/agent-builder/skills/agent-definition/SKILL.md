@@ -20,7 +20,8 @@ Start from the closest template in `modules/agent-builder/templates/` (its `READ
   "Teammates") plus a `face` kit spec you propose (`{ hair, accessory, body, skin, hair_color, palette }`, enums in
   `docs/configuration.md` "teammate"). An agent only other agents hand work to has none and stays hidden staff.
 - **Grants** (`connections:`): the smallest set that does the job, from `fleet_catalog` connection names only, written
-  `<connection>: read` or `<connection>: write`; name single tools only when sure (the build fails on a wrong one, and you
+  `<connection>: read` or `<connection>: write` (a connection the owner added on the board, `fleet_catalog`'s
+  `board_connections`, as its `grant_as`: `myapi?: read`); name single tools only when sure (the build fails on a wrong one, and you
   fix it). The AI reviewer reads the grants when the change applies.
 - **Handbook** (`AGENTS.md`), standing-orders shape: one opening paragraph (who it serves, what it owns and doesn't),
   security rules (only what is specific to it: every handbook carries the shared untrusted-text rule), tools, **triggers**

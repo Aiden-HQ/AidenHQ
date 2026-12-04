@@ -29,6 +29,7 @@ import { compilePoints } from "./compiler/points.ts";
 import { checkAppSources, sourceSecret, warehouseWriters } from "./compiler/warehouse.ts";
 import { APPS_FILE, appsOf, convertFeedback, feedbackRoutine, homesOf, moduleFor, OWNER_FIELDS, splitApp } from "./compiler/apps-move.ts";
 import { gateMode } from "../kernel/src/gates.ts";
+import { NAME as LISTED_NAME } from "../kernel/src/listed-connections.ts";
 import { oldShape, validate as validateShip } from "../modules/ship/service/src/settings.ts";
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
@@ -226,7 +227,7 @@ export function grantEntry(key: string, a: Obj, routines: Obj = {}) {
   const own = Object.entries(routines).filter(([, r]: [string, Obj]) => runs(r) && (r.model || r.reasoning_effort || r.tools));
   return {
     // The module that declares it: a module's code works the tasks its own agents made (kernel modtasks.ts).
-    name: a.name, ...(a.module ? { module: a.module } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
+    name: a.name, ...(a.module ? { module: a.module } : {}), ...(a.listed ? { listed: a.listed } : {}), models, graded: a.graded === true, ...(a.jobcaps?.length ? { jobcaps: a.jobcaps } : {}), ...(a.feedback_for ? { feedback_for: a.feedback_for } : {}),
     profile: a.profile ?? "crew", ...(a.reports_to ? { reports_to: a.reports_to } : {}), ...(a.engine ? { engine: a.engine } : {}), ...(a.engines ? { engines: a.engines } : {}), ...(a.model ? { model: a.model.replace(/^openrouter\//, "") } : {}), ...(a.reasoning_effort ? { effort: a.reasoning_effort } : {}),
     max_parallel: a.max_parallel ?? 1, ...(a.web_search ? { web_search: a.web_search } : {}), ...(own.length ? { routines: Object.fromEntries(own.map(([k, r]) => [k, { ...(r.model ? { model: r.model.replace(/^openrouter\//, "") } : {}), ...(r.reasoning_effort ? { effort: r.reasoning_effort } : {}), ...(r.tools ? { tools: r.tools, ...(r.web ? { web: true } : {}) } : {}) }])) } : {}),
     ...(a.team ? { team: { name: a.team.name, members: a.team.members, weights: a.team.weights } } : {}),
@@ -1278,18 +1279,32 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     a.connections = conns;
   }
+  // A connection no module declares may be one the owner added from the board's form: `name?` is then kept for the kernel to resolve.
+  const declaredConnections = new Set([...all.values()].flatMap((m) => Object.keys(m.def.connections ?? {})));
+  const runtimeConnection = (name: string) => LISTED_NAME.test(name) && !declaredConnections.has(name);
   for (const [key, a] of Object.entries<Obj>(paperclip.agents)) {
     a.profile ??= "crew";
     if (a.reports_to && !paperclip.agents[a.reports_to]) fail(`${key}: reports_to ${a.reports_to}, which is not enabled`);
     // A role written `id?` is held only while the module declaring it is enabled (like an optional grant `connection?`).
     a.roles = (a.roles ?? []).filter((r: string) => !String(r).endsWith("?") || roleOwner[r.slice(0, -1)]).map((r: string) => String(r).replace(/\?$/, ""));
     const tools: Obj = {};
+    const untrusted = a.isolation === "untrusted" || all.get(a.module)?.def.isolation === "untrusted";
+    // Only the grants below make `listed`: a manifest's own field would grant past the checks.
+    if (a.listed !== undefined) fail(`${key}: listed is compiled from \`name?\` grants, never written`);
+    const listed: Obj = {};
     for (const [raw, grant] of Object.entries<any>(a.connections ?? {})) {
       const name = raw.replace(/\?$/, "");
       const c = paperclip.mcp_servers[name];
       if (!c) {
+        // A connection the owner added on the board (kernel/src/listed-connections.ts), granted with the same read | write | [tools].
+        if (raw.endsWith("?") && runtimeConnection(name)) {
+          if (!(grant === "read" || grant === "write" || (Array.isArray(grant) && grant.length && grant.every((t) => typeof t === "string")))) fail(`${key}: grant to ${name} must be read, write or a list of tools`);
+          if (untrusted && grant !== "read") fail(`${key}: an untrusted module's agent may only read ${name} (a connection added on the board)`);
+          listed[name] = grant;
+          continue;
+        }
         if (raw.endsWith("?")) continue;
-        fail(`${key}: grant to ${name}, which is not enabled (enable its module, or write "${name}?" to make the grant optional)`);
+        fail(`${key}: grant to ${name}, which is not enabled (enable its module, or write "${name}?" to make the grant optional; "${name}?" also names a connection added on the board)`);
       }
       const all = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
       const list = grant === "read" ? readTools(c) : grant === "write" ? [...readTools(c), ...c.tools.write] : Array.isArray(grant) ? grant : fail(`${key}: grant to ${name} must be read, write or a list of tools`);
@@ -1303,6 +1318,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       if (!tools[c]?.includes(tool)) tools[c] = [...(tools[c] ?? []), tool];
     }
     delete a.connections;
+    if (Object.keys(listed).length) a.listed = listed;
     if (a.jobcaps != null) {
       if (!Array.isArray(a.jobcaps)) fail(`${key}: jobcaps is a list of jobcap ids`);
       const ids: string[] = [];
@@ -1636,7 +1652,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const graders = Object.entries<Obj>(kernelModules.modules).filter(([, m]) => (m.roles ?? []).includes("kernel.grader")).map(([n]) => n);
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
-  paperclip.apps = appPrincipals(apps, paperclip);
+  paperclip.apps = appPrincipals(apps, paperclip, runtimeConnection);
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
   return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
@@ -1796,10 +1812,16 @@ export function callsOf(name: string, def: Obj, paperclip: Obj, token: string): 
 }
 
 /** `calls:` (connection -> [tools]) checked against the enabled connections: each a tagged tool (`conn?` dropped while nothing serves it); for an app, each one its connection lets apps call (`tools.app`, else all). */
-function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false): Record<string, string[]> | undefined {
+function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false, runtime: (name: string) => boolean = () => false): Record<string, string[]> | undefined {
   const out: Record<string, string[]> = {};
   for (const [raw, tools] of Object.entries<unknown>(calls)) {
     const conn = raw.replace(/\?$/, ""), c = paperclip.mcp_servers?.[conn];
+    if (!c && raw.endsWith("?") && runtime(conn)) {
+      // A connection the owner added on the board: its tools are checked by the kernel's proxy on each call.
+      if (!Array.isArray(tools) || !tools.length || tools.some((t) => typeof t !== "string")) fail(`${at}.${conn} is a list of its tools`);
+      out[conn] = [...(tools as string[])];
+      continue;
+    }
     if (!c) { if (raw.endsWith("?")) continue; fail(`${at}.${conn}: no enabled module serves that connection`); }
     const tagged = [...c.tools.read, ...c.tools.write, ...(c.tools.destructive ?? [])];
     if (!Array.isArray(tools) || !tools.length || tools.some((t) => !tagged.includes(t))) fail(`${at}.${conn} is a list of its tools (${tagged.slice(0, 6).join(", ")}…)`);
@@ -1812,11 +1834,11 @@ function checkedCalls(at: string, calls: Obj, paperclip: Obj, app = false): Reco
 }
 
 /** Apps as callers (kernel/src/app-principal.ts): each app's owning agent (its app task is that agent's, setup.ts) and the connection tools its own code calls as the app. */
-function appPrincipals(list: Obj[], paperclip: Obj): Obj {
+function appPrincipals(list: Obj[], paperclip: Obj, runtime: (name: string) => boolean): Obj {
   const out: Obj = {};
   for (const a of list) {
     if ((a.connects ?? []).includes("paperclip")) fail(`app ${a.name}: connects: paperclip is gone (apps never join the backplane); its code calls Aiden's connections with calls: instead`);
-    const calls = a.calls == null ? undefined : checkedCalls(`app ${a.name}: calls`, a.calls, paperclip, true);
+    const calls = a.calls == null ? undefined : checkedCalls(`app ${a.name}: calls`, a.calls, paperclip, true, runtime);
     if (!paperclip.agents?.[a.owner]) {
       if (calls) fail(`app ${a.name}: calls needs its owner ${a.owner} to be an enabled agent (the app's writes are filed on that agent's app task)`);
       continue;

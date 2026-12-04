@@ -117,7 +117,7 @@ interface Terminals {
 const PATH = /^\/sessions\/([\w-]{1,64})\/([A-Za-z0-9_-]{20,400}\.[A-Za-z0-9_-]{43})\/(term)(\/.*)?$/;
 export const isSessionPath = (pathname: string) => PATH.test(pathname);
 /** A path for the logs: a session path's token is a credential, so it never reaches one. */
-export const loggedPath = (pathname: string) => pathname.replace(/^(\/sessions\/[\w-]{1,64}\/)[^/]+(\/)/, "$1[token]$2");
+export const loggedPath = (pathname: string) => pathname.replace(/^(\/sessions\/[\w-]{1,64}\/)[^/]+(\/)/, "$1[token]$2").replace(/^\/mcp\/files\/.*/, "/mcp/files/[token]");
 
 export class SessionError extends Error {
   constructor(public status: number, message: string) {

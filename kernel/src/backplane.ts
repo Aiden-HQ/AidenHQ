@@ -198,7 +198,7 @@ export const ROUTES = [
   { method: "POST", path: "/v1/library/install", auth: "board" },
   { method: "POST", path: "/v1/modules/propose", auth: "board" },
   { method: "GET", path: "/v1/modules/base", auth: "board" },
-  { method: "POST", path: "/v1/modules/app-files", auth: "board" },
+  { method: "POST", path: "/v1/modules/app-start", auth: "board" },
   { method: "POST", path: "/v1/modules/share/preview", auth: "board" },
   { method: "POST", path: "/v1/modules/share", auth: "board" },
   { method: "POST", path: "/v1/validate", auth: "board" },
@@ -404,7 +404,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
     /** The Library (settings-change.ts): an entry's install plan, and the owner's install bound to it. */
     libraryPlan?: (entry: unknown, settings?: unknown) => Promise<unknown>; install?: (task: unknown, b: Record<string, unknown>, credential?: unknown) => Promise<unknown>;
     /** The owner's Claude's module proposal (settings-change.ts proposeModule): files a kernel.apply the AI reviewer decides. */
-    proposeModule?: (task: unknown, b: unknown, credential?: unknown) => Promise<unknown>; head?: () => Promise<string>; appFiles?: (repo: unknown, path?: unknown) => Promise<unknown> };
+    proposeModule?: (task: unknown, b: unknown, credential?: unknown) => Promise<unknown>; head?: () => Promise<string>; appStart?: (repo: unknown) => Promise<unknown> };
   /** A local module's app service image, built in a build box (main.ts appBuild over local-images.ts ensureContextImage). */
   appBuild?: (b: Record<string, unknown>) => Promise<{ image: string }>;
   /** Hosted: an app service image built by Cloud Build from the context the caller sent (main.ts over local-images.ts ensureUploadedImage). */
@@ -912,11 +912,11 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           // The owner reads why: the plan's refusal, a moved plan (409), the code host's or the filing's answer.
           try { return send(res, 200, await (hit!.path === "/v1/library/install" ? settingsChange.install(b.task, b, b.credential) : settingsChange.libraryPlan(b.entry, b.settings))); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }
-        case "POST /v1/modules/app-files": {
+        case "POST /v1/modules/app-start": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
-          if (!settingsChange?.appFiles) throw fail(503, "unavailable", "settings changes are off");
-          const b = await json(req, 100_000);
-          try { return send(res, 200, await settingsChange.appFiles(b.repo, b.path)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 500)); }
+          if (!settingsChange?.appStart) throw fail(503, "unavailable", "settings changes are off");
+          const b = await json(req, 10_000);
+          try { return send(res, 200, await settingsChange.appStart(b.repo)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 500)); }
         }
         case "GET /v1/modules/base": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
@@ -926,7 +926,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         case "POST /v1/modules/propose": {
           if (!isBoard(req)) throw fail(401, "unauthorized", "the board's key is required");
           if (!settingsChange?.proposeModule) throw fail(503, "unavailable", "settings changes are off");
-          const b = await json(req, 1_200_000);
+          // A new app's whole tree as text (module-proposal.ts PROPOSAL_LIMITS: 0.8 MB of module, 4 MB of app), JSON-escaped.
+          const b = await json(req, 12_000_000);
           // The owner's Claude reads why: the proposal's refusal, the compile's, the code host's or the filing's answer.
           try { return send(res, 200, await settingsChange.proposeModule(b.task, b, b.credential)); } catch (e) { throw fail((e as { status?: number }).status ?? 502, "refused", String((e as Error).message).slice(0, 1000)); }
         }

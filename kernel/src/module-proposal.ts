@@ -10,15 +10,17 @@ const refuse = (msg: string): never => {
   throw new ProposalRefused(msg);
 };
 
-/** The code hosts' own bounds (an apply: 200 files, 1 MB a file) held under the owner MCP's 1 MB request. */
-const PROPOSAL_LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000 };
+/** The module: the code hosts' own bounds for an apply (200 files, 1 MB a file). The app: its repository's whole tree (a new app's
+ * starter is about 0.5 MB), which the kernel reduces to a change set before anything is filed. */
+const PROPOSAL_LIMITS = { files: 200, file: 400_000, total: 800_000, plan: 8_000, appFiles: 1_000, appTotal: 4_000_000 };
 const MODULE_NAME = /^[a-z0-9][a-z0-9-]{0,40}$/;
 const BASE = /^[0-9a-f]{40}$/;
 const APP_PATH = /^(?!.*(^|\/)\.{1,2}(\/|$))(?!\.git(\/|$))[\w.-]+(\/[\w.-]+)*$/;
 /** Text only: no NUL or other control characters but tab, newline and carriage return. */
 const TEXT = /^[^\x00-\x08\x0b\x0c\x0e-\x1f\x7f]*$/;
 
-export type Proposal = { name: string; base: string; files: Record<string, string>; plan: string; appFiles?: Record<string, string>; appDelete?: string[]; appBase?: string };
+/** `appFiles`: the app's whole tree, by path in its own repository; `appBase`: the commit its download came from (build_kit's app_base). */
+export type Proposal = { name: string; base: string; files: Record<string, string>; plan: string; appFiles?: Record<string, string>; appBase?: string };
 
 /** The proposal as sent, or why not. Paths are relative to `modules/<name>/`; every one must be a file an apply may land. */
 export function checkProposal(b: unknown): Proposal {
@@ -44,37 +46,34 @@ export function checkProposal(b: unknown): Proposal {
   if (total > PROPOSAL_LIMITS.total) refuse(`files: ${total} characters in all, over ${PROPOSAL_LIMITS.total}`);
   // An app's code (its own repository, which github.publish_app writes): any path a repo may hold, text only, no credential.
   let appFiles: Record<string, string> | undefined;
-  let appDelete: string[] | undefined;
   let appBase: string | undefined;
-  if (p.app_delete !== undefined) {
-    appDelete = Array.isArray(p.app_delete) && p.app_delete.length <= PROPOSAL_LIMITS.files && p.app_delete.every((x) => typeof x === "string" && APP_PATH.test(x) && x.length <= 300) ? (p.app_delete as string[]) : refuse(`app_delete: up to ${PROPOSAL_LIMITS.files} paths in the app's repository`);
-  }
-  if (p.app_base !== undefined) appBase = typeof p.app_base === "string" && BASE.test(p.app_base) ? p.app_base : refuse("app_base: the 40-character head commit of the app's repository you read");
-  if ((appDelete || appBase) && p.app_files === undefined) p.app_files = {};
+  if (p.app_base !== undefined) appBase = typeof p.app_base === "string" && BASE.test(p.app_base) ? p.app_base : refuse("app_base: the 40-character commit build_kit named for the app/ folder");
+  if (appBase && p.app_files === undefined) refuse("app_base: the upload holds no app/ folder");
+  if (!appBase && p.app_files !== undefined) refuse("app_base: the commit build_kit named for the app/ folder it downloaded");
   if (p.app_files !== undefined) {
     const af = p.app_files && typeof p.app_files === "object" && !Array.isArray(p.app_files) ? (p.app_files as Record<string, unknown>) : refuse("app_files: a map of path (in the app's repository) to text");
     const apaths = Object.keys(af);
-    if ((!apaths.length && !appDelete?.length) || apaths.length > PROPOSAL_LIMITS.files) refuse(`app_files: one to ${PROPOSAL_LIMITS.files} files (or app_delete paths)`);
+    if (!apaths.length || apaths.length > PROPOSAL_LIMITS.appFiles) refuse(`app/: one to ${PROPOSAL_LIMITS.appFiles} files`);
     let atotal = 0;
     for (const rel of apaths) {
       const text = af[rel];
-      if (rel.includes("\\") || rel.length > 300 || !APP_PATH.test(rel)) refuse(`app_files ${rel.slice(0, 120)}: not a file path of a repository (a relative path of plain names; no .git, no .. segments)`);
-      if (/(^|\/)\.(env|npmrc|netrc)/.test(rel)) refuse(`app_files ${rel}: a file that holds secrets is never proposed`);
-      if (typeof text !== "string" || !TEXT.test(text)) return refuse(`app_files ${rel}: text only`);
-      if (text.length > PROPOSAL_LIMITS.file) refuse(`app_files ${rel}: over ${PROPOSAL_LIMITS.file} characters`);
-      if (maskSecrets(text) !== text) refuse(`app_files ${rel}: holds what looks like a credential`);
+      if (rel.includes("\\") || rel.length > 300 || !APP_PATH.test(rel)) refuse(`app/${rel.slice(0, 120)}: not a file path of a repository (a relative path of plain names; no .git, no .. segments)`);
+      if (/(^|\/)\.(env|npmrc|netrc)/.test(rel)) refuse(`app/${rel}: a file that holds secrets is never proposed`);
+      if (typeof text !== "string" || !TEXT.test(text)) return refuse(`app/${rel}: text only`);
+      if (text.length > PROPOSAL_LIMITS.file) refuse(`app/${rel}: over ${PROPOSAL_LIMITS.file} characters`);
+      if (maskSecrets(text) !== text) refuse(`app/${rel}: holds what looks like a credential`);
       atotal += text.length;
     }
-    if (atotal > PROPOSAL_LIMITS.total) refuse(`app_files: ${atotal} characters in all, over ${PROPOSAL_LIMITS.total}`);
+    if (atotal > PROPOSAL_LIMITS.appTotal) refuse(`app/: ${atotal} characters in all, over ${PROPOSAL_LIMITS.appTotal}`);
     appFiles = af as Record<string, string>;
   }
   if (typeof files["module.yaml"] !== "string") refuse("files: a module has a module.yaml");
-  return { name, base, plan, files: files as Record<string, string>, ...(appFiles ? { appFiles, ...(appDelete ? { appDelete } : {}), ...(appBase ? { appBase } : {}) } : {}) };
+  return { name, base, plan, files: files as Record<string, string>, ...(appFiles ? { appFiles, appBase } : {}) };
 }
 
 /** The proposal's identity: the same module, base, files and plan always give the same key (a retry), any change a new one (a refreshed base too: the commit must land on the main it names). */
 export const proposalHash = (p: Proposal): string =>
-  createHash("sha256").update(JSON.stringify([p.name, p.base, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1)), Object.entries(p.appFiles ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)), [...(p.appDelete ?? [])].sort(), p.appBase ?? null])).digest("hex");
+  createHash("sha256").update(JSON.stringify([p.name, p.base, p.plan, Object.entries(p.files).sort(([a], [b]) => (a < b ? -1 : 1)), Object.entries(p.appFiles ?? {}).sort(([a], [b]) => (a < b ? -1 : 1)), p.appBase ?? null])).digest("hex");
 
 /** One module's proposals are `module/<name>-<12 hex of its hash>` branches: the name is what a re-proposal supersedes by. */
 export const branchOf = (name: string, hash: string) => `module/${name}-${hash.slice(0, 12)}`;

@@ -146,7 +146,9 @@ function shape(op: string, b: Record<string, unknown>, paths: string[] = [], set
     return { ref };
   }
   if (op === "head") {
-    const ref = String(b.ref ?? "");
+    // No ref: the repository's default branch.
+    if (b.ref == null) return {};
+    const ref = String(b.ref);
     if (!REF.test(ref)) throw fail(400, `${ref.slice(0, 100)} is not a branch`);
     return { ref };
   }

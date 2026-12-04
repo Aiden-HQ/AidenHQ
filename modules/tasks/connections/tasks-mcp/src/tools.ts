@@ -1995,7 +1995,9 @@ Object.assign(TOOLS, {
       }
       const { teammates, modules } = hireable(out.static);
       const library = section === "library" ? await boardApi("/internal/library").then((r) => libraryOf(Array.isArray(r?.library) ? r.library : [], String(query ?? ""), String(id ?? "")), () => ({ note: "the board's library is not reachable" })) : {};
-      const all: Args = { agents: out.static.agents, mcp_servers: out.static.mcp_servers, apps: out.apps, teammates, modules, library };
+      // The owner's board connections beside the compiled ones: a module grants one as `name?` (its `grant_as`).
+      const board = !section || section === "mcp_servers" ? await boardApi("/internal/board-connections").then((r) => (Array.isArray(r?.connections) ? r.connections : []), () => []) : [];
+      const all: Args = { agents: out.static.agents, mcp_servers: board.length ? { ...out.static.mcp_servers, board_connections: board } : out.static.mcp_servers, apps: out.apps, teammates, modules, library };
       const q = String(query ?? "").trim().toLowerCase();
       const keep = (v: Json) => (!q || !Array.isArray(v) ? v : v.filter((x) => JSON.stringify(x).toLowerCase().includes(q)));
       // The library's rows are read only when asked for (section: "library"): they are the long part.

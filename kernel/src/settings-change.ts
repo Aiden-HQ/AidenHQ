@@ -555,8 +555,10 @@ type SettingsDeps = {
   /** propose_module's view of the instance's own applies: each one's branch, state and sha (a retry finds its card, a re-proposal its predecessor), and closing an open one. */
   proposals?: { list: () => { id: string; branch: string; state: string; tier: number; sha: string }[]; close: (id: string, text: string) => boolean };
   /** An app's code as github.publish_app (propose_module's `app_files`): written to the app's own repo as a pull request once the AI reviewer approves it. */
-  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string }, task: string) => Promise<{ id: string; tier: number; state: string }>;
-  /** An app's own repository at its default branch (app-repo.ts): its head, its files, one file's text. */
+  publishApp?: (args: { repo: string; branch: string; title: string; body: string; files: { path: string; text: string }[]; delete?: string[]; base?: string; seed?: string }, task: string) => Promise<{ id: string; tier: number; state: string }>;
+  /** The owner's board connections and their tools now (listed-connections.ts): what a module's `name?` may name. */
+  listed?: () => Record<string, string[]>;
+  /** An app's own repository at its default branch (app-repo.ts): its head and files, and a proposed tree's change set against it. */
   appRepo?: ReturnType<typeof import("./app-repo.ts").createAppRepo>;
   /** The ready admin account (every admin is an owner) behind a credential, or undefined: an ended, revoked, unknown or non-admin one. */
   credentialAccount: (c: Credential) => Promise<string | undefined>;
@@ -781,19 +783,23 @@ export function createSettingsChanges(d: SettingsDeps) {
         if (t === null) rmSync(join(dir, f), { force: true });
         else (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t));
       }
-      compiledAt("it doesn't compile");
+      const wrong = wrongRefs(runtimeRefs(before), runtimeRefs(compiledAt("it doesn't compile")), d.listed?.() ?? {});
+      if (wrong) refuse(wrong);
       // The app's code goes to its own repo (the module's `own_repo`) as a reviewed pull request; filed first, so a refusal files no card.
       let app: { record: string; tier: number; state: string } | undefined;
-      if (p.appFiles || p.appDelete) {
+      if (p.appFiles) {
         const repo = ((YAML.parse(p.files["module.yaml"]!)?.apps ?? []) as Dict[]).map((a) => a?.own_repo).find((r) => typeof r === "string");
-        if (!repo) refuse("app_files: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
+        if (!repo) refuse("app/: the module's apps entry names the repository its code goes to (own_repo: <org>/<name>)");
         const publish = d.publishApp ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
-        const appHead = await (d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)")).head(String(repo));
-        // An existing repository is changed against the head the proposer read; a new one has none.
-        if (appHead === undefined && (p.appBase || p.appDelete?.length)) refuse(`app_base and app_delete: ${repo} doesn't exist yet: send only app_files`);
-        if (appHead !== undefined && p.appBase !== appHead) refuse(`app_base: ${repo} is at ${appHead}${p.appBase ? `, not ${p.appBase}` : " and app_base wasn't sent"}: read its files with build_kit (module) and propose against that head`);
-        const r = await publish({ repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: Object.entries(p.appFiles ?? {}).map(([path, text]) => ({ path, text })), ...(p.appDelete?.length ? { delete: p.appDelete } : {}), ...(appHead ? { base: appHead } : {}) }, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`));
-        app = { record: r.id, tier: r.tier, state: r.state };
+        const appRepo = d.appRepo ?? refuse("app code can't be proposed on this kernel (no GitHub code host)");
+        // The tree as a change set against what the proposer downloaded: the repo's head, or a new app's starter its repo is seeded with.
+        const set = await appRepo.changes(String(repo), p.appBase!, p.appFiles).catch((e: Error) => refuse(`app/: ${e.message}`));
+        const args = { repo: String(repo), branch: `build/${hash.slice(0, 12)}`, title: `feat: ${p.name} app`, body: `The app's code, proposed by the owner's own Claude (propose_module) with the module ${p.name}.\n\n${p.plan.slice(0, 6000)}`, files: set.files.map(([path, text]) => ({ path, text })), ...(set.delete.length ? { delete: set.delete } : {}), ...(set.seed ? { seed: set.seed } : { base: p.appBase }) };
+        // The code host takes one write's args in a 1 MB request (the SDK's executor): a bigger change is refused here, by name.
+        if (Buffer.byteLength(JSON.stringify(args)) > APP_CHANGE_MAX) refuse(`app/: the change to ${repo} is over ${APP_CHANGE_MAX / 1000} KB; propose it in smaller steps (change fewer files at a time)`);
+        // A new app is created and seeded even with nothing of its own yet; an existing one with no change files nothing.
+        const r = set.seed || set.files.length || set.delete.length ? await publish(args, taskId as string).catch((e: Error) => refuse(`the app's code: ${e.message}`)) : undefined;
+        if (r) app = { record: r.id, tier: r.tier, state: r.state };
       }
       const ident = String(issue.identifier ?? taskId).toLowerCase();
       const { sha } = await d.write({ repo, base, branch, files: Object.fromEntries(files), message: `module: ${p.name} (${issue.identifier ?? taskId})\n\nProposed by the owner's own Claude (propose_module) on ${issue.identifier ?? taskId}; written by the kernel from the files it sent, which compile. The plan is modules/${p.name}/PLAN.md.` });
@@ -924,10 +930,9 @@ export function createSettingsChanges(d: SettingsDeps) {
     return r;
   }
   return Object.assign(apply, { asAgent, ownerTask, moveApps, proposeModule, head: async () => (await d.main([])).base,
-    appFiles: async (repo: unknown, path?: unknown) => {
-      if (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo)) refuse("repo is owner/name");
-      const ar = d.appRepo ?? refuse("no GitHub code host here");
-      return path === undefined ? ar.files(repo as string) : ar.file(repo as string, String(path));
+    appStart: async (repo: unknown) => {
+      if (repo !== undefined && (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo))) refuse("repo is owner/name");
+      return (d.appRepo ?? refuse("no GitHub code host here")).start(repo as string | undefined);
     }, libraryPlan: async (entry: unknown, settings?: unknown) => { const p = await libraryPlan(entry, settings); if ("needsSettings" in p) return p; const { base: _b, typed: _t, files: _f, ...plan } = p; return plan; }, install });
 }
 
@@ -939,7 +944,25 @@ function moduleSkillOwner(roots: string[]): (name: string) => string | undefined
 const STEERING = /^modules\/[^/]+\/(module\.yaml|agents\/[^/]+\/AGENTS\.md|skills\/[^/]+\/(SKILL\.md|references\/[^/]+\.md))$/;
 
 /** Both sides of an apply as the planner reads them: compiled skill and tool lists and skill files at the base and with the commit on top, and the authority diff of each touched local module. `fetch` brings the instance checkout up to main first (the base is on it). */
-export function applySides({ product, fetch, tree }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void> }) {
+/** The `name?` grants and app calls a compile left for the kernel to resolve against the owner's board connections, one line each: `who name [tools]`. */
+function runtimeRefs(out: Dict): Map<string, { name: string; tools: string[] }> {
+  const refs = new Map<string, { name: string; tools: string[] }>();
+  for (const [k, a] of Object.entries<Dict>(out.paperclip.agents ?? {})) for (const [name, g] of Object.entries<unknown>(a.listed ?? {})) refs.set(`${k} ${name} ${JSON.stringify(g)}`, { name, tools: Array.isArray(g) ? (g as string[]) : [] });
+  for (const [app, a] of Object.entries<Dict>(out.paperclip.apps ?? {})) for (const [name, t] of Object.entries<string[]>(a.calls ?? {})) if (!out.paperclip.mcp_servers?.[name]) refs.set(`app:${app} ${name} ${JSON.stringify(t)}`, { name, tools: t });
+  return refs;
+}
+
+/**
+ * Why a compile newly names a board connection that isn't there, or a tool it doesn't have (none: undefined): such a change is
+ * refused, since a typo would otherwise grant nothing, silently, for good. `conns`: the owner's board connections and their tools.
+ */
+function wrongRefs(before: Map<string, { name: string; tools: string[] }>, after: Map<string, { name: string; tools: string[] }>, conns: Record<string, string[]>): string | undefined {
+  const wrong = [...after].filter(([k]) => !before.has(k)).flatMap(([, r]) => (!Object.hasOwn(conns, r.name) ? [`${r.name}? names no connection: add it on the board (Settings, Connections, Add connection) first, or fix the name`] : r.tools.filter((t) => !conns[r.name]!.includes(t)).map((t) => `${r.name} has no tool ${t} (its tools: ${conns[r.name]!.slice(0, 8).join(", ")})`)));
+  return wrong.length ? [...new Set(wrong)].join("; ") : undefined;
+}
+
+/** `listed`: the owner's board connections and their tools now (listed-connections.ts), for wrongRefs. */
+export function applySides({ product, fetch, tree, listed = () => ({}) }: { product: string; fetch: () => Promise<unknown>; tree: (base: string, to: string) => Promise<void>; listed?: () => Record<string, string[]> }) {
   return async (c: { base?: string; files: string[]; texts: { head: Record<string, string> } }) => {
     if (!c.base) throw new Error("the commit's base isn't known");
     await fetch();
@@ -955,9 +978,9 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
         const out = compileTree(product, dir);
         const agents = Object.entries<Dict>(out.paperclip.agents);
         const reviewer = (out.kernelModules as Dict).reviewer?.module;
-        return { lists: Object.fromEntries(agents.map(([k, a]) => [k, (a.skills ?? []) as string[]])), tools: Object.fromEntries(agents.map(([k, a]) => [k, Object.entries<string[]>(a.enabled_tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`))])), enforcement: [...Object.keys(out.checks ?? {}).map((id) => `check ${id}`), ...(reviewer ? [`the AI reviewer (${reviewer})`] : [])], apps: (out.apps.apps ?? []) as Dict[] };
+        return { lists: Object.fromEntries(agents.map(([k, a]) => [k, (a.skills ?? []) as string[]])), tools: Object.fromEntries(agents.map(([k, a]) => [k, Object.entries<string[]>(a.enabled_tools ?? {}).flatMap(([c, ts]) => ts.map((t) => `${c}.${t}`))])), enforcement: [...Object.keys(out.checks ?? {}).map((id) => `check ${id}`), ...(reviewer ? [`the AI reviewer (${reviewer})`] : [])], apps: (out.apps.apps ?? []) as Dict[], refs: runtimeRefs(out) };
       };
-      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, tools: {} as Record<string, string[]>, enforcement: [] as string[], apps: [] as Dict[] }; } })();
+      const was = (() => { try { return side(); } catch { return { lists: {} as Record<string, string[]>, tools: {} as Record<string, string[]>, enforcement: [] as string[], apps: [] as Dict[], refs: new Map<string, { name: string; tools: string[] }>() }; } })();
       const before = was.lists;
       for (const f of c.files) {
         const t = Object.hasOwn(c.texts.head, f) ? c.texts.head[f] : undefined;
@@ -969,6 +992,8 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
       treeSize(readdirSync(dir, { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const p = join(e.parentPath, e.name); return { path: p.slice(dir.length + 1), size: statSync(p).size }; }), "would be");
       const now = side();
       const after = now.lists;
+      const wrong = wrongRefs(was.refs, now.refs, listed());
+      if (wrong) refuse(wrong);
       const folders = new Set(c.files.map((f) => /^modules\/[^/]+\/skills\/[^/]+(?=\/)/.exec(f)?.[0]).filter((d): d is string => !!d && existsSync(join(dir, d))));
       const inFolders = [...folders].flatMap((d) => readdirSync(join(dir, d), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => `${join(e.parentPath, e.name).slice(dir.length + 1)}`));
       // Each local skill an agent starts using, with its text and references (a reference directs the agent as SKILL.md does).
@@ -991,6 +1016,9 @@ export function applySides({ product, fetch, tree }: { product: string; fetch: (
     }
   };
 }
+
+/** The most of an app's change one proposal files: under the code host's 1 MB request, with room for the rest of the args. */
+const APP_CHANGE_MAX = 900_000;
 
 /** The largest instance config the kernel reads (checkoutTree; everything but a local module's code): an apply that would make it bigger can't be read as the next apply's base. */
 const CONFIG_MAX_BYTES = 2 * 1024 * 1024;

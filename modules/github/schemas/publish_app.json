@@ -1,5 +1,5 @@
 {
-  "title": "github.publish_app: an app's code change from the owner's own Claude (propose_module), as one commit on a new build/ branch of the app's own repository in the fleet org (created when absent) against the head the proposer read, and a pull request carrying the ship label; earlier build/ pull requests there are closed.",
+  "title": "github.publish_app: an app's code from the owner's own Claude (propose_module), as one commit on a new build/ branch of the app's own repository in the fleet org and a pull request carrying the ship label; earlier build/ pull requests there are closed. With `base`, a change set on the head the proposer read; with `seed`, a new app: the repository is created when absent and seeded with the app starter at that product commit, and the change set lands on the seed.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -30,7 +30,7 @@
     "files": {
       "type": "array",
       "minItems": 0,
-      "maxItems": 200,
+      "maxItems": 1000,
       "items": {
         "type": "object",
         "additionalProperties": false,
@@ -54,16 +54,21 @@
     "base": {
       "type": "string",
       "pattern": "^[0-9a-f]{40}$",
-      "description": "The repository's head the proposer read: the commit lands only on it. Absent for a new repository."
+      "description": "An existing app: the repository's head the proposer read; the commit lands only on it."
     },
     "delete": {
       "type": "array",
-      "maxItems": 200,
+      "maxItems": 1000,
       "items": {
         "type": "string",
         "pattern": "^(?!.*(^|/)\\.{1,2}(/|$))(?!\\.git(/|$))[\\w.-]+(/[\\w.-]+)*$",
         "maxLength": 300
       }
+    },
+    "seed": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{40}$",
+      "description": "A new app: the product commit whose app starter seeds the repository (the kernel's applied product), which the change set was computed against."
     }
   }
 }
