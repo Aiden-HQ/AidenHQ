@@ -151,8 +151,8 @@ it("src_jira changelog: the queue re-reads each issue in full, stores status and
   const author = { accountId: "a1", displayName: "Ann" };
   const call = async (tool: string, args: Record<string, any>) => {
     if (args.view === "evidence") return json({ issues: [{ key: "PRJ-1", fields: { customFields: { Sprint: { id: "customfield_10020", value: [{ id: 7, boardId: 3, state: "active", name: "S7" }] } } } }], isLast: true });
-    if (tool === "searchJiraIssuesUsingJql") return json({ issues: [{ key: "PRJ-1", fields: { summary: "s", project: { key: "PRJ" }, resolution: { name: "Done" } } }], isLast: true });
-    if (args.issueIdOrKey === "PRJ-2") return { isError: true, content: [{ type: "text", text: "Failed: 404 Issue does not exist" }] };
+    if (tool === "searchJiraIssuesUsingJql") return json({ issues: [{ key: "PRJ-1", fields: { summary: "s", project: { key: "PRJ" }, resolution: { name: "Done" }, updated: "2026-11-10T10:00:00.000Z" } }], isLast: true });
+    if (args.issueIdOrKey === "PRJ-2") return { isError: true, content: [{ type: "text", text: "Failed to fetch changelog (404): Issue does not exist or you do not have permission to see it." }] };
     if (args.issueIdOrKey === "PRJ-3") return { isError: true, content: [{ type: "text", text: "503 unavailable" }] };
     const page = args.startAt === 0
       ? [{ created: "2026-11-01T10:00+0000", author, items: [{ field: "description", toString: "long text" }, { field: "status", from: "1", fromString: "To Do", to: "2", toString: "In Progress" }] }]
@@ -166,6 +166,7 @@ it("src_jira changelog: the queue re-reads each issue in full, stores status and
     { issue_key: "PRJ-1", entry_no: 1, item_no: 0, field: "Sprint", field_id: "customfield_10020", from_id: "6", to_id: "6, 7", to_value: "S6, S7" },
   ]);
   expect(writes.find((w) => w.table === "issue")).toMatchObject({ row: { key: "PRJ-1", resolution: "Done" }, baseline: true });
+  expect(writes.filter((w) => w.table === "issue").length).toBe(1); // the queue writes the revision it holds only
   expect(writes.filter((w) => w.table === "issue_changelog_sync").map((w) => w.row.issue_key)).toEqual(["PRJ-1", "PRJ-2"]); // read; gone (404); PRJ-3 left in the queue
 });
 

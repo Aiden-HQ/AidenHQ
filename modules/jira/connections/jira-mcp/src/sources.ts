@@ -141,9 +141,9 @@ function plain(v: unknown): string | null {
   return out.join("").trim();
 }
 
-/** The custom fields (view full): {label: {id, value}}, read by field id. */
-function customOf(f: Record<string, any>, id?: string): unknown {
-  for (const c of Object.values(f?.customFields ?? {}) as { id?: string; value?: unknown }[]) if (id && c?.id === id) return c.value;
+/** The custom fields (view full): {label: {id, value}}, the first value present among the field ids given. */
+function customOf(f: Record<string, any>, ...ids: (string | undefined)[]): unknown {
+  for (const c of Object.values(f?.customFields ?? {}) as { id?: string; value?: unknown }[]) if (c?.id && ids.includes(c.id) && c.value != null) return c.value;
   return undefined;
 }
 
@@ -155,50 +155,51 @@ function issueRow(i: any, site: string, ids: FieldIds): Row {
   const sprints = isSprints(raw) ? raw : [];
   const current = sprints.find((s) => s.state === "active") ?? sprints.at(-1);
   const d = capText(plain(f.description));
-  const points = Number(customOf(f, ids.points));
+  const points = customOf(f, ...ids.points);
   return {
     key: i.key, project: f.project?.key ?? String(i.key).split("-")[0], issue_type: f.issuetype?.name ?? null, summary: capText(f.summary ?? null).text,
     description: d.text, description_truncated: d.truncated, status: f.status?.name ?? null, status_category: f.status?.statusCategory?.name ?? null,
     assignee_id: f.assignee?.accountId ?? null, assignee: f.assignee?.displayName ?? null, reporter_id: f.reporter?.accountId ?? null, priority: f.priority?.name ?? null,
     labels: [...(f.labels ?? [])].sort(), fix_versions: (f.fixVersions ?? []).map((v: any) => v.name).sort(), parent_key: f.parent?.key ?? null,
-    sprint: current?.name ?? null, sprint_ids: sprints.map((s) => Number(s.id)).filter(Number.isFinite), due_date: f.duedate ?? null,
+    // Field ids unknown because discovery failed: leave the stored sprint and points alone rather than clear them.
+    ...(ids.failed ? {} : { sprint: current?.name ?? null, sprint_ids: sprints.map((s) => Number(s.id)).filter(Number.isFinite), story_points: Number.isFinite(Number(points)) && points != null ? Number(points) : null }),
+    due_date: f.duedate ?? null,
     resolution: f.resolution?.name ?? null, resolved_at: f.resolutiondate ?? null, created_at_src: f.created ?? null, source_updated_at: f.updated ?? null,
-    story_points: Number.isFinite(points) && customOf(f, ids.points) != null ? points : null,
     url: `${site.replace(/\/$/, "")}/browse/${i.key}`, deleted: false,
   };
 }
 
 /** The ids of this site's sprint and story-point custom fields (they differ per site), as found by discoverFields; absent when the site has none. */
-type FieldIds = { sprint?: string; points?: string };
+type FieldIds = { sprint?: string; points: string[]; failed?: boolean };
 const ISSUE_FIELDS = ["summary", "description", "status", "assignee", "reporter", "creator", "priority", "issuetype", "created", "updated", "labels", "fixVersions", "project", "duedate", "parent", "resolution", "resolutiondate"];
 const FIELD_TTL_MS = DAY;
 const discovered = new WeakMap<CallJira, { at: number; ids: FieldIds }>();
 
 /**
  * Field ids from a sample of recent sprint issues read with every field (Jira's field list is not offered through the MCP): the sprint field is the custom field holding sprint objects, the story-point field the one labelled
- * "Story Points" or "Story point estimate". Kept a day; a failed lookup (a site without Jira Software has no sprint JQL) is logged, not kept, and the issues are read without those fields.
+ * "Story Points" or "Story point estimate". Kept a day. A failed lookup (a site without Jira Software has no sprint JQL, or a throttled call) is logged and not kept: issues are read without those fields, their stored sprint and points are left as they are, and the changelog queue waits.
  */
 async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logger, "warn">): Promise<FieldIds> {
   const hit = discovered.get(call);
   if (hit && now - hit.at < FIELD_TTL_MS) return hit.ids;
-  const ids: FieldIds = {};
+  const ids: FieldIds = { points: [] };
   try {
     const sample = searchPage(await call("searchJiraIssuesUsingJql", { jql: "sprint is not EMPTY ORDER BY updated DESC", fields: ["*all"], maxResults: 25, view: "evidence" })).issues;
     for (const i of sample)
       for (const [label, c] of Object.entries(i.fields?.customFields ?? {}) as [string, { id?: string; value?: unknown }][]) {
         if (typeof c?.id !== "string") continue;
         if (!ids.sprint && isSprints(c.value)) ids.sprint = c.id;
-        if (!ids.points && /^story points?( estimate)?$/i.test(label.trim())) ids.points = c.id;
+        if (/^story points?( estimate)?$/i.test(label.trim()) && !ids.points.includes(c.id)) ids.points.push(c.id); // company- and team-managed projects can use different fields
       }
   } catch (err) {
-    log?.warn({ err: String(err).slice(0, 200) }, "src_jira: sprint and story-point fields not found, issues are read without them");
-    return ids;
+    log?.warn({ err: String(err).slice(0, 200) }, "src_jira: sprint and story-point fields not found, issues are read without them and the changelog waits");
+    return { points: [], failed: true };
   }
   discovered.set(call, { at: now, ids });
   return ids;
 }
 
-const fieldsFor = (ids: FieldIds) => [...ISSUE_FIELDS, ...[ids.sprint, ids.points].filter((x): x is string => !!x)];
+const fieldsFor = (ids: FieldIds) => [...ISSUE_FIELDS, ...(ids.sprint ? [ids.sprint] : []), ...ids.points];
 
 async function* search(call: CallJira, jql: string, fields: string[], view: "compact" | "full" = "compact"): AsyncGenerator<any> {
   let next: string | undefined;
@@ -422,18 +423,22 @@ const CHANGELOG_PAGE = 50;
 const CHANGELOG_PACE_MS = 200;
 const SIMPLE_FIELDS = new Set(["status", "resolution", "assignee"]);
 
-const permanent = (err: unknown) => /\b404\b|does not exist|not found|permission/i.test(String(err));
+/** Jira answers 404 for an issue that is gone or hidden; any other failure (authorization, the MCP session, a rate limit) may pass. */
+const permanent = (err: unknown) => /Issue does not exist or you do not have permission/i.test(String(err));
 
 /** The changelog items worth keeping: status, resolution, assignee, and the sprint and story-point fields by their ids. */
 function keptItems(it: any, ids: FieldIds): boolean {
-  return (ids.sprint != null && it?.fieldId === ids.sprint) || (ids.points != null && it?.fieldId === ids.points) || SIMPLE_FIELDS.has(String(it?.field).toLowerCase());
+  return (ids.sprint != null && it?.fieldId === ids.sprint) || ids.points.includes(it?.fieldId) || SIMPLE_FIELDS.has(String(it?.field).toLowerCase());
 }
 
-async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, call: CallJira, key: string, ids: FieldIds): Promise<void> {
+/** Reads the issue's history page by page; false when the deadline came first (its pages so far are kept, the issue stays queued). */
+async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Promise<string>, call: CallJira, key: string, ids: FieldIds, deadline: number): Promise<boolean> {
   const project = key.split("-")[0];
   for (let at = 0; ; ) {
+    if (at > 0 && Date.now() >= deadline) return false;
     const o = toolJson(await call("listJiraIssueChangelogs", { issueIdOrKey: key, startAt: at, maxResults: CHANGELOG_PAGE }), "listJiraIssueChangelogs");
-    const entries = listOf(o, "values");
+    if (!Array.isArray(o?.values)) throw new Error(`unexpected listJiraIssueChangelogs response for ${key}`);
+    const entries: any[] = o.values;
     for (const [n, e] of entries.entries())
       for (const [k, it] of (e.items ?? []).entries()) {
         if (!keptItems(it, ids)) continue;
@@ -443,7 +448,7 @@ async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Pro
         }, true);
       }
     at += entries.length;
-    if (!entries.length || o?.isLast === true || (o?.isLast === undefined && !(Number(o?.total) > at))) return;
+    if (!entries.length || o.isLast === true || (o.isLast === undefined && !(Number(o.total) > at))) return true;
   }
 }
 
@@ -455,6 +460,7 @@ async function readChangelog(put: (t: Table, row: Row, baseline: boolean) => Pro
 export async function syncChangelogs(store: SourceStore, call: CallJira, site: string, now = Date.now(), budgetMs = CHANGELOG_BUDGET_MS, log?: Pick<Logger, "warn">, paceMs = CHANGELOG_PACE_MS): Promise<number> {
   await store.migrate(DDL);
   const ids = await discoverFields(call, now, log);
+  if (ids.failed) throw new Error("sprint and story-point fields not discovered; the changelog queue waits");
   let written = 0;
   const put = async (t: Table, row: Row, baseline: boolean) => {
     const r = await store.upsert(t, row, { baseline });
@@ -462,6 +468,7 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
     return r;
   };
   const started = Date.now();
+  const deadline = started + budgetMs;
   const skipped: string[] = [];
   let failures = 0;
   while (Date.now() - started < budgetMs) {
@@ -473,11 +480,16 @@ export async function syncChangelogs(store: SourceStore, call: CallJira, site: s
     );
     if (!rows.length) break;
     const batch = rows as { key: string; source_updated_at: Date | null }[];
-    for await (const i of fullSearch(call, `key in (${batch.map((r) => `"${r.key}"`).join(",")})`, ids)) await putIssue(put, i, site, ids, true);
+    // Only the revision the queue holds is written here, silently; a newer one is the live sync's to log.
+    const held = new Map(batch.map((r) => [r.key, r.source_updated_at?.getTime() ?? null]));
+    for await (const i of fullSearch(call, `key in (${batch.map((r) => `"${r.key}"`).join(",")})`, ids)) {
+      const at = held.get(i.key);
+      if (at === null || at === Date.parse(i.fields?.updated)) await putIssue(put, i, site, ids, true);
+    }
     for (const r of batch) {
       if (Date.now() - started >= budgetMs) break;
       try {
-        await readChangelog(put, call, r.key, ids);
+        if (!(await readChangelog(put, call, r.key, ids, deadline))) break;
       } catch (err) {
         if (!permanent(err)) {
           failures++;
