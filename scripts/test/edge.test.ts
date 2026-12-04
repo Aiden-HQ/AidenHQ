@@ -64,6 +64,8 @@ test("share and panel are the owner's: a module setting one is refused, naming i
   const ghost = inst({ edge }, []);
   writeFileSync(join(ghost, "instance.yaml"), YAML.stringify({ ...YAML.parse(readFileSync(join(ghost, "instance.yaml"), "utf8")), apps: { ghost: { panel: "Ghost" } } }));
   assert.throws(() => compile(mods, ghost), /instance\.yaml apps\.ghost: no module has an app ghost/);
+  // What an app declares is checked as apps-mcp reads it: a bare key (null) would stop every app there.
+  for (const bad of [{ sources: null }, { actions: [{ name: "Nudge!", does: "x" }] }, { calls: { github: [] } }]) assert.throws(() => compile(mods, inst({}, [{ name: "notes", repo: "acme/notes", owner: "a", description: "d", ...bad }])), /module notes: app notes: (sources|actions|calls)/);
 });
 
 test("apply refuses ingress whose target isn't the gate", () => {

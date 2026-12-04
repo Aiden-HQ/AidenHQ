@@ -2240,15 +2240,15 @@ function heartbeatRoutines(paperclip: Obj, settings: Obj, agentOverrides: Obj, r
   }
 }
 
-/** An app's declared reach (sources, calls, actions, api.reads), checked here as apps-mcp's registry schema reads it (apps-mcp/src/registry.ts): one bad entry there would stop every app. */
+/** An app's declared reach (sources, calls, actions, api.reads), checked as apps-mcp's registry schema reads it (apps-mcp/src/registry.ts; its zod isn't a compiler dependency): one bad entry there would stop every app. */
 function checkDeclared(app: Obj, mod: string) {
   const at = `module ${mod}: app ${app.name}`;
   const strings = (v: unknown, re = /./) => Array.isArray(v) && v.every((x) => typeof x === "string" && re.test(x));
-  if (app.sources != null && !strings(app.sources)) fail(`${at}: sources is a list of warehouse source names`);
-  if (app.calls != null && (typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
-  const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs == null || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
-  if (app.actions != null && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
-  if (app.api?.reads != null && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
+  if (app.sources !== undefined && !strings(app.sources)) fail(`${at}: sources is a list of warehouse source names`);
+  if (app.calls !== undefined && (!app.calls || typeof app.calls !== "object" || Array.isArray(app.calls) || !Object.entries(app.calls).every(([c, ts]) => /^[a-z][a-z0-9_]*$/.test(c) && strings(ts) && (ts as unknown[]).length > 0))) fail(`${at}: calls maps a connection name to a list of its tools`);
+  const action = (a: Obj) => a && typeof a === "object" && Object.keys(a).every((k) => ["name", "inputs", "does"].includes(k)) && /^[a-z][a-z0-9_]{1,40}$/.test(a.name ?? "") && (a.inputs === undefined || strings(a.inputs, /^[a-z][a-z0-9_]{0,40}$/)) && typeof a.does === "string" && a.does.length > 0 && a.does.length <= 200;
+  if (app.actions !== undefined && (!Array.isArray(app.actions) || !app.actions.every(action) || new Set(app.actions.map((a: Obj) => a.name)).size !== app.actions.length)) fail(`${at}: actions is a list of { name (2-41 of a-z, 0-9, _), inputs (names), does (one line, at most 200 characters) }, each name once`);
+  if (app.api?.reads !== undefined && !strings(app.api.reads, /^\/[A-Za-z0-9._~\/-]*$/)) fail(`${at}: api.reads is a list of absolute path prefixes`);
 }
 
 /** The owner's settings for apps (instance.yaml `apps.<name>`: share, panel), checked and merged into the compiled apps. An entry for an app of a module that is off is kept for when it is on. */
