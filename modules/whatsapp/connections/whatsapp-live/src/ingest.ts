@@ -281,7 +281,11 @@ export function createIngest(o: {
     return async () => {
       // The chats stored and not excluded now are the scope the owner approved; each batch goes only under a scope the kernel holds, stated afresh first (a chat that arrived meanwhile is in it).
       if (stopped || !(await kernel.events.scope((q.chatJids.all() as { jid: string }[]).map((r) => r.jid).filter((jid) => storesChat(jid, settings.exclude, canon))))) return { sent: 0, left: box.kernel.left() };
-      return stopped ? { sent: 0, left: box.kernel.left() } : pass();
+      if (stopped) return { sent: 0, left: box.kernel.left() };
+      const r = await pass();
+      // drainLoop backs off quietly on a pass that moved nothing: say why events are waiting.
+      if (!r.sent && r.left) log.warn({ target: "kernel", left: r.left }, "the kernel did not take the events yet; retrying");
+      return r;
     };
   };
   const toWarehouse = (wh: SourceStore) => async (item: WarehouseItem) => {
