@@ -1991,6 +1991,38 @@ it("velocity: a commits page with no history connection is recorded, not read as
   expect(tables.get("repo_commit")).toBeUndefined();
 });
 
+it("velocity: a details page with no pullRequests connection is recorded, and clears once the page reads", async () => {
+  resetBackfillAllowance();
+  const { store, tables, scopes } = fake();
+  // A baselined repo's details backfill gets a repository answer with no PR connection. The old code read that as the end of the window
+  // (`details_done` true on nothing); it must stay recorded as a gap and clear only when the page reads for real.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z" },
+  }) });
+  const g = github({ details: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  const request = g.gh.request;
+  let refused = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("...PRX")) return request(org, method, path, body, o);
+    if (refused) return { data: { repository: { pullRequests: null } } };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  const x = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(x.done).toBeUndefined(); // not called done on an unread page
+  expect(x.unread["page:start"]).toMatchObject({ error: expect.stringContaining("pullRequests connection") });
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: false });
+  refused = false;
+  resetBackfillAllowance();
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(back.unread).toBeUndefined(); // the record cleared once the page read
+  expect(back.done).toBe(true);
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
+});
+
 it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
   const { store, tables, scopes } = fake();
   // wallet-playground's shape: the page answers the repository but not its PR connection (no error naming an item), so the old code read it

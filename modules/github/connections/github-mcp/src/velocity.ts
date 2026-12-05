@@ -1349,9 +1349,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const res = await gql(prxPage(r, after), true, true, true);
         if (res.data?.repository) answered.add(r.full);
         const conn = res.data?.repository?.pullRequests;
-        const bad = pageErrors(res.errors).items;
         const key = `page:${after ?? "start"}`;
-        let old = !conn;
+        // A missing connection read nothing: recorded against this page's position (which is also what clears it once the page reads),
+        // and the caller keeps the details window open instead of marking it done with no rows.
+        if (!conn) return { conn, old: false, exhausted: false, refused: true as const, key, tries: record(key, "no pullRequests connection") };
+        const bad = pageErrors(res.errors).items;
+        let old = false;
         let exhausted = false;
         let gap = false;
         for (const [i, n] of (conn?.nodes ?? []).entries()) {
@@ -1372,15 +1375,26 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             record(String(n.number), "the backfill allowance was used up");
           }
         }
-        if (!gap) for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
-        return { conn, old, exhausted, refused: !conn };
+        if (!gap) {
+          for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
+          delete x.unread?.[key]; // the page's own refusal (if any) is done with now that it read
+          if (x.unread && !Object.keys(x.unread).length) delete x.unread;
+        }
+        return { conn, old, exhausted, refused: false as const, key };
       };
       try {
         while (!x.done) {
           if (over() || !backfillLeft()) { cut = true; break details; }
-          const { conn, old, exhausted, refused } = await readPage(x.after);
-          // A missing connection read nothing: record the page position and keep the details window open, never mark it done.
-          if (refused) { record(`page:${x.after ?? "start"}`, "no pullRequests connection"); cut = true; break details; }
+          const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
+          // A missing connection read nothing: it stays recorded and this repo's details window stays open, but the pass goes on to the
+          // other repos instead of abandoning them. Past its tries the page is handed to the waited replay (`after`), so one repo the edge
+          // refuses can't hold every later repo's details back on every pass.
+          if (refused) {
+            cut = true;
+            if ((tries ?? 0) >= UNREAD_TRIES) { x.unread![key]!.after = x.after ?? null; x.done = true; }
+            await save(r);
+            break;
+          }
           if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
           else x.after = conn.pageInfo.endCursor;
           await save(r);
