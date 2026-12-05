@@ -6,6 +6,15 @@ import pg from "pg";
 /** Long text is cut to about 4 KB by default; the row keeps a <field>_truncated flag and its url for the rest. */
 const TEXT_CAP = 4096;
 
+/** How long one ingest pass may run before `run` ends it: above the longest legitimate pass (a velocity backfill), below the
+ * 39–105 min stretches a hung writer was observed to take. The pool already bounds each SQL statement. */
+export const PASS_DEADLINE_MS = 45 * 60_000;
+
+/** A start marker's `status`: a pass is running, not a completed or failed one. Readers leave it out of `last_ok` and of the
+ * latest-result check, as they do `gap`, so a pass that is still running neither counts as a good pass nor clears a failure;
+ * the pass's own finish row (`status` NULL) is what they read. */
+export const RUNNING_STATUS = "running";
+
 export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
   if (s == null) return { text: null, truncated: false };
   const clean = s.replace(/\u0000/g, "");
@@ -212,14 +221,24 @@ export class SourceStore {
    * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A failed pass keeps its
    * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
    * passes both fetched fewer than the source's total.
+   *
+   * A pass that runs past `deadlineMs` (45 minutes by default) is ended as failed, with a message naming the source, scope and
+   * elapsed time, and the work it started is left to finish or not on its own: the writer's timer re-arms as after any pass, so
+   * one wedged outbound call no longer stops that writer. Before `fn` runs, a start row (`status` 'running',
+   * `error` NULL) is written so a reader can tell a running pass from one that was never scheduled; it is not a good pass or a
+   * failed one, and the finish row below is unchanged. A start row that cannot be written is logged and does not stop the pass.
    */
-  async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null } = {}): Promise<number> {
+  async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null; deadlineMs?: number } = {}): Promise<number> {
     const started = new Date();
     let rows = 0;
     let error: string | null = null;
     const pass: Pass = {};
     try {
-      rows = await fn(pass);
+      await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS]).catch((err) => {
+        // The marker is observation only: a pass whose start row is lost still runs and still writes its finish row.
+        console.warn(`ingest_run start row not written for ${source}/${scope}: ${String((err as Error)?.message ?? err).slice(0, 300)}`);
+      });
+      rows = await withDeadline(fn(pass), { ms: meta.deadlineMs ?? PASS_DEADLINE_MS, source, scope, started });
       return rows;
     } catch (err) {
       error = String((err as Error).message ?? err).slice(0, 500);
@@ -275,6 +294,28 @@ export class SourceStore {
     }
     next(o.firstMs ?? 60_000);
     return { stop: () => { stopped = true; clearTimeout(timer); } };
+  }
+}
+
+/**
+ * `work`, or a rejection naming `<source>/<scope>` and how long it ran once `ms` passes. The losing promise keeps its own
+ * rejection handled so an abandoned pass that fails later cannot crash the writer as an unhandled rejection; it is not
+ * cancelled (Promise.race cannot), so a caller that needs a cancelled outbound call must bound it itself.
+ */
+async function withDeadline<T>(work: Promise<T>, p: { ms: number; source: string; scope: string; started: Date }): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const span = (n: number) => (n < 60_000 ? `${Math.max(0, Math.round(n / 1000))} s` : `${Math.round(n / 60_000)} min`);
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error(`ingest pass ${p.source}/${p.scope} ran past its ${span(p.ms)} deadline (${span(Date.now() - p.started.getTime())} elapsed); ended as failed`));
+    }, p.ms);
+    timer.unref?.();
+  });
+  work.catch(() => undefined); // ignore: the race below handles it while it is still the winner
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
