@@ -28,20 +28,23 @@ RUN rm -rf /home/runner/externals/node20 /home/runner/externals/node20_alpine \
 # The runner's own node24 (24.22.1, high CVEs fixed in 24.22.3) is deleted above and replaced by the digest-pinned 24.22.3 binary, the one the tool cache gets below.
 COPY --from=node /usr/local/bin/node /home/runner/externals/node24/bin/node
 ENV RUNNER_TOOL_CACHE=/opt/hostedtoolcache
-COPY --from=node /usr/local/bin/node /opt/hostedtoolcache/node/24.22.3/x64/bin/node
-COPY --from=node /usr/local/lib/node_modules /opt/hostedtoolcache/node/24.22.3/x64/lib/node_modules
-COPY --from=node /usr/local/include/node /opt/hostedtoolcache/node/24.22.3/x64/include/node
+# The runner owns the tool cache (setup-node downloads versions not baked in here, which fails with EACCES if it is root-owned): the
+# files are copied in as its own, and the RUN below sets only the directories', so no layer rewrites the Node tree a second time.
+COPY --from=node --chown=runner:runner /usr/local/bin/node /opt/hostedtoolcache/node/24.22.3/x64/bin/node
+COPY --from=node --chown=runner:runner /usr/local/lib/node_modules /opt/hostedtoolcache/node/24.22.3/x64/lib/node_modules
+COPY --from=node --chown=runner:runner /usr/local/include/node /opt/hostedtoolcache/node/24.22.3/x64/include/node
 # grype for the image-scan check (scans directories and base images without building: no Docker here): the security module's pin (modules/security/scanner/Dockerfile), a static binary.
 COPY --from=anchore/grype:v0.122.1@sha256:661583704a253c0448ed63998b5ea2cd9d5a76ee71eedc4aed439b8ce3e93a1c /grype /usr/local/bin/grype
 RUN cd /opt/hostedtoolcache/node/24.22.3/x64/bin \
  && ln -s ../lib/node_modules/npm/bin/npm-cli.js npm \
  && ln -s ../lib/node_modules/npm/bin/npx-cli.js npx \
  && touch /opt/hostedtoolcache/node/24.22.3/x64.complete \
- && chown -R runner:runner /opt/hostedtoolcache
+ && chown -h runner:runner npm npx /opt/hostedtoolcache /opt/hostedtoolcache/node /opt/hostedtoolcache/node/24.22.3 \
+      /opt/hostedtoolcache/node/24.22.3/x64 /opt/hostedtoolcache/node/24.22.3/x64.complete /opt/hostedtoolcache/node/24.22.3/x64/bin \
+      /opt/hostedtoolcache/node/24.22.3/x64/lib /opt/hostedtoolcache/node/24.22.3/x64/include
 # The job-started hook (job-started.sh, .ts) refuses untrusted jobs (fork PRs, other repos) before any step runs. Root-owned and read-only, outside every checkout; /opt/aidenhq/allowed is written once by the entrypoint (module.yaml), which then makes it read-only.
 COPY --chown=root:root --chmod=0555 job-started.sh /opt/aidenhq/job-started.sh
 COPY --chown=root:root --chmod=0444 job-started.ts /opt/aidenhq/job-started.ts
 RUN install -o runner -g runner -m 0644 /dev/null /opt/aidenhq/allowed
 ENV ACTIONS_RUNNER_HOOK_JOB_STARTED=/opt/aidenhq/job-started.sh
-# The runner owns the tool cache: setup-node downloads versions not baked in here, which fails with EACCES if it is root-owned.
 USER runner

@@ -1,3 +1,4 @@
+# syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 # Paperclip (2026.1117.0, commit c0f13289) without what AidenHQ never runs: upstream's global agent CLIs (claude-code, codex,
 # opencode, gemini-cli, kimi) and its remote provider pack (/opt/paperclip-runner, read only for remote sandbox sessions).
 # Every AidenHQ agent is a `process` adapter and agent computers carry their own CLIs, so the server's /app is all that is used.
@@ -17,7 +18,10 @@ RUN apt-get update \
   && chown node:node /paperclip
 WORKDIR /app
 COPY --from=upstream /usr/local/bin/docker-entrypoint.sh /usr/local/bin/
-COPY --from=upstream --chown=node:node /app /app
+# Upstream's /app is its whole build tree. Not shipped: the musl builds of its native packages (this base is glibc, so Node never
+# loads them: about 470 MB) and the repository's docs, tests and screenshots. Everything else stays, the build tools included: the
+# plugin loader can rebuild a bundled plugin (pnpm, tsc) at run time.
+COPY --from=upstream --chown=node:node --exclude=node_modules/.pnpm/*musl* --exclude=docs --exclude=doc --exclude=tests --exclude=screenshots /app /app
 ENV NODE_ENV=production \
   HOME=/paperclip \
   HOST=0.0.0.0 \
