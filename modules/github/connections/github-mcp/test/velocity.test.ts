@@ -2201,6 +2201,38 @@ it("velocity: a baseline whose commits stop at the window start with no rows is 
   expect(s.commits.unread).toBeUndefined();
 });
 
+it("velocity: a reopened baseline replay keeps the page it reached when the pass budget ends, so a long window finishes over passes", async () => {
+  const { store, tables, scopes } = fake();
+  // The reopened replay walks a window longer than one pass's budget: page 1 lands, then the budget ends. The replay entry must keep the
+  // cursor it reached, so the next pass continues at page 2 instead of restarting at page 1 forever.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("repo_commit", new Map([["o/a/c1", { repo: "o/a", sha: "c1" }]]));
+  setSystemTime(NOW);
+  try {
+    const g = github({ walk: (after) => after === null
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(70, "2026-11-04T14:32:50Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] } });
+    const request = g.gh.request;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+      const res = await request(org, method, path, body, o);
+      setSystemTime(NOW + 60_000); // the pass's budget ends as page 1 is read
+      return res;
+    };
+    const cut: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + 1_000, pass: cut });
+    const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+    expect(parked.prs.done).toBe(true);
+    expect(parked.prs.replay["page:start"]).toMatchObject({ after: "p2" }); // the replay keeps the page it reached
+    expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+    expect(cut).toMatchObject({ fetched: 1, finished: false }); // still counted, pass unfinished while the replay is owed
+  } finally { setSystemTime(); }
+});
+
 it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
   const { store, tables, scopes } = fake();
   // wallet-playground's shape: the page answers the repository but not its PR connection (no error naming an item), so the old code read it

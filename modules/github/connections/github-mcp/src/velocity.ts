@@ -481,16 +481,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // Each is reopened once, as a replay of its window's start that is due now, so the fixed walk reads it for real instead of the place standing
   // until something else makes it due. A repo with nothing in the warehouse is reopened once too, then stamped and left alone.
   {
+    // The two parts are judged separately: a PR baseline kept for replay must not stop the commits part from being checked (and stamped).
+    const maybePrs = (s: State) => !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length && !Object.keys(s.prs.unread ?? {}).length;
+    const maybeCommits = (s: State) => !!s.commits?.through && !s.commits.unread?.["page:start"];
     const stale = repos.filter((r) => {
       const s = states.get(r.full)!;
       // Only a place an older walk wrote can be in this shape: a repo read by this walk is stamped at save and left alone.
-      if ((s.walkRev ?? 0) >= WALK_REV) return false;
-      // A `done` walk that kept a page or an item for replay is not the silent shape: it already knows to read that page again, and marking
-      // a replay due here would spend it outside its own wait.
-      if (Object.keys(s.prs?.replay ?? {}).length || Object.keys(s.prs?.unread ?? {}).length) return false;
-      // A window a walk read to its end without a hole is only suspect because it may have been written by the old code; the warehouse says
-      // whether it has rows. Nothing here compares `through` to today's window start: an old saved place's start is older than today's.
-      return !!s.prs?.done || (!!s.commits?.through && !s.commits.unread?.["page:start"]);
+      return (s.walkRev ?? 0) < WALK_REV && (maybePrs(s) || maybeCommits(s));
     });
     if (stale.length) {
       const names = stale.map((r) => r.full.toLowerCase());
@@ -504,17 +501,18 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         // should drop the repo out of `fetched`. `prPageGap` keeps the repo visibly incomplete until the replay lands its rows.
         // A `done` PR window with no `pr_stat` rows is the silent-done shape, whatever its commits: a repo with none either may genuinely
         // have no PRs, and the one extra page it reads is spent once because the place is stamped below.
-        if (s.prs?.done && !prs.has(name)) {
-          (s.prs.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true };
+        if (maybePrs(s) && !prs.has(name)) {
+          (s.prs!.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true };
         }
         // A window whose commits table is empty is the other shape: a real read of a window with commits always writes rows. The existing
-        // hole path reopens it: it clears `through` and reads the window from its own start. `began` is stamped now, so the re-read's rows
-        // are history — the news boundary must be when this re-read started, not the old window's start (which would make a year of commits
-        // look new to `source_new`).
-        if (s.commits?.through && !s.commits.unread?.["page:start"] && !commits.has(name)) {
-          s.commits.began = iso(now);
-          s.commits.holeSince = s.commits.through;
-          (s.commits.unread ??= {})["page:start"] = { at: iso(now - UNREAD_LATER), error: "the baseline completed without its commits; the window is read again", tries: UNREAD_TRIES + 1 };
+        // hole path reopens it: it clears `through` and reads the window from its own start.
+        if (maybeCommits(s) && !commits.has(name)) {
+          // The news boundary is the saved place's own last-known push, never the window's start (which would make a year of commits look
+          // new to `source_new`) and never a fresh timestamp (which would hide a commit pushed since the false baseline as history). An
+          // existing `began` is the walk's original boundary and is kept.
+          s.commits!.began ??= s.commits!.pushed ?? iso(now);
+          s.commits!.holeSince = s.commits!.through;
+          (s.commits!.unread ??= {})["page:start"] = { at: iso(now - UNREAD_LATER), error: "the baseline completed without its commits; the window is read again", tries: UNREAD_TRIES + 1 };
         }
         s.walkRev = WALK_REV;
       }
@@ -1231,7 +1229,15 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const replayKey = replaying ? due[0]![0] : undefined;
       if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
       while (!walk.done) {
-        if (over()) { cut = true; if (replaying) walk.done = true; break; }
+        if (over()) {
+          cut = true;
+          // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
+          // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
+          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+          if (replaying) walk.done = true;
+          await save(r);
+          break;
+        }
         // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
         // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
         // replaying a page that will never read. A replay keeps its own size, so a page skipped before the split shrinks on its replay.
