@@ -10,7 +10,10 @@ here for anything about the company. It is declared in YAML alone (`upstream`): 
 
 Board, Settings, Connections: press Connect Glean, give your Glean MCP address (`glean_mcp_url`, a `*.glean.com`
 address) and allow access. The address is prefilled as `https://<company>-be.glean.com/mcp/default` from your email's
-domain; change it if yours differs. If Glean refuses the sign-in, the dialog shows its message and the address again.
+domain; change it if yours differs. Glean registers AidenHQ as its client dynamically and sends the browser back to the
+board's own https address: one click, the tab says Connected. On a board with no https address the sign-in returns to
+`http://localhost:3121/callback` instead, and its address is pasted back into the dialog. If Glean refuses the sign-in,
+the dialog shows its message and the address again.
 
 ## What agents get
 

@@ -105,3 +105,32 @@ describe("the Connect dialog's per-connect address", () => {
     expect(before).toContain("not verified as your company's");
   });
 });
+
+describe("the Connect dialog's paste way", () => {
+  // A view that returns to the board's own callback: no address to paste, no "page that can't load".
+  const callbackView = () => ({ ...view("2026-12-03T00:00:00.000Z", false), id: "glean", label: "Glean", connect: "/glean/connect", via: "callback" as "callback" | "loopback", redirect: null as string | null, canPaste: true, landed: null });
+  const mountView = async (v: ReturnType<typeof callbackView>) => {
+    stubGlobal("fetch", vi.fn(async () => ({ ok: true, status: 200, text: async () => JSON.stringify(v) })));
+    stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    // `started`: the sign-in is open in its tab, so the dialog takes the route's own step (`paste` or `wait`).
+    await act(async () => root!.render(createElement(ConnectDialog, { c: { id: "glean", label: "Glean", signIn: { state: "missing", offer: undefined, fields: [], mode: undefined } as never }, error: null, started: "tab" as const, onClose: () => {} })));
+    await flush();
+    return el;
+  };
+
+  it("shows no paste box or unloadable-page warning when the vendor returns to the board", async () => {
+    const el = await mountView(callbackView());
+    expect(el.textContent).not.toContain("page that can't load");
+    expect(el.querySelector<HTMLInputElement>("input")).toBeNull();
+    expect(el.textContent).toContain("turns Connected by itself");
+  });
+
+  it("keeps the paste box for a loopback route", async () => {
+    const el = await mountView({ ...callbackView(), via: "loopback", redirect: "http://localhost:3121/glean/callback" });
+    expect(el.textContent).toContain("page that can't load");
+    expect(el.querySelector<HTMLInputElement>("input")?.placeholder).toBe("http://localhost:3121/glean/callback?code=…");
+  });
+});

@@ -23,7 +23,8 @@ describe("Glean sign-in routes", () => {
     return json({}, 404);
   }) as typeof fetch);
   const store = new Store(":memory:");
-  const base = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [{ id: "glean", label: "Glean", connect: "/glean/connect", callback: "/callback", redirect: "loopback" as const, missing: "m", stopped: "s", fields: [], auth: glean }], session: () => ({ accountId: "owner", role: "admin" as const }) };
+  // Glean registers its client dynamically and takes an https redirect: the board's own callback, one click.
+  const base = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", signIns: [{ id: "glean", label: "Glean", connect: "/glean/connect", callback: "/callback", redirect: "register" as const, missing: "m", stopped: "s", fields: [], auth: glean }], session: () => ({ accountId: "owner", role: "admin" as const }) };
   const local = createApp({ ...base, allowedHosts: ["localhost:3121", "127.0.0.1:3121", "board.example.ts.net"], mode: "lan" });
   const lan = createApp({ ...base, allowedHosts: ["aidenhq.local"], mode: "lan", lan: { url: "http://aidenhq.local" } });
   // A board with an https address (tailscale serve or Caddy in front of 3121): Connect works there, one click.
@@ -58,13 +59,23 @@ describe("Glean sign-in routes", () => {
     const denied = await get(`${localBase}/callback?state=s&error=access_denied`, "127.0.0.1:3121");
     expect(denied).toMatchObject({ status: 302, location: expect.stringContaining("declined") });
   });
+
+  it("from the board's https name, a register Glean Connect starts on the board's own https callback and it finishes there", async () => {
+    const httpsBase = `http://127.0.0.1:${(https.address() as AddressInfo).port}`;
+    // The view says the tab returns to the board itself: no redirect to paste, no preflight warning.
+    expect(JSON.parse((await get(`${httpsBase}/api/sign-ins/glean`, "board.example.ts.net")).body)).toMatchObject({ via: "callback", redirect: null, preflight: null });
+    expect(await get(`${httpsBase}/glean/connect`, "board.example.ts.net")).toMatchObject({ status: 302, location: "https://acme.glean.com/oauth/authorize?state=s" });
+    expect(seen.at(-1)).toEqual({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/callback" } });
+    expect(await get(`${httpsBase}/callback?state=s&code=good`, "board.example.ts.net")).toMatchObject({ status: 302, location: "/#/settings/connections?connected=glean" });
+    expect(seen.filter((x) => x.path === "/auth/finish").at(-1)).toEqual({ path: "/auth/finish", body: { state: "s", code: "good" } });
+  });
 });
 
 // board.signins: the compiled contributions, each signed in through the kernel's /v1/signin/<id>, on its own paths.
 describe("board.signins from the compiled point", () => {
   const dir = mkdtempSync(join(tmpdir(), "signins-"));
   const point = (signins: unknown[]) => (writeFileSync(join(dir, "board.json"), JSON.stringify({ signins })), join(dir, "board.json"));
-  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8080/auth/status", connect_url: "/glean/connect", callback: "/callback", redirect: "loopback" as const, missing: "m", stopped: "s" };
+  const glean = { id: "glean", module: "glean", label: "Glean", status_url: "http://glean-mcp:8080/auth/status", connect_url: "/glean/connect", callback: "/callback", redirect: "register" as const, missing: "m", stopped: "s" };
   const kernel = { url: "http://10.0.0.1:3130", token: "bk" };
   it("signs in through the kernel with the board's key, never a module's token", () => {
     expect(signInPoints(point([glean]), kernel)).toMatchObject([{ id: "glean", url: "http://10.0.0.1:3130/v1/signin/glean", token: "bk" }]);

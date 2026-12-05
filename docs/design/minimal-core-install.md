@@ -11,5 +11,7 @@ A server off a tailnet gets public HTTPS with a mandatory authenticator (TOTP), 
 - **Checks:** `scripts/verify-security.sh` compares the live firewall with the mode and, in public mode, checks the door as
   the Internet meets it.
 
-Sign-ins that return to a loopback address (Glean, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) work from the board's own
-host, or by pasting the address the tab ends on into the Connect dialog: [setup.md](../setup.md).
+Sign-ins on a board with an https address (Glean and the rest through dynamic client registration, HubSpot through its
+hand-made client) return to the board's own callback. One that returns to a loopback address (Google's Desktop client, or any
+sign-in on a board with no https address at all) works from the board's own host, or by pasting the address the tab ends on into
+the Connect dialog: [setup.md](../setup.md).
