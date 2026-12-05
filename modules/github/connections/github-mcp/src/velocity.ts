@@ -94,14 +94,14 @@ const timeUp = () => Object.assign(new Error("the pass's time is used"), { timeU
 const usedUp = (e: unknown) => !!(e as { timeUp?: boolean })?.timeUp;
 /** Repos read at once in a walk: the reads are latency-bound, and the client keeps the requests in flight under GitHub's secondary limit. */
 const READ_POOL = 6;
-/** Runs `fn` over the items with up to READ_POOL at once, in order. A task returns true to stop starting more (its walk's `break`); an error also stops it, and is thrown once the tasks already running have finished. */
-async function eachRepo<T>(items: T[], fn: (item: T) => Promise<boolean | void>): Promise<void> {
+/** Runs `fn` over the items with up to READ_POOL at once, in order. A task returns true to stop starting more (its walk's `break`); an error also stops it, is passed to `onError` at once and is thrown once the tasks already running have finished. */
+async function eachRepo<T>(items: T[], fn: (item: T) => Promise<boolean | void>, onError: (err: unknown) => void): Promise<void> {
   let next = 0;
   let stop = false;
   let failed: { err: unknown } | undefined;
   const worker = async () => {
     while (!stop && next < items.length) {
-      try { if (await fn(items[next++]!)) stop = true; } catch (err) { stop = true; failed ??= { err }; }
+      try { if (await fn(items[next++]!)) stop = true; } catch (err) { stop = true; failed ??= { err }; onError(err); }
     }
   };
   await Promise.all(Array.from({ length: Math.min(READ_POOL, items.length) }, worker));
@@ -552,7 +552,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   };
   /** Remembers that the pass ran out of time (not of a limit or a sign-in) when it did: the caller then runs the next pass at once. */
   let timedOut = false;
-  const over = () => (timedOut ||= Date.now() >= deadline);
+  /** Set when another account signed in: the walks still running stop at their next page, so none reads under the new account for the old one's pass. */
+  let aborted = false;
+  const over = () => aborted || (timedOut ||= Date.now() >= deadline);
+  const each = <T>(items: T[], fn: (item: T) => Promise<boolean | void>) => eachRepo(items, fn, (err) => { if (signInChanged(err)) aborted = true; });
   let cut = false;
   /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
    *  must not read them again in the same pass, or a second refusal would cut the pass after the first already deferred them. */
@@ -729,7 +732,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
       return { count: runs.length, old: stale, top };
     };
-    await eachRepo(byPush, async (r) => {
+    await each(byPush, async (r) => {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
       if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) return;
@@ -862,7 +865,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
 
     // 2. Default-branch commits of repos pushed to since their last read, or still in their first walk.
-    await eachRepo(repos, async (r) => {
+    await each(repos, async (r) => {
       const s = states.get(r.full)!;
       const c = (s.commits ??= {});
       // A window recorded as refused (no cursor to drop, so none to resume from) is read again once its wait has passed, never left
@@ -1199,7 +1202,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
 
     // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
-    await eachRepo(repos, async (r) => {
+    await each(repos, async (r) => {
       const s = states.get(r.full)!;
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
@@ -1462,7 +1465,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
     // 8. The workflow runs' history (the 21 weeks behind the newest runs), then every repo's jobs, repos pushed to most recently first, read before the comments, files and commit-stats walks below.
-    await eachRepo(restHeld ? [] : byPush, async (r) => {
+    await each(restHeld ? [] : byPush, async (r) => {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
       if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) return;
@@ -1519,7 +1522,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     });
     // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read.
     // A PR that can't be read whole is recorded by number and read again (its tries, then every 6 hours); `details_done` waits for those.
-    await eachRepo(repos, async (r) => {
+    await each(repos, async (r) => {
       const x = states.get(r.full)!.x!;
       const record = (key: string, error: string) => remember((x.unread ??= {}), key, error, { at: iso(now), history: true });
       const read = async (n: any, unread?: { text: string; fields: string[] }) => {
@@ -1640,7 +1643,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     });
 
     // 7. Commit stats (additions, deletions, files) of the commits read before they had them: the baseline window again, rows written as history.
-    await eachRepo(repos, async (r) => {
+    await each(repos, async (r) => {
       const s = states.get(r.full)!;
       // A window still recorded as refused has nothing to add stats to yet: the live walk reopens it first.
       if (!s.commits?.through || s.commits.unread?.["page:start"]) return;

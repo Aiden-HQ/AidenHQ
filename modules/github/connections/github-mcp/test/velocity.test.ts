@@ -2384,19 +2384,22 @@ it("velocity: repos are read side by side up to the pool size, and every repo's 
   const base = github().gh;
   let open = 0;
   let most = 0;
+  let released = false;
+  let release = () => undefined as void;
+  const barrier = new Promise<void>((go) => { release = () => { released = true; go(); }; });
   const gh = {
     ...base,
     request: async (org: string, m: string, path: string, body?: any, o?: any) => {
       if (path.startsWith("/orgs/o/repos")) return Array.from({ length: 12 }, (_, i) => ({ full_name: `o/r${i}`, archived: false, fork: false, pushed_at: "2026-11-21T10:00:00Z", default_branch: "main" }));
       if (!path.includes("/actions/runs")) return base.request(org, m, path, body, o);
       most = Math.max(most, ++open);
-      await new Promise((r) => setTimeout(r, 5));
+      if (open === 6) release(); // the first six requests are held open until all six are in flight: a smaller pool would never get here
+      await (open <= 6 && !released ? barrier : Promise.resolve());
       open--;
       return { workflow_runs: [] };
     },
   };
   await syncVelocity(store, gh as any, "o", { coverage: [], now: NOW });
-  expect(most).toBeGreaterThan(1);
-  expect(most).toBeLessThanOrEqual(6);
+  expect(most).toBe(6);
   for (let i = 0; i < 12; i++) expect(JSON.parse(scopes.get(`velocity:o/r${i}`)!.cursor!).runs.through).toBeTruthy();
 });
