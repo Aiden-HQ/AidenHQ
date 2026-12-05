@@ -70,6 +70,11 @@ const RELDEP_EVERY = 3_600_000;
 const PR_BATCH = 20;
 const REPO_BATCH = 10;
 const WALK_PAGE = 25;
+/** The smallest page a refused walk page is split down to: a page GitHub answers with an edge error (no item named) is read in smaller reads instead of replayed forever. */
+const WALK_PAGE_MIN = 5;
+/** The commits walk's page (100 commits, with stats): a page GitHub refuses as too heavy is halved down to this before it is counted as a failed page. */
+const COMMIT_PAGE = 100;
+const COMMIT_PAGE_MIN = 25;
 const QUEUE_LIMIT = 400;
 const RUNNING_LIMIT = 100;
 const RUNNING_DAYS = 3;
@@ -118,6 +123,8 @@ const requestFailure = (e: unknown) => [408, 500, 502, 503, 504].includes(Number
 const signInChanged = (e: unknown) => e instanceof GitHubSignInChanged || (e as { signInChanged?: unknown })?.signInChanged === true;
 /** A page cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone): retrying the saved place forever never reads past it. */
 const rejectedCursor = (e: unknown) => /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i.test(String((e as { message?: string })?.message ?? e));
+/** A page GitHub refused because the read was too heavy (an edge timeout or 5xx, a node/pagination limit), not because of what it may see: a smaller page can read where this one cannot. */
+const heavyPage = (e: unknown) => /answered (408|500|502|503|504)|timeout|timed out|Something went wrong|MAX_NODE_LIMIT_EXCEEDED|EXCESSIVE_PAGINATION|SERVICE_UNAVAILABLE|still in progress/i.test(String((e as { message?: string })?.message ?? e));
 /** GitHub no longer resolves the repository itself (deleted, renamed, or no longer visible to the sign-in): no page of its can ever be read. */
 const goneRepo = (e: unknown) => { const m = String((e as { message?: string })?.message ?? e); return /NOT_FOUND/.test(m) && /Could not resolve to a Repository/.test(m); };
 /** Consecutive passes GitHub may answer "no such repository" for before it is logged as a real gap; its place and baseline are kept either way. */
@@ -293,10 +300,10 @@ type State = {
   goneTries?: number;
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
-  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
+  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean; /** the page size a replay reads with, once a heavy page was split */ size?: number }>; /** the page size the walk reads with: halved when GitHub refuses a page whole (a query too heavy for its edge, which names no item) */ size?: number };
   // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
   // `unread`: a window whose own start page GitHub refused (no cursor to drop): recorded and marked through so the repo can baseline.
-  commits?: { through?: string; since?: string; began?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** failed page reads in this window: past UNREAD_TRIES the cursor is dropped and the window read again (counted across the one restart, so a page that keeps refusing can't start over on every restart) */ afterTries?: number; /** the one restart at a refused cursor has been spent: a page that fails again is walked past instead of restarting a second time */ restarted?: boolean; /** a refused window's own start, read again when its hole reopens (kept apart from `since`, which a push retry narrows to the overlap) */ holeSince?: string; unread?: Record<string, Unread> };
+  commits?: { through?: string; since?: string; began?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** the page size the walk reads with: halved when GitHub refuses a page whole (an edge 5xx/timeout, which names no item) */ pageSize?: number; /** failed page reads in this window: past UNREAD_TRIES the cursor is dropped and the window read again (counted across the one restart, so a page that keeps refusing can't start over on every restart) */ afterTries?: number; /** the one restart at a refused cursor has been spent: a page that fails again is walked past instead of restarting a second time */ restarted?: boolean; /** a refused window's own start, read again when its hole reopens (kept apart from `since`, which a push retry narrows to the overlap) */ holeSince?: string; unread?: Record<string, Unread> };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
   // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
   releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
@@ -313,6 +320,8 @@ type State = {
 };
 const parseState = (c: string | null): State => { try { return c ? JSON.parse(c) : {}; } catch { return {}; } };
 const baselined = (s: State) => !!(s.prs?.done && s.commits?.through && s.releases?.through && s.deployments?.through);
+/** A PR page the walk kept for a later replay: rows of the pull-request window are missing (a commit hole is recorded in `commits`, not here). */
+const prPageGap = (s: State) => !!(s.prs && Object.keys(s.prs.replay ?? {}).length);
 const coverageName = (e: string) => e.toLowerCase();
 
 /** How many times an item that can't be read is tried again before its place moves past it (it stays recorded either way). */
@@ -549,7 +558,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: base,
-      details_done: !!s.x?.done && !!s.prs?.done && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
+      details_done: !!s.x?.done && !!s.prs?.done && !prPageGap(s) && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
     }, false);
   };
   /**
@@ -633,12 +642,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     for (const x of renamed) x.row.previous_path = before.get(String(x.row.path)) ?? null;
   };
 
-  const historyQuery = (r: Repo, since: string, after: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ defaultBranchRef{ target{ ... on Commit{
-      history(first:100, since:${JSON.stringify(since)}${after ? `, after:${JSON.stringify(after)}` : ""}){ pageInfo{hasNextPage endCursor}
+  const historyQuery = (r: Repo, since: string, after: string | null, size = COMMIT_PAGE) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ defaultBranchRef{ target{ ... on Commit{
+      history(first:${size}, since:${JSON.stringify(since)}${after ? `, after:${JSON.stringify(after)}` : ""}){ pageInfo{hasNextPage endCursor}
         nodes{ oid message messageHeadline authoredDate committedDate additions deletions changedFilesIfAvailable author{ email user{login} } associatedPullRequests(first:1){nodes{number}} } } } } } } rateLimit{cost remaining} }`;
   const prxPage = (r: Repo, after?: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${WALK_PAGE}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PRX} } } rateLimit{cost remaining} } ${PRX_FRAGMENT}`;
-  const prPage = (r: Repo, after?: string | null) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${WALK_PAGE}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
+  const prPage = (r: Repo, after?: string | null, size: number = WALK_PAGE) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${size}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`;
 
   try {
@@ -763,13 +772,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const since = c.since ?? (c.through ? iso(Date.parse(c.through) - COMMIT_OVERLAP) : iso(now - BASELINE_DAYS * DAY));
       let after: string | null = c.after ?? null;
       let top: string | null = c.top ?? null;
+      // A page GitHub refuses whole (an edge 5xx/timeout, which names no commit) is read in smaller pages before it counts as a failed
+      // page: replaying the same heavy read every pass is what leaves a repo's window recorded as a hole with no commits in it.
+      let pageSize = Math.max(COMMIT_PAGE_MIN, Math.min(c.pageSize ?? COMMIT_PAGE, COMMIT_PAGE));
       // One restart at a dead cursor per window (persisted as `restarted`): GitHub handing back a cursor it then rejects would otherwise
       // loop on the window's start until the deadline and hold every repo after this one. A restart that fails again falls to the
       // tries/walk-past branch below.
       for (;;) {
         try {
           for (;;) {
-            const res = await gql(historyQuery(r, since, after), true);
+            const res = await gql(historyQuery(r, since, after, pageSize), true);
             if (res.data?.repository) answered.add(r.full);
             const hist = res.data?.repository?.defaultBranchRef?.target?.history;
             for (const node of hist?.nodes ?? []) {
@@ -786,6 +798,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             }
             if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
               after = hist.pageInfo.endCursor;
+              c.pageSize = pageSize; // a resumed read keeps the smaller size that read
               Object.assign(c, { since, after, top, stats: withStats });
               await save(r);
               if (over()) { cut = true; break; }
@@ -796,7 +809,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             // A read that leaves the hole open keeps its own start too: a later retry of it, or the hole's own replay, must still read the
             // original window, not a boundary recomputed from this later place.
             const keeps = holeOpen ? { unread: { ...(c.unread ?? {}) }, ...(c.holeSince ? { holeSince: c.holeSince } : {}) } : {};
-            s.commits = { through: end, pushed: r.pushed, ...(c.began ? { began: c.began } : {}), ...keeps };
+            s.commits = { through: end, pushed: r.pushed, ...(c.began ? { began: c.began } : {}), ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), ...keeps };
             delete c.restarted; // the window was read to its end: a later baseline may restart once again
             if (withStats) s.cstats = { done: true };
             await save(r);
@@ -807,6 +820,19 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           log?.warn({ repo: r.full, after, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
           // A repo GitHub no longer resolves can't be cured by rereading: it is marked missing and retried a pass.
           if (goneRepo(err)) { gone.add(r.full); break; }
+          // A page refused as too heavy (an edge 5xx/timeout, no commit named) is read again in smaller pages, not counted as a failed
+          // page: a heavy read that replays unchanged would leave `commits_through` at the window start with none of its commits.
+          if (!rejectedCursor(err) && heavyPage(err) && pageSize > COMMIT_PAGE_MIN) {
+            const next = Math.max(COMMIT_PAGE_MIN, Math.floor(pageSize / 2));
+            log?.warn({ repo: r.full, after, size: pageSize, next, err: String(err).slice(0, 200) }, "src_github velocity: a commits page was refused as too heavy; reading it in smaller pages");
+            pageSize = next;
+            c.pageSize = next;
+            await save(r);
+            // The smaller size is saved, but the pass's deadline may already have gone: a retry now would let each remaining split attempt
+            // its own 30-second read and overrun the budget into the next org's pass. The next pass starts at the saved size.
+            if (over()) { cut = true; break; }
+            continue;
+          }
           // A cursor GitHub rejects would fail identically every pass, so `commits_through` would never be set: drop it and read the
           // window from its start again once. Any other page refusal is counted and treated the same after UNREAD_TRIES.
           const tries = (c.afterTries = (c.afterTries ?? 0) + 1);
@@ -837,7 +863,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             // `since` stays unset: a saved window with one is a walk part-way, and the next pass would resume it instead of waiting out the
             // hole. `holeSince` carries the start the reopened read must use.
             s.commits = { through, pushed: r.pushed, began: c.began ?? s.prior?.commits ?? c.through ?? iso(now), holeSince: c.holeSince ?? c.since ?? since,
-              unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
+              ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
             // Nothing was read to add stats to, so a walk that hasn't started is done; an unfinished or pending one keeps its own state
             // (a cursor, or a recorded retry) rather than losing the commits it hasn't enriched yet.
             if (!s.cstats) s.cstats = { done: true };
@@ -1087,9 +1113,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
       while (!walk.done) {
         if (over()) { cut = true; if (replaying) walk.done = true; break; }
+        // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
+        // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
+        // replaying a page that will never read. A replay keeps its own size, so a page skipped before the split shrinks on its replay.
+        const entry = replaying && replayKey ? walk.replay?.[replayKey] : undefined;
+        const size = Math.max(WALK_PAGE_MIN, Math.min(entry?.size ?? walk.size ?? WALK_PAGE, WALK_PAGE));
         let res;
         try {
-          res = await gql(prPage(r, walk.after), true, true);
+          res = await gql(prPage(r, walk.after, size), true, true);
         } catch (err) {
           if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
@@ -1100,6 +1131,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // a restart that also fails ends the pass unfinished with the cursor cleared, never on the dead one.
           // The page's position (a cursor, or the window's start) is its record key: it counts its tries and is what a replay reads from.
           const key = `page:${walk.after ?? "start"}`;
+          // A page GitHub refused because it was too heavy is retried in smaller reads before it counts as a failed page: a refusal that
+          // names no item would otherwise replay the same heavy read forever, and its PRs never land. Splitting does not spend a try.
+          if (!rejectedCursor(err) && heavyPage(err) && size > WALK_PAGE_MIN) {
+            const next = Math.max(WALK_PAGE_MIN, Math.floor(size / 2));
+            log?.warn({ repo: r.full, after: walk.after, size, next, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page was refused as too heavy; reading it in smaller pages");
+            if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, size: next, at: iso(now) };
+            else walk.size = next;
+            await save(r);
+            continue;
+          }
           const tries = !replaying ? record(key, String(err).slice(0, 200)) : 0;
           // One restart per baseline, from the window's start, whether the failing page is the saved cursor's or the first one: rereading
           // can change a dead cursor's page boundary, or let a page refused at its start be skipped like any other. The walk's own start is
@@ -1190,6 +1231,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         } else (walk.replay ??= {})[last] = { after: walk.after ?? null, at: iso(now), history: true };
         if (old || !conn?.pageInfo?.hasNextPage) {
           walk.done = true;
+          walk.size = size;
           walk.live ??= walk.began;
           // Its unreadable-page attempts are done with: a page read from the start landed whole.
           for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("after:")) delete walk.unread![k];
@@ -1210,9 +1252,27 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let after: string | null = null;
         let whole = false;
         let skippedAny = false;
+        // A repo whose baseline had to read smaller pages (its full page is refused as too heavy) keeps that size for its live reads too,
+        // or every later read of it would be refused the same way and its changes would never land.
+        let size = Math.max(WALK_PAGE_MIN, Math.min(s.prs.size ?? WALK_PAGE, WALK_PAGE));
         try {
           while (!over()) {
-            const res = await gql(prPage(r, after), true, true);
+            let res;
+            try {
+              res = await gql(prPage(r, after, size), true, true);
+            } catch (err) {
+              if (limited(err) || signInChanged(err)) throw err;
+              // A page refused whole because it was too heavy is read again in smaller pages, and the repository keeps that size for later
+              // passes: a live read that replays the same refused query would otherwise never land the repo's new PRs.
+              if (!rejectedCursor(err) && heavyPage(err) && size > WALK_PAGE_MIN) {
+                size = Math.max(WALK_PAGE_MIN, Math.floor(size / 2));
+                log?.warn({ repo: r.full, size, err: String(err).slice(0, 200) }, "src_github velocity: a recent pull request page was refused as too heavy; reading it in smaller pages");
+                s.prs.size = size;
+                await save(r);
+                continue;
+              }
+              throw err;
+            }
             if (res.data?.repository) answered.add(r.full);
             const conn: any = res.data?.repository?.pullRequests;
             const bad = pageErrors(res.errors).items;
@@ -1246,7 +1306,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
           if (goneRepo(err)) gone.add(r.full); // the caller marks it missing; it must not keep every pass unfinished as well
         }
-        if (whole && !skippedAny) s.prs.live = started;
+        if (whole && !skippedAny) { s.prs.live = started; s.prs.size = size; }
         // A repo GitHub can't resolve is marked missing by the caller (retried a pass), not left holding every pass open.
         else if (!gone.has(r.full)) cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }

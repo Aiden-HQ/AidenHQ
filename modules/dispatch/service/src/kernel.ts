@@ -60,6 +60,8 @@ export interface Kernel {
    * task is closed (it takes no comment and is not reopened), so the caller can say it where the reader already is.
    */
   commentTask(task: string, body: string): Promise<boolean>;
+  /** The kernel's settler routing (escalate.ts route(), role kernel.settle-route): its open, reachable parent as a wake notice, else the Fleet Steward's (the chief of staff's for the Steward's own) task, once per key, and the route taken; "unavailable" when no agent holds the settler's role. */
+  settleRoute(b: { task: string; key: string; body: string }): Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone" | "unavailable"; id?: string }>;
   /** A message for the owner through the one notify (role kernel.owner-notice). */
   notify(b: { kind: "decision"; text: string; task?: string; dedupe_key: string }): Promise<void>;
   /** The connections `agent` is granted that are down now (role kernel.jobs); the prompt lists them. */
@@ -114,6 +116,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     schedule: async (b) => void (await call("POST", "/v1/wakes", b)),
     fileTask: async (b) => await call("POST", "/v1/tasks", b),
     commentTask: async (task, body) => Boolean((await call("POST", `/v1/tasks/${e(task)}/comment`, { body }))?.comment),
+    settleRoute: async (b) => await call("POST", "/v1/escalate", b),
     notify: async (b) => void (await call("POST", "/v1/notify", b)),
     connectionsDown: async (agent) => (await call("GET", `/v1/connections/down?agent=${e(agent)}`)).down ?? [],
     note: async (wake, body) => void (await call("POST", `/v1/wakes/${e(wake)}/note`, { body })),

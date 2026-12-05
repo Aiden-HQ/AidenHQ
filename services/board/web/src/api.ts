@@ -374,7 +374,8 @@ export const api = {
   googleFinish: (url: string) => call<{ ok: boolean }>("POST", "/api/google/finish", { url }),
   googlePrimary: (account: string) => call<{ ok: boolean }>("POST", "/api/google/primary", { account }),
   organisations: () => call<Organisations>("GET", "/api/organisations"),
-  organisationApply: (id: string, module?: string) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, module ? { module } : {}),
+  /** `explicit`: the owner pressed a button that names the organisation's app ("Use Polygon Labs's app"); only that replaces a saved Slack app. */
+  organisationApply: (id: string, module?: string, explicit?: boolean) => call<{ ok: boolean; results: { module: string; secret: string; ok: boolean; error?: string }[] }>("POST", `/api/organisations/${encodeURIComponent(id)}/apply`, { ...(module ? { module } : {}), ...(explicit ? { explicit: true } : {}) }),
   signInSecret: (id: string, secret: string, value: string) => call<{ ok: boolean; saved: string }>("POST", `/api/sign-ins/${encodeURIComponent(id)}/secret`, { secret, value }),
   /** `fresh`: the flow whose sign-in just landed is read live; the other flows keep the board's minute's cache. */
   setupFlows: (fresh?: string) => call<{ flows: SetupFlowView[]; board_url: string }>("GET", `/api/setup-flows${fresh ? `?fresh=${encodeURIComponent(fresh)}` : ""}`),

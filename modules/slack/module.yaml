@@ -61,6 +61,7 @@ contributes:
         2. [Open OAuth & Permissions]({app_url}/oauth), copy the **Bot User OAuth Token** (it starts xoxb-) and paste it here.
         3. [Open Basic Information]({app_url}/general), scroll to **App-Level Tokens**, press **Generate Token and Scopes**, add the scope `connections:write`, press **Generate** and paste the token (it starts xapp-) here. Slack has no API that makes this token, so it is the one copy by hand.
         4. The bot's `@handle` is fixed when the app is first installed: this app is named after this instance, so it won't collide with another AidenHQ bot in the same workspace. Renaming it later changes only the label, not the handle.
+        > **Don't turn on token rotation when the bot and the sign-in share one app.** Slack's **Token Rotation** (`oauth_config.token_rotation_enabled` in the app's manifest) rotates every token the app issues, the bot token (`xoxb-`) included. `slack_live` reads the bot token once and never refreshes it, so after a rotation the bot's posts and replies stop working until you paste the new token here.
   warehouse.sources:
     - schema: src_slack
       writer: slack-live
@@ -105,7 +106,7 @@ connections:
     # Routines' events from the live listener (advanced mode): a routine subscribes to a channel its agent's slack_read_channel reaches.
     events: { resource: "channel id (an extra workspace's: <team id>:<channel id>)", kinds: [ message, app_mention, reaction_added, reaction_removed ], filter: [ kind, author, contains, bot, data.catch_up, data.team ], reads: [ slack_read_channel ] }
   slack_live:
-    setup: "Set it up on the board (#/setup/slack, Slack with Aiden's bot): make or update the app from an App Configuration Token, install it, paste its two tokens, then DM the bot the pairing code. The app's manifest: slack-app-manifest.yml."
+    setup: "Set it up on the board (#/setup/slack?path=advanced, Aiden's Slack bot): make or update the app from an App Configuration Token, install it, paste its two tokens, then DM the bot the pairing code. The app's manifest: slack-app-manifest.yml."
     url: http://slack-live:8089/mcp
     auth: slack_live_service_key
     tools:

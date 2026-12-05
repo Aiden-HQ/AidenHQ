@@ -15,7 +15,8 @@ describe("healthz body", () => {
     expect(body.ok).toBe(false);
     expect(body.detail).toMatch(/Bot not set up/);
     // Names the setup page's title as modules/slack/module.yaml does (`Aiden's Slack bot`), not an old "Slack with Aiden's bot".
-    expect(body.detail).toContain("Aiden's Slack bot");
+    expect(body.detail).toContain("Add it on the Slack setup page (Aiden's Slack bot).");
+    expect(body.detail).not.toContain("Slack with Aiden's bot");
     expect(body.channels).toEqual({ slack: false });
     expect(body.socket).toBe("off");
     expect(body.paired).toBe(false);

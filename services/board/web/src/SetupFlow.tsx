@@ -139,6 +139,8 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
   // The organisation the owner chose fills this module's client: its app-making steps are done, unless the owner wants their own.
   const [org, setOrg] = useState<string | null>(null);
   const [ownApp, setOwnApp] = useState(false);
+  // The owner's own Slack client is saved (this flow's own read): the organisation's app is never a default over it.
+  const ownClientSaved = Boolean(flow.module === "slack" && flow.present.slack_client_id === true && org === null);
   // A flow with ways: the organisation way is offered only where the catalog lists an organisation for this module, and the way
   // the owner's email suggests (their organisation, or an address domain a way names) is open from the start.
   const [orgListed, setOrgListed] = useState(false);
@@ -166,7 +168,8 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
       setOrgMatch(m ? { id: m.id, name: m.name } : null);
       setWayId((cur) => cur ?? pick);
     });
-  }, [flow.module, allWays]);
+    // A reload after an organisation's app is applied re-reads whose app this client is; `flow.done`/`present` change with it.
+  }, [flow.module, allWays, flow.done, flow.present]);
   // The step a repair link asks for (`?step=<id>`): shown by switching to the way whose instructions have it.
   const [want, setWant] = useState(requestedStep);
   const [pending, setPending] = useState(requestedStep); // the request not yet shown: handled once, so a later pick of another way stands
@@ -187,7 +190,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
   const ways = allWays?.filter((w) => !w.organisation || orgListed);
   const way = ways?.find((w) => w.id === wayId);
   // One primary Connect when the organisation's app matches the email: nothing to choose, nothing to paste.
-  const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && (launched || !fields.every((f) => flow.present[f.secret])));
+  const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && !ownClientSaved && (launched || !fields.every((f) => flow.present[f.secret])));
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
   // Whether the sign-in returns to the board and finishes by itself: a Web client's callback (the flow's own `redirect_via` says
   // so), or when this browser is the board's loopback, where even the loopback redirect lands on the board. The organisation's app
@@ -222,7 +225,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
       {flow.done && change && <Banner>Changing setup: your current choices are shown. A new pick files a settings change for approval; pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flow.advanced ? (
         <>
-          <SetupPaths flow={flow} waiting={waiting} board={board} org={org} reload={reload} fail={fail} restartFor={restartFor} onSaved={setSavedRestart} initial={path} />
+          <SetupPaths flow={flow} waiting={waiting} board={board} org={org} orgListed={orgListed} reload={reload} fail={fail} restartFor={restartFor} onSaved={setSavedRestart} initial={path} />
           {error && (
             <p className="setup-error" role="alert">
               {error}
@@ -275,7 +278,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
           <Step n={n++} title={way ? way.title : "Choose one"} state="open">
             {way ? (
               <div className="setup-way" key={way.id}>
-                {way.organisation && <OrganisationPicker bare module={flow.module} onApplied={() => void reload()} />}
+                {way.organisation && <OrganisationPicker bare module={flow.module} ownSaved={ownClientSaved} onApplied={() => void reload()} />}
                 {way.steps && <Steps text={fill(way.steps)} />}
               </div>
             ) : (

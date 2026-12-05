@@ -23,7 +23,7 @@ export interface Chat {
   /** A reply, posted as the agent under `key` (once per key); `answers`: the id of the newest owner comment the turn read;
    * `firstFor`: the same id on an acknowledgement, which only times the first reply and is not the answer. On an app thread,
    * `answers` (a viewer's line) also answers that viewer's open asks up to that line. */
-  reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string): Promise<void>;
+  reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string, asks?: string[]): Promise<number | void>;
 }
 
 type Kernel = (method: string, path: string, body?: unknown) => Promise<any>;
@@ -59,7 +59,8 @@ export function lineOf(agent: LaneAgent, c: Comment): ChatLine {
   return { id: c.id, role: "other", text, at };
 }
 
-export function kernelChat(kernel: Kernel): Chat {
+/** `handedOff`: a request a background task answers; an ordinary reply never closes it. */
+export function kernelChat(kernel: Kernel, handedOff: (request: string) => boolean = () => false): Chat {
   // A thread's reply names the asks it answers: by each viewer line, that viewer's asks up to it in the history the turn read
   // (the kernel answers those still open and leaves the rest).
   const requests = new Map<string, string[]>();
@@ -80,10 +81,11 @@ export function kernelChat(kernel: Kernel): Chat {
       if (agent.thread) throw new Error("an app thread's words are posted by the kernel, never the lane");
       await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: key, owner_text: text, via });
     },
-    async reply(agent, key, text, answers, firstFor) {
+    async reply(agent, key, text, answers, firstFor, named) {
       const t = agent.thread;
-      const asks = t && answers ? requests.get(answers) : undefined;
-      await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
+      const asks = named ?? (t && answers ? requests.get(answers)?.filter((r) => !handedOff(r)) : undefined);
+      const r = await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
+      if (named) return Number(r?.answered ?? 1); // how many of the named asks were still open
     },
   };
 }

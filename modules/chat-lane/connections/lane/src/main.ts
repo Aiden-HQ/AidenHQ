@@ -35,7 +35,7 @@ const threads = appThreads({ agents, list: async () => ((await kernel("GET", "/v
 const ownerChat = followOwnerChat({ telegramUrl: process.env.TELEGRAM_URL ?? "http://telegram:8089", getKv: (k) => store.getKv(k), setKv: (k, v) => store.setKv(k, v), log });
 const lane = makeLane({
   store,
-  chat: kernelChat(kernel),
+  chat: kernelChat(kernel, (request) => Boolean(store.getKv(`handoff:${request}`))),
   agents: threads.all,
   tools: makeTools(inboundToken),
   memory: async (agent) => {
