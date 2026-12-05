@@ -589,6 +589,11 @@ export function createAccess(o: {
       } else if (deadline === undefined || now() + wait + ATTEMPT_TIMEOUT_MS <= deadline) {
         o.log?.("github read answered a request-level failure; trying again", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS, wait_ms: wait });
         await sleep(wait);
+        // Checked again after the wait: a new sign-in during it is the same identity change as above.
+        if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
+          o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+          return { status: res.status, body: parsed, headers: res.headers };
+        }
         return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since, failures + 1);
       } else {
         o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
