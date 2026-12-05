@@ -15,7 +15,8 @@
 #                   it is a skipped line. The floor counts what this pass reclaims: the batch in current/ becomes prev/ at the
 #                   end of the pass, so its size is room this pass will have, and it is removed lazily, only when a target needs
 #                   it, so a full disk's next pass scans instead of skipping every target and then deleting the good batch. A
-#                   pass where no target scanned keeps the previous batch rather than swapping an error-only one in. An image
+#                   pass where no target scanned keeps the previous batch rather than swapping an error-only one in, even
+#                   when it had to reclaim that batch's room first (it is set aside, not deleted, until a target scans). An image
 #                   nothing can read is a line saying so, never a silent gap. Without a readable config/computers.json the pass
 #                   publishes no batch: a missing configured image must not read as complete
 #   repo:product    this checkout (lockfiles; not data/, node_modules or .git)
@@ -55,11 +56,14 @@ flock -n 9 || { echo "security-sbom: another pass holds $out/.lock; skipping thi
 pass="$(printf '%s' "$out" | sha256sum | cut -c1-12)-$$"
 next="$out/next"
 work="$out/.work"
+# The batch this pass replaces, when a target needed its room: moved here (not deleted) until a target scans or the pass ends
+# without a scan, so a pass that reclaims and then fails every scan keeps it as the previous batch instead of deleting it.
+held="$out/held"
 # A container export can hold runtime data (a credential a process wrote into its own filesystem, say), so it is kept
 # outside the directory the long-running security-scanner mounts at /sbom (modules/security/module.yaml), private to this
 # user (mode 700) and removed with the pass: that service reads the finished batch only.
 exportdir="$(dirname "$out")/sbom-exports"
-discard_tree "$next" "$work" "$exportdir"
+discard_tree "$next" "$work" "$exportdir" "$held"
 mkdir -p "$next" "$work"
 mkdir -p -m 700 "$exportdir"
 chmod 700 "$exportdir"
@@ -70,6 +74,13 @@ keep_previous() { # <why>: the enumeration is not trustworthy, so the batch the 
   exec 8>&-
   discard_tree "$next" "$work" "$exportdir"
   exit 0
+}
+# A pass that reclaimed the batch it replaces and then scanned nothing keeps it: it was moved to held/ rather than deleted,
+# and moving it back is the previous batch, exactly as keep_previous leaves it.
+restore_held() {
+  [ -d "$held" ] || return 0
+  discard_tree "$out/current"
+  mv "$held" "$out/current"
 }
 # The apply lock comes before any Docker probe: while an apply holds it, Docker may be mid-recreate and a probe that
 # fails must not abort the pass instead of reporting the normal mid-apply skip. fd 9 is this pass's own .lock above.
@@ -110,12 +121,15 @@ batch_will_reclaim() {
 available_kib() { batch_will_reclaim; printf '%d' $(( $(free_kib) + reclaim_kib )); }
 # Whether this pass still has the batch it replaces to reclaim (its room not used yet).
 batch_was_reclaimable() { batch_will_reclaim; [ "$reclaim_kib" -gt 0 ]; }
-# Delete the batch this pass replaces, and only when a target needs its room: a pass that never needs it leaves the last good
-# batch in place until the end-of-pass swap. The swap copes with current/ already gone (nothing to move to prev/).
+# Reclaim the room of the batch this pass replaces, and only when a target needs it: a pass that never needs it leaves the last
+# good batch in place until the end-of-pass swap. The swap copes with current/ already moved aside (nothing to move to prev/).
+# The batch is moved to held/, not deleted: until some target scans, it is the only inventory the scanner has, and a pass that
+# then fails every scan keeps it rather than leaving the scanner with nothing. The swap discards held/ once a good batch lands.
 reclaim_batch() {
   batch_will_reclaim
   [ "$reclaim_kib" -gt 0 ] || return 0
-  discard_tree "$out/current"
+  discard_tree "$held"
+  mv "$out/current" "$held"
   reclaim_kib=0; reclaim_measured=1
 }
 # Whether this target has the floor plus <extra> KiB. If only the batch this pass replaces supplies it, that batch is
@@ -453,8 +467,10 @@ for i in "${!q_key[@]}"; do
   for attempt in 1 2; do
     cap_kib=$(( ($(free_kib) - min_free_kib) / 2 ))
     err="$( ( ulimit -f "$cap_kib" 2>/dev/null || exit 1; exec timeout 900 docker image save "${save_args[@]}" -o "$archive" "${q_ref[$i]}" ) 2>&1 )" && { saved=1; break; }
-    # A save the cap stopped is retried once with the batch this pass replaces gone, when it is still there to reclaim.
-    if [ "$attempt" != 1 ] || ! batch_was_reclaimable; then break; fi
+    # Only a save the cap stopped is retried, once, with the batch this pass replaces moved aside: a save that failed for
+    # another reason (the image vanished after an apply released the lock, say) fails the same way with more room, so its
+    # batch is not destroyed for it.
+    if [ "$attempt" != 1 ] || ! batch_was_reclaimable || ! grep -q 'File size limit exceeded' <<< "$err"; then break; fi
     discard_tree "$archive"
     reclaim_batch
   done
@@ -513,9 +529,10 @@ done
 
 # Swap the finished batch in (the scanner reads current/; a scan mid-swap skips a target until next time). A pass where no
 # target scanned is not an inventory: swapping it would retire the last good batch for an error-only one, so it keeps the
-# previous batch (as keep_previous does). A target that needed room may already have reclaimed current/, in which case there
-# is nothing left to swap and prev/ stays absent until the next good pass.
+# previous batch (as keep_previous does). A target that needed room may already have moved current/ aside; that batch is put
+# back first, so the pass that scanned nothing still leaves the last good batch the scanner read in place.
 if ! awk -F '\t' '$2 != "-" { found = 1 } END { exit !found }' "$next/targets.tsv"; then
+  restore_held
   keep_previous "no target scanned"
 fi
 rm -rf "$out/prev"
@@ -540,5 +557,5 @@ else
 fi
 [ "$images_complete" = 1 ] && : > "$next/images.complete"
 mv "$next" "$out/current"
-discard_tree "$out/prev"; discard_tree "$work" "$exportdir"
+discard_tree "$out/prev" "$held"; discard_tree "$work" "$exportdir"
 echo "security-sbom: $(wc -l < "$out/current/targets.tsv") targets, $(grep -c $'\t-\t' "$out/current/targets.tsv" || true) failed"

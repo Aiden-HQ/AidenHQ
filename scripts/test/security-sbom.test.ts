@@ -46,6 +46,10 @@ case "$1" in
       shift 2; plat=""; file=""
       while [ "$#" -gt 1 ]; do case "$1" in --platform) plat="$2"; shift 2 ;; -o) file="$2"; shift 2 ;; *) shift ;; esac; done
       [ -n "$FAKE_SAVE_ERR" ] && { echo "$FAKE_SAVE_ERR" >&2; exit 1; }
+      # FAKE_SAVE_ERR_ONCE: the first save fails for a reason more room cannot fix (the image vanished), later ones succeed.
+      if [ -n "$FAKE_SAVE_ERR_ONCE" ] && [ ! -e "$SAVE_COUNT.once" ]; then
+        : > "$SAVE_COUNT.once"; echo "$FAKE_SAVE_ERR_ONCE" >&2; exit 1
+      fi
       # FAKE_SAVE_FAILS: how many saves fail as if the cap stopped them, for a save retried after the batch is reclaimed.
       if [ -n "$FAKE_SAVE_FAILS" ]; then
         n="$(cat "$SAVE_COUNT" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$SAVE_COUNT"
@@ -77,6 +81,7 @@ case "$1" in
     fi
     rm -rf "$d"; exit 0 ;;
   run)
+    [ "$FAKE_RUN_FAILS" = 1 ] && { echo "Error response from daemon: cannot start syft" >&2; exit 1; }
     outm=""; plat=""; prev=""
     for a in "$@"; do
       case "$a" in *:/out) outm="@@{a%:/out}" ;; *:/image.tar:ro) plat="$(cat "@@{a%:/image.tar:ro}")" ;; esac
@@ -137,7 +142,7 @@ async function run(env: Record<string, string> = {}, {
       cwd: dirname(scriptPath_),
       env: {
         ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data, AIDENHQ_INSTANCE_DIR: "",
-        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", SAVE_COUNT: join(dir, "save-count"),
+        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", FAKE_SAVE_ERR_ONCE: "", FAKE_RUN_FAILS: "", SAVE_COUNT: join(dir, "save-count"),
         ...(typeof scriptEnv === "function" ? scriptEnv(data) : scriptEnv), ...env,
       },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
@@ -264,7 +269,10 @@ test("security-sbom: under the free-space floor an image is a skipped line, and 
   const line = low.targets.find((t) => t[0] === "image:sha256:gone");
   assert.ok(line && line[1] === "-" && /does not fit above the 30 GB floor/.test(line[2]!), rows(low.targets));
   assert.ok(low.complete, "an error line is still a row");
-  assert.ok(!low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "no image scan starts without the room");
+  // The oversized container is what the floor refuses: the configured image has room and is scanned, so the assertion
+  // names the container's export and the oversized image, not every image target.
+  assert.ok(!low.calls.some((c) => c.startsWith("export ")), `the oversized container was not exported:\n${low.calls.join("\n")}`);
+  assert.ok(!low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:sha256:gone")), "the oversized image was not scanned");
   assert.ok(low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), "the target that fits still scans");
 
   // A save that fails (the image vanished, or it outgrew the capped write) is a line and leaves no archive behind.
@@ -319,6 +327,40 @@ test("security-sbom: an image save the cap stops is retried once the batch it re
   const row = saved.targets.find((t) => t[0] === "image:aidenhq/board:local");
   assert.ok(row && row[1] !== "-", `the image has a scan:\n${rows(saved.targets)}`);
   assert.ok(!existsSync(join(data, "modules/security/sbom/current/previous.json")), "the batch it replaced was reclaimed for the retry");
+});
+
+test("security-sbom: a save that fails after the batch is reclaimed keeps that batch when nothing else scans", { skip: NOT_LINUX }, async () => {
+  // 28.5 GiB free is under the floor, so the image's save needs the 2 GiB batch in current/ moved aside to run; it then fails
+  // as a vanished image does, and every syft run fails too, so nothing scans: the pass must leave the last good batch exactly
+  // where the scanner reads it (current/ and its marker rows), not delete it for the room it took.
+  let data = "";
+  const failed = await run({ FAKE_FREE_KB: String(28.5 * 1048576), FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1", FAKE_RUN_FAILS: "1" }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current/previous.json"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+    }),
+  });
+  assert.equal(failed.status, 0, failed.out);
+  assert.match(failed.out, /no target scanned; keeping the previous batch/);
+  assert.equal(failed.batchRaw, sentinel, `the previous batch is left exactly as it was:\n${failed.out}`);
+  assert.ok(existsSync(join(data, "modules/security/sbom/current/previous.json")), "the torn batch's files are back in current/");
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held")) && !existsSync(join(data, "modules/security/sbom/prev")), "nothing is left set aside");
+  assert.ok(!failed.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "no image scan started");
+});
+
+test("security-sbom: a save that fails for a reason more room cannot fix does not reclaim the batch it replaces", { skip: NOT_LINUX }, async () => {
+  // Ample room, but the image vanished between the survey and the save (a normal apply): the save fails and is not retried,
+  // and the batch in current/ is not moved aside for a retry only more space could help.
+  let data = "";
+  const vanished = await run({ FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_ERR_ONCE: "Error response from daemon: No such image: sha256:idx1" }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+  });
+  assert.equal(vanished.status, 0, vanished.out);
+  const firstArchive = vanished.calls.filter((c) => c.startsWith("image save ") && /-o \S*image-0\.tar /.test(c));
+  assert.equal(firstArchive.length, 1, `the failed save was not retried:\n${vanished.calls.join("\n")}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held")), "the batch it replaces was never moved aside");
+  assert.ok(vanished.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), "the other targets still scan");
 });
 
 test("security-sbom: a pass where every target is skipped keeps the previous batch instead of swapping an error-only one in", { skip: NOT_LINUX }, async () => {
