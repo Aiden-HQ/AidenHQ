@@ -1,5 +1,5 @@
 import { describe, expect, it } from "bun:test";
-import { eventWrite, gapSync, MESSAGE, messageWrite, type Api } from "../src/sources.js";
+import { eventWrite, gapPass, gapSync, MESSAGE, messageWrite, type Api } from "../src/sources.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 const A = { team: "T1", domain: "acme" };
@@ -33,9 +33,19 @@ function fakeStore() {
       runs.push({ source, scope, rows, finished: p.finished === true });
       return rows;
     },
-    // The stored parents a reconcile's thread sweep reads (a real store answers them from src_slack.message).
+    // The stored parents a reconcile's thread sweep reads (a real store answers them from src_slack.message). The query names
+    // its parameters, so they are read from the SQL's own `team_id = $n` / `channel_id = $n` rather than assumed in order.
     parents: [] as { team_id: string; channel_id: string; ts: string }[],
-    pool: { query: async (sql: string, params?: unknown[]) => (String(sql).includes("FROM src_slack.message") && params ? { rows: (store as any).parents.filter((r: any) => r.team_id === params[0] && r.channel_id === params[1]) } : { rows: [] }) },
+    pool: {
+      query: async (sql: string, params?: unknown[]) => {
+        const s = String(sql);
+        if (!s.includes("FROM src_slack.message") || !s.includes("thread_ts IS NULL") || !params) return { rows: [] };
+        const named = (col: string) => Number(new RegExp(`${col} = \\$(\\d+)`).exec(s)?.[1] ?? 0);
+        const team = params[named("team_id") - 1];
+        const channel = params[named("channel_id") - 1];
+        return { rows: (store as any).parents.filter((r: any) => r.team_id === team && r.channel_id === channel) };
+      },
+    },
   };
   return { store: store as unknown as SourceStore, writes, scopes, clock, gaps, runs };
 }
@@ -321,6 +331,97 @@ describe("src_slack", () => {
     };
     await expect(gapSync(store, api, A, 110_000)).rejects.toThrow("ECONNREFUSED");
     expect(scopes.get("T1:channel:C1")?.cursor ?? null).toBeNull();
+  });
+
+  it("gap pass: a timeout's marker is filed under the workspace's pass scope, so the pass's own next row clears it", async () => {
+    const { store, gaps } = fakeStore();
+    const api: Api = async (method) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") throw new Error("The operation was aborted due to timeout");
+      return { ok: true, members: [], messages: [] };
+    };
+    const ws = { primary: "T1", bot: null, workspaces: [{ team_id: "T1", name: "Acme", domain: "acme" }], removed: [] };
+    const quiet = { warn: () => undefined, info: () => undefined, error: () => undefined };
+    await gapPass(store, () => api, ws, quiet, {}, undefined, 1_760_000_000_000);
+    expect(gaps).toHaveLength(1);
+    expect(gaps[0]).toMatchObject({ source: "slack", scope: "gap-sync" });
+    expect(gaps[0]!.why).toContain("C1"); // the reason says which channel resumes
+  });
+
+  it("gap sync: a restart sweep survives a history-page timeout, is read whole next pass, and keeps the channel due until it is done", async () => {
+    const { store, scopes, gaps, runs } = fakeStore();
+    const now = 1_760_000_000_000;
+    const ts = (msAgo: number) => (now / 1000 - msAgo).toFixed(1);
+    const older = ts(2 * 3_600_000);
+    const top = ts(100);
+    let page = 0;
+    const replies: string[] = [];
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") {
+        page++;
+        if (page === 1) return { ok: true, messages: [{ ts: top, text: "top", user: "U1", reply_count: 1, latest_reply: ts(50) }], response_metadata: { next_cursor: "p2" } };
+        if (page === 2) throw new Error("The operation was aborted due to timeout"); // the page below the top is lost this pass
+        return { ok: true, messages: [] };
+      }
+      if (method === "conversations.replies") { replies.push(p.ts!); return { ok: true, messages: [] }; }
+      return { ok: true, members: [], messages: [] };
+    };
+    // A live workspace last read more than 30 minutes ago: its stored parents are due a restart sweep.
+    scopes.set("T1:channel:C1", { baselined: true, cursor: older, syncedAt: now - 40 * 60_000 });
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: older });
+    await store.run("slack", "gap-sync", (pass) => gapSync(store, api, A, now, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, pass));
+    // The page save stamped the channel this cycle, yet the restart decision is kept with the parents it will read.
+    expect(scopes.get("T1:channel:C1:sweep-pending")?.cursor).toBe(older);
+    expect(replies).toEqual([]); // the timeout ended the pass before its thread sweep
+    expect(runs.at(-1)).toMatchObject({ scope: "gap-sync", finished: false });
+    expect(gaps).toHaveLength(1);
+
+    // Next pass: the channel is still due, so the restart sweep reads the kept parents and clears the decision.
+    page = 10;
+    await store.run("slack", "gap-sync", (pass) => gapSync(store, api, A, now + 60_000, undefined, undefined, undefined, undefined, undefined, true, undefined, undefined, pass));
+    expect(replies).toContain(older);
+    expect(scopes.get("T1:channel:C1:sweep-pending")?.cursor).toBe("");
+    expect(runs.at(-1)).toMatchObject({ scope: "gap-sync", finished: true });
+  });
+
+  it("gap sync: a reconcile resumed after a history timeout is not counted covered until its week is compared whole", async () => {
+    const { store, scopes } = fakeStore();
+    const now = 1_760_000_000_000;
+    const ts = (msAgo: number) => (now / 1000 - msAgo).toFixed(1);
+    const gone = ts(3 * 86_400_000);
+    let page = 0;
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "general", is_channel: true }] };
+      if (method === "conversations.history") {
+        page++;
+        if (page === 1) return { ok: true, messages: [{ ts: ts(100), text: "a", user: "U1" }], response_metadata: { next_cursor: "p2" } };
+        if (page === 2) throw new Error("The operation was aborted due to timeout"); // half the week this pass
+        return { ok: true, messages: [{ ts: ts(200), text: "b", user: "U1" }], response_metadata: { next_cursor: "" } };
+      }
+      return { ok: true, messages: [] };
+    };
+    // A reconcile is open and a row from inside its week is gone from Slack (it must be tombstoned by a read that sees the week whole).
+    scopes.set("T1:reconcile-cycle", { baselined: true, cursor: String(now - 60_000), syncedAt: 0 });
+    scopes.set("T1:reconcile", { baselined: true, cursor: String(now - 8 * 86_400_000), syncedAt: 0 });
+    (store as any).parents.push({ team_id: "T1", channel_id: "C1", ts: gone });
+    const tombstones = { n: 0 };
+    const realUpsert = (store as any).upsert;
+    (store as any).upsert = async (t: { name: string }, row: Record<string, any>, o: { baseline: boolean }) => {
+      if (row.deleted) tombstones.n++;
+      return realUpsert(t, row, o);
+    };
+    await gapSync(store, api, A, now);
+    expect(scopes.get("T1:reconcile")?.cursor).toBe(String(now - 8 * 86_400_000)); // still open: the channel is not covered
+    // The resumed pass finishes the pages below the point, but its read started below the week's top: it may not tombstone, and
+    // the cycle stays open for a read that compares the week whole.
+    await gapSync(store, api, A, now + 60_000);
+    expect(scopes.get("T1:reconcile")?.cursor).toBe(String(now - 8 * 86_400_000));
+    expect(tombstones.n).toBe(0);
+    // The next pass reads the week from the top: the comparison runs and the cycle closes.
+    await gapSync(store, api, A, now + 120_000);
+    expect(scopes.get("T1:reconcile")?.cursor).toBe(String(now - 60_000)); // finished whole: the cycle closed
+    expect(tombstones.n).toBe(1); // the deleted message is gone from the warehouse
   });
 
   it("a channel read before history lines existed takes its last read as its line, not its weeks-old cursor", async () => {

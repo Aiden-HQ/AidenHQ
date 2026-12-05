@@ -415,11 +415,12 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   const chan = `${T}:channel:`;
   const synced = await store.scopesByPrefix(chan);
   const at = (id: string) => synced.get(`${chan}${id}`)?.syncedAt ?? -1; // never synced sorts first
-  // A channel whose history or thread read was left unfinished (an interrupted backfill, pending threads) is due even when its
-  // per-page cursor save stamped it this cycle: the reconcile cycle waits for it.
-  const unfinishedRead = (id: string) => ((synced.get(`${chan}${id}:backfill`)?.cursor ?? "").startsWith("{") || !!synced.get(`${chan}${id}:threads`)?.cursor);
+  // A channel whose history or thread read was left unfinished (an interrupted backfill, pending threads, a thread sweep still
+  // to do) is due even when its per-page cursor save stamped it this cycle: the reconcile cycle waits for it.
+  const unfinishedRead = (id: string) => ((synced.get(`${chan}${id}:backfill`)?.cursor ?? "").startsWith("{") || !!synced.get(`${chan}${id}:threads`)?.cursor || !!synced.get(`${chan}${id}:sweep-pending`)?.cursor);
   const todo = convs.filter((c) => cycleStart === null || at(c.id) < cycleStart || unfinishedRead(c.id)).sort((a, b) => at(a.id) - at(b.id));
   let handled = 0;
+  let covered = 0; // channels whose history and thread sweep both finished: what the reconcile cycle counts
 
   // News goes to the event log like a live message, late: a row new to the store, past the channel's history line (never baseline). The event id is the message's, so the router drops one that also arrived live. Best effort: a failure is logged, never fails the pass.
   const forwardNews = async (id: string, type: string | undefined, m: Record<string, any>, r: string, baseline: boolean) => {
@@ -490,6 +491,15 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     // point: saving the newest ts alone would put the pages below it out of every later read.
     const backKey = `${scope}:backfill`;
     const back = (() => { try { return JSON.parse((synced.get(backKey)?.cursor ?? "").trim() || "null") as { oldest: string; latest?: string; threads?: string[] } | null; } catch { return null; } })();
+    // The restart thread sweep is decided before the read: the per-page cursor save below stamps the channel this cycle, so a
+    // later pass can no longer tell the live feed was down and must keep the decision (`<scope>:sweep-pending`) until the sweep
+    // finishes. It names the stored parents the sweep is to read, so a page-save interrupt doesn't lose them.
+    const sweepKey = `${scope}:sweep-pending`;
+    const pendingSweep = (synced.get(sweepKey)?.cursor ?? "").split(",").filter(Boolean);
+    const resuming = pendingSweep.length > 0;
+    // A resumed read saw only part of the reconcile's week: it may not tombstone, and the cycle is not closed by it.
+    let compared = !resuming && !back;
+    let complete = true; // this pass read the channel (history and threads) whole: a later page leaves it false
     const oldest = back?.oldest ?? (st.cursor ? tsAt(Math.min(Number(st.cursor) * 1000 - LATE_WINDOW_MS, reconcile ? Number(weekAgo) * 1000 : Infinity)) : weekAgo);
     let newest = st.cursor ?? oldest;
     const seen = new Set<string>();
@@ -498,6 +508,19 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const readFrom = tsAt(Date.now()); // messages newer than the reads began (live arrivals) aren't in `seen`, and aren't tombstoned
     const line = st.cursor ? lineOf(scope)! : tsAt(now);
     if (synced.get(`${scope}:from`)?.cursor !== line) await store.saveScope(`${scope}:from`, line);
+    // History lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread.
+    // Every stored root is a candidate, not only one with a reply already stored; newest first.
+    const parentsOf = async (limit: number) => (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, limit])).rows.map((r) => String(r.ts));
+    // The live workspace's socket delivers replies, except while slack-live was down: the first pass after a start that finds the
+    // channel unread for longer than a few passes checks its newest stored parents once. The decision is taken before the read and
+    // kept (`<scope>:sweep-pending`) with the parents it names, because the per-page cursor save stamps the channel this cycle and a
+    // resumed pass can no longer tell the feed was down.
+    const swept = sweptLive.get(store) ?? new Set<string>();
+    sweptLive.set(store, swept);
+    if (!resuming && live && !!st.cursor && !swept.has(scope) && now - at(id) > RESTART_GAP_MS) {
+      const parents = await parentsOf(THREAD_SWEEP);
+      if (parents.length) await store.saveScope(sweepKey, parents.join(","));
+    }
     // The channel cursor is saved as each history page ends, so a thread sweep (or a page) that times out loses at most the page
     // it was reading: the next pass resumes from there, not from `oldest`. 200 a page, so it is one short write per page.
     // Only a page that read a newer message moves the cursor here: the final save below still records `oldest` for a channel
@@ -511,6 +534,7 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const savePage = async (more: boolean) => {
       if (more) {
         wroteBack = true;
+        complete = false;
         await store.saveScope(backKey, JSON.stringify({ oldest, ...(readDownTo ? { latest: readDownTo } : {}), ...(threads.size ? { threads: [...threads] } : {}) }));
       } else if (wroteBack || back) await store.saveScope(backKey, ""); // the read finished whole: nothing left below the cursor
       if (advanced) await store.saveScope(scope, newest, true);
@@ -532,24 +556,20 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
     const pendingList = ((await store.scope(pendingKey)).cursor ?? "").split(",").filter(Boolean);
     const pending = new Set(pendingList);
     for (const ts of pending) threads.add(ts);
-    // History lists only what is newer than the cursor: a first reply to a parent older than the window would never name a thread.
-    // Every stored root is a candidate, not only one with a reply already stored; newest first.
-    const parentsOf = async (limit: number) => (await store.pool.query(`SELECT ts FROM src_slack.message WHERE team_id = $1 AND channel_id = $2 AND (thread_ts IS NULL OR thread_ts = ts) AND NOT deleted ORDER BY ts DESC LIMIT $3`, [T, id, limit])).rows.map((r) => String(r.ts));
     // The live workspace's socket delivers replies, except while slack-live was down: the first pass after a start that finds the
-    // channel unread for longer than a few passes checks its newest stored parents once.
-    const swept = sweptLive.get(store) ?? new Set<string>();
-    sweptLive.set(store, swept);
-    const restarted = live && !!st.cursor && !swept.has(scope) && now - at(id) > RESTART_GAP_MS;
-    if (restarted) for (const ts of await parentsOf(THREAD_SWEEP)) threads.add(ts);
+    // channel unread for longer than a few passes checks its newest stored parents once, kept from before the read when a page
+    // timed out.
+    if (resuming) for (const ts of pendingSweep) threads.add(ts);
+    else for (const ts of ((await store.scope(sweepKey)).cursor ?? "").split(",").filter(Boolean)) threads.add(ts);
     // A polled workspace has no socket: the weekly reconcile checks a bounded, rotating slice of its stored parents.
     if (reconcile && !live) {
       const parents = await parentsOf(THREAD_WATCH);
       if (parents.length) {
-        const sweepKey = `${scope}:sweep`;
         const n = Math.min(THREAD_SWEEP, parents.length);
-        const from = (Number((await store.scope(sweepKey)).cursor ?? 0) || 0) % parents.length;
+        const sliceKey = `${scope}:sweep`;
+        const from = (Number((await store.scope(sliceKey)).cursor ?? 0) || 0) % parents.length;
         for (let i = 0; i < n; i++) threads.add(parents[(from + i) % parents.length]!);
-        await store.saveScope(sweepKey, String((from + n) % parents.length));
+        await store.saveScope(sliceKey, String((from + n) % parents.length));
       }
     }
     const gone = new Set<string>();
@@ -576,6 +596,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       }
     }
     if (gone.size || pendingList.length) await store.saveScope(pendingKey, [...gone].join(",")); // not done: retried next pass
+    // The restart sweep read every parent it was given (a timeout above kept its list and ended the channel's sweep): done.
+    if (!timedOut.has(id) && (await store.scope(sweepKey)).cursor) await store.saveScope(sweepKey, "");
     if (live) swept.add(scope); // only once its threads were read: a failed pass sweeps again
     // A read that resumed below an earlier pass's pages saw only part of the week (`seen` is this pass's pages): tombstoning
     // against it would delete rows that pass read. The whole week is compared only by a read that started at its top.
@@ -584,6 +606,10 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       for (const r of ours.rows) if (!seen.has(r.ts) && (await writeMessage(store, TOMBSTONE, tombstone(team, id, r.ts, type), false)) !== "same") written++;
     }
     await store.saveScope(scope, newest, true);
+    // A forward read's reconcile-week tombstones are not its work; a reconcile only covers the channel when its whole week was compared.
+    if (!reconcile) compared = true;
+    if (reconcile && !compared) complete = false;
+    if (complete) covered++;
     } catch (err) {
       // Only errors that won't go away are skipped; anything else (rate limits, network, the database) fails the pass,
       // so it retries and a reconcile isn't recorded as done with channels missing. A timeout is the one that is not a
@@ -603,7 +629,8 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
   if (skipped.length) log?.warn({ skipped: skipped.slice(0, 20), count: skipped.length }, "src_slack gap sync skipped conversations it couldn't read");
   if (skippedThreads.length) log?.warn({ skipped: skippedThreads.slice(0, 20), count: skippedThreads.length }, "src_slack gap sync skipped threads it couldn't read");
   // A channel that timed out is not covered: the reconcile waits for it, and the pass is unfinished.
-  const left = todo.length - handled + timedOut.size;
+  // A timed-out channel, or one whose history or sweep was left unfinished, is not covered: the reconcile waits for it.
+  const left = todo.length - covered + timedOut.size;
   log?.info({ team: T, processed: handled, pending: todo.length, listed: convs.length, left }, `src_slack gap sync of ${T}: ${handled} of ${todo.length} pending conversations this pass (${convs.length} listed)`);
   if (cycleStart !== null && left === 0) await store.saveScope(`${T}:reconcile`, String(cycleStart), true);
   if (pass) {
@@ -664,7 +691,7 @@ export async function gapPass(store: SourceStore, relay: (team: string) => Api, 
         return gapSync(store, relay(w.team_id), teamOf(w), now, log, budgetMs / teams.length, forward, replay.ownerId, replay.route, Boolean(forward) && (replay.bot ?? ws.bot) === w.team_id, replay.unverified, extraOf(ws, w, replay.bot), pass, gaps, scope);
       });
       // After the pass row, never before: a reader clears a gap on the scope's next normal row, and that row is this one.
-      for (const g of gaps) await store.gap("slack", g, "a read timed out; the next pass resumes from the saved cursor");
+      for (const g of gaps) await store.gap("slack", scope, g);
       log.info({ team: w.team_id, rows }, "src_slack gap sync done");
     } catch (err) {
       log.error({ team: w.team_id, err: String(err).slice(0, 300) }, "src_slack gap sync failed for this workspace");
