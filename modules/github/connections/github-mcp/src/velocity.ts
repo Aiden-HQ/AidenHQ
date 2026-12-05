@@ -96,6 +96,8 @@ const usedUp = (e: unknown) => !!(e as { allowance?: boolean })?.allowance;
 /** For tests: a fresh hour. */
 export const resetBackfillAllowance = () => void Object.assign(allowance, { hour: -1, spent: 0 });
 const charge = (points: number) => void spendNow(points);
+/** For tests: the hour's allowance is spent. */
+export const exhaustBackfillAllowance = () => charge(BACKFILL_POINTS_PER_HOUR);
 /** The workflow runs and jobs window (21 weeks), how often a repo's newest runs are read, the overlap behind the saved place, and how old a run must be for its jobs to count as backfill. */
 const RUN_DAYS = 147;
 const RUNS_EVERY = 3_600_000;
@@ -304,9 +306,8 @@ type State = {
   x?: { from: string; after?: string | null; done?: boolean; unread?: Record<string, Unread> };
   /** The commit stats walk over the baseline window. `unread` = the window's start page was refused (no cursor to drop): recorded and marked done so it can't hold every pass unfinished, and read again after its wait. */
   cstats?: { since?: string; after?: string | null; done?: boolean; unread?: Unread };
-  /** Workflow runs: `through` = where the next read starts (set once the window is walked: a first walk's start, so runs that arrived while it was paused are read next; later the newest created read), `page`/`top` = a walk part-way, `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
-  // `began`: when a first walk started; runs created after it are live news, not history.
-  runs?: { through?: string; page?: number; top?: string; checked?: string; blocked?: string; began?: string };
+  /** Workflow runs: `through` = the newest run created read (the next read starts just behind it), set by a repo's first read of its newest 100; `hist` = the 21-week walk behind that first read, part-way: the next page and when it began (runs created after it are news); `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
+  runs?: { through?: string; checked?: string; blocked?: string; hist?: { page: number; began: string } };
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
@@ -1250,6 +1251,103 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         else if (!gone.has(r.full)) cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }
     }
+    // 8. Workflow runs, then their jobs. Every repo's newest runs come first (page 1, the newest 100; after that at most hourly through one stable URL, an unchanged list is a free 304) and are not charged, so a repo shows this week's CI at once.
+    // The 21 weeks behind them and the jobs of runs older than two days are charged to the allowance, repos pushed to most recently first, and are read before the comments, files and commit-stats walks below.
+    // A repo GitHub won't answer for (no Actions access) is logged and left for later: it never fails the pass.
+    const byPush = [...repos].sort((a, b) => (b.pushed ?? "").localeCompare(a.pushed ?? ""));
+    for (const phase of ["newest", "history"] as const) for (const r of byPush) {
+      const s = states.get(r.full)!;
+      const rs = (s.runs ??= {});
+      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
+      const hist = rs.hist;
+      const fresh = !rs.through;
+      if (phase === "newest" ? !fresh && now - Date.parse(rs.checked ?? "") < RUNS_EVERY : !hist) continue;
+      if (over() || (phase === "history" && !backfillLeft())) { cut = true; break; }
+      const windowStart = iso(now - RUN_DAYS * DAY);
+      try {
+        const take = async (at: number, since: string, began: string | null) => {
+          const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
+          if (began) charge(1);
+          const runs: any[] = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
+          let stale = false;
+          let top: string | null = null;
+          for (const run of runs) {
+            if (!run?.id || !run.created_at) continue;
+            if (run.created_at < since) { stale = true; continue; }
+            // A first read of a repo is its history, not news; a walk's rows created after it began are news.
+            await put(WF_RUN, runRow(r.full, run), began ? run.created_at <= began : fresh);
+            if (!top || run.created_at > top) top = run.created_at;
+          }
+          return { count: runs.length, old: stale, top };
+        };
+        if (phase === "newest") {
+          const began = iso(now);
+          const since = rs.through ? iso(Math.max(Date.parse(windowStart), Date.parse(rs.through) - RUN_OVERLAP)) : windowStart;
+          let top: string | null = null;
+          let more = false;
+          for (let page = 1; ; page++) {
+            const got = await take(page, since, null);
+            if (got.top && (!top || got.top > top)) top = got.top;
+            if (got.old || got.count < 100) break;
+            if (fresh) { more = true; break; } // the walk behind takes it from page 2
+            if (over()) { cut = true; break; }
+          }
+          // A pass cut part-way leaves the place where it was: the pages skipped are read again.
+          if (!cut) {
+            rs.through = top && (!rs.through || top > rs.through) ? top : rs.through ?? began;
+            rs.checked = iso(now);
+            delete rs.blocked;
+            if (fresh && more) rs.hist = { page: 2, began };
+          }
+        } else {
+          for (let page = hist!.page; ; page++) {
+            const got = await take(page, windowStart, hist!.began);
+            if (got.old || got.count < 100) { delete rs.hist; break; }
+            rs.hist = { page: page + 1, began: hist!.began };
+            await save(r);
+            if (!backfillLeft() || over()) { cut = true; break; }
+          }
+        }
+        // A run still queued or running that fell behind the overlap is read on its own until it settles.
+        const unsettled = (await store.pool.query(
+          `SELECT run_id FROM src_github.wf_run WHERE lower(repo) = $1 AND status <> 'completed' AND created_at_src >= $2 AND created_at_src < $3 ORDER BY created_at_src DESC LIMIT ${UNSETTLED_RUNS}`,
+          [r.full.toLowerCase(), windowStart, iso(now - RUN_OVERLAP)])).rows as { run_id: string }[];
+        for (const u of unsettled) {
+          try { await put(WF_RUN, runRow(r.full, await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(u.run_id)}`, undefined, { deadline })), false); } catch (err) {
+            if (limited(err) || signInChanged(err)) throw err;
+            log?.warn({ repo: r.full, run: u.run_id, err: String(err).slice(0, 200) }, "src_github velocity: an unsettled workflow run couldn't be read");
+          }
+        }
+        // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
+        const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
+          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
+           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
+        const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
+        for (const run of pending) {
+          const live = now - Date.parse(run.created_at_src) < JOBS_LIVE;
+          if (!live && !backfillLeft()) { cut = true; break; }
+          if (over()) { cut = true; break; }
+          try {
+            for (let jobPage = 1; jobPage <= 5; jobPage++) {
+              const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
+              if (!live) charge(1);
+              for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
+              if (!Array.isArray(jobs) || jobs.length < 100) break;
+            }
+          } catch (err) {
+            // A run deleted since it was listed has no jobs to read: it is marked read, and the repo's other runs go on.
+            if (!/failed \(404\)/.test(String(err))) throw err;
+            log?.warn({ repo: r.full, run: run.run_id }, "src_github velocity: a workflow run was deleted before its jobs were read");
+          }
+          await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
+        }
+      } catch (err) {
+        if (limited(err) || signInChanged(err)) throw err;
+        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
+        s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
+      }
+      await save(r);
+    }
     // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read. Charged to the hourly allowance.
     // A PR that can't be read whole is recorded by number and read again (its tries, then every 6 hours); `details_done` waits for those.
     details: for (const r of repos) {
@@ -1379,84 +1477,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
 
-    // 8. Workflow runs, then their jobs. A repo's newest runs are read at most hourly (a stable URL: an unchanged list is a free 304); its first walk back over 21 weeks and the jobs of runs older than two days are charged to the allowance.
-    // A repo GitHub won't answer for (no Actions access) is logged and left for later: it never fails the pass.
-    for (const r of repos) {
-      const s = states.get(r.full)!;
-      const rs = (s.runs ??= {});
-      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
-      const walking = !rs.through;
-      if (!walking && !rs.page && now - Date.parse(rs.checked ?? "") < RUNS_EVERY) continue;
-      if (over() || (walking && !backfillLeft())) { cut = true; break; }
-      const windowStart = iso(now - RUN_DAYS * DAY);
-      const since = rs.through ? iso(Math.max(Date.parse(windowStart), Date.parse(rs.through) - RUN_OVERLAP)) : windowStart;
-      try {
-        let page = rs.page ?? 1;
-        let top = rs.top ?? null;
-        const began = rs.began ?? iso(now);
-        const take = async (at: number) => {
-          const body = await gh.request(org, "GET", `/repos/${r.full}/actions/runs?per_page=100&page=${at}`, undefined, { deadline });
-          if (walking) charge(1);
-          const runs: any[] = Array.isArray(body?.workflow_runs) ? body.workflow_runs : [];
-          let stale = false;
-          for (const run of runs) {
-            if (!run?.id || !run.created_at) continue;
-            if (run.created_at < since) { stale = true; continue; }
-            await put(WF_RUN, runRow(r.full, run), walking && run.created_at <= began);
-            if (!top || run.created_at > top) top = run.created_at;
-          }
-          return { count: runs.length, old: stale };
-        };
-        if (page > 1) await take(1); // the newest runs moved on while a walk was paused
-        for (;;) {
-          const { count, old } = await take(page);
-          if (old || count < 100) { s.runs = { through: walking ? began : top && (!rs.through || top > rs.through) ? top : rs.through, checked: iso(now) }; break; }
-          // The next page is the place to resume from, saved before it is asked for: a rate limit or the deadline ends the pass here.
-          page++;
-          s.runs = { ...(rs.through ? { through: rs.through } : {}), page, ...(top ? { top } : {}), ...(walking ? { began } : {}) };
-          await save(r);
-          if ((walking && !backfillLeft()) || over()) { cut = true; break; }
-        }
-        // A run still queued or running that fell behind the overlap is read on its own until it settles.
-        const unsettled = (await store.pool.query(
-          `SELECT run_id FROM src_github.wf_run WHERE lower(repo) = $1 AND status <> 'completed' AND created_at_src >= $2 AND created_at_src < $3 ORDER BY created_at_src DESC LIMIT ${UNSETTLED_RUNS}`,
-          [r.full.toLowerCase(), windowStart, iso(now - RUN_OVERLAP)])).rows as { run_id: string }[];
-        for (const u of unsettled) {
-          try { await put(WF_RUN, runRow(r.full, await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(u.run_id)}`, undefined, { deadline })), false); } catch (err) {
-            if (limited(err) || signInChanged(err)) throw err;
-            log?.warn({ repo: r.full, run: u.run_id, err: String(err).slice(0, 200) }, "src_github velocity: an unsettled workflow run couldn't be read");
-          }
-        }
-        // Jobs of completed runs, once per attempt: mostly newest first, with a few of the oldest so a busy repo's backlog still moves.
-        const pendingJobs = async (order: "DESC" | "ASC", limit: number) => (await store.pool.query(
-          `SELECT run_id, run_attempt, created_at_src, baseline FROM src_github.wf_run WHERE lower(repo) = $1 AND status = 'completed' AND (jobs_attempt IS NULL OR jobs_attempt < run_attempt) AND created_at_src >= $2
-           ORDER BY created_at_src ${order} LIMIT ${limit}`, [r.full.toLowerCase(), windowStart])).rows as { run_id: string; run_attempt: number; created_at_src: string; baseline: boolean }[];
-        const pending = [...new Map([...await pendingJobs("DESC", JOBS_PER_REPO - JOBS_OLDEST), ...await pendingJobs("ASC", JOBS_OLDEST)].map((x) => [x.run_id, x])).values()];
-        for (const run of pending) {
-          const live = now - Date.parse(run.created_at_src) < JOBS_LIVE;
-          if (!live && !backfillLeft()) { cut = true; break; }
-          if (over()) { cut = true; break; }
-          try {
-            for (let jobPage = 1; jobPage <= 5; jobPage++) {
-              const jobs = (await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(run.run_id)}/attempts/${Number(run.run_attempt)}/jobs?per_page=100&page=${jobPage}`, undefined, { deadline }))?.jobs;
-              if (!live) charge(1);
-              for (const job of Array.isArray(jobs) ? jobs : []) if (job?.id) await put(WF_JOB, jobRow(r.full, run, job), run.baseline);
-              if (!Array.isArray(jobs) || jobs.length < 100) break;
-            }
-          } catch (err) {
-            // A run deleted since it was listed has no jobs to read: it is marked read, and the repo's other runs go on.
-            if (!/failed \(404\)/.test(String(err))) throw err;
-            log?.warn({ repo: r.full, run: run.run_id }, "src_github velocity: a workflow run was deleted before its jobs were read");
-          }
-          await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
-        }
-      } catch (err) {
-        if (limited(err) || signInChanged(err)) throw err;
-        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
-        s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
-      }
-      await save(r);
-    }
   } catch (err) {
     if (signInChanged(err)) {
       cut = true;
