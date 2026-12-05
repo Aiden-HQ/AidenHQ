@@ -1496,6 +1496,69 @@ it("velocity: a coverage-only owner's recent-PR walk that finds the repo missing
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBe(1);
 });
 
+it("velocity: commits refused at the window's start are counted, marked through and recorded so the repo can baseline", async () => {
+  const { store, scopes } = fake();
+  // No saved commits cursor (a first walk) and the very first history page is refused every pass. With no cursor to drop, the try
+  // count is what has to advance the walk: without it the repo asks for the same page forever and `commits_through` stays null.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) { refused++; throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]'); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.through).toBeDefined(); // marked through so the repo can baseline
+  expect(s.commits.unread["page:start"]).toMatchObject({ tries: 3 }); // the refusal is recorded, not silently dropped
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
+  expect(pass).toMatchObject({ fetched: 1, finished: true }); // no pass left unfinished forever
+  expect(refused).toBe(3); // bounded: three tries, not one per pass for the branch's life
+});
+
+it("velocity: a commits window recorded as refused is read again after its wait, so the gap is never skipped for good", async () => {
+  const { store, tables, scopes } = fake();
+  const g = github({});
+  const request = g.gh.request;
+  let refused = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(") && refused) throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  const gap = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(gap.unread["page:start"]).toBeDefined(); // the refusal is on record
+  refused = false;
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW + 8 * 3_600_000, pass }); // past UNREAD_LATER
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.unread).toBeUndefined(); // the recorded gap is cleared once its read lands
+  expect(c.through).toBeDefined();
+  expect(tables.get("repo_commit")?.size ?? 0).toBeGreaterThan(0); // the commits are now really there
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a first PR page refused on every pass still reaches done in three tries, without restarting a window already at its start", async () => {
+  const { store, scopes } = fake();
+  // `walk.after` is null and the page is refused every pass. A "restart" from the start has nothing to re-read and would reset the
+  // try count it just recorded, so the tries would never reach UNREAD_TRIES and the repo would never finish.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    refused++;
+    return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // walked past after its tries, so the repo can baseline
+  expect(s.prs.replay["page:start"]).toMatchObject({ after: null }); // and the page is kept to replay later
+  expect(pass).toMatchObject({ fetched: 1 });
+});
+
 it("velocity: a page that failed once and then reads keeps no stale failure record", async () => {
   const { store, scopes } = fake();
   // The first page is refused once (no cursor saved): its failure is recorded at the start position, then it reads whole. The stale
@@ -1514,4 +1577,233 @@ it("velocity: a page that failed once and then reads keeps no stale failure reco
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.prs.done).toBe(true);
   expect(Object.keys(s.prs.unread ?? {}).filter((k) => k === "page:start" || k === "page:page:start")).toEqual([]);
+});
+
+it("velocity: commit stats refused at the window's start are recorded and bounded, so the repo still baselines", async () => {
+  resetBackfillAllowance();
+  const { store, scopes } = fake();
+  // A window read by an older version that didn't ask for stats: its commits landed, but their additions/deletions are still missing, so
+  // the stats walk reads the window again. Every pass refuses that read. Without a bound it would run forever and leave every pass
+  // unfinished; with one its refusal is recorded and read again after its wait.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2026-11-21T08:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { began: "2026-11-21T08:00:00Z", through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z", stats: false },
+    releases: { through: "2026-11-21T09:05:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" } }) });
+  const g = github({ pushed: "2026-11-01T00:00:00Z" });
+  const request = g.gh.request;
+  let statsRefused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The commits read of this repo is already done (`through` is set) and its push is old, so any history read here is the stats walk's.
+    if (body?.query?.includes("history(")) {
+      statsRefused++;
+      throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at, pass });
+  expect(pass).toMatchObject({ fetched: 1, finished: true }); // the refused stats page never leaves the pass unfinished
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.cstats?.done).toBe(true);
+  expect(s.cstats?.unread?.tries).toBe(1); // the refusal is recorded, not silently dropped
+  expect(statsRefused).toBe(1); // tried once, then left for its wait rather than every pass
+});
+
+it("velocity: the re-read of a recorded commits hole lands as history, not news", async () => {
+  const { store, tables, scopes } = fake();
+  // The window's start page was recorded refused six hours ago. Its re-read fills the gap: every commit in it was pushed before that
+  // hole, so the rows are history (`baseline: true`), never events `source_new` would announce as new work.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2025-11-22T00:00:00Z", pushed: "2026-11-01T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-21T00:00:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const pass: any = {};
+  await syncVelocity(store, github({ pushed: "2026-11-01T00:00:00Z" }).gh, "o", { coverage: [], now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: true });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread).toBeUndefined(); // the hole is filled
+});
+
+it("velocity: a commits cursor that is rejected again after the one restart is recorded and walked past, not looped on", async () => {
+  const { store, scopes } = fake();
+  // GitHub answers the window's start with cursor `c1`, then rejects `c1`. The walk restarts once; the start's next cursor `c2` is
+  // rejected too, and the walk must stop asking rather than restart until the pass deadline holds every later repo up.
+  const g = github({});
+  const request = g.gh.request;
+  let asked = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    asked++;
+    if (/after:"c[12]"/.test(body.query)) return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "defaultBranchRef", "target", "history", "pageInfo"], message: "does not appear to be a valid cursor" }] };
+    const cursor = asked <= 1 ? "c1" : "c2";
+    return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: true, endCursor: cursor }, nodes: [] } } } } } };
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW, pass });
+  expect(asked).toBeLessThanOrEqual(4); // start, c1, the restart's start, c2: never a loop
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined();
+});
+
+it("velocity: a push retry while a commits hole is recorded writes the window as history and keeps the hole", async () => {
+  const { store, tables, scopes } = fake();
+  // The window's start page was refused and recorded (through is set, the hole is younger than its wait). A push one minute later makes
+  // the walk read its overlap again: what it reads is that window's history, never events, and the hole stays for its own re-read.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-21T23:50:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const g = github({ pushed: "2026-11-21T23:55:00Z" });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: true }); // never news
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined(); // kept for its re-read
+});
+
+it("velocity: a refused commits start page keeps an unfinished commit-stats backfill", async () => {
+  const { store, scopes } = fake();
+  // A repo upgraded from a version without stats has its stats backfill part-way (a cursor saved). Its commits start page is then
+  // refused three times: marking stats done would lose the commits it hasn't enriched, so the backfill's own state is kept.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, cstats: { since: "2025-11-22T00:00:00Z", after: "page2" } }) });
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(c.commits.unread["page:start"]).toBeDefined(); // the commits hole is recorded
+  expect(c.cstats).toMatchObject({ after: "page2" }); // and the stats backfill keeps its place
+  expect(c.cstats.done).toBeFalsy();
+});
+
+it("velocity: a push retry while a commits hole is recorded keeps a commit pushed after the walk began as news", async () => {
+  const { store, tables, scopes } = fake();
+  // The walk began at 08:30 and recorded its start page as refused. A push at 23:55 makes it reread the overlap while that hole is
+  // still inside its wait: the older commit is that window's history, but the one pushed after the walk began is news and must not be
+  // stamped baseline (the later hole re-read can't correct a row already written as history).
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2026-11-21T09:30:00Z", began: "2026-11-21T08:30:00Z", pushed: "2026-11-01T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-21T23:50:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const g = github({ pushed: "2026-11-21T23:55:00Z" });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: false }); // pushed after the walk began: news
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true }); // already there when it began: history
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined(); // the hole is still read later
+});
+
+it("velocity: a restarted commits walk keeps the try count when the start page hands back the same cursor, so it reaches walked past", async () => {
+  const { store, scopes } = fake();
+  // The start page reads and hands back cursor c1; every read of c1 is refused with a non-cursor error. After three tries the walk
+  // restarts, but the successful start page hands back c1 again: if that reset the count, c1 would be refused once a pass forever and
+  // the repo would never record its hole or baseline.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    if (/after:"c1"/.test(body.query)) { refused++; return { errors: [{ type: "FORBIDDEN", path: ["repository", "defaultBranchRef", "target", "history"], message: "Resource not accessible by integration" }] }; }
+    return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } } } } } };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.through).toBeDefined(); // it marked the window through instead of looping on the page
+  expect(c.unread["page:start"]!.tries).toBe(4); // the count survived the restart page and the walk past came at the bound
+  expect(refused).toBeLessThanOrEqual(4); // bounded across the restart, never one refusal per pass forever
+  expect(pass).toMatchObject({ finished: true });
+});
+
+it("velocity: a restart mid-walk is spent once, so a page refused after it walks past instead of restarting again", async () => {
+  const { store, scopes } = fake();
+  // Page 1 -> c1, page c1 -> c2, and page c2 is refused every pass. The restart's start page hands back c1 again (a different cursor
+  // from the one it restarted from), which must not give the walk a fresh restart: otherwise c2 would restart, succeed, restart forever.
+  const g = github({});
+  const request = g.gh.request;
+  let asked = 0;
+  const refusedAt: string[] = [];
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    asked++;
+    const after = /after:"([^"]+)"/.exec(body.query)?.[1];
+    if (after === "c2") { refusedAt.push(after); return { errors: [{ type: "FORBIDDEN", path: ["repository", "defaultBranchRef", "target", "history"], message: "Resource not accessible by integration" }] }; }
+    if (after === "c1") return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: true, endCursor: "c2" }, nodes: [] } } } } } };
+    return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } } } } } };
+  };
+  const pass: any = {};
+  for (let at = 0; at <= 3_600_000; at += 900_000) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.through).toBeDefined(); // the window was marked through, not left null
+  expect(c.unread["page:start"]).toBeDefined(); // the refused page is on record
+  expect(refusedAt.length).toBeLessThanOrEqual(4); // bounded (one try either side of the restart), never one per pass forever: the restart is spent once, then it is walked past
+  expect(pass).toMatchObject({ finished: true });
+});
+
+it("velocity: a hole recorded for an older place keeps its news boundary, so a commit pushed while it waits is news", async () => {
+  const { store, tables, scopes } = fake();
+  // A place written before `began` existed (a `through` and no `began`) has its start page refused three times: the hole's news boundary
+  // is that saved place, so a push after it must land as news, not as history.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z" } }) });
+  let refuse = true;
+  let pushed = "2026-11-21T10:00:00Z"; // the newer tip that opens the walk on the stored place
+  const g = github({ pushed });
+  const base = g.gh.request;
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) {
+      if (refuse) return { errors: [{ type: "FORBIDDEN", path: ["repository", "defaultBranchRef", "target", "history"], message: "Resource not accessible by integration" }] };
+      return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T23:55:00Z", "pushed"), commitNode("c2", "2026-11-21T09:00:00Z", "old")] } } } } } };
+    }
+    // The repo's own listing reports the new push tip on the retry pass.
+    if (path.startsWith("/orgs/o/repos")) return [{ full_name: "o/a", archived: false, fork: false, pushed_at: pushed, default_branch: "main" }];
+    return base(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined();
+  // A push lands while the hole is still inside its wait: the overlap read must land the new commit as news, the older one as history.
+  refuse = false;
+  pushed = "2026-11-22T00:10:00Z"; // a second push, while the hole is still inside its wait
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000 });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: false });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined();
+});
+
+it("velocity: a reopened hole reads the window's original start, so a commit near it is not dropped by the wait", async () => {
+  const { store, tables, scopes } = fake();
+  // The first walk began at 00:00 and its start page was refused three times: the hole keeps the window's own start (365 days back).
+  // Six hours later it is reopened: reading from `now - 365 days` would have moved the boundary six hours forward and dropped a commit
+  // dated in the window's first hours.
+  const began = "2025-11-22T00:00:00Z";
+  const g = github({ pushed: "2026-11-01T00:00:00Z" });
+  const request = g.gh.request;
+  let refuses = 3;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    if (refuses > 0) { refuses--; return { errors: [{ type: "FORBIDDEN", path: ["repository", "defaultBranchRef", "target", "history"], message: "Resource not accessible by integration" }] }; }
+    return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c2", "2025-11-22T01:00:00Z", "first hours of the window")] } } } } } };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const holeSince = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.holeSince;
+  // It is the refused attempt's own start (365 days back), not a boundary recomputed six hours later on the reopen.
+  expect(Date.parse(holeSince)).toBeLessThanOrEqual(NOW + 1_800_000 - 365 * 86_400_000);
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread).toBeUndefined();
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: an overlap read while a hole waits keeps the hole's own start for its later replay", async () => {
+  const { store, scopes } = fake();
+  // The start page was refused and recorded (hole open, holeSince is the original window start). A push then reads the overlap whole; that
+  // read must not drop holeSince, or the hole's eventual replay recomputes a start six-plus hours later and drops the window's first hours.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2026-11-21T09:30:00Z", began: "2026-11-22T00:00:00Z", pushed: "2026-11-01T00:00:00Z", holeSince: "2025-11-22T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-22T00:30:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const g = github({ pushed: "2026-11-22T00:40:00Z" });
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.unread["page:start"]).toBeDefined(); // the hole is still open
+  expect(c.holeSince).toBe("2025-11-22T00:00:00Z"); // and its window start survives the overlap read
 });
