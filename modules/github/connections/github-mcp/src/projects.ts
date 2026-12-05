@@ -190,7 +190,11 @@ export class Projects {
       return json;
     }
     const r = await this.access.rest(method, path, body, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });
-    if (r.status >= 300) throw new Error(`GitHub ${method} ${path.split("?")[0]} failed (${r.status}): ${JSON.stringify(r.body?.message ?? "").slice(0, 250)}`);
+    if (r.status >= 300) {
+      // A 422's reason is in `errors[].message` ("Validation Failed" alone names nothing).
+      const why = (Array.isArray(r.body?.errors) ? r.body.errors : []).map((e: any) => e?.message ?? e?.code).filter(Boolean).join("; ");
+      throw new Error(`GitHub ${method} ${path.split("?")[0]} failed (${r.status}): ${JSON.stringify(r.body?.message ?? "").slice(0, 250)}${why ? ` ${JSON.stringify(why).slice(0, 300)}` : ""}`);
+    }
     return r.body;
   }
 
