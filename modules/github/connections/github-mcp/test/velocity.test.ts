@@ -1383,17 +1383,22 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
 
 it("velocity: every repo's newest runs are read before the pull request baseline walk, so a pass that runs out of time still shows this week's CI", async () => {
   const { store, tables } = fake();
-  const deadline = Date.now() + 300;
-  const rest = (path: string) => {
-    if (!path.includes("/actions/runs?")) return undefined;
-    while (Date.now() < deadline); // the pass's time runs out right after the first runs read
-    return { workflow_runs: [{ id: 1000, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-21T23:30:00Z", updated_at: "2026-11-21T23:40:00Z" }] };
-  };
-  const pass: any = {};
-  await syncVelocity(store, github({ rest }).gh, "o", { coverage: [], now: NOW, deadline, pass });
-  expect(tables.get("wf_run")!.get("o/a/1000")).toBeDefined();
-  expect(tables.get("pr_stat")).toBeUndefined();
-  expect(pass.finished).toBe(false);
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => clock;
+  try {
+    const deadline = clock + 60_000;
+    const rest = (path: string) => {
+      if (!path.includes("/actions/runs?")) return undefined;
+      clock = deadline; // the pass's time runs out right after the first runs read
+      return { workflow_runs: [{ id: 1000, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-21T23:30:00Z", updated_at: "2026-11-21T23:40:00Z" }] };
+    };
+    const pass: any = {};
+    await syncVelocity(store, github({ rest }).gh, "o", { coverage: [], now: NOW, deadline, pass });
+    expect(tables.get("wf_run")!.get("o/a/1000")).toBeDefined();
+    expect(tables.get("pr_stat")).toBeUndefined();
+    expect(pass).toMatchObject({ finished: false, timedOut: true });
+  } finally { Date.now = real; }
 });
 
 it("velocity: a commit pushed after a dead commits cursor restarts the read stays news, not history", async () => {

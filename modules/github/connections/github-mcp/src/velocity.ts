@@ -482,7 +482,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     if (kind !== "prs" && (s[kind] as { fresh?: boolean } | undefined)?.fresh) return !after;
     return first && !after;
   };
-  const over = () => Date.now() >= deadline;
+  /** Remembers that the pass ran out of time (not of a limit or a sign-in) when it did: the caller then runs the next pass at once. */
+  let timedOut = false;
+  const over = () => (timedOut ||= Date.now() >= deadline);
   let cut = false;
   /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
    *  must not read them again in the same pass, or a second refusal would cut the pass after the first already deferred them. */
@@ -697,7 +699,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (fresh && more) rs.hist = { page: 1, began }; // from page 1 again: a run listed late behind the newest 100 is covered by the walk
         }
       } catch (err) {
-        if (limited(err) || signInChanged(err)) throw err;
+        if (signInChanged(err)) throw err;
+        // The REST reserve holds the Actions reads only: the GraphQL reads below have their own quota and go on; the place is kept.
+        if (limited(err)) { cut = true; break; }
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
@@ -1638,7 +1642,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // A repo this pass answered "no such repository" for (or a previous one, still marked missing) is not fetched, whatever its kept
   // cursors say: monitoring must see the gap, not a repo counted as read when no read of it answered.
   const fetched = (r: Repo) => !gone.has(r.full) && !states.get(r.full)!.goneTries && !!baselined(states.get(r.full)!);
-  if (o.pass) Object.assign(o.pass, { total: live.length, fetched: live.filter(fetched).length, finished: !cut, ...(cut && over() ? { timedOut: true } : {}) });
+  if (o.pass) Object.assign(o.pass, { total: live.length, fetched: live.filter(fetched).length, finished: !cut, ...(cut && timedOut ? { timedOut } : {}) });
   log?.info({ org, repos: live.length, rows: written, baselined: live.filter(fetched).length }, "src_github velocity pass done");
   return written;
 }
