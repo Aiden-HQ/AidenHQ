@@ -889,6 +889,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       // Whether this read covers the window from its own start: only then does landing nothing prove the window is empty (a part-read or a
       // mid-window replay says nothing about the pages before it).
       const fromStart = (walk.after ?? null) === null;
+      /** A replay cut short keeps the page this read reached, so a later pass resumes there instead of rereading from the window's start. */
+      const resumeReplay = () => {
+        if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+      };
       /** Why the walk stopped short of done, for the coverage verdict. "refused" is for a page or item this pass actually failed to read and
        *  kept (a replay, or a recorded retry with GitHub's own text); a walk that only stopped between clean pages is in progress. */
       const stopped = () => {
@@ -907,7 +911,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           cut = true;
           // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
           // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
-          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+          resumeReplay();
           if (replaying) walk.done = true;
           unfinished = true;
           await save(r);
@@ -952,8 +956,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         } catch (err) {
           if (limited(err) || signInChanged(err)) {
             // A replay stopped before its page read keeps its `done` baseline: the reopen is still owed, so the next pass must resume the
-            // replay (a row updated since the walk's start would land as news), not start a first walk and write it as history.
-            if (replaying) walk.done = true;
+            // replay (a row updated since the walk's start would land as news), not start a first walk and write it as history. Its saved
+            // place is the page this read reached: left at the start, a page that keeps being rate-limited would be preceded by its first
+            // page forever, and the rest of the window would never be read.
+            if (replaying) { resumeReplay(); walk.done = true; }
             throw err;
           }
           note(r, "prs", refusedText(err));
@@ -1030,28 +1036,35 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let old = false;
         let replay = false;
         let skipped = false;
-        for (const [i, n] of (conn?.nodes ?? []).entries()) {
-          const unread = bad.get(i);
-          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
-          if (!n) {
-            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
-            skipped = true;
-            continue;
+        try {
+          for (const [i, n] of (conn?.nodes ?? []).entries()) {
+            const unread = bad.get(i);
+            // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
+            if (!n) {
+              if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+              skipped = true;
+              continue;
+            }
+            // A PR older than the window is outside it, not a row this read failed on: it neither counts as a PR the window holds nor as one
+            // refused (a window whose every PR is older is genuinely empty for this read).
+            if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
+            sawPr = true; // an in-window PR the window holds, whether or not this read wrote its row
+            // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
+            if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+            // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
+            // news, while the page's original rows stay history.
+            const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
+            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
+            if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
+            if (outcome !== "skipped") landed = true;
+            // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
+            if (unread && outcome === "ok") record(String(n.number), unread.text);
           }
-          // A PR older than the window is outside it, not a row this read failed on: it neither counts as a PR the window holds nor as one
-          // refused (a window whose every PR is older is genuinely empty for this read).
-          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          sawPr = true; // an in-window PR the window holds, whether or not this read wrote its row
-          // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
-          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
-          // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
-          // news, while the page's original rows stay history.
-          const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
-          const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
-          if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
-          if (outcome !== "skipped") landed = true;
-          // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
-          if (unread && outcome === "ok") record(String(n.number), unread.text);
+        } catch (err) {
+          // A detail read (reviews, files, checks) that the rate limit or a sign-in change stops: the page is unread. A replay must keep its
+          // `done` baseline and its page, or the next pass reads as a first baseline and buries a PR updated since as history.
+          if (limited(err) || signInChanged(err)) { if (replaying) { resumeReplay(); walk.done = true; } }
+          throw err;
         }
         // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
         // writing a PR updated since the original baseline as history instead of news.

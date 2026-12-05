@@ -3201,3 +3201,65 @@ it("velocity: a targeted reopen a rate limit stops before its page is read stays
   expect(tables.get("pr_stat")?.get("o/a/69")).toBeUndefined();
   expect(pass).toMatchObject({ finished: false }); // a rate limit leaves the pass unfinished
 });
+
+it("velocity: a replay whose later page is rate-limited resumes at that page, not from its start", async () => {
+  const { store, tables, scopes } = fake();
+  // A queued page replay reads its first page, then the rate limit stops page 2. The replay is still owed, and its saved place must be the
+  // page 2 cursor this read reached: left at the start, every further limit would reread page 1 and never reach the rest of the window.
+  const due = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, reads: { prs: "refused: the window is not whole; a page is kept for its replay" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z",
+      replay: { "page:start": { after: null, at: due, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({
+    walk: (after) => after === null
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(1, "2026-11-20T09:00:00Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-19T09:00:00Z")] },
+    limitOn: (q) => q.includes("pullRequests(first:") && /after:"p2"/.test(q),
+  });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  let s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.replay?.["page:start"]).toMatchObject({ after: "p2" }); // the page this read reached
+  expect(s.prs.done).toBe(true); // still the replay, never a fresh baseline
+
+  // The next pass resumes at page 2 and lands its PR, instead of rereading page 1 forever.
+  const next = github({ walk: (after) => (expect(after).toBe("p2"), { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-19T09:00:00Z")] }) });
+  await syncVelocity(store, next.gh, "o", { coverage: ["o/a"], now: NOW + 900_000 });
+  expect(tables.get("pr_stat")!.get("o/a/2")).toMatchObject({ baseline: true });
+  s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.replay).toBeUndefined(); // read through
+});
+
+it("velocity: a replay interrupted on one PR's detail pages stays a replay, so a PR updated since lands as news", async () => {
+  const { store, tables, scopes } = fake();
+  // The page answers, then GitHub rate-limits one PR's paginated reviews. The walk must stay a replay (done), not fall back to a first
+  // baseline: the next pass then writes a PR updated after the baseline as news, where a first walk would bury it as history.
+  const due = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, reads: { prs: "refused: the window is not whole; a page is kept for its replay" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z",
+      replay: { "page:start": { after: null, at: due, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const paged = (updatedAt: string) => pr(69, updatedAt, { reviews: { pageInfo: { hasNextPage: true, endCursor: "c1" }, nodes: [] } });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [paged("2026-11-22T06:00:00Z")] }),
+    limitOn: (q) => q.includes("reviews(first:100, after:") });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // still a replay, not a first baseline part-way
+  expect(s.prs.replay).toBeDefined(); // and the page is still owed
+  expect(pass).toMatchObject({ finished: false });
+
+  // The next pass replays the page and writes #69 — updated after the baseline — as news.
+  const next = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [paged("2026-11-22T06:00:00Z")] }) });
+  await syncVelocity(store, next.gh, "o", { coverage: ["o/a"], now: NOW + 900_000 });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ baseline: false });
+});
