@@ -164,10 +164,10 @@ function holdParagraph(text) {
 }
 
 /**
- * What the hold rule is missing: that the recheck is the Steward's own `Monitor:` task (so it re-arms and the run's
- * `task_wait` reaches that task, not the held one, which `task_wait` cannot park), that it is a different task from the
- * hold, and that it names and re-arms the next release. A hold whose recheck is a bare follow-up task is what the finding
- * was: the held task stays eligible to run and nothing arms its next check.
+ * What the hold rule is missing: that the recheck is the Steward's own `Monitor:` task (so it re-arms), that it is a
+ * different task from the hold, that the hold itself is a `task_wait` on the held task (so the held task reads waiting and
+ * resumes at the release), and that it names and re-arms the next release. A hold whose recheck is a bare follow-up task is
+ * what the finding was: the held task stays eligible to run and nothing arms its next check.
  */
 function holdProblems(text) {
   const p = holdParagraph(text);
@@ -176,12 +176,12 @@ function holdProblems(text) {
   const monitor = /`Monitor:` task/.test(p) && /re-?arms/.test(p);
   if (!monitor) missing.push("the `Monitor:` recheck task that re-arms");
   if (!/two different tasks/.test(p)) missing.push("the hold and its recheck as two different tasks");
-  if (!/`task_wait` only waits the run's own task/.test(p)) missing.push("that `task_wait` waits the run's own task, never the held one");
+  if (!/`task_wait`[^.]*`hold`/.test(p)) missing.push("that the hold itself is a `task_wait` with `hold` on the held task");
   if (!/releases the hold or rechecks it, names the next release and re-arms/.test(p)) missing.push("release, next release and re-arm");
   return { missing };
 }
 
-const holdMessage = (file, { missing }) => missing.length ? `${file}: the hold rule is missing ${missing.join(" and ")}: state that the hold stops the held task's runs, the recheck is the Steward's own \`Monitor:\` task (a different task, which re-arms), and \`task_wait\` waits only the run's own task, never the held one` : "";
+const holdMessage = (file, { missing }) => missing.length ? `${file}: the hold rule is missing ${missing.join(" and ")}: state that the hold stops the held task's runs, the recheck is the Steward's own \`Monitor:\` task (a different task, which re-arms), and the hold itself is a \`task_wait\` with \`hold\` on the held task` : "";
 
 test("the Steward handbook's monitor rule arms the next check and re-arms instead of parking", () => {
   const problems = monitorProblems(stewardHandbook);
@@ -213,7 +213,7 @@ test("the chief of staff handbook's Approvals and fleet control carries the comb
   assert.equal(combinedHoldProblems(without, heading, tokens).length, 1, "the lint bites");
 });
 
-test("the Steward handbook's hold rule is a Monitor recheck on its own task, not the held one", () => {
+test("the Steward handbook's hold rule is a Monitor recheck on its own task, and a task_wait on the held one", () => {
   const problems = holdProblems(stewardHandbook);
   assert.deepEqual(problems, { missing: [] });
   assert.equal(holdMessage("agents/fleet-steward/AGENTS.md", problems), "");
