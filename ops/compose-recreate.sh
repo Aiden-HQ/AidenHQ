@@ -4,10 +4,10 @@
 #   1. an empty service list stops it, before it dumps or removes anything: an empty list would make every
 #      stopped container a leftover, and nothing here should guess at what the config runs;
 #   2. only the services whose image, compose config or mounted secret content moved are recreated; every other container
-#      keeps running. When there are any, a fresh dump of the warehouse (when this host runs one) is taken first (see
-#      dump); a step that recreates nothing dumps nothing, and neither does one on the product already running
-#      (AIDENHQ_PRODUCT_MOVED=0) where no recreated service's image moved: a settings-only apply runs the same code, so
-#      no migration runs and the nightly dump is the copy;
+#      keeps running. When there are any, the warehouse is dumped first (ops/warehouse-dump.sh), unless the apply already
+#      did (AIDENHQ_WAREHOUSE_DUMPED=1: a product move dumps beside validate); a step that recreates nothing dumps nothing,
+#      and neither does one on the product already running (AIDENHQ_PRODUCT_MOVED=0) where no recreated service's image
+#      moved: a settings-only apply runs the same code, so no migration runs and the nightly dump is the copy;
 #   3. compose's leftovers for services this config dropped are removed, and never a CI job's runner;
 #   4. a service still left `created` (never started) is started;
 #   5. a container, running or already stopped, of a service this config dropped (a removed or replaced module's, or Caddy
@@ -37,7 +37,6 @@ project="${COMPOSE_PROJECT_NAME:-aidenhq}"
 race='removal of container .* is already in progress'
 conflict='Conflict\. The container name .* is already in use'
 data="${AIDENHQ_DATA_DIR:-data}"
-secrets="${AIDENHQ_SECRETS_DIR:-}"
 # What each running container's mounted secrets looked like when it started. The resolved compose model is read once,
 # before any service is recreated.
 secret_state="$data/compose-secret-digests"
@@ -51,22 +50,6 @@ CONTAINERS=""
 # Set when a recreated service runs another image than before (new code that may migrate), or had no running container.
 IMAGE_MOVED=0
 declare -A SERVICE_ID=() RUNNING=() STATUS=() IMAGE_OF=() HASH_OF=() HASHES=() SERVICE_IMAGE=() IMAGE_IDS=() DIGESTS=() DESIRED=()
-# The warehouse's own Postgres image, as scripts/backup.sh uses it: already pinned, so the dump needs nothing new.
-dump_image='postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f'
-warehouse_container=app-warehouse-postgres-1
-dump_dir="$data/dumps"
-dump_base=warehouse
-
-# The warehouse's password comes from the vault (apps-mcp writes it there). Checked before the first docker command, so a
-# host that lost it stops here with a clear message instead of after a step it can't protect. A host with no warehouse
-# deployment has nothing to dump and carries on.
-requireDumpPassword() {
-  [ -d "$secrets/apps/warehouse" ] || return 0
-  [ -s "$secrets/apps/warehouse/POSTGRES_PASSWORD" ] && return 0
-  echo "refusing: no warehouse password to dump with ($secrets/apps/warehouse/POSTGRES_PASSWORD is missing)" >&2
-  return 1
-}
-
 # "<id> <service>" for each leftover: compose's old <12hex>_<project>-<service>-1 name, for a service this config no
 # longer defines, and not running. A one-off container is never one: it is named (a CI runner is aidenhq-ci-runner-<n>)
 # and removes itself when its command ends, and a running container of a dropped service is left for its owner to stop.
@@ -153,53 +136,11 @@ remove() {
   return "$status"
 }
 
-# One fresh dump file, or nothing when every name is taken. `set -C` makes the redirect exclusive, so an existing name is
-# skipped rather than truncated, and the suffixes run on until one is free.
-dumpTo() {
-  local base="$1" n=0 file
-  while [ "$n" -lt 100 ]; do
-    file="$dump_dir/$base$([ "$n" -eq 0 ] || printf -- '-%d' "$n").dump"
-    if ( set -C; : > "$file" ) 2>/dev/null; then printf '%s\n' "$file"; return 0; fi
-    n=$((n + 1))
-  done
-  return 1
-}
-
-# A logical dump of the warehouse before anything is recreated, once per run (a retry reuses it). The file is created
-# under umask 077 in a 0700 directory, so it is 0600 from the first byte and no other user can read it. A dump an earlier
-# run left is never rewritten, only has its mode tightened; the newest two are kept and the rest removed, so a host
-# applying often doesn't fill its disk with full copies. A dump that can't be written fails the apply: it is the copy the
-# recreate stands behind. Called where errexit is off (step), so every failure returns explicitly. The password was
-# checked before the first docker call.
+# The warehouse dump (ops/warehouse-dump.sh), once per run (a retry reuses it). A dump that can't be written fails the apply.
 dump() {
   [ "$dumped" = 0 ] || return 0
   dumped=1
-  [ -d "$secrets/apps/warehouse" ] || { echo "compose: no warehouse on this host: nothing dumped"; return 0; }
-  [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
-    echo "compose: $warehouse_container is not running: nothing dumped"
-    return 0
-  }
-  local was file status=0
-  was="$(umask)"; umask 077
-  { mkdir -p -m 0700 "$dump_dir" && chmod 0700 "$dump_dir"; } || { umask "$was"; return 1; }
-  file="$(dumpTo "$dump_base")" || { umask "$was"; echo "refusing: no free dump name in $dump_dir" >&2; return 1; }
-  # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
-  docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
-      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$file" || status=$?
-  umask "$was"
-  if [ "$status" -ne 0 ]; then
-    rm -f -- "$file"
-    echo "refusing: the warehouse dump failed (exit $status); nothing was recreated" >&2
-    return 1
-  fi
-  chmod 0600 "$file" || return 1
-  # Older dumps in the same place, without reading or rewriting them.
-  find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
-  # Only the newest two dumps are kept: the one just taken and the one before it. A cleanup that fails is reported, never
-  # fails an apply that already has its dump.
-  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
-    || echo "compose: could not remove the older dumps in $dump_dir" >&2
-  echo "compose: dumped the warehouse to $file"
+  ops/warehouse-dump.sh
 }
 
 # One digest over the file names and contents of the secrets a service mounts: a service's secret entries name a
@@ -310,7 +251,9 @@ step() {
     [ -n "${SERVICE_IMAGE[$service]-}" ] || IMAGE_MOVED=1
   done
   if [ "${#recreate[@]}" -gt 0 ]; then
-    if [ "$IMAGE_MOVED" = 1 ] || [ "${AIDENHQ_PRODUCT_MOVED:-1}" != 0 ]; then dump || return 1; else echo "compose: same product, no image moved: the warehouse is not dumped"; fi
+    if [ "${AIDENHQ_WAREHOUSE_DUMPED:-}" = 1 ]; then echo "compose: the apply dumped the warehouse before this step"
+    elif [ "$IMAGE_MOVED" = 1 ] || [ "${AIDENHQ_PRODUCT_MOVED:-1}" != 0 ]; then dump || return 1
+    else echo "compose: same product, no image moved: the warehouse is not dumped"; fi
     stale=1
     docker compose up -d --no-deps --force-recreate "${recreate[@]}" 2>&1 | tee "$out" || status=$?
     RECREATED+=("${recreate[@]}")
@@ -370,7 +313,7 @@ summary() {
 }
 
 # Before the first docker call of any kind: a host that can't dump its warehouse stops here.
-requireDumpPassword
+ops/warehouse-dump.sh check
 desired="$(docker compose config --services | sort -u)"
 # Before anything is dumped or removed.
 [ -n "$desired" ] || { echo "compose: docker compose config lists no services: nothing dumped or removed" >&2; exit 1; }
