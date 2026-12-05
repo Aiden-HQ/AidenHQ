@@ -1424,6 +1424,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A page still refused on this retry keeps the position it was read from, so it is not lost for good.
           if (replayed.refused) { x.unread![replayed.key]!.after = page[1].after ?? null; await save(r); break; }
           await save(r);
+          // A recovered page that reaches past the window's start ends it, exactly as the main walk would: the pages after it hold
+          // nothing newer, so walking them would read past `x.from`.
+          if (replayed.old) { x.done = true; break; }
           // A recovered page with later ones resumes the walk from its end cursor instead of leaving them unread behind a done window.
           if (!replayed.conn?.pageInfo?.hasNextPage) break;
           x.after = replayed.conn.pageInfo.endCursor;

@@ -2123,6 +2123,32 @@ it("velocity: a details page that recovers on its own retry resumes the walk fro
   expect(g.queries.some((q) => q.includes('after:"x2"'))).toBe(true);
 });
 
+it("velocity: a recovered details page that reaches past the window's start ends it instead of reading the pages after it", async () => {
+  resetBackfillAllowance();
+  const { store, tables, scopes } = fake();
+  // A parked page recovers with a PR older than `x.from` and a next page. The window is over at that point, exactly as it would be in the
+  // main walk: the pages after it hold nothing in the window, so reading them would walk past `x.from`.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z" },
+  }) });
+  const g = github({ details: () => ({ pageInfo: { hasNextPage: true, endCursor: "x2" }, nodes: [pr(1, "2025-11-01T09:00:00Z")] }) });
+  const request = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("...PRX")) return request(org, method, path, body, o);
+    if (reads++ < 3) return { data: { repository: { pullRequests: null } } };
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(back.unread).toBeUndefined();
+  expect(back.done).toBe(true);
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
+  expect(g.queries.some((q) => q.includes('after:"x2"'))).toBe(false); // the window ended at the recovered page
+});
+
 it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
   const { store, tables, scopes } = fake();
   // wallet-playground's shape: the page answers the repository but not its PR connection (no error naming an item), so the old code read it
