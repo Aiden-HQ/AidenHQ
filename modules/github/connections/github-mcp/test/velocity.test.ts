@@ -2023,6 +2023,42 @@ it("velocity: a details page with no pullRequests connection is recorded, and cl
   expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
 });
 
+it("velocity: a details page that never connects is parked with its position, and a recovery resumes past it", async () => {
+  resetBackfillAllowance();
+  const { store, tables, scopes } = fake();
+  // The details page returns no connection on every pass. Past its tries it must be parked with the position it needs, not marked done
+  // without one, and its recovery must read the rest of the window (the page has a next one) rather than stopping at the recovered page.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z" },
+  }) });
+  const g = github({ details: (after) => after === null
+    ? { pageInfo: { hasNextPage: true, endCursor: "x2" }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }
+    : { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-20T09:00:00Z")] } });
+  const request = g.gh.request;
+  let refused = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("...PRX")) return request(org, method, path, body, o);
+    if (refused) return { data: { repository: { pullRequests: null } } };
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(parked.done).toBe(true); // parked, not left stalling every later release of the allowance
+  // Every try from the start records at `page:start`, and the position it must be read from survives each re-record.
+  expect(Object.values(parked.unread).every((u: any) => u.after === null)).toBe(true);
+  refused = false;
+  resetBackfillAllowance();
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 });
+  const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
+  expect(back.unread).toBeUndefined();
+  expect(back.done).toBe(true);
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
+  // The recovery read the whole remaining window, not just the parked page: the next page's PR landed, so nothing after it is lost.
+  expect(g.queries.some((q) => q.includes('after:"x2"'))).toBe(true);
+});
+
 it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
   const { store, tables, scopes } = fake();
   // wallet-playground's shape: the page answers the repository but not its PR connection (no error naming an item), so the old code read it

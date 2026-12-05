@@ -1352,7 +1352,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const key = `page:${after ?? "start"}`;
         // A missing connection read nothing: recorded against this page's position (which is also what clears it once the page reads),
         // and the caller keeps the details window open instead of marking it done with no rows.
-        if (!conn) return { conn, old: false, exhausted: false, refused: true as const, key, tries: record(key, "no pullRequests connection") };
+        if (!conn) {
+          const tries = record(key, "no pullRequests connection");
+          x.unread![key]!.after = after ?? null; // the position the page must be read from, kept on every re-record
+          return { conn, old: false, exhausted: false, refused: true as const, key, tries };
+        }
         const bad = pageErrors(res.errors).items;
         let old = false;
         let exhausted = false;
@@ -1383,15 +1387,24 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         return { conn, old, exhausted, refused: false as const, key };
       };
       try {
-        while (!x.done) {
+        for (;;) {
+          // A page parked after its tries (see below) is read again once its wait has passed; the walk resumes from its end when it
+          // reads, so the details after that page are not lost.
+          if (x.done) {
+            const parked = Object.entries(x.unread ?? {}).find(([k, u]) => !k.includes("#") && u.after !== undefined && retry(u, now));
+            if (!parked) break;
+            x.after = parked[1].after ?? null;
+            x.done = false;
+          }
           if (over() || !backfillLeft()) { cut = true; break details; }
           const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
-          // A missing connection read nothing: it stays recorded and this repo's details window stays open, but the pass goes on to the
-          // other repos instead of abandoning them. Past its tries the page is handed to the waited replay (`after`), so one repo the edge
-          // refuses can't hold every later repo's details back on every pass.
+          // A missing connection read nothing: it stays recorded at this page's position and this repo's details window stays open, but
+          // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
+          // the waited replay above reads it again rather than dropping it.
           if (refused) {
             cut = true;
-            if ((tries ?? 0) >= UNREAD_TRIES) { x.unread![key]!.after = x.after ?? null; x.done = true; }
+            x.unread![key]!.after = x.after ?? null;
+            if ((tries ?? 0) >= UNREAD_TRIES) x.done = true;
             await save(r);
             break;
           }
@@ -1401,10 +1414,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (exhausted) { cut = true; break details; }
         }
         // A page that held a null node is read again from its own cursor, once its wait has passed.
-        const page = Object.values(x.unread ?? {}).find((u) => u.error && u.after !== undefined && retry(u, now));
+        const page = Object.entries(x.unread ?? {}).find(([, u]) => u.error && u.after !== undefined && retry(u, now));
         if (page) {
           if (over() || !backfillLeft()) { cut = true; break details; }
-          await readPage(page.after);
+          const replayed = await readPage(page[1].after);
+          // A page still refused on this retry keeps the position it was read from, so it is not lost for good.
+          if (replayed.refused) x.unread![replayed.key]!.after = page[1].after ?? null;
           await save(r);
         }
         const retries = again();
