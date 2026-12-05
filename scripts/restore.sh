@@ -126,4 +126,4 @@ if compgen -G "$work/primer.sql*" >/dev/null; then
 fi
 echo "Restored. Start with: docker compose up -d (then systemctl --user start aidenhq-kernel)"
 if [ -f "$work/warehouse.dump" ]; then echo "The warehouse's live Postgres cluster is not in the backup; $work/warehouse.dump restores it (modules/warehouse/apps/warehouse/AGENTS.md)."
-else echo "A live Postgres cluster skipped by the backup (an older one's warehouse) comes back from its app's backups volume: see its AGENTS.md."; fi
+else echo "A live Postgres cluster skipped by the backup comes back from its app's dumps: see its AGENTS.md."; fi

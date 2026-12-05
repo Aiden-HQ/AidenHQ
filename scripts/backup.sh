@@ -61,6 +61,8 @@ else need_kb=$((need_kb + $(size_kb "$data"))); fi
 [ -d "$state" ] && need_kb=$((need_kb + $(size_kb "$state")))
 for v in "${vols[@]}"; do need_kb=$((need_kb + $(size_kb "$v")))
 done
+# The warehouse dump is written later, at most about the size of the cluster it comes from.
+[ "$warehouse_live" = no ] || need_kb=$((need_kb + $(size_kb app-warehouse_pgdata)))
 need_kb=$((need_kb * 12 / 10 + 20 * 1024 * 1024))
 free_kb="$(df -Pk "$out_dir" | awk 'NR==2 {print $4}')"
 echo "Needs $((need_kb / 1048576)) GB free in $out_dir, has $((free_kb / 1048576)) GB"
