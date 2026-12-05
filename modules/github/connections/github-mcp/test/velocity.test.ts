@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it, setSystemTime } from "bun:test";
 import { pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
 import { GitHubSignInChanged } from "../src/client.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
@@ -1877,4 +1877,143 @@ it("velocity: an overlap read while a hole waits keeps the hole's own start for 
   const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
   expect(c.unread["page:start"]).toBeDefined(); // the hole is still open
   expect(c.holeSince).toBe("2025-11-22T00:00:00Z"); // and its window start survives the overlap read
+});
+
+it("velocity: a page GitHub refuses as too heavy is read in smaller pages, so its PRs land instead of replaying forever", async () => {
+  const { store, tables, scopes } = fake();
+  // An edge 504/502 on a 25-PR page names no item: GitHub refused the read, not one node of it. Reading the same 25 again every pass would
+  // replay the heavy query forever and never write a PR (the shape that left wallet-playground with 0 pr_stats rows). A smaller page reads.
+  const page = (after: string | null) => {
+    if (after === null) return { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-20T09:00:00Z")] };
+    return { pageInfo: { hasNextPage: false }, nodes: [pr(3, "2026-11-19T09:00:00Z")] };
+  };
+  const g = github({ walk: page });
+  const request = g.gh.request;
+  let heavy = 1;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    // The first read of the window's start at the full page size is refused whole; every smaller read answers.
+    if (heavy > 0 && body.query.includes("pullRequests(first:25")) { heavy--; throw new Error("GitHub GraphQL answered 504"); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/1", "o/a/2", "o/a/3"]); // the whole window landed
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(s.done).toBe(true);
+  expect(s.replay).toBeUndefined(); // nothing was walked past into a replay
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a walk that kept a refused page reports its window incomplete until the replay backfills the PRs", async () => {
+  const { store, tables, scopes } = fake();
+  // A page refused whole at the smallest size is kept for a replay, as before. Until that replay lands its PRs, the coverage row must not
+  // claim the window is complete: `details_done` stays false, so a missing PR table is visible rather than hidden behind `baselined`.
+  let refused = true;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }) });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    if (refused) return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] };
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  const gap = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(gap.done).toBe(true); // walked past so the repo can baseline
+  expect(gap.replay["page:start"]).toMatchObject({ after: null }); // and the page is kept to read again
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ baselined: true, details_done: false }); // visibly incomplete
+  expect(tables.get("pr_stat")).toBeUndefined(); // no PR row yet: the gap is not papered over
+
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 }); // the replay is due
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged" }); // the PR landed on the replay
+  const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(back.replay).toBeUndefined(); // nothing left unread
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ baselined: true, details_done: true });
+});
+
+it("velocity: a deadline-cut pass stores nothing and the next pass walks the window to done", async () => {
+  const { store, tables, scopes } = fake();
+  // A pass with no budget left must not save a half-started walk: nothing reads, nothing is written, and the repo is walked whole next time.
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(9, "2026-11-21T09:00:00Z")] }) });
+  const cutPass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW - 1, pass: cutPass });
+  expect(cutPass).toMatchObject({ finished: false });
+  expect(tables.get("pr_stat")).toBeUndefined(); // nothing was read or written
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBeUndefined(); // and the walk didn't take a place
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000, pass });
+  expect(tables.get("pr_stat")!.get("o/a/9")).toMatchObject({ state: "merged" }); // the resumed pass read it
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a commits page GitHub refuses as too heavy is read in smaller pages, so the window fills instead of becoming a hole", async () => {
+  const { store, tables, scopes } = fake();
+  // The shape bor-ghsa-gff6-p487-mqwf showed: an edge 5xx/timeout on the 100-commit page names no commit, so the walk counted it as a
+  // refused start page and marked the window through with zero commits. Reading it smaller lands the commits instead.
+  const g = github({});
+  const request = g.gh.request;
+  let heavy = 1;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    if (heavy > 0 && body.query.includes("history(first:100")) { heavy--; throw new Error("GitHub GraphQL answered 502"); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: true }); // the window's commits landed
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.through).toBeDefined();
+  expect(c.unread).toBeUndefined(); // not recorded as a hole
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a commit page refused at the pass deadline saves the smaller size and stops instead of starting another read", async () => {
+  const { store, scopes } = fake();
+  // The heavy read can be refused just as the pass runs out of budget. Re-reading it smaller right away would give that read its own
+  // attempt window and overrun into the next org's pass; the smaller size is kept and the next pass starts from it.
+  setSystemTime(NOW);
+  try {
+    const g = github({});
+    const request = g.gh.request;
+    let reads = 0;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+      reads++;
+      setSystemTime(NOW + 5_000); // this read was what the remaining budget went on
+      throw new Error("GitHub GraphQL answered 504");
+    };
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + 1_000, pass });
+    expect(reads).toBe(1); // no 50- or 25-commit retry once the deadline has gone
+    expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.pageSize).toBe(50); // the next pass starts smaller
+    expect(pass).toMatchObject({ finished: false });
+  } finally {
+    setSystemTime();
+  }
+});
+
+it("velocity: a live PR read refused as too heavy is re-read smaller, and the repo keeps that size", async () => {
+  const { store, tables, scopes } = fake();
+  // A repo baselined before the split (no saved size). Its live read (issues not synced) is refused whole at the full page size: the live
+  // window must shrink like the baseline walk does, or its new PRs would never land.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" }, checked: "2026-11-21T10:00:00Z",
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(5, "2026-11-21T23:00:00Z")] }) });
+  const request = g.gh.request;
+  let heavy = 1;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    if (heavy > 0 && body.query.includes("pullRequests(first:25")) { heavy--; throw new Error("GitHub GraphQL answered 504"); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/5")).toMatchObject({ state: "merged" }); // the live PR landed on the smaller read
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.size).toBe(12); // and the repo keeps it for later passes
+  expect(pass).toMatchObject({ finished: true });
 });
