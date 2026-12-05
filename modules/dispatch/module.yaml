@@ -32,7 +32,7 @@ services:
         OWNER_NAME: "${settings.owner_name}"
 # Flow (docs/design/flow.md): each tick's pass, timed, with what it claimed and the startable wakes it left.
 facts:
-  dispatch.pass: { subject: dispatch }
+  dispatch.pass: {}
 generated_secrets:
   - dispatch_token
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)

@@ -5,8 +5,9 @@
 //                            `capacity` (the computers the kernel admits jobs into), `waiting` (the wakes a dispatch pass can take now, by claim's own
 //                            rule: count, oldest_at, oldest_cause, `reasons` grouping them by the newest `job.held` reason admission recorded
 //                            (`reason: null` with `claimed: true` for one a pass took without a hold, else `null` for one no pass claimed), and
-//                            `last_pass` from dispatch's newest fact: its at, duration_ms, claimed and startable_left) and `last_started_at` say
-//                            whether dispatch has stalled
+//                            `last_pass` from dispatch's newest fact: its at, duration_ms, claimed and startable_left; `oldest_unheld_at` is the
+//                            oldest wake no recorded hold explains, which is what a stall is timed from) and `last_started_at`
+//                            say whether dispatch has stalled
 //   GET /v1/work?job=<id>    one job for its run page (the board): state, times, why it ended, its engine's token count, its
 //                            progress (said, plan, steps) and final words (both the agent's: untrusted)
 //   GET /v1/work?record=<id> one write record (an approval card) by its id: state, kind, task, identifier, ok and outcome text
@@ -66,6 +67,11 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
    * (its cause and who caused it, from its wake.opened fact), why it ended and what the gateway billed (its job.ended fact;
    * null while it runs or when the fact is gone), and the write records the agent filed on its task while it ran.
    */
+  /** Admission's newest `job.held` reason on a wake, at or after its own `at`; null when none attached (never admitted). */
+  const reasonOf = (key: string, at: number) => {
+    const f = one("SELECT json_extract(data, '$.reason') AS reason FROM facts WHERE subject = ? AND type = 'job.held' AND at >= ? ORDER BY at DESC, seq DESC LIMIT 1", `wake:${key}`, new Date(at).toISOString());
+    return typeof f?.reason === "string" ? f.reason : null;
+  };
   const timeline = (r: Record<string, any>) => {
     const wake = r.wake ? one("SELECT key, cause FROM wakes WHERE key = ?", r.wake) : one("SELECT key, cause FROM wakes WHERE job = ?", r.id);
     const ended = factData(`job:${r.id}`, "job.ended");
@@ -277,26 +283,23 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       const heldTasks = leasedTasks(db, t);
       const seenTasks = new Set<string>();
       const got = startableWakes(db, t)
-        .filter((r) => dispatched(r.agent) && !live.has(r.agent) && !heldTasks.has(r.task) && (!seenTasks.has(r.task) && (seenTasks.add(r.task), true)));
+        .filter((r) => dispatched(r.agent) && !live.has(r.agent) && !heldTasks.has(r.task) && (!seenTasks.has(r.task) && (seenTasks.add(r.task), true)))
+        .map((r) => ({ ...r, hold: reasonOf(r.key, r.at) }));
       const oldest = got.reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
+      // The oldest unheld wake is what a stall is timed from: a capped or full agent's queue can sit for hours without it.
+      const oldestUnheld = got.filter((r) => r.hold === null).reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
       // Why each of those wakes waits: admission's newest `job.held` on its subject (admission.ts), counted together by reason.
       // Only a fact at or after the wake's own `at` attaches, so one from an earlier episode (the key reopened later) never does.
       // A wake with no fact was not admitted. A `claimed` row is one a dispatcher took and never admitted (`lease` expired, no
       // job.held): it was claimed, so its absence of a reason is its own label, apart from one no pass ever took.
       const reasons = (() => {
-        if (!got.length) return [];
-        const got2 = rows(`SELECT wk.at AS wake_at, wk.state = 'claimed' AS claimed, (SELECT json_extract(f.data, '$.reason') FROM facts f
-            WHERE f.subject = 'wake:' || wk.key AND f.type = 'job.held'
-              AND f.at >= strftime('%Y-%m-%dT%H:%M:%f', wk.at / 1000.0, 'unixepoch') || 'Z'
-            ORDER BY f.at DESC, f.seq DESC LIMIT 1) AS reason
-          FROM wakes wk WHERE wk.key IN (${got.map(() => "?").join(",")})`, ...got.map((r) => r.key as string)) as { wake_at: number; claimed: number; reason: string | null }[];
         const groups = new Map<string, { reason: string | null; claimed: boolean; count: number; oldest: number }>();
-        for (const x of got2) {
-          const claimed = x.reason === null && x.claimed === 1;
-          const g = groups.get(`${x.reason ?? ""}|${claimed}`) ?? { reason: x.reason, claimed, count: 0, oldest: x.wake_at };
-          if (x.wake_at < g.oldest) g.oldest = x.wake_at;
+        for (const x of got) {
+          const claimed = x.hold === null && Boolean(x.claimed);
+          const g = groups.get(`${x.hold ?? ""}|${claimed}`) ?? { reason: x.hold, claimed, count: 0, oldest: x.at };
+          if (x.at < g.oldest) g.oldest = x.at;
           g.count += 1;
-          groups.set(`${x.reason ?? ""}|${claimed}`, g);
+          groups.set(`${x.hold ?? ""}|${claimed}`, g);
         }
         return [...groups.values()].sort((a, b) => a.oldest - b.oldest).map((g) => ({ reason: g.reason, count: g.count, oldest_at: iso(g.oldest), ...(g.claimed ? { claimed: true } : {}) }));
       })();
@@ -304,7 +307,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       // it left (another starter on the task: a task's later wakes; an agent no dispatcher runs).
       const pass = one("SELECT at, data FROM facts WHERE type = 'dispatch.pass' ORDER BY at DESC, seq DESC LIMIT 1");
       const last_pass = pass ? { at: pass.at as string, ...(JSON.parse(pass.data) as Record<string, unknown>) } : null;
-      const waiting = { count: got.length, oldest_at: got.length ? iso(oldest!.at) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, reasons, last_pass };
+      const waiting = { count: got.length, oldest_at: got.length ? iso(oldest!.at) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, oldest_unheld_at: iso(oldestUnheld?.at), reasons, last_pass };
       const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted' AND pid > 0")[0]?.at);
       return { running, capacity: capacity(), recent, latest: [...latest].slice(0, 200).map(([task, state]) => ({ task, state })), queued, parked, failing, waiting, last_started_at };
     },

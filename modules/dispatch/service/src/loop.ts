@@ -575,8 +575,9 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       if (claimed.length) await follow().catch((e: Error) => log("follow after claim failed", { err: e.message }));
       // The pass as a fact (work.ts `waiting.last_pass`): its duration, what it took and the startable wakes it left (another
       // starter on the task, an agent no dispatcher runs), so a stall can name a slow pass rather than read one as no pass.
+      // Sent without waiting: a slow kernel write must not hold the wakes this pass just leased.
       const ended = now();
-      await kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
+      void kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
         duration_ms: ended - began, claimed: claimed.length, startable_left: pass.left.length,
         left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length },
       } }).catch((e: Error) => log("dispatch pass not recorded", { err: e.message }));

@@ -193,6 +193,7 @@ test("activity: waiting counts the wakes a dispatch pass can take (open and due,
     count: 3,
     oldest_at: new Date(now - 30 * 60_000).toISOString(),
     oldest_cause: "cause-lease-expired",
+    oldest_unheld_at: null,
     reasons: [
       { reason: "capacity", count: 2, oldest_at: new Date(now - 30 * 60_000).toISOString() },
       { reason: "max_parallel", count: 1, oldest_at: new Date(now - 25 * 60_000).toISOString() },
@@ -210,6 +211,7 @@ test("activity: waiting counts the wakes a dispatch pass can take (open and due,
   ]);
   assert.equal(work.activity().waiting.count, 3, "the count is the narrowed set's");
   assert.equal(work.activity().waiting.oldest_cause, "cause-lease-expired", "the narrowed set's oldest cause is unchanged");
+  assert.equal(work.activity().waiting.oldest_unheld_at, new Date(now - 20 * 60_000).toISOString(), "a stall is timed from the oldest wake no hold explains");
   // `lease-expired` is a row a dispatcher claimed and admission never held: no pass's silence, and not "never claimed" either.
   records.db.prepare("DELETE FROM facts WHERE subject = 'wake:lease-expired'").run();
   assert.deepEqual(work.activity().waiting.reasons, [
