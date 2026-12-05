@@ -59,7 +59,8 @@ export function lineOf(agent: LaneAgent, c: Comment): ChatLine {
   return { id: c.id, role: "other", text, at };
 }
 
-export function kernelChat(kernel: Kernel): Chat {
+/** `handedOff`: a request a background task answers; an ordinary reply never closes it. */
+export function kernelChat(kernel: Kernel, handedOff: (request: string) => boolean = () => false): Chat {
   // A thread's reply names the asks it answers: by each viewer line, that viewer's asks up to it in the history the turn read
   // (the kernel answers those still open and leaves the rest).
   const requests = new Map<string, string[]>();
@@ -82,7 +83,7 @@ export function kernelChat(kernel: Kernel): Chat {
     },
     async reply(agent, key, text, answers, firstFor, named) {
       const t = agent.thread;
-      const asks = named ?? (t && answers ? requests.get(answers) : undefined);
+      const asks = named ?? (t && answers ? requests.get(answers)?.filter((r) => !handedOff(r)) : undefined);
       await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
     },
   };

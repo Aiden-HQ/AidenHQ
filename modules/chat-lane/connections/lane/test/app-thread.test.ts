@@ -90,7 +90,9 @@ describe("app threads", () => {
     await lane.poke(key!);
     expect(filed.length).toBe(1);
     expect(filed[0]!.assignee).toBe("tracker");
-    expect(filed[0]!.marker).not.toContain("~");
+    expect(filed[0]!.marker).toBe(`lane-spent:${REQ}`);
+    expect(filed[0]!.deliverable).toEqual({ kind: "none" });
+    expect(filed[0]!.description).toContain("app_query");
     expect(filed[0]!.description).toContain(REQ);
     expect(exchanges).toEqual([{ agent: AGENT, turn: `a${ANN}-t1`, reply: "I've started on it; I'll post the answer here.", app: "tracker" }]); // no `answers`, no `requests`: the ask stays open
     const calls = modelCalls;
