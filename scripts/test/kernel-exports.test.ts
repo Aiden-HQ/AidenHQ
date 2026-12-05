@@ -218,10 +218,24 @@ test("both export writers call the prune, from the verified tree, after the runn
   assert.match(runner, /prune_kernel_exports "\$KROOT\/\$sha"/);
 
   const setup = readFileSync(join(repo, "ops/setup.sh"), "utf8");
+  // The lock is taken before the export is selected or published, and carried across the re-exec that runs from it.
   const flock = setup.indexOf("flock -n 9");
+  const publish = setup.indexOf('mv "$tmp/tree" "$KROOT/$sha"');
+  const exec = setup.indexOf('exec bash "$KROOT/$sha/ops/setup.sh"');
   const prune = setup.indexOf("prune_kernel_exports");
-  assert.ok(flock >= 0 && prune > flock, "ops/setup.sh prunes under its own lock, so no running tree is removed");
+  assert.ok(flock >= 0 && flock < publish, "the lock is taken before the export is published");
+  assert.ok(flock < exec, "and before the export is executed");
+  assert.ok(prune > flock, "ops/setup.sh prunes under its own lock, so no running tree is removed");
   assert.match(setup, /\. "\$SRC\/ops\/lib\/kernel-exports\.sh"/, "the helper comes from the verified tree, not the checkout");
+  assert.match(setup, /\/run\/aidenhq-setup\.lock/, "the lock sits directly under root's /run, not world-writable /run/lock");
+});
+
+test("the setup lock lives in a root-controlled directory, in every caller", () => {
+  for (const f of ["ops/setup.sh", "ops/vm/host-setup-run.sh", "ops/lib/kernel-exports.sh"]) {
+    const text = readFileSync(join(repo, f), "utf8");
+    assert.doesNotMatch(text, /\/run\/lock\/aidenhq-setup\.lock/, `${f} does not use the world-writable /run/lock`);
+    assert.match(text, /\/run\/aidenhq-setup\.lock/, `${f} uses the root-owned lock`);
+  }
 });
 
 test("the provisioning setup every runner executes prunes, so the run that installs this version clears old exports", () => {
@@ -230,6 +244,35 @@ test("the provisioning setup every runner executes prunes, so the run that insta
   const apt = vm.search(/^apt-get -y install ca-certificates/m);
   assert.ok(prune >= 0 && prune < apt, "before it installs anything");
   assert.match(vm, /AIDENHQ_SETUP_LOCKED="\$\{AIDENHQ_SETUP_LOCKED:-0\}" prune_kernel_exports "\$tree"/);
+  // Once the record holds the commit this run provisioned, prune against it too: nothing runs setup again for a host whose
+  // provisioning inputs did not change, so the export the old record named would otherwise survive.
+  const record = vm.indexOf('AIDENHQ_HOST_SETUP_APPLIED=%s');
+  const written = vm.indexOf('>"$unit_env"', record);
+  const after = vm.indexOf("prune_kernel_exports", written);
+  assert.ok(record >= 0 && written > record, "the applied record is written");
+  assert.ok(after > written, "the second prune runs after the record is written");
+});
+
+test("the second prune clears the export the previous applied record named", () => {
+  // The upgrade case: the old record names the tree that holds the stale lockfile; after setup records its own commit,
+  // that tree is superseded and must go while the tree this run executes stays. Drives the helper exactly as
+  // ops/vm/setup.sh's second call does (the record already written), so the order is under test.
+  const dir = mkdtempSync(join(tmpdir(), "kernel-exports-applied-"));
+  const root = join(dir, "kernel");
+  mkdirSync(root);
+  const current = sha("7");
+  const old = sha("8");
+  for (const s of [current, old]) mkdirSync(join(root, s));
+  const env = join(dir, "aidenhq-host-setup");
+  writeFileSync(env, `AIDENHQ_HOST_SETUP_APPLIED=${old}\n`);
+  const first = runPrune(root, env, [current]);
+  assert.equal(first.status, 0, first.stderr);
+  assert.ok(existsSync(join(root, old)), "before the record moves, the old applied export is kept");
+  writeFileSync(env, `AIDENHQ_HOST_SETUP_APPLIED=${current}\n`);
+  const second = runPrune(root, env, [current]);
+  assert.equal(second.status, 0, second.stderr);
+  assert.ok(existsSync(join(root, current)), "the tree this run executes stays");
+  assert.ok(!existsSync(join(root, old)), "after the record moves, the superseded export is pruned");
 });
 
 

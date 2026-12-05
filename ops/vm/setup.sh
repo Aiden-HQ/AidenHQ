@@ -507,6 +507,13 @@ applied="${AIDENHQ_HOST_SETUP_SHA:-}"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || applied=""
 printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\nAIDENHQ_HOST_SETUP_APPLIED=%s\nAIDENHQ_PUBLIC_IF_MIGRATED=1\n' \
   "$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" "$applied" >"$unit_env"
+# Now that the record holds the commit this run provisioned, prune against it: the earlier prune spared whatever the
+# old record named, and a host whose provisioning inputs stay the same does not run setup again to clear it.
+if [ -f "$tree/ops/lib/kernel-exports.sh" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$tree/ops/lib/kernel-exports.sh"
+  AIDENHQ_SETUP_LOCKED="${AIDENHQ_SETUP_LOCKED:-0}" prune_kernel_exports "$tree"
+fi
 # AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
 # or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
 # Root records the resolved interface too (not just an explicit name), so every automatic run keeps filtering the same

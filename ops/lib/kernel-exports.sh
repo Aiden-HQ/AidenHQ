@@ -13,15 +13,16 @@
 #
 # One run at a time: the prune takes the lock ops/setup.sh holds for its whole run, so no tree another run is executing is
 # removed under it. A caller that already holds it sets AIDENHQ_SETUP_LOCKED=1; when another run has it, this prune is
-# skipped and the next run does it. AIDENHQ_SETUP_LOCK overrides the lock's path (a test's temp file).
+# skipped and the next run does it. The lock sits directly under /run (root-owned, recreated at boot): /run/lock is
+# world-writable, so an unprivileged account could claim a name there first. AIDENHQ_SETUP_LOCK overrides the lock's path
+# (a test's temp file).
 
 prune_kernel_exports() { # <sha>|<tree>...: the kernel export(s) this run needs
   local root="${AIDENHQ_KERNEL_ROOT:-/opt/aidenhq/kernel}"
   local env="${AIDENHQ_HOST_SETUP_ENV:-/etc/default/aidenhq-host-setup}"
   local keep=" " arg name applied path lock
   if [ "${AIDENHQ_SETUP_LOCKED:-0}" != 1 ]; then
-    lock="${AIDENHQ_SETUP_LOCK:-/run/lock/aidenhq-setup.lock}"
-    mkdir -p "${lock%/*}" 2>/dev/null || true
+    lock="${AIDENHQ_SETUP_LOCK:-/run/aidenhq-setup.lock}"
     # A redirection on `exec` applies to the caller's shell for the rest of the function, so reopening stderr this way
     # would hide every line the prune prints: check the lock file in a subshell first, and keep this run's stderr.
     ( exec 7>>"$lock" ) 2>/dev/null || return 0

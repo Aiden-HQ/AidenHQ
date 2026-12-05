@@ -24,9 +24,10 @@ request="$(runuser -u "$user" -- head -c 65 "$marker" 2>/dev/null | tr -d '[:spa
 sha="$(runuser -u "$user" -- git -C "$checkout" rev-parse HEAD 2>/dev/null)" || die "can't read the checkout's commit ($checkout)"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the request's commit is not a full sha"
 # The setup lock, held for the whole run: it is what the prunes take, so a concurrent run cannot remove the export this
-# one selects, publishes or executes under it. The unit's own timeout bounds a wait on a run that never finishes.
-mkdir -p /run/lock
-exec 9>>/run/lock/aidenhq-setup.lock
+# one selects, publishes or executes under it. It sits directly under /run, which only root writes (/run/lock is
+# world-writable: an unprivileged account could claim the name there before the first provisioning run). The unit's own
+# timeout bounds a wait on a run that never finishes.
+exec 9>>/run/aidenhq-setup.lock
 flock -w 1200 9 || die "an ops/setup.sh run held the setup lock for 20 minutes; the next trigger runs this"
 if [ ! -d "$KROOT/$sha" ]; then
   install -d -m 0755 -o root -g root /opt/aidenhq "$KROOT"
