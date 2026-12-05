@@ -1,5 +1,7 @@
 // What Slack's connection adds to the pass-through (src/vendor/proxy.ts): Slack's OAuth shapes, the draft tool's argument pin, and the search folded into one query (Slack drops reaction filters from `filters`). A filters-only `hasmy::` reaction search is answered from reactions.list instead (src/reactions.ts).
+import type { Tool } from "@modelcontextprotocol/sdk/types.js";
 import { planReactionSearch } from "./reactions.js";
+import { TOOL_SCOPES } from "./scopes.js";
 
 export const READ_SCOPES = [
   "search:read.public", "search:read.private", "search:read.im", "search:read.mpim", "search:read.users", "search:read.files",
@@ -29,7 +31,34 @@ export function slackAnswer(json: Record<string, unknown>): Record<string, unkno
 
 /** The draft tool: a draft in the owner's own Drafts & Sent. Only its documented arguments pass, so it stays a draft. */
 export const DRAFT_TOOL = "slack_send_message_draft";
-const DRAFT_ARGS = ["channel_id", "message", "thread_ts"];
+const DRAFT_INPUT: Tool["inputSchema"] = {
+  type: "object",
+  properties: {
+    channel_id: { type: "string", description: "The channel or DM conversation id to draft in (C… or D…)." },
+    message: { type: "string", description: "The draft's text." },
+    thread_ts: { type: "string", description: "The parent message timestamp, for a reply draft." },
+  },
+  required: ["channel_id", "message"],
+};
+const DRAFT_ARGS = Object.keys(DRAFT_INPUT.properties ?? {});
+
+/** The plain writes the module declares (module.yaml tools.write): listed even when a workspace's session doesn't serve one, so a call reaches `one()`'s scope need instead of the tool being invisible. */
+const DECLARED_WRITES: Tool[] = [
+  {
+    name: DRAFT_TOOL,
+    description: `Save a draft message in a Slack channel or DM as the owner, without sending it. It names the workspace it is for with \`workspace\` (a team id). A workspace whose sign-in lacks ${TOOL_SCOPES[DRAFT_TOOL]} doesn't serve it yet: select ${TOOL_SCOPES[DRAFT_TOOL]} under the workspace's Change access (its app's User Token Scopes) and Connect again.`,
+    // A write names its workspace (workspaces.call refuses one without): the later tools hook adds the property.
+    inputSchema: { ...DRAFT_INPUT, required: [...(DRAFT_INPUT.required ?? []), "workspace"] },
+  },
+];
+
+/** Appends the declared writes an upstream session doesn't list, answering their names. Kept in the session's own tool array, not the `tools` hook, so `/mcp/read` still filters them out as writes. */
+export function addDeclaredWrites(tools: Tool[]): string[] {
+  const listed = new Set(tools.map((t) => t.name));
+  const added = DECLARED_WRITES.filter((t) => !listed.has(t.name));
+  tools.push(...added);
+  return added.map((t) => t.name);
+}
 
 const SEARCH_TOOLS = new Set(["slack_search_public", "slack_search_public_and_private"]);
 
