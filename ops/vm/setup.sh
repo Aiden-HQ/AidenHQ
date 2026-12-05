@@ -28,6 +28,16 @@ checkout="$(cd -P "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
 # It lands in root's unit files: checked before anything changes, so a symlinked checkout can't bring config syntax.
 [[ "$checkout" =~ ^/[A-Za-z0-9._/+-]+$ ]] || die "the checkout resolves to $checkout: use a path of letters, digits and . _ / + -"
 
+# The run that installs a version still executes the runner the generation before it installed, so the prune lives on the
+# provisioning path every runner invokes: superseded exports are full checkouts, and left alone they stay in the host
+# inventory forever. Keep the tree this script runs from and root's applied record; an older tree without the helper is left.
+tree="$(cd "$src/../.." && pwd)"
+if [ -f "$tree/ops/lib/kernel-exports.sh" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$tree/ops/lib/kernel-exports.sh"
+  AIDENHQ_SETUP_LOCKED="${AIDENHQ_SETUP_LOCKED:-0}" prune_kernel_exports "$tree"
+fi
+
 # The release, read from the host (a derivative names its Ubuntu base in UBUNTU_CODENAME): each has its own pins. Only
 # apt hosts: a dnf, pacman, zypper or apk host is refused before anything changes.
 supported="Ubuntu 22.04 (jammy), 24.04 (noble) or 26.04 (resolute); Debian 12 (bookworm) or 13 (trixie)"
@@ -497,6 +507,13 @@ applied="${AIDENHQ_HOST_SETUP_SHA:-}"
 [[ "$applied" =~ ^[0-9a-f]{40}$ ]] || applied=""
 printf 'AIDENHQ_USER=%s\nAIDENHQ_NO_TAILSCALE=%s\nAIDENHQ_EXPOSURE=%s\nAIDENHQ_CHECKOUT=%s\nAIDENHQ_HOST_SETUP_DONE=%s\nAIDENHQ_HOST_SETUP_APPLIED=%s\nAIDENHQ_PUBLIC_IF_MIGRATED=1\n' \
   "$USER_NAME" "$NO_TS" "$exposure" "$checkout" "$hash" "$applied" >"$unit_env"
+# Now that the record holds the commit this run provisioned, prune against it: the earlier prune spared whatever the
+# old record named, and a host whose provisioning inputs stay the same does not run setup again to clear it.
+if [ -f "$tree/ops/lib/kernel-exports.sh" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$tree/ops/lib/kernel-exports.sh"
+  AIDENHQ_SETUP_LOCKED="${AIDENHQ_SETUP_LOCKED:-0}" prune_kernel_exports "$tree"
+fi
 # AIDENHQ_PUBLIC_IF is an explicit interface choice the owner made on a multi-interface host; an automatic run must keep it,
 # or it would move the firewall to the default-route interface. Only root's file carries it (setup's EnvironmentFile).
 # Root records the resolved interface too (not just an explicit name), so every automatic run keeps filtering the same

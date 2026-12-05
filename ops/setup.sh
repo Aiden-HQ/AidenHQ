@@ -233,6 +233,19 @@ operator() { # OP [JSON]: the kernel's accounts (its backplane, POST /v1/operato
 # root's git rehashes every one it receives; replace refs ignored) and exported at that sha into /opt/aidenhq/kernel/<sha> (root:root, 0755, nothing writable
 # by anyone else), then this script runs again from there. Uncommitted changes in the checkout never reach root.
 KROOT=/opt/aidenhq/kernel
+if [ "$DRY" = 0 ]; then
+  # One run at a time, taken before the export is selected, published or executed: the automatic host setup prunes under
+  # the same lock, so a tree this run has checked or exported cannot be removed between that check and its exec below.
+  # The re-executed copy inherits fd 9 (and keeps the lock); a fresh process opens the lock itself. /run is root-owned
+  # (/run/lock is world-writable): an unprivileged account cannot claim the name first.
+  if [ ! /proc/self/fd/9 -ef /run/aidenhq-setup.lock ]; then
+    exec 9>>/run/aidenhq-setup.lock
+    flock -n 9 || die "another ops/setup.sh is running on this host: let it finish, then run this again"
+  fi
+  # This run holds the lock (and the re-exec keeps it): the prunes it starts, in this tree or in ops/vm/setup.sh's child,
+  # skip acquiring it again and keep the export this run executes.
+  export AIDENHQ_SETUP_LOCKED=1
+fi
 if [ "$DRY" = 0 ] && [[ "$SRC" != "$KROOT/"* ]]; then
   sha="$(ugit -C "$REPO" rev-parse HEAD)"
   [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "can't read the checkout's commit ($REPO)"
@@ -251,9 +264,14 @@ if [ "$DRY" = 0 ] && [[ "$SRC" != "$KROOT/"* ]]; then
 elif [ "$DRY" = 0 ]; then
   # Run from a copy (the installer makes it from its own verified clone): the checkout must be at that copy's commit.
   [ "$(ugit -C "$REPO" rev-parse HEAD)" = "$(basename "$SRC")" ] || die "the checkout ($REPO) isn't at $(basename "$SRC"), the commit this copy is"
-  # One run at a time: two would race on the instance, the vault and (cloudflare) the tunnel they make.
-  exec 9>/run/lock/aidenhq-setup.lock
-  flock -n 9 || die "another ops/setup.sh is running on this host: let it finish, then run this again"
+  # An installed export was never removed, so every pin that changed a lockfile left another full checkout behind: prune
+  # under this run's lock, keeping this tree and root's applied record, so no tree another run executes is removed under it.
+  # The helper comes from the verified tree, never from the user's checkout; an older commit without it leaves its exports.
+  if [ -f "$SRC/ops/lib/kernel-exports.sh" ]; then
+    # shellcheck disable=SC1090,SC1091
+    . "$SRC/ops/lib/kernel-exports.sh"
+    AIDENHQ_SETUP_LOCKED=1 prune_kernel_exports "$SRC"
+  fi
 fi
 
 # The exposure mode (settings.exposure; see the header): how the owner reaches the board. Given (--exposure,

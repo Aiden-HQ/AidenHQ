@@ -23,6 +23,12 @@ request="$(runuser -u "$user" -- head -c 65 "$marker" 2>/dev/null | tr -d '[:spa
 # rehashed into root's own copy. Root never runs code from the user's tree, only from the root-owned export.
 sha="$(runuser -u "$user" -- git -C "$checkout" rev-parse HEAD 2>/dev/null)" || die "can't read the checkout's commit ($checkout)"
 [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || die "the request's commit is not a full sha"
+# The setup lock, held for the whole run: it is what the prunes take, so a concurrent run cannot remove the export this
+# one selects, publishes or executes under it. It sits directly under /run, which only root writes (/run/lock is
+# world-writable: an unprivileged account could claim the name there before the first provisioning run). The unit's own
+# timeout bounds a wait on a run that never finishes.
+exec 9>>/run/aidenhq-setup.lock
+flock -w 1200 9 || die "an ops/setup.sh run held the setup lock for 20 minutes; the next trigger runs this"
 if [ ! -d "$KROOT/$sha" ]; then
   install -d -m 0755 -o root -g root /opt/aidenhq "$KROOT"
   tmp="$(mktemp -d "$KROOT/.new.XXXXXX")"
@@ -56,6 +62,14 @@ if [ "$trusted" = 0 ]; then
      && git -C "$PRODUCT_GIT" merge-base --is-ancestor "$sha" refs/heads/main 2>/dev/null; then trusted=1; fi
 fi
 [ "$trusted" = 1 ] || die "the checkout is at $sha, which the product's main does not carry and setup has not applied; refusing to run its setup as root"
+# Only code the check above trusted is sourced: superseded exports are full checkouts (keep the one this run will execute,
+# the applied record and a concurrent run's staging). The setup lock above is held for the whole run, so no concurrent prune
+# removes this run's export.
+if [ -f "$KROOT/$sha/ops/lib/kernel-exports.sh" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$KROOT/$sha/ops/lib/kernel-exports.sh"
+  AIDENHQ_SETUP_LOCKED=1 prune_kernel_exports "$KROOT/$sha"
+fi
 # The hash of the provisioning inputs, computed from root's copy by the generation's own script: the same values apply hashed
 # (apply runs this script from its own tree), and it is merged product code by the check above. The mode and the front door
 # are this generation's desired ones: the temporary `local` firewall a public host ran before its Caddy was compiled is
@@ -76,7 +90,8 @@ hash="$(bash "$KROOT/$sha/ops/vm/host-setup-hash.sh" "$user" "$exposure" "${AIDE
 export AIDENHQ_CHECKOUT="$checkout" AIDENHQ_USER="$user" AIDENHQ_EXPOSURE="$exposure" AIDENHQ_CADDY="$caddy"
 # The verified commit, for setup's record: a later apply moving the checkout mid-run must not make the host record a commit
 # it never ran.
-export AIDENHQ_HOST_SETUP_SHA="$sha" AIDENHQ_AUTOMATIC=1
+# AIDENHQ_SETUP_LOCKED: this run holds the setup lock above, so the prune node setup reads it as held and does not wait.
+export AIDENHQ_HOST_SETUP_SHA="$sha" AIDENHQ_AUTOMATIC=1 AIDENHQ_SETUP_LOCKED=1
 bash "$KROOT/$sha/ops/vm/setup.sh"
 # A newer request written while setup was installing would otherwise wait for the next apply or boot: the path unit's watch
 # starts after that change and a marker that already holds it is not a change. Ask for one more run; its ExecCondition skips

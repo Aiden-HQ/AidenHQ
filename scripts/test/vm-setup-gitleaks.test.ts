@@ -320,7 +320,8 @@ test("host-setup-hash.sh changes when the shared gitleaks recipe changes", () =>
   // A checkout of the hash script's inputs; the hash runs there, and changing go.mod or go.sum alone must move it.
   const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-hash-"));
   const files = [
-    "ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/vm/pins.json", "ops/vm/computer-net.sh",
+    "ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/lib/kernel-exports.sh",
+    "ops/vm/pins.json", "ops/vm/computer-net.sh",
     "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh", "services/computer/images/engineer/gitleaks/go.mod",
     "services/computer/images/engineer/gitleaks/go.sum", "ops/units/aidenhq-thp.service", "ops/units/aidenhq-computer-net.service",
     "ops/units/aidenhq-ci-net.service", "ops/units/aidenhq-canary-net.service", "ops/units/aidenhq-apps-tools-net.service", "ops/units/aidenhq-public-fw.service",
@@ -331,13 +332,20 @@ test("host-setup-hash.sh changes when the shared gitleaks recipe changes", () =>
     mkdirSync(dirname(join(dir, f)), { recursive: true });
     writeFileSync(join(dir, f), readFileSync(join(repo, f)));
   }
-  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "mudit", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" }).stdout.trim();
-  const before = h();
+  const h = () => spawnSync("bash", [join(dir, "ops/vm/host-setup-hash.sh"), "mudit", "tailscale", "0", "0"], { cwd: dir, encoding: "utf8" });
+  // The fixture names every input the hash reads: a file it leaves out makes the script exit non-zero, never just hash less.
+  const beforeRun = h();
+  assert.equal(beforeRun.status, 0, beforeRun.stderr);
+  const before = beforeRun.stdout.trim();
   assert.match(before, /^[0-9a-f]{64}$/);
   for (const f of ["services/computer/images/engineer/gitleaks/go.mod", "services/computer/images/engineer/gitleaks/go.sum"]) {
     writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8") + "\n# changed\n");
-    assert.notEqual(h(), before, `changing ${f} changes the hash`);
+    const changed = h();
+    assert.equal(changed.status, 0, changed.stderr);
+    assert.notEqual(changed.stdout.trim(), before, `changing ${f} changes the hash`);
     writeFileSync(join(dir, f), readFileSync(join(repo, f)));
   }
-  assert.equal(h(), before, "restored inputs hash alike");
+  const restored = h();
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(restored.stdout.trim(), before, "restored inputs hash alike");
 });
