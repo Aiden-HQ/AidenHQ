@@ -15,11 +15,11 @@ test("closed and idle tasks' folders go, live ones and the state dir stay; press
   t.after(() => { try { chmodSync(join(root, "work/tasks"), 0o755); } catch {} rmSync(root, { recursive: true, force: true }); });
   const work = join(root, "work"), state = join(root, "state");
   const db = new DatabaseSync(":memory:");
-  db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, agent TEXT, task TEXT, identifier TEXT, engine TEXT, state TEXT, at INTEGER, ended INTEGER, session TEXT, box TEXT, released INTEGER);
+  db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, agent TEXT, task TEXT, identifier TEXT, engine TEXT, state TEXT, at INTEGER, ended INTEGER, session TEXT, box TEXT, released INTEGER, log TEXT);
     CREATE TABLE facts (seq INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT, type TEXT, at TEXT, data TEXT);
     CREATE TABLE checks (id TEXT, at INTEGER, state TEXT);`);
   const job = (id: string, agent: string, task: string, ident: string, st: string, endedDaysAgo: number | null) =>
-    db.prepare("INSERT INTO jobs VALUES (?, ?, ?, ?, 'codex-openrouter', ?, ?, ?, 's-' || ?, NULL, NULL)").run(id, agent, task, ident, st, NOW - (endedDaysAgo === null ? 5 : endedDaysAgo + 0.2) * DAY, endedDaysAgo === null ? null : NOW - endedDaysAgo * DAY, id);
+    db.prepare("INSERT INTO jobs (id, agent, task, identifier, engine, state, at, ended, session, box, released) VALUES (?, ?, ?, ?, 'codex-openrouter', ?, ?, ?, 's-' || ?, NULL, NULL)").run(id, agent, task, ident, st, NOW - (endedDaysAgo === null ? 5 : endedDaysAgo + 0.2) * DAY, endedDaysAgo === null ? null : NOW - endedDaysAgo * DAY, id);
   const status = (task: string, to: string, daysAgo: number) => db.prepare("INSERT INTO facts (subject, type, at, data) VALUES (?, 'task.status_changed', ?, ?)").run(`task:${task}`, new Date(NOW - daysAgo * DAY).toISOString(), JSON.stringify({ to }));
   const dir = (p: string, daysOld: number) => { const d = join(p); mkdirSync(d, { recursive: true }); writeFileSync(join(d, "f"), "x"); utimesSync(d, (NOW - daysOld * DAY) / 1000, (NOW - daysOld * DAY) / 1000); return d; };
 
@@ -97,4 +97,22 @@ test("closed and idle tasks' folders go, live ones and the state dir stay; press
     for (const id of ["WOR-30", "WOR-31"]) assert.equal(existsSync(join(work, "tasks", id)), true, `${shape} ${id}`);
   }
   t.mock.timers.reset();
+});
+
+test("run logs go a week after their last write, never a running job's", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "disk-sweep-logs-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const work = join(root, "work"), state = join(root, "state"), logs = join(state, "logs");
+  mkdirSync(logs, { recursive: true });
+  const db = new DatabaseSync(":memory:");
+  db.exec(`CREATE TABLE jobs (id TEXT PRIMARY KEY, agent TEXT, task TEXT, identifier TEXT, engine TEXT, state TEXT, at INTEGER, ended INTEGER, session TEXT, box TEXT, released INTEGER, log TEXT);
+    CREATE TABLE facts (seq INTEGER PRIMARY KEY AUTOINCREMENT, subject TEXT, type TEXT, at TEXT, data TEXT);
+    CREATE TABLE checks (id TEXT, at INTEGER, state TEXT);`);
+  db.prepare("INSERT INTO jobs (id, state, log) VALUES ('live', 'running', ?)").run(join(logs, "WOR-1-1.log"));
+  const file = (name: string, daysOld: number) => { const f = join(logs, name); writeFileSync(f, "x"); utimesSync(f, (NOW - daysOld * DAY) / 1000, (NOW - daysOld * DAY) / 1000); return f; };
+  const gone = ["WOR-2-1.log", "WOR-2-1.log.exit", "WOR-2-1.log.last.md"].map((n) => file(n, 8));
+  const kept = [file("WOR-3-1.log", 6), file("WOR-1-1.log", 30), file("WOR-1-1.log.exit", 30)];
+  await createDiskSweep({ db, workDir: work, stateDir: state, engines: () => [], stillClosed: async () => false, now: () => NOW, used: () => 0.5 })();
+  for (const f of gone) assert.equal(existsSync(f), false, f);
+  for (const f of kept) assert.equal(existsSync(f), true, f);
 });

@@ -4,8 +4,8 @@
 # older checkout still has it). Each step runs whatever the ones before it did; any step failing makes the whole fail.
 # Sourced, it defines aidenhq_prune_docker and sets `cache_gb`; run, it runs it. `DOCKER` and `DF` name the binaries.
 
-# The build-cache ceiling: 15% of the filesystem Docker's root directory lives on, clamped to [20, 60] GB (a fixed 20 GB
-# evicted the shared base layers on a roomy disk, so every deploy rebuilt every image). The disk unreadable gives the floor.
+# The build-cache ceiling: 15% of the filesystem Docker's root directory lives on, clamped to [20, 35] GB (a fixed 20 GB
+# evicted the shared base layers on a roomy disk, so every deploy rebuilt every image: keep the floor). The disk unreadable gives the floor.
 aidenhq_build_cache_ceiling_gb() {
   local docker="${DOCKER:-docker}" df="${DF:-df}" root kb gb
   root="$(timeout -k 5s 15s "$docker" info -f '{{.DockerRootDir}}' 2>/dev/null)" || root=""
@@ -16,7 +16,7 @@ aidenhq_build_cache_ceiling_gb() {
     *) gb=$((kb * 1024 * 15 / 100 / 1000000000)) ;; # df -k blocks are 1024 bytes; Docker's GB are 10^9
   esac
   [ "$gb" -ge 20 ] || gb=20
-  [ "$gb" -le 60 ] || gb=60
+  [ "$gb" -le 35 ] || gb=35
   printf '%s\n' "$gb"
 }
 
@@ -80,16 +80,20 @@ aidenhq_prune_docker() {
   # A daemon that does not answer fails the run, but the steps below still try: it may be up again by then.
   timeout -k 5s 15s "$docker" info >/dev/null 2>&1 || { echo "prune-docker: the Docker daemon does not answer" >&2; rc=1; }
   cache_gb="$(aidenhq_build_cache_ceiling_gb)"
-  # Least recently used first (`-a` counts the shared and internal records `docker system df` counts). buildx and the classic
+  # Whatever no build has used for 7 days goes first, however far under the ceiling the cache is.
+  timeout -k 30s 15m "$docker" builder prune -af --filter until=168h >/dev/null 2>&1 \
+    || { echo "prune-docker: the build cache prune of unused records failed" >&2; rc=1; }
+  # Then the ceiling, least recently used first (`-a` counts the shared and internal records `docker system df` counts). buildx and the classic
   # builder each know one flag form, so the first failing is expected on an older CLI; both failing capped nothing.
   timeout -k 30s 15m "$docker" builder prune -af --max-used-space "${cache_gb}GB" >/dev/null 2>&1 \
     || timeout -k 30s 15m "$docker" builder prune -af --keep-storage "${cache_gb}GB" >/dev/null 2>&1 \
     || { echo "prune-docker: neither builder prune form capped the build cache" >&2; rc=1; }
   # An exit 0 is not a cap: `--max-used-space` budgets only unshared records, so a prune can leave the cache over its target.
-  # 20 GB of headroom above the target is that overshoot; over it with reclaimable bytes left means the prune did nothing.
+  # 10 GB of headroom above the target is that overshoot (77 GB sat on a 60 GB ceiling before the clamp came down); over it with
+  # reclaimable bytes left means the prune did nothing.
   local size reclaimable
   read -r size reclaimable <<< "$(aidenhq_cache_bytes)"
-  if [ -n "$size" ] && [ "$size" -gt $(( (cache_gb + 20) * 1000000000 )) ] && [ "${reclaimable:-0}" -gt 0 ]; then
+  if [ -n "$size" ] && [ "$size" -gt $(( (cache_gb + 10) * 1000000000 )) ] && [ "${reclaimable:-0}" -gt 0 ]; then
     echo "prune-docker: the build cache is $(( size / 1000000000 )) GB with $(( reclaimable / 1000000000 )) GB still reclaimable after the prune (ceiling ${cache_gb} GB)" >&2; rc=1
   fi
   # Two days of images for rollbacks; the computer images (aidenhq.keep=true) are removed by ops/prune-computer-images.sh.

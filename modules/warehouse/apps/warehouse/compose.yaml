@@ -18,19 +18,6 @@ services:
       timeout: 3s
       retries: 10
 
-  # Nightly logical dump at 02:00 UTC, keeps about 7 days. Restore: AGENTS.md.
-  backup:
-    build: .
-    restart: unless-stopped
-    depends_on:
-      postgres:
-        condition: service_started
-    volumes:
-      - backups:/backups
-      - ./backup.sh:/usr/local/bin/backup.sh:ro
-    entrypoint: ["/bin/sh", "/usr/local/bin/backup.sh"]
-
 # Named volumes only: apps get no writable host paths.
 volumes:
   pgdata:
-  backups:

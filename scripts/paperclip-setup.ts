@@ -8,7 +8,7 @@ import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
-import { ensureAppTasks, ensureBackupRetention, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
+import { ensureAppTasks, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, holdFleetIssues, grantEntry, mapLimit, retireIdeaTasks } from "./modules.ts";
 import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
 import { resumeQuietStart, routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
@@ -505,8 +505,6 @@ let lapAt = Date.now();
 const lap = (name: string) => { const now = Date.now(); laps.push(`${name} ${((now - lapAt) / 1000).toFixed(1)}s`); lapAt = now; };
 const health = await waitForHealth();
 await ensureBoardKey(health);
-// The instance's general settings row is the only place the dump scheduler reads this from (7-day default on a fresh host).
-await ensureBackupRetention({ api, dailyDays: 3, step });
 const company = await ensureCompany();
 await ensureLabels(company.id);
 await retireIdeaTasks({ api, companyId: company.id, step });

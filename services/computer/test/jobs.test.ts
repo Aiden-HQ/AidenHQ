@@ -54,6 +54,7 @@ test("a job box's env file holds only the allowlisted names: the job's token, it
     const env = Object.fromEntries(lines.map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)]));
     assert.equal(env.AIDENHQ_RUN_TOKEN, "ahqj_run.sig");
     assert.equal(env.AIDENHQ_GATEWAY_URL, "http://10.231.2.1:8200");
+    assert.ok(!("BUN_INSTALL_CACHE_DIR" in env), "Bun's cache stays in the job's own home, never the writable shared cache");
     assert.equal(env.GIT_AUTHOR_NAME, "AidenHQ GH_TOKEN=x", "a newline can't start another variable");
     assert.equal(Buffer.from(env.AIDENHQ_MCP_B64, "base64").toString(), "[mcp_servers.warehouse]\n");
     assert.equal(env.GIT_CONFIG_VALUE_2, "/opt/aidenhq/hooks");

@@ -181,11 +181,11 @@ test("only the services whose image or config moved are recreated, and every ser
   assert.match(r.out, /compose: paperclip recreated/);
 });
 
-test("a dump is created exclusively and 0600 in a 0700 directory, and the dump before it is kept", { skip: NOT_LINUX }, async () => {
+test("a dump is created exclusively and 0600 in a 0700 directory, and the dump before it is replaced", { skip: NOT_LINUX }, async () => {
   const f = fixture({ containers, services });
   mkdirSync(join(f.dir, "secrets/apps/warehouse"), { recursive: true });
   writeFileSync(join(f.dir, "secrets/apps/warehouse/POSTGRES_PASSWORD"), "pw");
-  // A running warehouse, so the dump path is taken; and a dump already at the base name, which must not be truncated.
+  // A running warehouse, so the dump path is taken; and a dump already at the base name, which the new one must not truncate.
   writeFileSync(join(f.dir, "running-app-warehouse-postgres-1"), "true\n");
   const dumps = join(f.dir, "data/dumps");
   mkdirSync(dumps, { recursive: true });
@@ -196,13 +196,12 @@ test("a dump is created exclusively and 0600 in a 0700 directory, and the dump b
   writeFileSync(join(f.dir, "dump.out"), "fresh dump");
   const r = await apply(f);
   assert.equal(r.status, 0, r.out);
-  assert.equal(readFileSync(join(dumps, "warehouse.dump"), "utf8"), "older bytes", "the taken name is never truncated");
   const fresh = join(dumps, "warehouse-1.dump");
   assert.ok(existsSync(fresh), `a distinct new dump was made: ${readdirSync(dumps)}`);
   assert.equal(readFileSync(fresh, "utf8"), "fresh dump");
   assert.equal(statSync(fresh).mode & 0o777, 0o600, "the new dump is 0600");
   assert.equal(statSync(dumps).mode & 0o777, 0o700, "the dumps directory is 0700");
-  assert.equal(statSync(join(dumps, "warehouse.dump")).mode & 0o777, 0o600, "the older dump is tightened to 0600");
+  assert.ok(!existsSync(join(dumps, "warehouse.dump")), "only the newest dump is kept");
 });
 
 test("a recreate on the same product whose image did not move (config only) dumps nothing", { skip: NOT_LINUX }, async () => {

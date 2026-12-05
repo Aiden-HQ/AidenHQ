@@ -63,9 +63,8 @@ service's compose build config and the tracked content of what it builds from, p
 or removing anything when the config lists no services; recreates only the services whose image, compose config or
 mounted secret content moved, and when there are any, dumps the warehouse first, when this host runs one (a fresh file
 created exclusively under `umask 077` in a `0700` directory, so a taken name is skipped rather than truncated and the dump
-is `0600`; an older dump is never rewritten, only has its mode tightened, and only the newest two are kept, the rest
-removed); a step that recreates nothing dumps nothing, and so does one on the product already running where no recreated service's image moved (a
-settings-only apply recreates containers on the same code, so no migration can run; the nightly dump is the copy). It removes compose's leftovers for
+is `0600`; an existing dump is never rewritten, and only the newest is kept, the rest removed); a step that recreates nothing dumps nothing, and so does one on the product already running where no recreated service's image moved (a
+settings-only apply recreates containers on the same code, so no migration can run; the last product move's dump is the copy). It removes compose's leftovers for
 services this config dropped, never a CI job's runner; and retries once for the daemon's two races (a removal already in
 progress, a container name still in use). A recreate that was killed leaves its half-made replacement behind (compose
 creates it as `<12hex>_<project>-<service>-1` and renames it only once the old one is gone); each pass removes those,
@@ -229,11 +228,12 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 slack-live, the apps node's state), the kernel's job state dir, every `app-*` volume with its labels, the YAML config and
 the instance repo as a git bundle. Every SQLite database is also copied online through SQLite's backup API, and
 restore puts that copy over the file copy. Files are read through a container, so no sudo is needed. While Paperclip
-runs, its live database is left out and its hourly dumps carry it; for a complete Paperclip database, stop the stack
-first. A Postgres volume in use (the warehouse's `pgdata`) is skipped; its nightly dump volume is copied. The secret
+runs, its live database is left out and a dump it makes through its own API when the backup starts carries it (needs the vault's
+`paperclip_board_key`; stop the stack for a complete database otherwise). A Postgres volume in use (the warehouse's `pgdata`) is
+skipped; `ops/warehouse-dump.sh` dumps the warehouse into the backup as `warehouse.dump`. Nothing dumps either on a schedule. The secret
 vault and the notes vault are not included. The backup holds `auth.secret`, so it is mode 0700. It refuses to start
 unless the output filesystem has 1.2 times the sources' size plus 20 GB free (a full root disk crashes Paperclip's
-Postgres). Every apply ends with the same reclaim, good or not — a refused image build and a failed/reverted switch included, so a generation that never ran cannot leave its build cache and dangling layers behind (AidenHQ#2295). Both it and `prune-docker.timer` (every four hours: the peak between prunes is what crossed the alert line) run `ops/prune-docker.sh`: it caps the build cache at 15% of the Docker disk clamped to 20-60 GB (least recently used first; the buildx `--max-used-space` and the classic builder's `--keep-storage` forms are tried in turn, since which one the CLI knows depends on the buildx plugin), prunes unused images older than 48 hours (computer images, labelled `aidenhq.keep=true`, are left to `ops/prune-computer-images.sh`), and removes one-off containers. Every step runs whatever the ones before it did, and a failed step (or a daemon that does not answer) fails the unit, so a prune that did nothing is a failed unit, not a silent success. The apply sources the script before it checks anything out, so a revert's older checkout still reclaims, and a failing prune never changes the apply's status. What the apply's reclaim freed (`docker system df` before/after) is on the generation's line as `reclaimed_bytes` in `fleet_generation_status`, and it prunes the older generations' `apply-<n>.log`/`.baseline` and `local-builds/<n>.json` beyond the current pin, the last known good and the two before it.
+Postgres). Every apply ends with the same reclaim, good or not — a refused image build and a failed/reverted switch included, so a generation that never ran cannot leave its build cache and dangling layers behind (AidenHQ#2295). Both it and `prune-docker.timer` (every four hours: the peak between prunes is what crossed the alert line) run `ops/prune-docker.sh`: it removes build-cache records unused for 7 days, then caps the cache at 15% of the Docker disk clamped to 20-35 GB (least recently used first; the buildx `--max-used-space` and the classic builder's `--keep-storage` forms are tried in turn, since which one the CLI knows depends on the buildx plugin), prunes unused images older than 48 hours (computer images, labelled `aidenhq.keep=true`, are left to `ops/prune-computer-images.sh`), and removes one-off containers. Every step runs whatever the ones before it did, and a failed step (or a daemon that does not answer) fails the unit, so a prune that did nothing is a failed unit, not a silent success. The apply sources the script before it checks anything out, so a revert's older checkout still reclaims, and a failing prune never changes the apply's status. What the apply's reclaim freed (`docker system df` before/after) is on the generation's line as `reclaimed_bytes` in `fleet_generation_status`, and it prunes the older generations' `apply-<n>.log`/`.baseline` and `local-builds/<n>.json` beyond the current pin, the last known good and the two before it.
 
 A one-off container is one with the opt-in label `aidenhq.oneoff=1` (the one `ops/security-sbom.sh` puts on its scan container), no compose service and no `aidenhq.computer` label: the class a `docker run` without `--rm` leaves behind (two syft scans left 140 GB). It goes once it has been *stopped* for over a day, read from `State.FinishedAt` (`docker container prune --filter until=` filters on created time, so it would delete a compose service an apply's generation snapshot had just stopped); one never started is kept, and the stop time is read again immediately before `docker rm`, so a one-off restarted in between is kept. A container someone started by hand is never removed, however old, and no volume is touched (`docker rm` without `-v`). Disk pressure itself is left to `DiskSpaceLow`/`DiskNearlyFull`.
 
@@ -252,10 +252,10 @@ Every job of a task runs in `<work_dir>/tasks/<identifier>` (default `~/aidenhq-
 (every Engineer job fails with EACCES until it is restored). The kernel's disk sweep (`kernel/src/workspaces.ts`, every 15 minutes) removes each
 of those folders, and check folders a dead kernel left in `checks/`, once nothing live uses it (no running job, no box not yet released) and its task has been done or
 cancelled for a day, or it has been idle for 3 days whatever the task's state (a resumed task clones again and starts a fresh
-session). When a disk is over 80% used the limits drop to a day idle and closed at all. Every job box shares one npm cache,
-`<work_dir>/.cache/npm` (packages filed by their integrity hash; `node_modules` and build output stay in the task folder); the
+session). Run logs in `<state_dir>/logs` (a job's `.log`, `.exit` and `.last.md`) go 7 days after their last write, never those of a running job. When a disk is over 80% used the limits drop to a day idle and closed at all. Every job box shares one npm cache,
+`<work_dir>/.cache/npm` (packages filed by their integrity hash); a job's `node_modules`, build output and Bun cache stay in its task folder and go with it; the
 sweep starts it afresh weekly while no job runs, or over 80% once it is an hour old. Docker is bounded by
-`prune-docker.timer` (Backups above); Paperclip's dumps, journald (its default cap), `~/checkpoints` (the last generations)
+`prune-docker.timer` (Backups above); journald (its default cap), `~/checkpoints` (the last generations)
 and the skill runtimes are bounded where they are made. `DiskSpaceLow` (80%) and `DiskNearlyFull` (95%) file Fleet Ops
 tasks for the Fleet Steward; neither tells the owner.
 
@@ -273,8 +273,8 @@ tasks for the Fleet Steward; neither tells the owner.
 - **Paperclip.** `kernel/src/paperclip-prune.mjs` runs inside the Paperclip container (`docker exec`, its bundled `pg`):
   heartbeat runs finished more than 7 days ago with their events, leases and operations, their run logs on disk, execution
   workspaces nothing references any more, and `activity_log` rows older than 30 days. Foreign keys are read from the live
-  catalogue: a nullable reference is set NULL, a NOT NULL reference keeps its run, and so does a run still owed its cost
-  accounting or holding a lease that is not released or expired. One pass at a time (an advisory lock), stopped after 45
+  catalogue: a nullable reference is set NULL, a NOT NULL reference keeps its run, and so does a run holding a lease that is
+  not released or expired (a run still owed its cost accounting goes with the rest once it is 7 days old). One pass at a time (an advisory lock), stopped after 45
   minutes; `DRY=1` (`docker exec -i -e DRY=1 -e RUN_DAYS=7 -e ACTIVITY_DAYS=30 <container> node --input-type=module - <
   kernel/src/paperclip-prune.mjs`) counts what a pass would delete. Paperclip's own UI loses runs older than a week.
   The container is `AIDENHQ_PAPERCLIP_CONTAINER` (default `aidenhq-paperclip-1`).

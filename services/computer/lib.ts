@@ -301,7 +301,7 @@ function guardHooks(runnerWork: string) {
   return hooks;
 }
 
-/** Every job box's shared npm cache (npm_config_cache): content-addressed and integrity-checked on read, so tasks reuse downloads. The disk sweep (kernel/src/workspaces.ts) resets it weekly and under disk pressure. */
+/** Every job box's shared npm cache (npm_config_cache): content-addressed and integrity-checked on read, so tasks reuse downloads. The disk sweep (kernel/src/workspaces.ts) resets it weekly and under disk pressure. Bun's cache stays in the job's own home, which the sweep removes with its task. */
 export const npmCacheDir = (runnerWork: string) => path.join(runnerWork, ".cache", "npm");
 const NPM_CACHE = "/opt/aidenhq/npm-cache";
 
