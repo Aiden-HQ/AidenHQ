@@ -118,6 +118,7 @@
   .rt2 tr.grp td span { font-weight: 500; margin-left: 4px; }
   .rt2 td.rn { padding-left: 18px; }
   .rt2 .rname { font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .problem { color: var(--bad-text); font-size: 12.5px; margin-top: 4px; }
   .rt2 .rsub { color: var(--soft); font-size: 12.5px; margin-top: 5px; }
   .rt2 .ln { display: flex; width: fit-content; max-width: 100%; align-items: baseline; gap: 7px; flex-wrap: wrap; row-gap: 0; padding: 3px 8px; border-radius: 7px; min-height: 26px; }
   .rt2 .ln + .ln { margin-top: 4px; }
@@ -666,6 +667,7 @@
     else if (p === "prs" || p === "checks") tab = p;
     else { tab = "repos"; if (/^repos\/./.test(p)) sheet = p.slice(6); }
   }
+  const goTo = (route) => send("ui/navigate", { route });
   const nav = (p) => { applyRoute(p); render(); window.scrollTo?.(0, 0); goTo(p).catch(fail); };
   const setTab = (k) => { tab = k; nav(k === "repos" ? "repos" : k); };
   const openSheet = (r) => nav(`repos/${r}`);
@@ -677,7 +679,8 @@
     route = r; detail = null; report = null; render(); window.scrollTo?.(0, 0);   // the two forms keep no address of their own
   };
   const back = () => h("div", { className: "bar back" }, btn("← Code review", () => go({ page: "list" })));
-  window.onHostContext = (c) => { if (c?.route !== undefined && c.route !== curRoute) { applyRoute(c.route); render(); } placeFixed(); };
+  // The board tells the page its route when it changes (Back included), and where the frame is shown when that moves (the kit's own listener takes the latter).
+  addEventListener("message", (e) => { const c = e.source === parent && e.data?.method === "ui/notifications/host-context-changed" ? e.data.params : null; if (!c || !ov) return; if (c.route !== undefined && c.route !== curRoute) { applyRoute(c.route); render(); } placeFixed(); });
 
   /* -------------------------------------------------------------------------------- names, defaults, differences */
   // A model id in plain words: its family (Sol, Terra, Flash, Haiku, Sonnet…), else its name as the vendor gives it.
@@ -733,11 +736,8 @@
     const n = use.reduce((a, x) => a + x.n, 0);
     return n ? use.reduce((a, x) => a + x.usd * x.n, 0) / n : null;
   };
-  const perPr = (tc) => {
-    const open = tc.on_open.map((c) => costOf(c, "open")), push = tc.on_push.map((c) => costOf(c, "push"));
-    if ([...open, ...push].some((x) => x == null)) return null;
-    return open.reduce((a, x) => a + x, 0) + push.reduce((a, x) => a + x, 0) * (tc.push_rounds ?? 3);
-  };
+  /** What a list of reviewers costs for one review; null when any has no history. */
+  const sumCost = (list, moment) => { const xs = list.map((c) => costOf(c, moment)); return xs.some((x) => x == null) ? null : xs.reduce((a, x) => a + x, 0); };
 
   /* -------------------------------------------------------------------------------- level cells: Opens and Pushes */
   const reviewerNodes = (list) => list.flatMap((c, i) => [...(i ? [h("span", { className: "e", textContent: " + " })] : []), h("span", { className: "m", textContent: modelName(c.model) }), h("span", { className: "e", textContent: ` · ${c.effort}` })]);
@@ -804,7 +804,8 @@
     for (const r of rows) {
       const display = [...ov.repos.repos.map((x) => x.repo), ...Object.keys(pending.watch)].find((x) => x.toLowerCase() === r) ?? r;
       const own = isOwn(display), e = eff(display);
-      const sub = own ? h("div", { className: "rsub" }, t("span", "pill own", "Own settings")) : h("div", { className: "rsub", textContent: "Uses defaults" });
+      const err = ov.repos.repos.find((x) => x.repo.toLowerCase() === r)?.error;
+      const sub = h("div", { className: "rsub" }, own ? t("span", "pill own", "Own settings") : "Uses defaults", err ? t("div", "problem", `Can't read this repo: ${err}`) : null);
       body.append(open(h("tr", {}, name(display, sub), ...["trivial", "standard", "sensitive"].map((t2) => levelCell(e, t2, defaults)), money(weekOf(display)), h("td", { className: "chev", textContent: "›" })), display));
     }
     table.append(body);
@@ -838,8 +839,9 @@
     const repo = isDef ? "defaults" : ([...ov.repos.repos.map((r) => r.repo), ...Object.keys(pending.watch)].find((r) => r.toLowerCase() === sheet.toLowerCase()) ?? sheet);
     const known = isDef || ov.repos.repos.some((r) => r.repo.toLowerCase() === repo.toLowerCase()) || repo in pending.watch;
     const own = !isDef && isOwn(repo);
+    const problem = isDef ? null : ov.repos.repos.find((x) => x.repo.toLowerCase() === repo.toLowerCase())?.error;
     const sub = isDef ? "For repos without their own settings. These are built in: to change who reviews a repo, open that repo." : !known ? "This repo isn't watched." : own ? "This repo has its own settings. Values marked Repo setting differ from the defaults." : "This repo uses the defaults. Change anything below to give it its own settings.";
-    const head = h("div", { className: "sheet-h" }, h("div", { className: "row1" }, h("h2", { textContent: isDef ? "Defaults" : repo }), btn("×", closeSheet, "xbtn", { ariaLabel: "Close" })), h("div", { className: "sub", textContent: sub }));
+    const head = h("div", { className: "sheet-h" }, h("div", { className: "row1" }, h("h2", { textContent: isDef ? "Defaults" : repo }), btn("×", closeSheet, "xbtn", { ariaLabel: "Close" })), h("div", { className: "sub", textContent: sub }), problem ? t("div", "problem", `Can't read this repo: ${problem}`) : null);
     const bodyEl = h("div", { className: "sheet-b" });
     if (known) {
       const e = isDef ? { ...eff("\u0000"), tiers: DEF(), rules: ov.default_rules, preset: "standard" } : eff(repo);
@@ -873,7 +875,9 @@
   /** One level edited in place: a line per reviewer, then the push reviewers and how many pushes they cover. */
   function tierEditor(repo, e, tier) {
     const tc = e.tiers[tier], own = e.own(tier);
-    const put = (patch) => edit(repo, { by_tier: { [tier]: { ...(own ?? {}), ...patch } } });
+    // After "Use the default for this level" the tier is a reset (null): an edit then writes the whole tier, so nothing saved earlier survives under it.
+    const reset = pendingOf(repo).by_tier?.[tier] === null;
+    const put = (patch) => edit(repo, { by_tier: { [tier]: { ...(reset ? { on_open: tc.on_open, on_push: tc.on_push, push_rounds: tc.push_rounds } : own ?? {}), ...patch } } });
     const lines1 = (moment, list, label) => {
       const set = (v) => put({ [moment === "open" ? "on_open" : "on_push"]: v });
       const kids = list.map((c, i) => {
@@ -981,8 +985,13 @@
         const open = b.on_open.length ? `${names2(b.on_open)} review${b.on_open.length === 1 ? "s" : ""} when a PR opens` : "nothing reviews when a PR opens";
         const push = b.on_push.length ? `, then ${names2(b.on_push)} after ${b.push_rounds == null ? "every push" : b.push_rounds === 1 ? "the first push" : `the first ${b.push_rounds} pushes`}` : "";
         const was = !samePush(a, b) && a.on_push.length && b.on_push.length && a.push_rounds !== b.push_rounds && sameOpen(a, b) && key1(a.on_push) === key1(b.on_push) ? ` instead of ${a.push_rounds ?? "every"}` : "";
-        const p0 = perPr(a), p1 = perPr(b), delta = p0 != null && p1 != null ? p1 - p0 : null;
-        out.push({ text: `${TIER_NAME[tier]} PRs: ${open}${push}${was}.`, sub: delta == null ? "No cost history yet for every reviewer." : Math.abs(delta) < 0.005 ? "About the same cost per PR." : `About ${costText(Math.abs(delta))} ${delta > 0 ? "more" : "less"} per ${TIER_NAME[tier].toLowerCase()} PR.` });
+        const costs = [];
+        const o0 = sumCost(a.on_open, "open"), o1 = sumCost(b.on_open, "open"), q0 = sumCost(a.on_push, "push"), q1 = sumCost(b.on_push, "push");
+        const word = (d, what) => `${costText(Math.abs(d))} ${d > 0 ? "more" : "less"} ${what}`;
+        if (!sameOpen(a, b) && o0 != null && o1 != null && Math.abs(o1 - o0) >= 0.005) costs.push(`About ${word(o1 - o0, `per ${TIER_NAME[tier].toLowerCase()} PR when it opens`)}`);
+        if (key1(a.on_push) !== key1(b.on_push) && q0 != null && q1 != null && Math.abs(q1 - q0) >= 0.005) costs.push(`about ${word(q1 - q0, "per push review")}`);
+        const unknown = (!sameOpen(a, b) && (o1 == null)) || (key1(a.on_push) !== key1(b.on_push) && q1 == null);
+        out.push({ text: `${TIER_NAME[tier]} PRs: ${open}${push}${was}.`, sub: costs.length ? `${costs.join(", ")}.` : unknown ? "No cost history yet for every reviewer." : undefined });
         approval = true;
       }
       if (JSON.stringify(e0.rules) !== JSON.stringify(e1.rules)) { out.push({ text: JSON.stringify(e1.rules) === JSON.stringify(ov.default_rules) ? "Sorting rules go back to the defaults." : `Sorting rules change (${plural(e1.rules.length - 1, "rule")}).` }); approval = true; }
@@ -1019,7 +1028,7 @@
     const watch = Object.entries(pending.watch).map(([repo, f]) => ({ repo, ...f })), unwatch = [...pending.unwatch], draft = structuredClone(pending);
     if (!watch.length && !unwatch.length) return discard();
     onBar = true; render();
-    await inOrder(async () => { try { const r = await tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }); accepted = draft; proposed(r); } catch (e) { pending = structuredClone(accepted); onBar = dirty(); render(); say(`${e.message} The sheet is back to the last accepted proposal, the one Save applies.`, true); } });
+    await inOrder(async () => { try { const r = await tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }); accepted = draft; proposed(r); } catch (e) { if (JSON.stringify(pending) !== JSON.stringify(draft)) return say(e.message, true); pending = structuredClone(accepted); onBar = dirty(); render(); say(`${e.message} The sheet is back to the last accepted proposal, the one Save applies.`, true); } });
   }
 
   /* -------------------------------------------------------------------------------- Pull requests tab */
@@ -1075,7 +1084,7 @@
   }
 
   /* -------------------------------------------------------------------------------- the page */
-  let groups = [];
+  let groups = [], sheetWas = null;
   const vp = () => frameViewport ?? { top: 0, height: innerHeight };
   /** The sheet and the page's save bar sit on the part of the frame the board shows, not on the whole (very tall) frame. */
   function placeFixed() {
@@ -1097,11 +1106,23 @@
     } else app.replaceChildren(...(route.page === "run" ? runPage() : route.page === "batch" ? batchPage() : route.page === "pr" ? prForm() : treeForm()));
     if (!$("lists").querySelector("#repos")) $("lists").append(h("datalist", { id: "repos" }));
     const sb = app.querySelector(".sheet-b");
+    // A sheet takes the focus when it opens, keeps the page behind it out of the tab order, and gives the focus back to its repo's row when it closes.
+    for (const el of app.children) if (!el.classList.contains("sheet") && !el.classList.contains("scrim")) el.inert = !!sb;
+    if (sb && !sheetWas) app.querySelector(".xbtn")?.focus({ preventScroll: true });
+    if (!sb && sheetWas) [...app.querySelectorAll("tr[data-repo]")].find((x) => x.dataset.repo.toLowerCase() === sheetWas.toLowerCase())?.focus({ preventScroll: true });
+    sheetWas = sb ? sheet : null;
     if (sb) { sb.scrollTop = top; if (label && inSheet) { const again = [...sb.querySelectorAll("[aria-label]")].find((x) => x.getAttribute("aria-label") === label); again?.focus?.({ preventScroll: true }); } }
     placeFixed();
   }
   addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet && !document.querySelector(".mp-panel:popover-open")) closeSheet(); });
-  start("code-review", (ctx) => { WHO = ctx?.teammates?.[REVIEWER] ?? WHO; return loadOverview(ctx); }, { navigate: true });
+  // The kit's start, saying this page keeps its place in the address (appCapabilities.navigate): the board then keeps the frame across route changes.
+  (async () => {
+    const init = await send("ui/initialize", { appInfo: { name: "code-review", version: "1" }, appCapabilities: { navigate: true }, protocolVersion: "2026-01-26" });
+    hostContext(init.hostContext);
+    notify("ui/notifications/initialized", {});
+    WHO = init.hostContext?.teammates?.[REVIEWER] ?? WHO;
+    loadOverview(init.hostContext);
+  })().catch(fail);
 
 </script>
 </body>

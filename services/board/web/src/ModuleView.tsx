@@ -141,7 +141,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     subNow.current = sub;
     if (seenSub.current === sub) return;
     seenSub.current = sub;
-    if (!navigable.current) return void setAttempt((a) => a + 1);
+    if (!navigable.current) return void (newest.current = undefined, setProposal(null), setAttempt((a) => a + 1));
     frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { ...hostContext(frame.current), route: sub ?? "" } }, "*");
   }, [sub]);
   function loaded() {
@@ -200,7 +200,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       // The page moves its own place in the address (a tab, an open sheet): one history entry each, so Back undoes it. Only a page that said it navigates.
       if (m.method === "ui/navigate") {
         const route = m.params?.route;
-        if (!navigable.current || typeof route !== "string" || !/^[\w./-]{0,100}$/.test(route) || route.includes("..")) return answer(m, { error: { code: -32602, message: "a route is path segments" } });
+        if (!navigable.current || typeof route !== "string" || !/^[\w./-]{0,220}$/.test(route) || route.includes("..")) return answer(m, { error: { code: -32602, message: "a route is path segments" } });
         const to = `#/team/m/${id}${route ? `/${route}` : ""}`;
         if (window.location.hash !== to) window.location.hash = to;
         return answer(m, { result: {} });

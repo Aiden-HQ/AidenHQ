@@ -2267,14 +2267,15 @@ export function createEngine(d: EngineDeps) {
       return { run: view({ ...r, title: p?.title ?? null }, waiting.has(r.id)), review: v ? (JSON.parse(v.json) as Review) : null, findings, gate };
     },
     /** What waits on the owner per open PR of a watched repo: a merge held by an open important finding (keep waiting or dismiss) and a fork's PR no one asked to review, each with when its latest run ended. */
-    /** The Reviews page's figures: the last 7 days (PRs with a run, PRs reviewed, findings, spend, spend per repo) and what a review costs per
+    /** The page's figures: the last 7 days (PRs with a run, PRs reviewed, findings; all spend, and per repo) and what a review costs per
      * engine, model, effort and moment (the mean over finished, billed PR runs of the last 90 days: carried runs bill nothing and repo reviews are another thing). */
     stats() {
       const from = new Date(now() - 7 * 86_400_000).toISOString(), longer = new Date(now() - 90 * 86_400_000).toISOString();
-      const t = one<{ prs: number; reviewed: number; findings: number; usd: number }>("SELECT COUNT(DISTINCT repo || '#' || number) prs, COUNT(DISTINCT CASE WHEN status = 'done' THEN repo || '#' || number END) reviewed, COALESCE(SUM(important + nit), 0) findings, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE target = 'pr' AND COALESCE(ended, started) >= ?", from)!;
+      const t = one<{ prs: number; reviewed: number; findings: number }>("SELECT COUNT(DISTINCT repo || '#' || number) prs, COUNT(DISTINCT CASE WHEN status = 'done' THEN repo || '#' || number END) reviewed, COALESCE(SUM(important + nit), 0) findings FROM runs WHERE target = 'pr' AND COALESCE(ended, started) >= ?", from)!;
+      const usd = one<{ usd: number }>("SELECT COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE COALESCE(ended, started) >= ?", from)!.usd;
       const repos = all<{ repo: string; usd: number }>("SELECT repo, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE COALESCE(ended, started) >= ? GROUP BY repo", from).map((r) => ({ repo: r.repo, usd: round(r.usd) }));
       const costs = all<{ engine: string; model: string; effort: string; moment: string | null; n: number; usd: number }>("SELECT engine, model, effort, moment, COUNT(*) n, AVG(cost_usd) usd FROM runs WHERE target = 'pr' AND status = 'done' AND cost_usd > 0 AND carried IS NULL AND ended >= ? GROUP BY engine, model, effort, moment", longer).map((c) => ({ ...c, usd: round(c.usd) }));
-      return { prs: t.prs, reviewed: t.reviewed, findings: t.findings, usd: round(t.usd), repos, costs };
+      return { prs: t.prs, reviewed: t.reviewed, findings: t.findings, usd: round(usd), repos, costs };
     },
     needs() {
       const out: { kind: "held" | "fork"; repo: string; number: number; title: string | null; since: string | null; run: string | null; findings?: { id: string; path: string; line: number; title: string }[] }[] = [];

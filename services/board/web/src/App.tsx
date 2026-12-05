@@ -233,7 +233,7 @@ function parseRoute(): Route {
   const mod = /^team\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
   if (mod) return { kind: "module", name: mod[1]!, tab: (mod[2] as ModuleTab | undefined) ?? "overview" };
   // #/team/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
-  const page = /^team\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,100}))?$/.exec(path);
+  const page = /^team\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,220}))?$/.exec(path);
   if (page) return { kind: "page", id: page[1]!, ...(page[2] ? { sub: page[2] } : {}) };
   // #/team/<key>[/c/<chat>][?text=…]: a teammate's page (after the reserved hire, agents, modules and m, which the compiler
   // refuses as a teammate's key: scripts/modules.ts TEAM_PAGES).
