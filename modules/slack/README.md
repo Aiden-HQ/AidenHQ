@@ -88,7 +88,7 @@ summon path). slack-live is the Slack side of the contract:
   the token is the sign-in's, and they must be one person. Connect Slack as the paired account.
 - The sign-in needs the user scopes `chat:write` and `reactions:write`: the advanced manifest adds them; an app connected
   before needs Connect again (a refused call says so).
-- Messages the gap sync finds that the kernel didn't take are kept and retried on the next pass. The gap sync posts only news: a message or reply new to the store and dated after the channel's history line (when its first pass began); what existed before is history and goes to the warehouse alone. After slack-live was down for over half an hour, its first pass also checks each channel's newest 200 stored threads for replies the socket missed.
+- Messages the gap sync finds that the kernel didn't take are kept and retried on the next pass. The gap sync posts only news: a message or reply new to the store and dated after the channel's history line (when its first pass began); what existed before is history and goes to the warehouse alone. After slack-live was down for over half an hour, its first pass also checks each channel's newest 200 stored threads for replies the socket missed. A channel's cursor is saved as each history page ends, so a read that times out leaves the channel due with its pages kept and the next pass (15 minutes later) resumes from there rather than from the gap's start; that pass records `finished` false and a `gap` marker on the channel, and its pending threads are retried. A real network or database error still fails the whole pass.
 
 ## What agents get
 
