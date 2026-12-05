@@ -642,6 +642,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   try {
     // 0. Workflow runs: every repo's newest runs come first, before the pull request and commit reads (page 1, the newest 100; after that at most hourly through one stable URL, an unchanged list is a free 304), so a repo shows this week's CI on the first pass.
     // A repo GitHub won't answer for (no Actions access) is logged and left for later: it never fails the pass.
+    let restHeld = false;
     const byPush = [...repos].sort((a, b) => (b.pushed ?? "").localeCompare(a.pushed ?? ""));
     const windowStart = iso(now - RUN_DAYS * DAY);
     const takeRuns = async (r: Repo, rs: NonNullable<State["runs"]>, fresh: boolean, at: number, since: string, began: string | null) => {
@@ -701,7 +702,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       } catch (err) {
         if (signInChanged(err)) throw err;
         // The REST reserve holds the Actions reads only: the GraphQL reads below have their own quota and go on; the place is kept.
-        if (limited(err)) { cut = true; break; }
+        if (limited(err)) { cut = true; restHeld = true; break; }
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
@@ -1382,7 +1383,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
     // 8. The workflow runs' history (the 21 weeks behind the newest runs), then every repo's jobs, repos pushed to most recently first, read before the comments, files and commit-stats walks below.
-    for (const r of byPush) {
+    for (const r of restHeld ? [] : byPush) {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
       if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
@@ -1430,7 +1431,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
         }
       } catch (err) {
-        if (limited(err) || signInChanged(err)) throw err;
+        if (signInChanged(err)) throw err;
+        if (limited(err)) { cut = true; break; } // the REST reserve holds the Actions reads only: the GraphQL walks below go on
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
