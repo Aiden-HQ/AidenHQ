@@ -17,15 +17,19 @@ export const ask = (text: string) => post({ text })
 /** One of the app's declared actions (registry `actions`), inputs by name. */
 export const act = (name: string, inputs: Record<string, string> = {}) => post({ action: name, inputs })
 
-/** Waits for the agent's answer to ask() or act(): resolves when it is no longer open, or with status "open" at the timeout. A restart (a 5xx or a dropped connection) is waited through; only a 4xx throws. */
+/** Waits for the agent's answer to ask() or act(): resolves when it is no longer open, or with status "open" at the timeout. A restart (a 5xx or a dropped connection) is waited through; a 4xx, or no readable answer by the timeout, throws. */
 export async function reply(id: string, { timeoutMs = 120_000 }: { timeoutMs?: number } = {}): Promise<Answer> {
   const end = Date.now() + timeoutMs
   for (;;) {
-    const r = await fetch(`${ASK}/${encodeURIComponent(id)}`).catch(() => null)
+    const left = Math.max(end - Date.now(), 1)
+    const r = await fetch(`${ASK}/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(left) }).catch(() => null)
     if (r && r.status >= 400 && r.status < 500) throw new Error(`no answer to read (${r.status})`)
     const a: Answer | null = r?.ok ? await r.json().catch(() => null) : null
-    if (a && a.status !== "open") return a
-    if (Date.now() >= end) return a ?? { status: "open", reply: null }
+    if (a && (a.status !== "open" || Date.now() >= end)) return a
+    if (Date.now() + POLL_MS >= end) {
+      if (a) return a
+      throw new Error("couldn't confirm the answer (the server didn't respond in time)")
+    }
     await new Promise((ok) => setTimeout(ok, POLL_MS))
   }
 }
