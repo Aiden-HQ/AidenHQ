@@ -31,7 +31,8 @@ test("SourceStore.schedule: a pass past its deadline ends as failed and the writ
     return store.run("x", "scope", async () => (mine === 1 ? hang() : mine), { deadlineMs: 15 });
   };
   const s = SourceStore.schedule("src_x sync", pass, { everyMs: 30, firstMs: 5, log });
-  await new Promise((r) => setTimeout(r, 150));
+  // Wait for the second pass rather than a fixed sleep: a worker that resumes the deadline late must not fail a correct retry.
+  for (const until = Date.now() + 5_000; n < 2 && Date.now() < until; ) await new Promise((r) => setTimeout(r, 10));
   s.stop();
   assert.ok(n >= 2, `the hung pass's deadline released its slot, so a later pass ran (${n})`);
   assert.deepEqual(lines.slice(0, 2), ["src_x sync failed", "src_x sync done"], "the timed-out pass is logged failed and the next one runs");
