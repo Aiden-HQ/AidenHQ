@@ -3,10 +3,9 @@ description: "The organization's Glean, passed through whole as the owner: searc
 requires:
   - board
   - connections
-# Glean permits only this loopback callback shape.
 contributes:
   board.signins:
-    - { id: glean, label: Glean, connection: glean, connect_url: /glean/connect, callback: /callback, redirect: loopback,
+    - { id: glean, label: Glean, connection: glean, connect_url: /glean/connect, callback: /callback, redirect: register,
         missing: "The Researcher can't search company knowledge until it is.", stopped: "The Researcher's company search is paused.",
         secrets: [glean_mcp_url] }
 connections:

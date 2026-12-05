@@ -55,7 +55,8 @@ test("Glean and Lightdash compile to connector-served connections, signed in thr
   assert.equal(signin.status_url, "http://connector:8080/c/glean/auth/status");
   assert.equal(signin.connection, "glean");
   assert.equal(signin.callback, "/callback");
-  assert.equal(signin.redirect, "loopback");
+  // Glean supports dynamic client registration and https redirects: it returns to the board's own https callback.
+  assert.equal(signin.redirect, "register");
   assert.deepEqual(signin.secrets, ["glean_mcp_url"]);
   assert.deepEqual(r.paperclip.agents["chief-of-staff"].enabled_tools.glean, ["search", "read_document"]);
 

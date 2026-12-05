@@ -56,10 +56,11 @@ connected one keeps the redirect its client was made with, remembered per client
 decides another's; `also_loopback: true` for an app that lists the
 loopback address beside the callback (an app AidenHQ made, such as Slack's), so "Use the paste way" still works once it has
 landed on the callback; `named_host: true` (the vendor refuses an IP host) returns to the
-sign-in name `0-signin.<ip-with-dashes>.sslip.io` while the board is reached at an IP address (docs/design/app-doors.md). `redirect: https` takes the callback only. `redirect: loopback` (the default: a Desktop client, a vendor that
-documents loopback) returns to `http://localhost:3121` plus `callback` (fixed, so a hand-made client registers it once): that
-page doesn't load, and the owner pastes its address into the same Connect, which finishes it; no company domain allowlist
-applies. Without an https address (local exposure) or from the SSH tunnel (`http://localhost:3121`), every sign-in is loopback.
+sign-in name `0-signin.<ip-with-dashes>.sslip.io` while the board is reached at an IP address (docs/design/app-doors.md). `redirect: https` takes the callback only. `redirect: loopback` (the default for a genuine loopback-only client: a Desktop client, a vendor that
+documents loopback; no shipped module uses it now, Glean registers dynamically) returns to `http://localhost:3121` plus `callback`
+(fixed, so a hand-made client registers it once): that page doesn't load, and the owner pastes its address into the same Connect,
+which finishes it; no company domain allowlist applies. Without an https address (local exposure) or from the SSH tunnel
+(`http://localhost:3121`), every sign-in is loopback, Glean's included; Glean's paste-back is kept for that case.
 A callback that doesn't work (the vendor refused the board's name) has a "Use the paste way" link on Connect, which starts a fresh
 loopback attempt with the same target and scopes. A fixed or discoverable value is a module default; only a genuinely per-install value is asked for, as one
 field on that Connect (the sign-in's `secrets`, each a provided secret with `setup:`). `board.setup_flows` is only for what

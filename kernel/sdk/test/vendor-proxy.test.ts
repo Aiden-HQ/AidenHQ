@@ -1054,6 +1054,54 @@ describe("sign-in", () => {
     expect(calls.filter((c) => c.url.endsWith("/register"))).toHaveLength(1);
   });
 
+  it("returns a dynamic-registration sign-in to the board's https callback, registering a client for it", async () => {
+    const dir = tmp();
+    const { calls, fetchImpl } = fakeVendor();
+    const auth = oauth({ name: "Glean", mcpUrl: MCP, stateDir: dir, boardUrl: "https://board.example.ts.net", fetchImpl });
+    // The board's own callback is accepted only because boardUrl is its https address (BOARD_URL from the connector).
+    const redirect = "https://board.example.ts.net/callback";
+    await expect(auth.signIn!.start(redirect.replace("https://", "http://"))).rejects.toThrow(/loopback|https/);
+    const { url } = await auth.signIn!.start(redirect);
+    expect(new URL(url).searchParams.get("redirect_uri")).toBe(redirect);
+    // The client is registered for exactly that redirect, and the sign-in that finishes on the board is kept.
+    const reg = calls.find((c) => c.url.endsWith("/register"))!;
+    expect(JSON.parse(reg.body!)).toMatchObject({ redirect_uris: [redirect] });
+    expect(JSON.parse(readFileSync(join(dir, "client.json"), "utf8"))).toMatchObject({ client_id: "cid", redirect_uri: redirect });
+    await auth.signIn!.finish(new URL(url).searchParams.get("state")!, "code");
+    expect(auth.status().state).toBe("ok");
+    expect(calls.filter((c) => c.url.endsWith("/register"))).toHaveLength(1);
+  });
+
+  it("a connection that last registered a loopback client registers a new one for the board's callback; none is reused", async () => {
+    const dir = tmp();
+    // An install connected before `redirect: register`, its client keyed by the loopback redirect it was made with.
+    writeFileSync(join(dir, "client.json"), JSON.stringify({ client_id: "old-loopback", redirect_uri: "http://127.0.0.1:3121/callback", issuer: "https://auth.example.com" }));
+    const { calls, fetchImpl } = fakeVendor();
+    const auth = oauth({ name: "Glean", mcpUrl: MCP, stateDir: dir, boardUrl: "https://board.example.ts.net", fetchImpl });
+    const { url } = await auth.signIn!.start("https://board.example.ts.net/callback");
+    expect(new URL(url).searchParams.get("client_id")).toBe("cid");
+    expect(JSON.parse(readFileSync(join(dir, "client.json"), "utf8"))).toMatchObject({ client_id: "cid", redirect_uri: "https://board.example.ts.net/callback" });
+    expect(calls.filter((c) => c.url.endsWith("/register"))).toHaveLength(1);
+  });
+
+  it("without a boardUrl option, BOARD_URL (the connector's env) is the board address that accepts its https callback", async () => {
+    const dir = tmp();
+    const prior = process.env.BOARD_URL;
+    process.env.BOARD_URL = "https://board.example.ts.net";
+    const { calls, fetchImpl } = fakeVendor();
+    try {
+      const auth = oauth({ name: "Glean", mcpUrl: MCP, stateDir: dir, fetchImpl });
+      expect(redirectAllowed("https://board.example.ts.net/callback")).toBe(true);
+      expect(redirectAllowed("https://elsewhere.example/callback")).toBe(false);
+      const { url } = await auth.signIn!.start("https://board.example.ts.net/callback");
+      expect(new URL(url).searchParams.get("redirect_uri")).toBe("https://board.example.ts.net/callback");
+      expect(calls.filter((c) => c.url.endsWith("/register"))).toHaveLength(1);
+    } finally {
+      if (prior === undefined) delete process.env.BOARD_URL;
+      else process.env.BOARD_URL = prior;
+    }
+  });
+
 });
 
 describe("a working sign-in is never marked expired", () => {

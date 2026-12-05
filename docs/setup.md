@@ -528,15 +528,16 @@ an `ops/setup.sh` host.
 | GitHub | Open its setup on the board (`#/setup/github`), press Connect GitHub and type the code at github.com/login/device. Pushes, PRs and merges use the same sign-in (step 8). |
 | Glean, Lightdash, Jira, Grafana, ClickHouse, Primer | Press Connect on the board (Settings, Connections, or the module's page). Jira, Glean, Lightdash, Grafana and an organization's Primer (`primer_mode: connect`) ask for their own address in the same dialog, prefilled from your email's company where the address follows a pattern (`https://<company>.lightdash.cloud/api/v1/mcp` and the like); ClickHouse asks for nothing. Grafana with `grafana_source: local` and the self-hosted Primer (the default) need no sign-in. |
 
-Sign-ins started on the board (Lightdash, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) return to the board's own https
+Sign-ins started on the board (Glean, Lightdash, Jira, Grafana Cloud, ClickHouse, Primer, HubSpot) return to the board's own https
 address (`BOARD_LAN_URL`) when you press Connect (Settings, Connections, or the module's page) from it: approve in the tab that
-opens; the tab returns to the board and the dialog turns Connected by itself. HubSpot's client is one you make by hand, so its
-setup steps show the callback to list. Glean, whose client takes only a loopback address, and every sign-in on a board
-without an https address, return to `http://localhost:3121/<id>/callback` (RFC 8252): your browser shows a page that can't load;
-copy its full address, paste it into the Connect dialog and press **Finish**. A loopback redirect isn't subject to a company's
-domain allowlist. If a company blocks the board's https name (Atlassian can), the dialog's **Use the paste way** starts the
-loopback sign-in instead. The address holds a one-time code that is good for about ten minutes and only with this sign-in.
-Through the tunnel below the page loads and the sign-in finishes by itself.
+opens; the tab returns to the board and the dialog turns Connected by itself. Glean registers AidenHQ as its client dynamically
+(its MCP host application) and takes the board's https callback, so it is one click like the rest; HubSpot's client is one you
+make by hand, so its setup steps show the callback to list. Only a sign-in on a board without an https address (or a vendor that
+takes only loopback, such as Google's Desktop client) returns to `http://localhost:3121/<id>/callback` (RFC 8252): your browser
+shows a page that can't load; copy its full address, paste it into the Connect dialog and press **Finish**. A loopback redirect
+isn't subject to a company's domain allowlist. If a company blocks the board's https name (Atlassian can), the dialog's
+**Use the paste way** starts the loopback sign-in instead. The address holds a one-time code that is good for about ten minutes
+and only with this sign-in. Through the tunnel below the page loads and the sign-in finishes by itself.
 
 `BOARD_LAN_URL` is set by `ops/setup.sh` to the tailnet name, the public front door or the Cloudflare name. Slack signs in with PKCE (no secret): its app lists the board's https callback beside loopback, so a new sign-in from a named board finishes there, and an app made before keeps loopback; Google uses a Desktop client, so it also returns to loopback and is pasted back. A vendor
 that needs a client you make by hand (HubSpot) shows its exact redirect URL, with a copy button, on its setup page. A
