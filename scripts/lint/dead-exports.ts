@@ -35,7 +35,8 @@ const text = new Map(files.map((f) => [f, readFileSync(dir + f, "utf8")]));
 const copies = new Set(Object.values(SHARED).flat()); // a copy declares what its canonical declares: only the canonical is judged
 
 const filesWith = new Map<string, Set<string>>();
-for (const [f, src] of text) for (const w of new Set(src.match(/[A-Za-z_$][\w$]*/g))) (filesWith.get(w) ?? filesWith.set(w, new Set()).get(w)!).add(f);
+// This file's own keep-list names exports and must not vouch for them.
+for (const [f, src] of text) if (f !== "scripts/lint/dead-exports.ts") for (const w of new Set(src.match(/[A-Za-z_$][\w$]*/g))) (filesWith.get(w) ?? filesWith.set(w, new Set()).get(w)!).add(f);
 const mentionedElsewhere = (name: string, file: string) =>
   [...(filesWith.get(name) ?? [])].some((f) => f !== file && !new RegExp(`^export\\s+${KIND}\\s+${name.replace(/\$/g, "\\$")}\\b`, "m").test(text.get(f)!));
 
