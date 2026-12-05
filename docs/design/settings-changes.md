@@ -146,7 +146,12 @@ What it refuses: a name that isn't a listed connection, a tool absent from the c
 (`connection_schemas`/`seen`), a tool that is already on (or off), and a change that flips nothing. `base` is the row's
 revision the agent read its tools at (or the revision now when left out): a save (the owner's, or a sign-in) since then bumps
 the revision, and the record refuses at execution instead of overwriting it. `switchCard` names each tool, its class and whether
-it goes on or off, so the card is the audit.
+it goes on or off, so the card is the audit. A sign-in again (Reconnect, or a disconnect) clears the connection's discovered
+schema, so a switch must re-Test the new account before it may name a tool; a tool whose vendor annotations move (read → write
+with the same input schema) is re-discovered and re-tested, and each tool being switched on is re-checked at its reviewed class
+at execution (a Refresh of an already-off tool does not bump the revision, so only that re-check catches it). An agent reads a
+listed connection's tools, disabled ones included, and its revision from `fleet_catalog` (`mcp_servers`, from the board's
+`/internal/board-connections`), so it can name a disabled tool and file `base` against the row.
 
 Tiering follows the tool's class, as the owner decided: read-class tools are the usual settings review (Tier 1, the AI
 reviewer); write and destructive tools take the tier their call has on that connection. A listed connection is

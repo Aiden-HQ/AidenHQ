@@ -13,7 +13,7 @@ import { Store } from "../src/store.js";
 
 // The grants table setup writes: the Researcher may change the board; the Scout holds the tool but not the role.
 const grantsFile = join(mkdtempSync(join(tmpdir(), "grants-")), "grants.json");
-writeFileSync(grantsFile, JSON.stringify({ agents: { ra: { key: "assistant", roles: ["kernel.board-writer", "kernel.fleet-read"], tools: { paperclip_tasks: ["task_schedule", "task_file_upload"] } }, engy: { key: "engineer", roles: [], tools: { paperclip_tasks: ["task_approvals"] } }, engy2: { key: "engineer-2", profile: "engineer", roles: [], tools: { paperclip_tasks: ["task_approvals"] } }, scout: { key: "scout", roles: [], tools: { paperclip_tasks: ["task_schedule", "task_file_upload"] } }, beta: { key: "beta", roles: [], tools: { paperclip_tasks: ["task_file_upload"] } } } }));
+writeFileSync(grantsFile, JSON.stringify({ agents: { ra: { key: "assistant", roles: ["kernel.board-writer", "kernel.fleet-read"], tools: { paperclip_tasks: ["task_schedule", "task_file_upload", "fleet_catalog"] } }, engy: { key: "engineer", roles: [], tools: { paperclip_tasks: ["task_approvals"] } }, engy2: { key: "engineer-2", profile: "engineer", roles: [], tools: { paperclip_tasks: ["task_approvals"] } }, scout: { key: "scout", roles: [], tools: { paperclip_tasks: ["task_schedule", "task_file_upload"] } }, beta: { key: "beta", roles: [], tools: { paperclip_tasks: ["task_file_upload"] } } } }));
 process.env.AIDENHQ_GRANTS_FILE = grantsFile;
 
 describe("internal listener", () => {
@@ -66,6 +66,43 @@ describe("internal listener", () => {
     expect((await refused("/internal/issues/PEN-1/recurring", { action: "stop" }, {})).error).toMatch(/^only an agent granted task_recurring/); // not granted
     expect((await refused("/internal/issues/PEN-1/schedule", { clear: true }, asAgent("ra", { aud: "ops" }))).error).toMatch(/^refused: the caller assertion is for ops/);
     expect((await refused("/internal/issues/PEN-1/schedule", { clear: true }, asAgent("ra", { exp: 1 }))).error).toMatch(/expired/);
+  });
+
+  it("board-connections exposes every tool (on or off) and the row's revision, so an agent can name a disabled tool and its base", async () => {
+    // An agent switching tools by name (change_settings `connection_tools`) must see the disabled tools' names and the revision
+    // it files `base` against; the enabled-only view could not do either.
+    const connections = {
+      test: async () => ({ ok: true }), save: async () => ({ record: "k-0", revision: 1 }), remove: async () => ({ record: "k-0" }), refresh: async () => ({ ok: true, tools: [], new_tools: 0 }),
+      list: async () => ({ ready: true, agents: [], connections: [
+        { name: "acme", label: "Acme", kind: "mcp" as const, url: "https://acme.example/mcp", auth: { mode: "none" as const }, origin: "form" as const, revision: 7,
+          tools: [{ name: "search", class: "read" as const, on: true }, { name: "create", class: "write" as const, on: false }, { name: "wipe", class: "destructive" as const, on: false }], grants: {} },
+        { name: "glean", label: "Glean", kind: "mcp" as const, url: "", auth: { mode: "none" as const }, origin: "module" as const, module: "glean", revision: 0, tools: [{ name: "read", class: "read" as const, on: true }], grants: {} },
+      ] }),
+    };
+    const board = createApp({ paperclip: pc, store: new Store(":memory:"), log: pino({ level: "silent" }), allowedHosts: ["board:3122"], staticDir: "/nonexistent", timezone: "UTC", mode: "internal", internalToken: TOKEN, gatewayKey: "d".repeat(40), connections });
+    await new Promise<void>((r) => board.listen(0, "127.0.0.1", r));
+    const port2 = (board.address() as AddressInfo).port;
+    try {
+      const get = (headers: Record<string, string>) => new Promise<{ status: number; json: any }>((resolve, reject) => {
+        const req = request({ host: "127.0.0.1", port: port2, method: "GET", path: "/internal/board-connections", headers: { host: "board:3122", authorization: `Bearer ${TOKEN}`, ...headers } }, (res) => {
+          let text = "";
+          res.on("data", (c) => (text += c));
+          res.on("end", () => resolve({ status: res.statusCode!, json: JSON.parse(text) }));
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      const r = await get(asAgent("ra"));
+      expect(r.status).toBe(200);
+      // Only the form connection (the module's is not the agent's to switch); its disabled tools ride along, with on/off and revision.
+      expect(r.json.connections).toHaveLength(1);
+      expect(r.json.connections[0]).toMatchObject({ name: "acme", revision: 7,
+        tools: [{ name: "search", class: "read", on: true }, { name: "create", class: "write", on: false }, { name: "wipe", class: "destructive", on: false }] });
+      // The tool is still gated like every fleet_catalog read.
+      expect((await get({ "x-aidenhq-caller": "" })).status).toBe(403);
+    } finally {
+      board.close();
+    }
   });
 
   it("a task's approval read includes the Tier 0 merge card the publish rule waits on", async () => {

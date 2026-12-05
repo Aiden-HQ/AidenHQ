@@ -5,7 +5,7 @@
 // (kind kernel.connection, decided as his account at filing) whose execution writes the row: the record is the history. A key is
 // staged in the connector's state as `<name>.secret` by that execution, never carried in the record's args.
 import { fence } from "../sdk/src/fence.ts";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 import type { Connection, Grant } from "./identity.ts";
 import type { Rec, Requester } from "./records.ts";
@@ -36,6 +36,9 @@ export type Def = {
   state?: string;
   /** Each on tool's schema as Test or Refresh last saw it, when the owner confirmed it: what a later change is measured against. */
   seen?: Record<string, unknown>;
+  /** The vendor's read/write/destructive hints as they were when each tool's class was confirmed: a hint-only change is a class
+      change even when the input schema is unchanged, so it re-tests the tool rather than keeping the old class. */
+  hints?: Record<string, { readOnlyHint?: unknown; destructiveHint?: unknown }>;
 };
 type Schema_ = { name: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } };
 type Row = { name: string; def: string; revision: number; updated_at: string };
@@ -55,8 +58,10 @@ const SWITCH_ARGS: Schema = { type: "object", additionalProperties: false, requi
   tools_on: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" } },
   tools_off: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" } },
   all_read: { type: "boolean" },
+  // `basis` (the discovery it was reviewed against) is set by the planner; it stays optional so a switch filed before it existed
+  // still runs, checked by its class.
   add: { type: "array", minItems: 0, maxItems: 200, items: { type: "object", additionalProperties: false, required: ["name", "class"], properties: {
-    name: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" }, class: { type: "string", enum: ["read", "write", "destructive"] },
+    name: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" }, class: { type: "string", enum: ["read", "write", "destructive"] }, basis: { type: "string", pattern: "^[0-9a-f]{32}$" },
   } } },
 } };
 /** Read, write and destructive tools as they are switched: an agent files this like any settings change, so the tier is its class's. */
@@ -122,6 +127,15 @@ function moduleAccess(d: Def, g: "read" | "write" | string[] | undefined): Acces
   const named = d.tools.filter((t) => g.includes(t.name));
   return { access: named.some((t) => classOf(d, t) === "write") ? "write" : "read", destructive: named.filter((t) => classOf(d, t) === "destructive").map((t) => t.name), only: g };
 }
+
+/** A tool's discovered schema and hints as one short hash: what a switch re-enables is reviewed against this, and execution
+ * refuses if discovery moved in between (a Refresh that re-annotated an off tool does not bump the revision). */
+const fingerprint = (t: { inputSchema?: unknown; annotations?: unknown } | undefined): string =>
+  createHash("sha256").update(JSON.stringify({ inputSchema: t?.inputSchema ?? { type: "object" }, annotations: t?.annotations ?? {} })).digest("hex").slice(0, 32);
+
+/** The stricter of two classes (read < write < destructive): a tool with no confirmation baseline is never enabled weaker
+ * than either its stored class or the vendor's current proposal. */
+const stronger = (a: Klass, b: Klass): Klass => (a === "destructive" || b === "destructive" ? "destructive" : a === "write" || b === "write" ? "write" : "read");
 
 /** A proposed class from a vendor's hints and name (a suggestion only: the owner confirms). No hint is a write. */
 export function propose(t: { name: string; annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } }): Klass {
@@ -260,12 +274,13 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const keep = value ? undefined : cur?.def.state;
     // A save with no fresh Test or Refresh keeps what the owner confirmed, so a later Refresh still catches a changed schema.
     const keepSeen = cur?.def.seen;
+    const keepHints = cur?.def.hints;
     let nonce: string | undefined;
     // Named per save as well as per revision: two saves filed against one base never overwrite each other's key, and the
     // revision the second writes is refused below at record time, leaving the file unreferenced.
     if (value) { nonce = randomBytes(16).toString("hex"); staged.set(nonce, { file: `${name}.${base + 1}.${nonce}.secret`, value: String(value).trim() }); }
     // `seen` is the definition's own field: the record's args are strict, so a top-level one is refused as an unknown field.
-    return { op: "save", name, base, def: { ...def, ...(keep ? { state: keep } : {}), ...(keepSeen ? { seen: keepSeen } : {}) }, ...(nonce ? { staged: nonce } : {}) };
+    return { op: "save", name, base, def: { ...def, ...(keep ? { state: keep } : {}), ...(keepSeen ? { seen: keepSeen } : {}), ...(keepHints ? { hints: keepHints } : {}) }, ...(nonce ? { staged: nonce } : {}) };
   }
 
   /** The owner's record's card: what changes, in full (the record is the connection's history). */
@@ -309,11 +324,23 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     return { ok: true, text: a.op === "remove" ? `Removed ${a.name}.` : `Saved ${a.name} (revision ${revision}).` };
   }
 
-  /** A new sign-in (Reconnect, disconnect) is a change: writes filed before it don't run on the new account. */
+  /**
+   * A new sign-in (Reconnect, disconnect) is a change: writes filed before it don't run on the new account, and the discovery
+   * cached for the old one is not this account's (its same-named `search` may be a write). The schemas, the confirmed classes
+   * and the schema baseline are cleared, and every tool it held is marked for a re-Test: a switch names a tool only after the
+   * connector has discovered it again.
+   */
   function signedIn(name: string) {
     if (!rows().has(name)) return;
-    db.prepare("UPDATE listed_connections SET revision = ?, updated_at = ? WHERE name = ?").run(nextRevision(name), new Date().toISOString(), name);
+    // The connector's discovered schema may belong to the old account: a same-named tool can be a write on the new one. Clear
+    // it (and the confirmed-schema baseline) so a switch must see the new account's discovery before it may name a tool.
+    db.prepare("DELETE FROM connection_schemas WHERE name = ?").run(name);
+    seen.delete(name);
+    const cur = rows().get(name)!;
+    const { seen: _past, ...rest } = cur.def;
+    db.prepare("UPDATE listed_connections SET def = ?, revision = ?, updated_at = ? WHERE name = ?").run(JSON.stringify(rest), nextRevision(name), new Date().toISOString(), name);
     cache = undefined;
+    log("connection signed in again: discovery cleared", { connection: name });
   }
 
   /** Every agent and the access a new connection gives it by default (by role; an absent agent is simply not there). */
@@ -433,7 +460,9 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const kept = t.tools.filter((x) => d.tools.some((y) => y.name === x.name));
     setSchemas(name, t.tools);
     // Recorded so a later Refresh tells a schema changed under the same name, and the save that confirms it switches it on again.
-    const def: Def = { ...d, seen: Object.fromEntries(kept.map((x) => [x.name, x.inputSchema ?? { type: "object" }])) };
+    // The vendor's hints are kept beside the schema: a hint-only class change is a change too.
+    const def: Def = { ...d, seen: Object.fromEntries(kept.map((x) => [x.name, x.inputSchema ?? { type: "object" }])),
+      hints: { ...(d.hints ?? {}), ...Object.fromEntries(kept.map((x) => [x.name, x.annotations ?? {}])) } };
     db.prepare("UPDATE listed_connections SET def = ? WHERE name = ?").run(JSON.stringify(def), name);
     cache = undefined;
   }
@@ -458,7 +487,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
    * that connection discovered (a compiled module's connection is never the agent's), and at least one flag that changes. The
    * revision it names is the row's now, so a concurrent owner save is refused at execution instead of overwritten.
    */
-  function prepareSwitch(b: Record<string, any>): { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add: { name: string; class: Klass }[] } {
+  function prepareSwitch(b: Record<string, any>): { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add: { name: string; class: Klass; basis: string }[] } {
     const name = NAME.test(String(b?.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
     const cur = rows().get(name) ?? refuse(404, `no listed connection ${name}`);
     // A compiled definition holds the name (a stale row may sit under it): the module's connection is never the agent's switch.
@@ -482,21 +511,31 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     // schema by the same proposal the dialog shows; it is never assumed read. A tool Refresh switched off because its schema
     // changed is re-tested the same way: the old class was for a different tool, so a read tool the vendor now marks as a write
     // is re-enabled as a write (never on its stale read class). HTTP's get/request keep their own rule.
+    // A tool whose confirmed class no longer matches what the vendor's discovery proposes is re-tested, whether the input
+    // schema moved or only its annotations did: a read the vendor now marks a write is never re-enabled as a read.
     const changedSinceConfirmed = (t: string) => {
       const dv = declared.get(t), before = cur.def.seen?.[t], now = found.get(t)?.inputSchema;
-      return Boolean(dv && !dv.on && before !== undefined && now !== undefined && JSON.stringify(before) !== JSON.stringify(now));
+      if (!dv || dv.on) return false;
+      const schemaMoved = before !== undefined && now !== undefined && JSON.stringify(before) !== JSON.stringify(now);
+      const hintMoved = cur.def.hints?.[t] !== undefined && JSON.stringify(cur.def.hints[t]) !== JSON.stringify(found.get(t)?.annotations ?? {});
+      return schemaMoved || hintMoved;
     };
     const klass = (t: string): Klass => {
       const dv = declared.get(t);
       if (cur.def.kind === "http") return dv?.class ?? (t === "get" ? "read" : "write");
-      if (changedSinceConfirmed(t)) return propose({ name: t, annotations: found.get(t)?.annotations });
-      return dv?.class ?? propose({ name: t, annotations: found.get(t)?.annotations });
+      const proposed = propose({ name: t, annotations: found.get(t)?.annotations });
+      // A row saved before `hints` was recorded has no baseline, so a move can't be told from the confirmation: never enable it
+      // weaker than the owner's stored class or the vendor's current proposal (the next Test or Refresh records the baseline).
+      if (dv && cur.def.hints?.[t] === undefined) return stronger(dv.class, proposed);
+      if (changedSinceConfirmed(t)) return proposed;
+      return dv?.class ?? proposed;
     };
-    const add: { name: string; class: Klass }[] = [];
+    const add: { name: string; class: Klass; basis: string }[] = [];
     for (const t of on) {
       if (declared.get(t)?.on) refuse(409, `${name}.${t} is already on`);
-      // A new tool, or one whose class moved with its schema: the record carries the class it is switched on under.
-      if (!declared.has(t) || klass(t) !== declared.get(t)!.class) add.push({ name: t, class: klass(t) });
+      // A new tool, or one whose class moved with its schema: the record carries the class it is switched on under, and the
+      // discovery it was reviewed against.
+      if (!declared.has(t) || klass(t) !== declared.get(t)!.class) add.push({ name: t, class: klass(t), basis: fingerprint(found.get(t)) });
     }
     for (const t of off) if (!declared.get(t)!.on) refuse(409, `${name}.${t} is already off`);
     // all_read is the read tools by their class now, not the row's old class: a changed read tool the vendor now marks a write
@@ -510,7 +549,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const chosen = b.all_read === true ? all : on;
     const changing = [...chosen.filter((t) => !declared.get(t)?.on), ...off];
     if (!changing.length) refuse(400, `${name} already has every tool that way: the switch changes nothing`);
-    const adding = [...new Set(chosen.filter((t) => !declared.has(t) || klass(t) !== declared.get(t)!.class))].map((t) => ({ name: t, class: klass(t) }));
+    const adding = [...new Set(chosen.filter((t) => !declared.has(t) || klass(t) !== declared.get(t)!.class))].map((t) => ({ name: t, class: klass(t), basis: fingerprint(found.get(t)) }));
     return { kind: SWITCH_TOOLS, name, base, tools_on: chosen, tools_off: off, add: adding };
   }
 
@@ -546,7 +585,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
 
   /** Run the switch: the revision it was filed at is the row's still, and each tool is one it had (or discovered). */
   async function executeSwitch(r: Rec): Promise<{ ok: boolean; text: string }> {
-    const a = r.args as { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add?: { name: string; class: Klass }[] };
+    const a = r.args as { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add?: { name: string; class: Klass; basis?: string }[] };
     const cur = rows().get(a.name);
     if (!cur) return { ok: false, text: `Not run: ${a.name} is no longer a listed connection.` };
     if (Object.hasOwn(compiled(), a.name)) return { ok: false, text: `Not run: ${a.name} is now a compiled module's connection.` };
@@ -555,19 +594,43 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const missing = [...flip].find((t) => !cur.def.tools.some((x) => x.name === t) && !(a.add ?? []).some((x) => x.name === t));
     if (missing) return { ok: false, text: `Not run: ${a.name} no longer has ${missing}.` };
     const found = discovered(a.name, cur.def);
-    // A tool whose class moved between the card and now (a Refresh re-tested it as a write while the switch waited) is never
-    // switched on under its old, reviewed class: the record refuses, and the agent files it again against the new schema.
-    const klass = (t: string): Klass => (cur.def.kind === "http" ? (t === "get" ? "read" : "write") : propose({ name: t, annotations: found.get(t)?.annotations }));
-    const moved = (a.add ?? []).find((x) => klass(x.name) !== x.class);
-    if (moved) return { ok: false, text: `Not run: ${a.name}.${moved.name} is now a ${klass(moved.name)} tool, not the ${moved.class} this was reviewed as.` };
-    // `add` carries a new tool and a tool whose class moved with its schema: the latter takes its new class (it was off).
-    const reclass = new Map((a.add ?? []).map((x) => [x.name, x.class] as const));
-    const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name), ...(reclass.has(t.name) ? { class: reclass.get(t.name)! } : {}) } : t));
-    for (const t of a.add ?? []) if (!tools.some((x) => x.name === t.name)) tools.push({ ...t, on: a.tools_on.includes(t.name) });
+    // A row saved before `hints` was recorded has no baseline: never enable a tool weaker than its stored class or the vendor's
+    // current proposal. A new tool, or one with a baseline, takes the vendor's proposal.
+    const klass = (t: string): Klass => {
+      if (cur.def.kind === "http") return t === "get" ? "read" : "write";
+      const dv = cur.def.tools.find((x) => x.name === t);
+      const proposed = propose({ name: t, annotations: found.get(t)?.annotations });
+      return dv && cur.def.hints?.[t] === undefined ? stronger(dv.class, proposed) : proposed;
+    };
+    // Every tool being switched ON is re-checked at its reviewed class: a new tool (in `add`) and an existing tool (off, so its
+    // class was not re-tested at prepare). Refresh discovers a schema or annotation change without bumping the revision, so a
+    // tool switched off and re-enabled could otherwise come back as a read while the vendor now marks it a write. A tool whose
+    // class moved between the card and now refuses, never switched on under its old, reviewed class.
+    const reviewed = new Map((a.add ?? []).map((x) => [x.name, x.class] as const));
+    // Every tool being switched on must still match the discovery it was reviewed against: a Refresh that re-annotated an off
+    // tool re-discovers it without bumping the revision, and the switch is refused for a fresh one rather than run on the old.
+    const moved = a.tools_on.find((t) => {
+      const was = reviewed.get(t) ?? cur.def.tools.find((x) => x.name === t)?.class;
+      const basis = (a.add ?? []).find((x) => x.name === t)?.basis;
+      return (was !== undefined && klass(t) !== was) || (basis !== undefined && fingerprint(found.get(t)) !== basis);
+    });
+    if (moved) {
+      const was = reviewed.get(moved) ?? cur.def.tools.find((x) => x.name === moved)?.class;
+      return { ok: false, text: `Not run: ${a.name}.${moved} is now a ${klass(moved)} tool, not the ${was} this was reviewed as.` };
+    }
+    // `add` carries a new tool and a tool whose class moved with its schema: both take their reviewed class; a re-enabled
+    // existing tool takes the class the re-check confirmed.
+    const reclass = new Map(a.tools_on.map((t) => [t, reviewed.get(t) ?? cur.def.tools.find((x) => x.name === t)?.class ?? klass(t)] as const));
+    const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name), ...(reclass.has(t.name) && a.tools_on.includes(t.name) ? { class: reclass.get(t.name)! } : {}) } : t));
+    // A new tool enters the row as name, class and on; the reviewed basis is the record's, never the row's.
+    for (const t of a.add ?? []) if (!tools.some((x) => x.name === t.name)) tools.push({ name: t.name, class: t.class, on: a.tools_on.includes(t.name) });
     // Every tool switched on records the schema it was switched on with, an existing tool re-enabled after a changed schema
     // included: a later Refresh then compares against this, rather than against a schema from before it was switched off.
     const kept = a.tools_on.flatMap((t): [string, unknown][] => { const s = found.get(t); return s ? [[t, s.inputSchema ?? { type: "object" }]] : []; });
-    const def: Def = { ...cur.def, tools, ...(kept.length ? { seen: { ...(cur.def.seen ?? {}), ...Object.fromEntries(kept) } } : {}) };
+    // Each switched-on tool records the hints it now carries: its class is what the owner resolved for it, and a later
+    // annotation change is measured against these. A tool with no discovery still records `{}` so it has a baseline.
+    const hints = a.tools_on.map((t): [string, { readOnlyHint?: unknown; destructiveHint?: unknown }] => [t, found.get(t)?.annotations ?? {}]);
+    const def: Def = { ...cur.def, tools, ...(kept.length ? { seen: { ...(cur.def.seen ?? {}), ...Object.fromEntries(kept) } } : {}), ...(hints.length ? { hints: { ...(cur.def.hints ?? {}), ...Object.fromEntries(hints) } } : {}) };
     const revision = nextRevision(a.name);
     db.prepare("UPDATE listed_connections SET def = ?, revision = ?, updated_at = ? WHERE name = ?").run(JSON.stringify(def), revision, new Date().toISOString(), a.name);
     cache = undefined;

@@ -1557,7 +1557,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // Aiden's `fleet_catalog` library section reads the same rows the Library page does.
     { method: "GET", path: /^\/internal\/library$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { library: await libraryRows() }) },
     // The owner's board connections for fleet_catalog: a module grants one as `name?` (scripts/modules.ts, kernel listed-connections.ts).
-    { method: "GET", path: /^\/internal\/board-connections$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { connections: ((await listed.list()).connections ?? []).filter((c) => c.origin === "form").map((c) => ({ name: c.name, grant_as: `${c.name}?`, label: c.label, tools: c.tools.filter((t) => t.on).map((t) => ({ name: t.name, class: t.class })) })) }) },
+    // Every tool and whether it is on, plus the row's revision: an agent switching tools by name (change_settings
+    // `connection_tools`) needs the disabled tools' names (to switch them on) and the revision it files `base` against.
+    { method: "GET", path: /^\/internal\/board-connections$/, handle: async (_m, _b, _u, req) => (await requireAgentTool(req, "fleet_catalog"), { connections: ((await listed.list()).connections ?? []).filter((c) => c.origin === "form").map((c) => ({ name: c.name, grant_as: `${c.name}?`, label: c.label, revision: c.revision, tools: c.tools.map((t) => ({ name: t.name, class: t.class, on: t.on })) })) }) },
     // Fleet tools of the Chief of Staff: the kernel's caller assertion names the caller, who must be the CoS.
     // The status read also takes fleet-read (the Fleet Steward).
     { method: "POST", path: /^\/internal\/fleet\/status$/, handle: async (_m, body, _u, req) => fleetCall(req, async (pc) => {
