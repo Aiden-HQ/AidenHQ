@@ -43,7 +43,7 @@ const DRAFT_INPUT: Tool["inputSchema"] = {
 const DRAFT_ARGS = Object.keys(DRAFT_INPUT.properties ?? {});
 
 /** The plain writes the module declares (module.yaml tools.write): listed even when a workspace's session doesn't serve one, so a call reaches `one()`'s scope need instead of the tool being invisible. */
-export const DECLARED_WRITES: Tool[] = [
+const DECLARED_WRITES: Tool[] = [
   {
     name: DRAFT_TOOL,
     description: `Save a draft message in a Slack channel or DM as the owner, without sending it. It names the workspace it is for with \`workspace\` (a team id). A workspace whose sign-in lacks ${TOOL_SCOPES[DRAFT_TOOL]} doesn't serve it yet: select ${TOOL_SCOPES[DRAFT_TOOL]} under the workspace's Change access (its app's User Token Scopes) and Connect again.`,
