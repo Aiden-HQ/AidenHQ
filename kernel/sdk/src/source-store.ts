@@ -30,8 +30,21 @@ const RUNNING_STATUS = "running";
 /** The pass the current async work belongs to. `run` marks its context abandoned when its deadline fires, and the warehouse
  * pool refuses work from an abandoned context: the pass stops at its next query instead of writing its stale result beside
  * the retry that already replaced it. A nested `run` inherits its parent's flag. */
-type PassRun = { source: string; scope: string; abandoned: boolean; parent?: PassRun };
+type PassRun = { source: string; scope: string; abandoned: boolean; parent?: PassRun; clients: Set<pg.PoolClient> };
 const passRuns = new AsyncLocalStorage<PassRun>();
+
+/** Clients a pass holds but has not released. At its deadline they are destroyed: a statement that never settles would otherwise
+ * never reach its `finally`, holding a pool slot for good (and keeping a writer's `pool.end()` waiting forever). A nested pass's
+ * clients are destroyed with its parent's, since the parent's deadline abandons both. */
+function destroyHeldClients(dead: PassRun): void {
+  for (let s: PassRun | undefined = dead; s; s = s.parent) {
+    for (const c of s.clients) {
+      // ignore: `release` is guarded, so one already released by the pass's own finally is a no-op
+      try { c.release(new Error(`ingest pass ${s.source}/${s.scope} was abandoned at its deadline`)); } catch { /* ignore: already gone */ }
+    }
+    s.clients.clear();
+  }
+}
 
 function abandonedRun(): PassRun | undefined {
   for (let r = passRuns.getStore(); r; r = r.parent) if (r.abandoned) return r;
@@ -52,16 +65,28 @@ function refused(): never {
  * is destroyed on release rather than returned to the pool, so no error path can leave its unfinished transaction reusable. */
 const undoOnly = (args: unknown[]) => String(args[0] ?? "").trim().toUpperCase() === "ROLLBACK";
 function fencedClient(c: pg.PoolClient): pg.PoolClient {
-  return new Proxy(c, {
+  const held = passRuns.getStore();
+  let released = false;
+  const client = new Proxy(c, {
     get(target, prop) {
       const v = Reflect.get(target, prop) as unknown;
       if (typeof v !== "function") return v;
       if (prop === "query") return (...args: unknown[]) => (abandonedRun() && !undoOnly(args) ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
-      // `release(err)` destroys the client when `err` is set; an abandoned client may still hold an open transaction.
-      if (prop === "release") return (err?: Error | boolean) => (abandonedRun() ? target.release(err ?? true) : target.release(err));
+      // `release(err)` destroys the client when `err` is set; an abandoned client may still hold an open transaction. Releasing
+      // twice (the deadline's destroy, then the pass's own `finally`) is a no-op rather than a second release into the pool.
+      if (prop === "release")
+        return (err?: Error | boolean) => {
+          if (released) return;
+          released = true;
+          held?.clients.delete(client);
+          target.release(abandonedRun() ? (err ?? true) : err);
+        };
       return (v as (...a: unknown[]) => unknown).bind(target);
     },
-  });
+  }) as pg.PoolClient;
+  // Tracked so the deadline can destroy it even when a statement never settles and its `finally` never runs.
+  held?.clients.add(client);
+  return client;
 }
 
 /** The pool with one extra rule: a query or connection from an abandoned pass throws instead of reaching the warehouse, so the
@@ -316,7 +341,7 @@ export class SourceStore {
     let error: string | null = null;
     const pass: Pass = {};
     // A pass run inside another (a module's sub-scope) is abandoned with its parent, but its own rows still land.
-    const state: PassRun = { source, scope, abandoned: false, parent: passRuns.getStore() };
+    const state: PassRun = { source, scope, abandoned: false, parent: passRuns.getStore(), clients: new Set() };
     // This pass's own rows are written outside any context: a pass nested in an abandoned one still records its outcome. Each
     // takes its own client and destroys it when it does not answer: a timed-out `pool.query` would keep the wedged connection
     // checked out (an unanswered insert can hold a slot for the whole pass, and the scanner's `pool.end()` behind it), where
@@ -428,6 +453,7 @@ async function withDeadline<T>(work: Promise<T>, p: { ms: number; source: string
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       p.state.abandoned = true;
+      destroyHeldClients(p.state);
       reject(new Error(`ingest pass ${p.source}/${p.scope} ran past its ${span(p.ms)} deadline (${span(Date.now() - p.started.getTime())} elapsed); ended as failed`));
     }, p.ms);
     timer.unref?.();

@@ -352,6 +352,39 @@ test("run: an abandoned pass's open transaction is rolled back and its client de
   assert.equal(committedStale, false);
 });
 
+test("run: a client a pass holds when its deadline fires is destroyed, even if its statement never settles", async () => {
+  // A statement that never answers never reaches the pass's own `finally`, so its client would stay checked out for good and a
+  // long-lived writer would run out of pool slots. The deadline destroys it instead.
+  const released: unknown[] = [];
+  const held: { query: (q: string) => Promise<unknown>; release: (e?: unknown) => void }[] = [];
+  const store = new SourceStore("src_x", {
+    query: async () => ({ rows: [] }),
+    connect: async () => {
+      // The pass's own client is the one whose statement never answers; the marker rows take their own and are released.
+      const c = { query: (q: string) => (/INSERT INTO src_x.t/.test(q) ? new Promise<never>(() => undefined) : Promise.resolve({ rows: [] })), release: (e?: unknown) => void released.push(e) };
+      held.push(c);
+      return c;
+    },
+  } as unknown as pg.Pool);
+  let trapped: (typeof held)[number] | undefined;
+  await assert.rejects(
+    store.run("src_x", "board", async () => {
+      const c = (await store.pool.connect()) as unknown as (typeof held)[number];
+      trapped = c;
+      await c!.query("INSERT INTO src_x.t VALUES (1)"); // never settles, so the pass itself never returns
+      return 1;
+    }, { deadlineMs: 15 }),
+    /ran past its 0 s deadline/,
+  );
+  // Exactly one client was destroyed: the one the pass held when its deadline fired.
+  assert.equal(released.filter((e) => e instanceof Error).length, 1, "exactly the held client was destroyed at the deadline");
+  assert.ok(released.some((e) => e === undefined), "the marker rows' own clients were released normally");
+  // A second release from the pass's own path (if it ever resumes) must not release it again.
+  const before = released.length;
+  trapped!.release();
+  assert.equal(released.length, before, "the destroyed client is released only once");
+});
+
 test("gap: writes one marker row with its why in detail, and a normal run after it writes the status-NULL recovery row", async () => {
   const { store, written } = rows();
   await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)");
