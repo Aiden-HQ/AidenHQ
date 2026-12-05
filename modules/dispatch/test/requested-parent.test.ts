@@ -67,7 +67,7 @@ test("with the requester closed, the ask goes to the kernel's settler routing, n
   const w = world({ adjusted: true });
   w.tasks.WOR2.status = "done";
   const told = await w.asker.tell(w.tasks.WOR3, "**WOR-3 is blocked.** Its reason: a stale path.", "is blocked", "blocked:b1");
-  assert.deepEqual(told, { heard: "steward", card: "settler-1" }, "the Fleet Steward settles it, and the episode can remember its task");
+  assert.deepEqual(told, { heard: "steward" }, "the Fleet Steward settles it");
   assert.deepEqual(w.seen.wakes, []);
   assert.equal(w.seen.routed.length, 1, "one call to the kernel endpoint");
   assert.deepEqual(w.seen.routed[0], { task: "WOR3", key: "tell:WOR3:blocked:b1", body: "**WOR-3 is blocked.** Its reason: a stale path." });

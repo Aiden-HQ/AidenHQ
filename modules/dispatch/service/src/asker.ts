@@ -10,11 +10,11 @@ import { requestedParentOf, requesterOfListed } from "@aidenhq/sdk/requested-par
 const CLOSED = new Set(["done", "cancelled"]);
 
 /**
- * Who heard it: the open parent; with no open parent the kernel's settler route, "steward" or "chief_of_staff" (with the
- * settler task's id, when it was filed, so the blocked episode can be remembered against it), or "gone" (the task or its
- * key was already settled); or nobody (an owner's task: its note stays on it).
+ * Who heard it: the open parent; with no open parent the kernel's settler route, "steward" or "chief_of_staff" (its task is
+ * kernel-filed, so dispatch only remembers the route), or "gone" (the task is closed); or nobody (an owner's task: its note
+ * stays on it).
  */
-export type Told = { heard: "parent"; } | { heard: "steward" | "chief_of_staff"; card: string } | { heard: "gone" } | { heard: false };
+export type Told = { heard: "parent"; } | { heard: "steward" | "chief_of_staff" } | { heard: "gone" } | { heard: false };
 
 export function createAsker(kernel: Kernel) {
   /**
@@ -31,7 +31,7 @@ export function createAsker(kernel: Kernel) {
     if (!needs || !agentMade(task)) return { heard: false };
     const told = await kernel.settleRoute({ task: task.id, key: `tell:${task.id}:${key}`, body: text });
     if (told.to === "parent") return { heard: "parent" };
-    if (told.to === "steward" || told.to === "chief_of_staff") return { heard: told.to, card: told.id ?? "" };
+    if (told.to === "steward" || told.to === "chief_of_staff") return { heard: told.to };
     return { heard: "gone" };
   }
 

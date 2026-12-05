@@ -224,7 +224,7 @@ test("a blocked task that ends two runs on the same open blocker routes to the s
   assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card of dispatch's own and no owner notify");
   const row = k.db.prepare("SELECT episode, card FROM escalated WHERE task = ?").get("t1");
   assert.equal(row.episode, "blocked:b1", "keyed on the blocker, never on the run");
-  assert.equal(row.card, "settler-1", "the episode remembers the settler's task");
+  assert.equal(row.card, "", "no card of dispatch's own: the settler's task is the kernel's");
 });
 
 test("a wake the kernel refuses is dropped; a transient failure keeps it; a job whose outcome can't be posted is given up", async () => {
