@@ -1238,7 +1238,8 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const label = await labelNamed(ctx, "chat", "#0ea5e9");
     const title = text.split("\n")[0]!.replace(/^(?:@\S+|\[(?:telegram|slack)[^\]]*\])\s*/, "").slice(0, 80) || "New chat";
     const description = `${note ? `${text}\n\n${note}` : text}\n\n${chatAgentMarker(agent.id)}`;
-    const issue = await pc.createIssue({ title, description, status: "todo", assigneeAgentId: agent.id, labelIds: [label.id] });
+    // A chat is never another one: Paperclip would hand back an open chat whose title matches (the same first line) and the message would go nowhere.
+    const issue = await pc.createIssue({ title, description, status: "todo", assigneeAgentId: agent.id, labelIds: [label.id], allowDuplicate: true });
     // The owner's own opening message (a request; a chat the board opens on its own has none), so Aiden can pass it on like his
     // later messages (/internal/relay, comment_id = the chat's own id). The board keeps only a digest of the description
     // as created, never the text: an agent's edit to the description no longer matches, so it is never passed on.

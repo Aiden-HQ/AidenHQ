@@ -51,6 +51,34 @@ test("a release the host's own check prepared is filed at the next poll, and ins
   assert.equal(readState(w.d.dir).last?.outcome, "installed");
 });
 
+test("Update now on a release the host's check already prepared files it at once, without a check or a refusal", async () => {
+  const w = world();
+  const lines = [], filed = [];
+  const u = kernelSide(w, { lines, filed, now: DAY });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
+  assert.match(u.requestNow("2026.11.3", "account:a1"), /Filing 2026\.11\.3 now/);
+  await u.tick();
+  assert.equal(filed.length, 1);
+  assert.equal(readState(w.d.dir).error, undefined);
+  assert.equal(lines.filter((l) => /didn't start/.test(l.text)).length, 0);
+});
+
+test("a filing that failed on the way (the control plane restarting) is tried again within seconds, without telling the owner", async () => {
+  const w = world();
+  const lines = [], filed = [];
+  const u = kernelSide(w, { lines, filed, now: DAY, failFile: 1 });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
+  await u.poll();
+  await u.poll();
+  assert.equal(filed.length, 0, "not again before its wait");
+  u.wait(5_000);
+  await u.poll();
+  assert.equal(filed.length, 1);
+  assert.equal(lines.filter((l) => /couldn't be filed/.test(l.text)).length, 0);
+});
+
 test("a graduation candidate whose land lost to another change on main is prepared again and filed, never dropped", async () => {
   const w = world();
   w.pre.add("2026.11.3");
