@@ -239,13 +239,16 @@ export function createEvents(o: {
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };
     // The jump to the tail is a loss only when it skipped events the new reader would have read: count them under the new selector and
-    // grants (the same `waiting` scan the readers listing uses). A re-scope that skipped nothing re-anchors quietly; a count cut short
-    // by the scan window says "at least". An old cursor already past retention lost events that cannot be counted, so that jump always
-    // records a gap: pruned events cannot be proven not to have matched.
-    const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
-    const count = `${w.scanned_to < tail ? "at least " : ""}${w.n} skipped`;
+    // grants (the same `waiting` scan the readers listing uses), bounded by the tail the cursor jumps to. A re-scope that skipped
+    // nothing re-anchors quietly; a scan the window cut short says "at least" and still records a gap (it cannot prove nothing was
+    // skipped). An old cursor already past retention lost events that cannot be counted, so that jump always records a gap too:
+    // pruned events cannot be proven not to have matched.
+    const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, tail, WAITING_SCAN, 0, 0));
+    const cut = w.scanned_to < tail;
+    const count = cut ? `at least ${w.n} skipped (the scan window stopped before the tail)` : `${w.n} skipped`;
     const skipped = cur.acked < pruned ? `selector or grants changed: ${count}; events past retention were also skipped` : `selector or grants changed: ${count}`;
-    const quiet = w.n === 0 && cur.acked >= pruned;
+    // A scan that stopped before the tail cannot prove there was nothing to read, so only a complete zero-match scan is quiet.
+    const quiet = w.n === 0 && !cut && cur.acked >= pruned;
     log(quiet ? "events: a reader's selector or grants changed; it skipped nothing, so it re-anchors at the tail" : "events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });

@@ -251,6 +251,18 @@ test("a re-scope that skips matching events records the gap with the count", asy
   } finally { await r.done(); }
 });
 
+test("a count the scan window cut short records a gap, never a quiet re-anchor", async () => {
+  const r = await rig();
+  try {
+    // More than 50 000 events sit between the cursor and the tail: the waiting scan (50 000 rows) cannot reach the end.
+    await r.events.log("watcher", "slack");
+    for (let i = 0; i < 101; i++) await r.post("slack", ...Array.from({ length: 499 }, (_, k) => ev(`r${i}-${k}`, { kind: "reaction" })));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", kind: ["message"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap?.why, "selector or grants changed: at least 0 skipped (the scan window stopped before the tail)");
+  } finally { await r.done(); }
+});
+
 test("a live burst is one run; arrivals meanwhile join the next range; Paperclip done alone never moves the cursor", async () => {
   const r = await rig();
   try {
