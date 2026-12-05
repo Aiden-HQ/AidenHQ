@@ -186,7 +186,8 @@ it("velocity: a done PR baseline with no rows is reopened again when its first r
   // bounded reopen, and this time the read lands the in-window PRs.
   const spent = new Date(NOW - 24 * 3_600_000).toISOString();
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
-    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 1, auditAt: spent },
+    // `prsReopenRev: 2`: the first reopen was already spent by a read under the read-time accounting, so this pass's read is the second.
+    rev: 3, walkRev: 1, prsReopenRev: 2, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 1, auditAt: spent },
     commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
     x: { from: "2025-11-22T00:00:00Z", done: true },
   }) });
@@ -3029,4 +3030,125 @@ it("velocity: a refused verdict on a false-empty PR baseline is not proof, so th
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.prs.reopens).toBe(1);
   expect(s.reads.prs).toContain("rows");
+});
+
+it("velocity: a PR reopen exhausted by queued replays that were never read is reset, so the window is read again", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground on the deployed code: the counter was incremented where the reopen was queued, and the pass budget ended before the walk's
+  // PR section on each of those passes, so `reopens` reached MAX_REOPENS with no read of the window behind any of them. `prs_read` is still null
+  // and there are 0 pr_stat rows. The place must not be left spent: the window is read now, and its PRs land.
+  const old = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 3, auditAt: old },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z"), pr(70, "2026-11-04T14:32:50Z")] }) });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true });
+  expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.reads.prs).toContain("rows"); // the read recorded its own verdict
+  expect(s.prs.reopens).toBe(1); // and only this read spent one
+  expect(pass).toMatchObject({ finished: true });
+});
+
+it("velocity: a PR reopen queued on a pass that ends before the walk is not counted, so the next pass reads it", async () => {
+  const { store, tables, scopes } = fake();
+  // The other half of the accounting: a reopen queued but never read must cost nothing. The first pass spends its whole budget in section 0, so
+  // the walk never runs; the place is saved with the reopen still owed and `reopens` unchanged. The next pass reads it and counts exactly one.
+  const old = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }) });
+  // The pass's budget is already gone when the walk starts, so its first page is never requested: the reopen is saved unspent.
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW - 1 });
+  let s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens ?? 0).toBe(0); // nothing was spent on a read that never happened
+  expect(s.prs.replay?.["page:start"]?.reopen).toBe(true); // the reopen is still owed
+  // The next pass has budget and reads it.
+  const g2 = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }) });
+  await syncVelocity(store, g2.gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000 });
+  s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true });
+  expect(s.prs.reopens).toBe(1);
+});
+
+it("velocity: a PR reopen still landing nothing after MAX_REOPENS reads is left with its verdict, not queued forever", async () => {
+  const { store, scopes } = fake();
+  // The bound still holds: three reads that each covered the window and landed nothing, with the proof gone, leave the place with the refusal and
+  // no replay entry. The fourth pass does not read it again.
+  const old = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 3, auditAt: old,
+      replay: { "page:start": { after: null, at: old, history: true, reopen: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  let reads = 0;
+  const base = g.gh.request;
+  g.gh.request = async (o2: string, m: string, path: string, body: any, o: any) => { if (body?.query?.includes("pullRequests(first:")) reads++; return base(o2, m, path, body, o); };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(reads).toBe(0); // the spent counter is not a free read
+  expect(s.prs.replay).toBeUndefined();
+  expect(s.prs.reopens).toBe(3);
+  expect(s.reads.prs).toContain("refused"); // the gap stays visible
+});
+
+it("velocity: a queued PR replay with no verdict behind it is read now, not left waiting out its own timer", async () => {
+  const { store, tables, scopes } = fake();
+  // The third shape the frozen row showed: a `page:start` replay queued an hour ago for a window that was never read (`prs_read` null, no rows).
+  // `prReset` skipped a place with a replay entry and the walk returned early on `done && !due.length`, so neither branch ran and three passes
+  // changed nothing. A replay nothing behind it validates is not a kept page: the read it stands for is owed now.
+  const recent = new Date(NOW - 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z",
+      replay: { "page:start": { after: null, at: recent, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }) });
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.reads.prs).toContain("rows");
+  expect(s.prs.replay).toBeUndefined();
+});
+
+it("velocity: a queued replay that a failed read kept stays waiting instead of being read early", async () => {
+  const { store, scopes } = fake();
+  // The guard's other side: a page a refused read recorded keeps its own wait (a newer page read in between is the point of the wait). This place
+  // has a `refused:` verdict, so its entry is a kept page, not an unspent reopen, and the pass must not read it hours early.
+  const recent = new Date(NOW - 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, reads: { prs: "refused: the window is not whole; a page is kept for its replay" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 3,
+      replay: { "page:abc": { after: "abc", at: recent, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }) });
+  let reads = 0;
+  const base = g.gh.request;
+  g.gh.request = async (o2: string, m: string, path: string, body: any, o: any) => { if (body?.query?.includes("pullRequests(first:")) reads++; return base(o2, m, path, body, o); };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(reads).toBe(0);
+  expect(s.prs.replay?.["page:abc"]).toBeTruthy();
+  expect(s.prs.reopens).toBe(3);
 });
