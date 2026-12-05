@@ -70,6 +70,9 @@ const DAY = 86_400_000;
 export const BASELINE_DAYS = 365;
 /** A pass's time: its repos not reached stay due (their place is saved), so a slow pass never holds the sync open. */
 const BUDGET_MS = 10 * 60_000;
+/** The part of a pass's budget kept for the baseline walk while a repo owes it a read: a tenth of it, within a few page reads' time. */
+const BASELINE_RESERVE_MIN = 20_000;
+const BASELINE_RESERVE_MAX = 90_000;
 /** Re-read behind a saved position: commits and checks lag a little; a deployment's status settles within a day. Releases are read back the whole baseline window each time (a draft can be published long after it was created; there are few). */
 const COMMIT_OVERLAP = 2 * 3_600_000;
 const DEPLOYMENT_OVERLAP = DAY;
@@ -537,7 +540,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   };
   /** Remembers that the pass ran out of time (not of a limit or a sign-in) when it did: the caller then runs the next pass at once. */
   let timedOut = false;
-  const over = () => (timedOut ||= Date.now() >= deadline);
+  /** Time held back from the sections before the baseline walk while a repo owes it a read: they are the long ones (the PR queue, the
+   *  commit and release walks), and a pass that spends the whole budget there reaches the owed replay with nothing left and never reads it.
+   *  It is not sticky: the walk runs on past the reserve with whatever is left, and only the real deadline ends the pass. */
+  let hold = 0;
+  const over = () => {
+    if (Date.now() >= deadline) { timedOut = true; return true; }
+    return Date.now() >= deadline - hold;
+  };
   let cut = false;
   /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
    *  must not read them again in the same pass, or a second refusal would cut the pass after the first already deferred them. */
@@ -692,6 +702,17 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     pageInfo{hasNextPage endCursor} nodes{...PRX} } } rateLimit{cost remaining} } ${PRX_FRAGMENT}`;
   const prPage = (r: Repo, after?: string | null, size: number = WALK_PAGE) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${size}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`;
+
+  /** A finished PR window with a read already owed: a replay due, or an item to retry. A window still being walked first-time is not
+   *  this (it is a pass's normal work, not a failure waiting on a pass), so a fresh install reserves nothing. */
+  const owedPrs = (r: Repo) => {
+    const w = states.get(r.full)!.prs;
+    if (!w?.done) return false;
+    if (Object.values(w.replay ?? {}).some((v) => now - Date.parse(v.at) >= UNREAD_LATER)) return true;
+    return Object.values(w.unread ?? {}).some((u) => retry(u, now));
+  };
+  // Held back only while a failed read is actually waiting for a pass, so a busy pass without one keeps its whole budget.
+  if (repos.some(owedPrs)) hold = Math.min(BASELINE_RESERVE_MAX, Math.max(BASELINE_RESERVE_MIN, Math.round((deadline - Date.now()) / 10)));
 
   try {
     // 0. Workflow runs: every repo's newest runs come first, before the pull request and commit reads (page 1, the newest 100; after that at most hourly through one stable URL, an unchanged list is a free 304), so a repo shows this week's CI on the first pass.
@@ -1184,7 +1205,18 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
 
     // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
-    for (const r of repos) {
+    // Now that the sections above have stopped at the reserved time, the walk may spend it: what it reads is unchanged.
+    hold = 0;
+    // Repos with work already owed (a replay due, an item to retry, or an unfinished window) are walked first: repos are in listing order and
+    // the budget is spent as they are reached, so a repo late in that order whose page failed would keep its replay recorded and never spend
+    // a pass on it. The order only decides who is read first; what each window reads is unchanged.
+    const rank = (r: Repo) => {
+      const w = states.get(r.full)!.prs;
+      if (!w) return 2;
+      if (!w.done) return 1;
+      return owedPrs(r) ? 0 : 3;
+    };
+    for (const r of [...repos].sort((a, b) => rank(a) - rank(b))) {
       const s = states.get(r.full)!;
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
