@@ -1,5 +1,5 @@
 import { expect, it, setSystemTime } from "bun:test";
-import { pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
+import { exhaustBackfillAllowance, pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
 import { GitHubSignInChanged } from "../src/client.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
@@ -1390,6 +1390,28 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   expect(warnings.some((w) => w.includes("workflow runs"))).toBe(true);
   expect(denied.tables.get("repo_commit")!.size).toBe(2);
   expect(pass.finished).toBe(true);
+});
+
+it("velocity: a repo seen for the first time gets its newest runs read in that pass without the history allowance; the history walk follows", async () => {
+  resetBackfillAllowance();
+  exhaustBackfillAllowance();
+  const { store, tables } = fake();
+  const asked: string[] = [];
+  const rest = (path: string) => {
+    if (!path.includes("/actions/runs?")) return undefined;
+    asked.push(path);
+    const page = Number(/&page=(\d+)/.exec(path)![1]);
+    return { workflow_runs: page === 1 ? Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-21T23:30:00Z", updated_at: "2026-11-21T23:40:00Z" })) : [{ id: 7, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:10:00Z" }] };
+  };
+  const { gh } = github({ rest });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
+  expect(asked.every((p) => p.endsWith("page=1"))).toBe(true);
+  expect(tables.get("wf_run")!.get("o/a/1000")).toBeDefined();
+  expect(tables.get("wf_run")!.get("o/a/7")).toBeUndefined();
+  resetBackfillAllowance();
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 60_000 });
+  expect(asked.some((p) => p.endsWith("page=2"))).toBe(true);
+  expect(tables.get("wf_run")!.get("o/a/7")).toBeDefined();
 });
 
 it("velocity: a commit pushed after a dead commits cursor restarts the read stays news, not history", async () => {
