@@ -46,6 +46,12 @@ ids (a replay or an overlap re-read is a no-op), times are GitHub's own, and one
 An item GitHub refuses to give whole (a field the sign-in can't read on one PR, a later page, a release or deployment connection) doesn't stall
 its repo: what it did give is written, the refusal is kept in that repo's place (`unread` in the scope cursor) and the walk goes on; an empty
 releases or deployments connection is read through, and a page that fails outright leaves the pass unfinished so the next one resumes it.
+A page that fails (a saved cursor GitHub no longer accepts — its PR moved, say — or a page refused at any position) is retried once from the
+window's start, and a page that still fails after its tries is recorded, replayed later and walked past with the walk finished, so it can't park
+its repo; a replay whose own cursor is rejected rereads from the baseline's start the same way. A commit pushed while a restarted read runs is
+kept as news (`prior` is the walk's start). A repo GitHub no longer resolves (a 404 also means "private, not visible to GraphQL") is kept,
+marked missing so it doesn't count as fetched until a read of it answers again, and retried; a row that had baselined keeps its baseline only
+once a read answers, and its scope marker is cleared while it is missing, so the scope agrees with `velocity_coverage`.
 
 **Coverage** is the setting `github_warehouse_coverage`: org or user names (every repo but forks and archived ones) and `owner/repo`
 entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 365
