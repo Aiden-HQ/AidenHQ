@@ -230,21 +230,21 @@ fail() { # <target> <error>: a target that never reached syft is a line with its
 
 inst="${AIDENHQ_INSTANCE_DIR:-}"
 scope="${AIDENHQ_CONFIG_DIR:-config}/security-scope.json"
-jq -e '(.project | type) == "string" and (.scan_product | type) == "boolean" and (.own_services | type) == "array" and (.own_apps | type) == "array"' "$scope" >/dev/null 2>&1 \
+jq -e '(.scan_product | type) == "boolean" and (.own_services | type) == "array" and (.own_apps | type) == "array"' "$scope" >/dev/null 2>&1 \
   || keep_previous "config/security-scope.json is missing or unreadable"
 scan_product="$(jq -r .scan_product "$scope")"
 declare -A own_service=() own_app=()
 while IFS= read -r x; do [ -n "$x" ] && own_service[$x]=1; done < <(jq -r '.own_services[]' "$scope")
 while IFS= read -r x; do [ -n "$x" ] && own_app[$x]=1; done < <(jq -r '.own_apps[]' "$scope")
-stack="$(jq -r .project "$scope")"
+stack="${COMPOSE_PROJECT_NAME:-aidenhq}" # as ops/compose-recreate.sh names the stack
 out_of_scope() { # <target>: a product target this instance does not scan
   printf '%s\t-\t\t\t%s\n' "$1" "product: shipped by the product, whose fixes this instance gets by upgrading (it opens no security PRs on the product repo)" >> "$next/targets.tsv"
 }
-# Whether a container runs the product's own code: a product module's service in the stack, a product module's app, or an
-# agent box (no compose project: boxes run the product's computer images). Any other project is the host's own.
-product_container() { # <compose project> <compose service>
+# Whether a container runs the product's own code: an agent computer (the launcher's label: the product's computer images), a
+# product module's service in the stack, or a product module's app. Anything else is the host's own.
+product_container() { # <compose project> <compose service> <aidenhq.computer label>
+  [ "$3" = 1 ] && return 0
   case "$1" in
-    -) return 0 ;;
     "$stack") [ -z "${own_service[$2]:-}" ] ;;
     app-*) [ -z "${own_app[${1#app-}]:-}" ] ;;
     *) return 1 ;;
@@ -318,7 +318,7 @@ listing="$(dk ps -q 2>&1)" || keep_previous "could not enumerate containers (${l
 # index, and the descriptor names the platform manifest (os/arch[/variant] and digest) this container was created from.
 # It is the last field, because a label is optional (`-` when absent) and a compact JSON value holds no space. A daemon
 # that predates the field fails the template, and its containers are read without one (the server platform then).
-fmt_old='{{.Id}} {{.Image}} {{.Config.Image}} {{with index .Config.Labels "com.docker.compose.image"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.service"}}{{.}}{{else}}-{{end}}'
+fmt_old='{{.Id}} {{.Image}} {{.Config.Image}} {{with index .Config.Labels "com.docker.compose.image"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.service"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "aidenhq.computer"}}{{.}}{{else}}-{{end}}'
 fmt_full="$fmt_old {{json .ImageManifestDescriptor}}"
 rows=""; missing=()
 for cid in $listing; do
@@ -337,7 +337,7 @@ fi
 # an emulated arm64 one), and they are different packages. A unit is its image plus the platform manifest it runs.
 units=(); nodesc=0
 declare -A u_image=() u_plat=() u_label=() u_tag=() u_pin=() u_cid=() u_scan=() u_conf=() u_product=() unit_seen=()
-while read -r cid image config label project service desc; do
+while read -r cid image config label project service computer desc; do
   [ -n "$cid" ] || continue
   [ "$label" = - ] && label=""
   case "$config" in *anchore/syft*) continue ;; esac
@@ -354,7 +354,7 @@ while read -r cid image config label project service desc; do
     [[ " ${u_cid[$unit]} " == *" $cid "* ]] || u_cid[$unit]+=" $cid"
   fi
   # A variant is the product's only while every container running it is.
-  product_container "$project" "$service" || u_product[$unit]=0
+  product_container "$project" "$service" "$computer" || u_product[$unit]=0
   # The configured tag counts as this variant's name only while it names what runs, read once on the variant's platform. The
   # container's descriptor is the authority; the compose label and then the container's own id answer for a daemon that
   # reports none. A tag that matches none must not take the running variant's findings under the tag's target.
@@ -402,6 +402,9 @@ done
 # The plan: one row per image variant (the same image on the same platform is inventoried once, container units first so a
 # configured tag naming what a container runs is that container's row), each either scanned by id or recorded as a line.
 planned_keys=(); q_key=(); q_mode=(); q_ref=(); q_plat=()
+# A platform manifest any in-scope unit runs stays scanned, whichever unit the dedupe below keeps.
+declare -A in_scope=()
+for unit in "${units[@]}"; do [ -z "${u_pin[$unit]}" ] || [ "${u_product[$unit]}" = 1 ] || in_scope["${u_plat[$unit]}|${u_pin[$unit]}"]=1; done
 declare -A unit_done=()
 for unit in "${units[@]}"; do
   plat="${u_plat[$unit]}"; pin="${u_pin[$unit]}"; image="${u_image[$unit]}"
@@ -422,7 +425,7 @@ for unit in "${units[@]}"; do
   if [ "$plat" = "$platform" ]; then key="${alias:-${u_tag[$unit]:-$image}}"
   else key="${alias:-${u_tag[$unit]:-${pin:-$image}}}@$plat"; fi
   planned_keys+=("image:$key")
-  if [ "$scan_product" != true ] && [ "${u_product[$unit]}" = 1 ]; then out_of_scope "image:$key"; continue; fi
+  if [ "$scan_product" != true ] && [ "${u_product[$unit]}" = 1 ] && [ -z "${in_scope["$plat|$pin"]:-}" ]; then out_of_scope "image:$key"; continue; fi
   if [ -n "${u_conf[$unit]:-}" ] && { [ -z "$pin" ] || [ -z "${u_scan[$unit]}" ]; }; then
     fail "image:$key" "no local image is tagged ${u_tag[$unit]}"; continue
   fi

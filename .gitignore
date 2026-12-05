@@ -27,6 +27,7 @@ config/modules.json
 config/grants/*.json
 .claude/worktrees/
 config/computers.json
+config/security-scope.json
 config/gateway.json
 config/jobcaps.json
 config/gate.json

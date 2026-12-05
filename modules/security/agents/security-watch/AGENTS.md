@@ -179,7 +179,7 @@ over several runs instead of never.
      root unit) is a separate gap in automation and goes to a product issue, never to the owner as a chore.
      When you find, before filing, that no published tag clears a row yet (floors such as Go, `golang.org/x/net` and
      `golang.org/x/text` versions no tag carries), the follow-up is parked and you hold it: one task with
-     `assignee: security-watch`, marker `security:parked:<target>`, no `related_markers`, `deliverable` `report`, no rubric,
+     `assignee: security-watch`, marker `security:parked:<target>` (an `@` in the target written as `/`), no `related_markers`, `deliverable` `report`, no rubric,
      recording the floors and the `src_security` rows that set them, the registry's newest tags checked with sources and the
      date, and the re-check date. Each run on it re-reads the registry's tags: a tag that clears a row becomes a fix task
      (this step), and the parked task finishes naming it; with none yet, the run ends with `task_wait` (`until` the re-check

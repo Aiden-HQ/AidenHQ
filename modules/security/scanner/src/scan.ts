@@ -280,7 +280,7 @@ function imageRepository(target: string): string | null {
 
 /** Whether the batch tried and failed to inventory an image that could be the absent target under another name (the writer picks a container's key from the names its image carries): absence is proof only when every image row in the complete batch scanned cleanly. */
 function failedAt(batch: Batch, clean: Map<string, Row[]>): boolean {
-  return batch.targets.some((t) => t.target.startsWith("image:") && !clean.has(t.target));
+  return batch.targets.some((t) => t.target.startsWith("image:") && !t.outOfScope && !clean.has(t.target));
 }
 
 const rowLocations = (r: Row): string[] => (Array.isArray(r.locations) ? (r.locations as string[]) : []);

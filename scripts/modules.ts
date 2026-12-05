@@ -1660,7 +1660,6 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   // What the instance runs from its own or another publisher's source (a non-official module's services and apps, an app in its own repo) stays scanned.
   const ownModule = (m: unknown) => typeof m === "string" && all.get(m)?.tier !== "official";
   const securityScope = {
-    project: String(base.name ?? ""), // the stack's compose project: its containers are the product's unless a non-official module's
     scan_product: takesSecurityPrs(String(settings.product_repo ?? ""), securityPrs, [fleetOrg, ...(enabled.includes("codehost-local") ? ["local"] : [])].filter(Boolean)),
     own_services: Object.keys(serviceModule).filter((k) => ownModule(serviceModule[k].module)).sort(),
     own_apps: apps.filter((a) => a.module == null || ownModule(a.module)).map((a) => String(a.name)).sort(),
