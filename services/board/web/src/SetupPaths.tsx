@@ -18,11 +18,11 @@ type Stage = { key: string; title: string; state: "open" | "done" | "wait"; body
  * The organisation's app offered beside the owner's own, as a press that names it ("Use Acme's app"): never a default, so an
  * owner's saved client is replaced only when they choose it. `reload` re-reads the flow and the applied organisation.
  */
-function OrgChoice({ module, reload }: { module: string; reload: () => Promise<void> }) {
+function OrgChoice({ module, ownSaved, reload }: { module: string; /** The flow has the owner's own client saved: the picker starts on none. */ ownSaved?: boolean; reload: () => Promise<void> }) {
   return (
     <details className="paths-more">
       <summary>Use my organisation's app instead</summary>
-      <OrganisationPicker bare module={module} onApplied={() => void reload()} />
+      <OrganisationPicker bare module={module} ownSaved={ownSaved} onApplied={() => void reload()} />
     </details>
   );
 }
@@ -45,6 +45,9 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
   // bot that can't be made.
   const botAppRan = status?.part === "advanced";
   const botStarted = botSaved || botAppRan;
+  // The owner's own Slack client is saved (never the organisation's): the organisation's app stays an explicit choice, never
+  // the picker's default over it.
+  const ownSaved = Boolean(flow.module === "slack" && flow.present.slack_client_id === true && !orgSigns);
   // An app updated here takes its new events only once reinstalled in Slack: the install step stays open until the owner says so
   // (remembered in this browser across reloads; a convenience, so a browser without storage just forgets it).
   const key = `setup-reinstall:${flow.module}`;
@@ -229,7 +232,7 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
           </p>
         </>
       )}
-      {orgListed && !orgSigns && <OrgChoice module={flow.module} reload={reload} />}
+      {orgListed && !orgSigns && <OrgChoice module={flow.module} ownSaved={ownSaved} reload={reload} />}
       <div className="paths-steps">
         {steps.map((s, i) => (
           <Step key={s.key} n={i + 1} title={s.title} state={s.state}>

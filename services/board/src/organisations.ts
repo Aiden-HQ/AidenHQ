@@ -30,23 +30,55 @@ const CHOSEN = "organisation";
 /** The organisation whose app a module's client is, until the owner pastes another (setup-flows.ts clears it). */
 export const appliedKey = (module: string) => `organisation_client:${module}`;
 
+const SLACK_BACKFILLED = "organisation_client_slack_backfilled";
+const SLACK_CHECKED = "organisation_client_slack_checked";
+/** How long a failed or slow Slack status read is left before another one is tried. */
+const SLACK_RETRY_MS = 60_000;
+/** A Slack status read that hasn't answered by then is no answer, so a page read isn't held behind a restarting proxy. */
+const SLACK_WAIT_MS = 3_000;
+
 /**
  * An instance from before per-module markers has only the organisation it chose: its modules' clients are that organisation's
- * (the only way they were set then), so each gets its marker once.
+ * (the only way they were set then), so each gets its marker once at start.
  */
 function backfillApplied(store: Store, orgs: OrganisationPoint[]) {
   const org = orgs.find((o) => o.id === store.meta(CHOSEN));
   if (!org || store.meta("organisation_client_backfilled")) return;
   for (const mod of new Set(org.clients.map((c) => c.module))) {
-    // A Slack client with no per-module marker may be the owner's own (pasted, or made by "Make my app"); never relabel it as
-    // the organisation's, or the next apply would be free to replace it.
-    if (mod === "slack") continue;
-    if (!store.meta(appliedKey(mod))) store.setMeta(appliedKey(mod), org.id);
+    if (mod !== "slack" && !store.meta(appliedKey(mod))) store.setMeta(appliedKey(mod), org.id);
   }
   store.setMeta("organisation_client_backfilled", "1");
 }
 
-export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: KernelAuth; store: Store; onApplied?: () => void; fetchImpl?: typeof fetch; checkClientId?: typeof checkSlackClientId }): SetupRoute[] {
+/**
+ * Slack's client may be the owner's own (pasted, or made by "Make my app"), so an older upgrade is relabelled only when the
+ * app in place is the catalogue's Client ID. Slack is the only one who can say; until it answers, the client stays the owner's,
+ * which is the safe side: no apply replaces it without an explicit choice.
+ */
+async function backfillSlack(store: Store, orgs: OrganisationPoint[], savedClientId?: (module: string) => Promise<string | undefined>) {
+  const org = orgs.find((o) => o.id === store.meta(CHOSEN));
+  if (!org || store.meta(SLACK_BACKFILLED)) return;
+  if (store.meta(appliedKey("slack"))) return store.setMeta(SLACK_BACKFILLED, "1");
+  const catalog = org.clients.find((c) => c.module === "slack" && c.secret === "slack_client_id")?.value;
+  if (!catalog) return store.setMeta(SLACK_BACKFILLED, "1");
+  if (!savedClientId) return;
+  const checked = Number(store.meta(SLACK_CHECKED) ?? 0);
+  if (Date.now() - checked < SLACK_RETRY_MS) return;
+  store.setMeta(SLACK_CHECKED, String(Date.now()));
+  const live = await new Promise<string | undefined>((resolve) => {
+    const timer = setTimeout(() => resolve(undefined), SLACK_WAIT_MS);
+    savedClientId("slack").then(
+      (id) => (clearTimeout(timer), resolve(id)),
+      () => (clearTimeout(timer), resolve(undefined)),
+    );
+  });
+  // No answer: the question stays open, and the next read after the retry window asks again.
+  if (!live) return;
+  if (live === catalog) store.setMeta(appliedKey("slack"), org.id);
+  store.setMeta(SLACK_BACKFILLED, "1");
+}
+
+export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: KernelAuth; store: Store; onApplied?: () => void; fetchImpl?: typeof fetch; checkClientId?: typeof checkSlackClientId; savedClientId?: (module: string) => Promise<string | undefined> }): SetupRoute[] {
   const doFetch = d.fetchImpl ?? fetch;
   const checkClient = d.checkClientId ?? checkSlackClientId;
   backfillApplied(d.store, d.orgs);
@@ -54,12 +86,15 @@ export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: Ker
     {
       method: "GET",
       path: /^\/api\/organisations$/,
-      handle: async (_m, _b, who) => ({
-        organisations: d.orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
-        suggested: suggested(d.orgs, who.account.email),
-        chosen: d.store.meta(CHOSEN) ?? null,
-        applied: Object.fromEntries([...new Set(d.orgs.flatMap((o) => o.clients.map((c) => c.module)))].flatMap((mod) => (d.store.meta(appliedKey(mod)) ? [[mod, d.store.meta(appliedKey(mod))]] : []))),
-      }),
+      handle: async (_m, _b, who) => {
+        await backfillSlack(d.store, d.orgs, d.savedClientId);
+        return {
+          organisations: d.orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
+          suggested: suggested(d.orgs, who.account.email),
+          chosen: d.store.meta(CHOSEN) ?? null,
+          applied: Object.fromEntries([...new Set(d.orgs.flatMap((o) => o.clients.map((c) => c.module)))].flatMap((mod) => (d.store.meta(appliedKey(mod)) ? [[mod, d.store.meta(appliedKey(mod))]] : []))),
+        };
+      },
     },
     {
       // Only the compiled catalog's values, by the organisation's id: nothing from the request reaches the vault. One at a time,

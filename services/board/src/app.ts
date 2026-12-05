@@ -3691,7 +3691,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return opts.accounts!.call("save_secret", who, { module: page.module, secret: sm.secret, key: m[3]!, value });
       },
     },
-    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, fetchImpl: opts.setupFlows?.fetchImpl ?? opts.fetch, checkClientId: opts.setupFlows?.checkClientId, onApplied: () => store.events.emit("connections") }) : []),
+    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, fetchImpl: opts.setupFlows?.fetchImpl ?? opts.fetch, checkClientId: opts.setupFlows?.checkClientId, savedClientId: async (module) => (await allSignIns().find((x) => x.id === module)?.auth.status())?.client_id, onApplied: () => store.events.emit("connections") }) : []),
     ...((opts.signIns ?? []).length ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
     // App admins (docs/design/access.md, Per-app roles): every shared app, its admins and default; name or remove one.
     ...(setupFlows?.routes ?? []),

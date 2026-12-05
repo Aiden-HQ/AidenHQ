@@ -87,6 +87,18 @@ describe("the Slack bot step", () => {
     expect((el.querySelector("select") as HTMLSelectElement | null)?.textContent).toContain("Acme");
   });
 
+  it("does not preselect the organisation's app over the owner's own saved Slack client", async () => {
+    // The advanced page is the Slack flow's only path, so the picker there must know the client is the owner's own: its
+    // organisation starts unpicked, and choosing one is the press that replaces the app.
+    stubGlobal("fetch", async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ organisations: [{ id: "acme", name: "Acme", domains: ["acme.example"], connections: ["slack"] }], suggested: "acme", chosen: "acme", applied: {} }) }));
+    const f = flow({ app_id: "A0123ABCD", part: "advanced", current: true, url: "https://api.slack.com/apps/A0123ABCD" });
+    const el = await mount({ ...f, present: { slack_client_id: true, slack_bot_token: false, slack_app_token: false } }, ["orgListed"]);
+    const select = el.querySelector("select") as HTMLSelectElement | null;
+    expect(select?.value).toBe("");
+    expect((el.querySelector(".org-bare button") as HTMLButtonElement).disabled).toBe(true);
+    expect(el.textContent).toContain("Your own Slack app is saved");
+  });
+
   it("keeps the update form for a bot made outside the board, with no app record", async () => {
     const el = await mount(flow({ app_id: null, part: null, current: false, url: null }));
     expect(el.textContent).toContain("Update your bot app");
