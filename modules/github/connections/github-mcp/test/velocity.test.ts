@@ -2870,3 +2870,78 @@ it("velocity: a repo that owes only its commits still gets its PR baseline read 
   expect(tables.get("pr_stat")!.get("o/a/7")).toMatchObject({ state: "merged" }); // the PR baseline ran on the pass that owed only commits
   expect(pass).toMatchObject({ finished: true });
 });
+
+it("velocity: a targeted commit reopen counts each read it spends, so a window refused every time stops after MAX_REOPENS", async () => {
+  const { store, scopes } = fake();
+  // bor-ghsa's shape one reopen in: a `done` window with no rows whose first targeted reopen is recorded (`reopens: 1`) and whose start page
+  // GitHub keeps refusing. Each reopen read must count, so the window is left through after MAX_REOPENS instead of being re-read every six
+  // hours forever; the refusal stays in the verdict rather than being silently skipped.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  const spent = new Date(NOW - 24 * 3_600_000).toISOString();
+  const t0 = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z", began: through, reopens: 1, auditAt: spent,
+      holeSince: through, unread: { "page:start": { at: t0, error: "Resource not accessible by integration", tries: 3 } } },
+    releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({});
+  const base = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) { reads++; throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 }); }
+    return base(org, method, path, body, o);
+  };
+  for (const at of [0, 7 * 3_600_000, 14 * 3_600_000, 21 * 3_600_000]) await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + at });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.reopens).toBe(3); // each reopen read counted; never past the bounded limit
+  expect(s.commits.unread?.["page:start"]).toBeUndefined(); // not a hole retried every six hours
+  expect(s.reads.commits).toContain("refused"); // the refusal is recorded, never silently skipped
+  // Once spent, the window is not read again: a later pass adds no history read.
+  const before = reads;
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 28 * 3_600_000 });
+  expect(reads).toBe(before);
+});
+
+it("velocity: an overlap read after a bounded exit does not claim the refused window empty", async () => {
+  const { store, scopes } = fake();
+  // The bounded exit leaves the window through with no start-page hole (so it is not retried). A later push triggers an overlap read from
+  // `through`, which covers only the overlap: with the exit's refusal dropped, that read wrote "empty, read whole" for a window whose start
+  // page was never read. The refusal must survive the exit and the overlap read must say so.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  const spent = new Date(NOW - 24 * 3_600_000).toISOString();
+  const t0 = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z", began: through, reopens: 3, auditAt: spent,
+      holeSince: through, unread: { "page:start": { at: t0, error: "Resource not accessible by integration", tries: 3 } } },
+    releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  // First pass: the spent reopen is left through, the refusal recorded on the place.
+  const refusing = github({});
+  const refuseBase = refusing.gh.request;
+  refusing.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 });
+    return refuseBase(org, method, path, body, o);
+  };
+  await syncVelocity(store, refusing.gh, "o", { coverage: ["o/a"], now: NOW });
+  let s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.unread?.["page:start"]).toBeUndefined(); // bounded: no hole left to retry
+  expect(s.commits.startRefused).toBeTruthy(); // the refusal is kept on the place
+  // Next pass: a push makes the window due, and the overlap read comes back with no commits.
+  const g = github({ pushed: "2026-11-22T11:00:00Z" });
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [] } } } } } };
+    return base(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000 });
+  s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.empty).toBeUndefined(); // the window was never read from its start
+  expect(s.reads.commits).not.toContain("empty");
+  expect(s.reads.commits).toContain("refused");
+});
