@@ -14,9 +14,9 @@ export const FINDING: Table = {
     target: "text", package: "text", version: "text", vuln_id: "text", finding_id: "text", target_kind: "text", tool: "text",
     pkg_type: "text", purl: "text", locations: "text[]", severity: "text", cvss: "real", fixed_version: "text", fix_state: "text",
     aliases: "text[]", title: "text", description: "text", url: "text", present: "boolean", resolved_at: "timestamptz", resolved_reason: "text", last_seen: "timestamptz",
-    kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real",
+    kev: "boolean", kev_added: "date", epss: "real", epss_percentile: "real", out_of_scope_reason: "text",
   },
-  tracked: ["severity", "fixed_version", "fix_state", "present", "kev"],
+  tracked: ["severity", "fixed_version", "fix_state", "present", "kev", "out_of_scope_reason"],
   scope: "target",
   url: "url",
   search: ["package", "vuln_id", "title", "description"],
@@ -29,6 +29,11 @@ ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev boolean;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS kev_added date;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss real;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss_percentile real;
+ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS out_of_scope_reason text;
+-- Historical retired rows: only retireTarget writes these three resolved_reason shapes, so they are safely backfilled once.
+UPDATE src_security.finding SET out_of_scope_reason = resolved_reason
+ WHERE out_of_scope_reason IS NULL AND present = false AND resolved_reason IS NOT NULL
+   AND (resolved_reason LIKE 'retired:%' OR resolved_reason LIKE 'covered by replacement %' OR resolved_reason LIKE 'gone: replacement %');
 CREATE INDEX IF NOT EXISTS finding_present ON src_security.finding (target, tool) WHERE present;
 -- Security Watch's verdicts (apps-mcp finding_verdict writes them as the warehouse superuser). at_* is the finding as the
 -- verdict saw it: the view shows the verdict only while severity, fix and presence still match, so a changed finding is open again.
@@ -39,15 +44,15 @@ CREATE TABLE IF NOT EXISTS src_security.verdict (
 CREATE OR REPLACE VIEW src_security.findings AS
   SELECT f.finding_id, target, target_kind, tool, package, version, pkg_type, purl, locations, vuln_id, aliases, severity, cvss, fixed_version, fix_state,
     title, description, url, present, resolved_at, last_seen, first_seen_at AS first_seen, ${common}, tsv,
-    d.verdict, d.reason AS verdict_reason, d.by_agent AS verdict_by, d.decided_at AS verdict_at, f.resolved_reason, f.kev, f.kev_added, f.epss, f.epss_percentile
+    d.verdict, d.reason AS verdict_reason, d.by_agent AS verdict_by, d.decided_at AS verdict_at, f.resolved_reason, f.kev, f.kev_added, f.epss, f.epss_percentile, f.out_of_scope_reason
   FROM src_security.finding f LEFT JOIN src_security.verdict d ON d.finding_id = f.finding_id
     AND d.at_severity IS NOT DISTINCT FROM f.severity AND d.at_fixed_version IS NOT DISTINCT FROM f.fixed_version
     AND d.at_fix_state IS NOT DISTINCT FROM f.fix_state AND d.at_present IS NOT DISTINCT FROM f.present
     AND (d.verdict <> 'not-affected' OR d.decided_at > now() - interval '30 days');
-COMMENT ON VIEW src_security.findings IS 'Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM''s OS packages, kernel, Docker, Node), image:<ref> (a running container image), repo:product, repo:instance, app:<name> (an app''s deployed source). tool grype = a known CVE/GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec''s App Auditor vibe audit of an app repo (no fixed_version). finding_id = stable short id (use it in task markers). present false = no longer found by a scan of that same target or settled when the target was retired (resolved_at; resolved_reason names the target''s replacement when retired); a target absent from a pass keeps present = true with an ingest_run row saying its findings are unverified, unless it is a retired image target in a batch that listed every running and configured image (then its ingest_run row says retired: settled against the replacement scanned this pass, or, when nothing runs it and no configured image names it, with no replacement). first_seen / last_seen = when our scans first and last saw it. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch''s review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. kev = CISA lists it as exploited in the wild (true, else null; kev_added = the date CISA added it); epss = FIRST''s probability (0 to 1) it is exploited in the next 30 days and epss_percentile its rank among all CVEs (both refresh daily; an epss of 0.1 or more is high). Both come from grype''s database; null on app-auditor rows. Changes (severity, fix, present, kev): src_security.changes.';
+COMMENT ON VIEW src_security.findings IS 'Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM''s OS packages, kernel, Docker, Node), image:<ref> (a running container image), repo:product, repo:instance, app:<name> (an app''s deployed source). tool grype = a known CVE/GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec''s App Auditor vibe audit of an app repo (no fixed_version). finding_id = stable short id (use it in task markers). present false = no longer found by a scan of that same target or settled when the target was retired; out_of_scope_reason names why the target left the scan batch (retired with no replacement, covered by a replacement, or gone from a replacement) and such a row is NOT resolved even though present false; present false with out_of_scope_reason null is resolved (resolved_at set, resolved_reason null for a clean scan, or the replacement when retired); a target absent from a pass keeps present = true with an ingest_run row saying its findings are unverified, unless it is a retired image target in a batch that listed every running and configured image (then its ingest_run row says retired: settled against the replacement scanned this pass, or, when nothing runs it and no configured image names it, with no replacement). first_seen / last_seen = when our scans first and last saw it. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch''s review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. kev = CISA lists it as exploited in the wild (true, else null; kev_added = the date CISA added it); epss = FIRST''s probability (0 to 1) it is exploited in the next 30 days and epss_percentile its rank among all CVEs (both refresh daily; an epss of 0.1 or more is high). Both come from grype''s database; null on app-auditor rows. Changes (severity, fix, present, kev, out_of_scope_reason): src_security.changes.';
 CREATE OR REPLACE VIEW src_security.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_security.change;
-COMMENT ON VIEW src_security.changes IS 'Finding changes after first sight: field severity, fixed_version, fix_state, kev or present (false = resolved, true = back). scope = the target; entity_id = target/package/version/vuln_id.';
+COMMENT ON VIEW src_security.changes IS 'Finding changes after first sight: field severity, fixed_version, fix_state, kev, present (false = no longer present, true = back) or out_of_scope_reason (set = the target left the scan batch; consult present: a row with out_of_scope_reason is not resolved). scope = the target; entity_id = target/package/version/vuln_id.';
 GRANT SELECT ON src_security.findings, src_security.changes TO agents_open;\n${ZEROWIRE_DDL}`;
 
 export const findingId = (target: string, pkg: string, version: string, vuln: string) =>
@@ -100,14 +105,14 @@ function parseGrype(target: string, out: any): Row[] {
       cvss: scores.length ? Math.max(...scores) : null, fixed_version: (v.fix?.versions ?? []).join(", ") || null, fix_state: v.fix?.state ?? null,
       aliases: [...new Set(related.map((r) => String(r?.id ?? "")).filter((id) => id && id !== v.id))].sort(), title: null,
       description: capText(v.description || related.find((r) => r?.description)?.description || null, 1000).text,
-      url: v.dataSource || v.urls?.[0] || related[0]?.dataSource || null, present: true, resolved_at: null, resolved_reason: null, ...x,
+      url: v.dataSource || v.urls?.[0] || related[0]?.dataSource || null, present: true, resolved_at: null, resolved_reason: null, out_of_scope_reason: null, ...x,
     });
   }
   return [...rows.values()];
 }
 
 /** Writes one clean scan of a target for one tool: its rows present, earlier present rows now gone marked present = false, and last_seen bumped outside upsert (a daily re-sighting must not re-deliver the row to source_new). */
-async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date()): Promise<number> {
+async function syncTarget(store: SourceStore, target: string, tool: string, rows: Row[], now = new Date(), fresh = true): Promise<number> {
   let written = 0;
   const seen = new Set<string>();
   for (const { epss: _e, epss_percentile: _p, ...r } of rows) {
@@ -124,17 +129,18 @@ async function syncTarget(store: SourceStore, target: string, tool: string, rows
          AND (f.epss IS DISTINCT FROM n.epss OR f.epss_percentile IS DISTINCT FROM n.pct)`,
       [target, tool, scored.map((r) => r.package), scored.map((r) => r.version), scored.map((r) => r.vuln_id), scored.map((r) => r.epss), scored.map((r) => r.epss_percentile)],
     );
-  written += await resolveGone(store, target, tool, seen, now);
+  written += await resolveGone(store, target, tool, seen, now, fresh);
   await store.pool.query(`UPDATE src_security.finding SET last_seen = $3 WHERE target = $1 AND tool = $2 AND present`, [target, tool, now]);
   return written;
 }
 
-async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date): Promise<number> {
-  const cur = await store.pool.query(`SELECT package, version, vuln_id FROM src_security.finding WHERE target = $1 AND tool = $2 AND present`, [target, tool]);
+async function resolveGone(store: SourceStore, target: string, tool: string, keep: Set<string>, now: Date, fresh: boolean): Promise<number> {
+  // A fresh clean scan of this target is proof for every row it does not report, including a row a previous pass settled out of scope: the target came back and no longer carries it. A stale batch settles only present rows, as before.
+  const cur = await store.pool.query(`SELECT package, version, vuln_id FROM src_security.finding WHERE target = $1 AND tool = $2 AND (present OR ($3 AND out_of_scope_reason IS NOT NULL))`, [target, tool, fresh]);
   let n = 0;
   for (const r of cur.rows as { package: string; version: string; vuln_id: string }[]) {
     if (keep.has(`${r.package}|${r.version}|${r.vuln_id}`)) continue;
-    if ((await store.upsert(FINDING, { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, resolved_at: now, resolved_reason: null }, { baseline: false })) !== "same") n++;
+    if ((await store.upsert(FINDING, { target, package: r.package, version: r.version, vuln_id: r.vuln_id, present: false, resolved_at: now, resolved_reason: null, out_of_scope_reason: null }, { baseline: false })) !== "same") n++;
   }
   return n;
 }
@@ -301,13 +307,18 @@ async function retireTarget(store: SourceStore, target: string, replacement: str
           ? `covered by replacement ${replacement}: it was scanned in this pass and reports the same package, version and vulnerability`
           : `gone: replacement ${replacement} was scanned in this pass and does not report it`;
       await c.query(
-        `UPDATE src_security.finding SET present = false, resolved_at = $4, resolved_reason = $5, baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')
+        `UPDATE src_security.finding SET present = false, resolved_at = $4, resolved_reason = $5, out_of_scope_reason = $5, baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')
          WHERE target = $1 AND package = $2 AND version = $3 AND vuln_id = $6`,
         [target, r.package, r.version, now, reason, r.vuln_id],
       );
       await c.query(
         `INSERT INTO src_security.change (entity, entity_id, scope, field, old_value, new_value, url) VALUES ('finding', $1, $2, 'present', 'true', 'false', $3)`,
         [[target, r.package, r.version, r.vuln_id].join("/"), target, r.url],
+      );
+      // The row left the scan batch: its own tracked transition, so a consumer sees scope loss and not only present -> false.
+      await c.query(
+        `INSERT INTO src_security.change (entity, entity_id, scope, field, old_value, new_value, url) VALUES ('finding', $1, $2, 'out_of_scope_reason', NULL, $3, $4)`,
+        [[target, r.package, r.version, r.vuln_id].join("/"), target, reason, r.url],
       );
     }
     await c.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, $4, $5, $6)`, ["security", target, now, found.length, null, "retired"]);
@@ -371,7 +382,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
           }
         }
         const rows = [...byKey.values()];
-        const n = await syncTarget(store, target, "grype", rows, new Date(now()));
+        const n = await syncTarget(store, target, "grype", rows, new Date(now()), fresh);
         clean.set(target, rows);
         return n;
       }, { commit: members.find((t) => t.commit)?.commit });

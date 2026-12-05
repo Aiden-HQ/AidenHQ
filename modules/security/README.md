@@ -67,9 +67,11 @@ A batch is read through one handle on its directory: the host swaps `current/` b
 One target can list several SBOMs (two containers on one image index, or a configured tag naming what a container runs): they are reconciled as one inventory, and a failed
 member leaves the target unverified rather than resolved from a partial inventory.
 
-A present target missing from a fresh batch is recorded as absent with its findings unverified, never resolved. Only an `image:` target absent from a batch that listed every
-configured image as well as every running one (the writer's `images.complete` marker) is retired (`src_meta.ingest_run.status`), and a stale batch or one without the marker resolves
-nothing. A retired image's findings settle against, in order:
+A finding a cleanly scanned target no longer reports is resolved: `present = false` with `resolved_at` set and no `out_of_scope_reason`. That includes a finding a previous pass settled out of scope: when the same target is scanned again and does not report it, the row is resolved and its out-of-scope state cleared. A present target missing from a fresh batch is
+recorded as absent with its findings unverified, never resolved. Only an `image:` target absent from a batch that listed every configured image as well as every running one (the
+writer's `images.complete` marker) is retired (`src_meta.ingest_run.status`), and a stale batch or one without the marker resolves nothing. A retired image's findings get their own
+out-of-scope state — `present = false` **and** `out_of_scope_reason` set (the same text as `resolved_reason`), which the findings view documents as not resolved, since the image may
+still be on disk and nothing removed it. They settle against, in order:
 
 - the one same-repository `image:` target scanned cleanly this pass (a tag renamed in place), or the replacement `RETIRED_TARGETS` names for a cross-repository rename (used only when it scanned cleanly this pass);
 - no replacement, when none or several qualify: a complete batch that omits the reference proves nothing runs it and no configured image names it (a fleet computer image, a bare `image:sha256:...` id, a tag whose repository had no clean scan).
@@ -77,4 +79,4 @@ nothing. A retired image's findings settle against, in order:
 Exception: if any `image:` row the batch listed failed to scan, the image may be running under another name (the writer keys a container by a configured tag or its own tag, and a bare
 `image:sha256:...` names no repository), so absence is no proof and the target keeps its absent/unverified row until a pass inventories every image it listed. Targets other than
 `image:` (`host`, `repo:*`, `app:*`) are not enumerated completely, so absence keeps their findings present and unverified, with the absence shown as an `ingest_run` error row.
-The retirement's settlements and its `ingest_run` row are one transaction (the row written last), so a target never reads as retired with findings still present; a failure rolls both back and the next pass retries.
+The retirement's settlements and its `ingest_run` row are one transaction (the row written last), so a target never reads as retired with findings still present; a failure rolls both back and the next pass retries. Each retired row also logs an `out_of_scope_reason` transition in `src_security.changes` beside the usual `present` true→false entry, so a consumer can tell "left the scan batch" from "no longer found in this target". Note this only says the target left the batch: the image may still be on disk (no local image inventory), so an out-of-scope row never reads as remediated.

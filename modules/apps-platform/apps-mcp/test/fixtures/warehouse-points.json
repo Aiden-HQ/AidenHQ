@@ -116,7 +116,7 @@
     },
     {
       "schema": "src_security",
-      "about": "src_security.findings (CVE and App Auditor findings in what we run, by target) / changes",
+      "about": "src_security.findings (CVE and App Auditor findings in what we run, by target; out_of_scope_reason = retired/left the batch, not resolved) / changes",
       "views": [
         {
           "name": "findings",
