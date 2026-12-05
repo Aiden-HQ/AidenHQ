@@ -47,8 +47,9 @@ An item GitHub refuses to give whole (a field the sign-in can't read on one PR, 
 its repo: what it did give is written, the refusal is kept in that repo's place (`unread` in the scope cursor) and the walk goes on; an empty
 releases or deployments connection is read through, and a page that fails outright leaves the pass unfinished so the next one resumes it.
 A saved page cursor GitHub no longer accepts (`INVALID_CURSOR_ARGUMENTS`) — its PR moved, say — is dropped and the window read again from its
-start, and a page that keeps failing is dropped the same way after its tries, so neither can park a repo forever. A repo GitHub no longer
-resolves is kept, never marked baselined, for one pass and then has its place and coverage row dropped (a transient refusal keeps a baseline).
+start once; a page that still fails after its tries is recorded, replayed later and walked past, so it can't park its repo. A repo GitHub no
+longer resolves is recorded and kept (a 404 also means "private, not visible to GraphQL"), never marked baselined, and retried: the row stays,
+so a transient refusal never erases a baseline, and a repo that recovers is read as usual.
 
 **Coverage** is the setting `github_warehouse_coverage`: org or user names (every repo but forks and archived ones) and `owner/repo`
 entries, any owner the sign-in or App can read. Empty: every repo of `github_orgs` and the fleet org. An owner named there that isn't synced otherwise gets velocity data only (its newest-updated PRs are re-read each pass instead of following the issue sync); its issues and boards are never imported. A repo entering coverage gets 365

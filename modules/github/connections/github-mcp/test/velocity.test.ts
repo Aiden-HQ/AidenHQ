@@ -12,6 +12,7 @@ function fake() {
   const store = {
     scope: async (s: string) => scopes.get(s) ?? { baselined: false, cursor: null },
     scopesByPrefix: async (p: string) => new Map([...scopes].filter(([k]) => k.startsWith(p)).map(([k, v]) => [k, { ...v, syncedAt: 0 }])),
+    // Like the SDK's SQL: `true` sets the marker, `false` keeps an existing one (a place is saved on every pass while it is baselined).
     saveScope: async (s: string, cursor: string | null, baselined = false) => void scopes.set(s, { baselined: baselined || !!scopes.get(s)?.baselined, cursor: cursor ?? scopes.get(s)?.cursor ?? null }),
     upsert: async (t: { name: string; key: string[] }, row: Record<string, any>, o: { baseline: boolean }) => {
       const rows = tables.get(t.name) ?? tables.set(t.name, new Map()).get(t.name)!;
@@ -30,6 +31,7 @@ function fake() {
             && !((stat.get(`${i.repo}/${i.number}`)?.source_updated_at ?? "") >= i.source_updated_at)).sort((a, b) => b.source_updated_at.localeCompare(a.source_updated_at)) };
         }
         if (sql.startsWith("DELETE FROM src_github.scope")) { scopes.delete(params[0] as string); return { rows: [] }; }
+        if (sql.startsWith("UPDATE src_github.scope SET baselined_at = NULL")) { const sc = scopes.get(params[0] as string); if (sc) sc.baselined = false; return { rows: [] }; }
         if (sql.startsWith("DELETE FROM src_github.coverage_repo")) { return { rows: [] }; }
         if (sql.includes("FROM src_github.pr_stat s")) {
           const checks = [...(tables.get("ci_check")?.values() ?? [])];
@@ -1317,4 +1319,121 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   expect(warnings.some((w) => w.includes("workflow runs"))).toBe(true);
   expect(denied.tables.get("repo_commit")!.size).toBe(2);
   expect(pass.finished).toBe(true);
+});
+
+it("velocity: a commit pushed after a dead commits cursor restarts the read stays news, not history", async () => {
+  const { store, tables, scopes } = fake();
+  // The walk began at 08:30 and parked on a cursor GitHub no longer accepts. Its reread reads both commits; one is dated after that
+  // start, so rereading the window must not stamp it `baseline: true` (`prior.commits` is the walk's start: it is news).
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: { since: "2025-11-22T00:00:00Z", began: "2026-11-21T08:30:00Z", after: "stale", top: "2026-11-21T09:30:00Z", stats: true } }) });
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"stale"')) return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "defaultBranchRef", "target", "history", "pageInfo"], message: "`stale` does not appear to be a valid cursor." }] };
+    if (body?.query?.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [commitNode("c1", "2026-11-21T09:30:00Z", "pushed"), commitNode("c2", "2026-11-21T08:00:00Z", "old")] } } } } } };
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: false }); // pushed after the walk began: news
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true }); // already there when it began: history
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.through).toBeDefined();
+});
+
+it("velocity: a restart reads the baseline once, and a page refused after it is walked past into a replay rather than retried forever", async () => {
+  const { store, scopes } = fake();
+  // The saved cursor is dead and the restarted walk's first page hands back a cursor whose next page is refused on every pass: looping
+  // back to the start would park the repo indefinitely. The walk finishes, the page is kept for a replay, and its next pass pays once.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", after: "cur1" } }) });
+  const g = github({ walk: (after) => after === null ? { pageInfo: { hasNextPage: true, endCursor: "cur2" }, nodes: [pr(1, "2026-11-21T00:00:00Z")] } : { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-10T00:00:00Z")] } });
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    const after = /after:"([^"]+)"/.exec(body.query)?.[1] ?? null;
+    if (after === "cur1") return { data: { repository: null }, errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "pullRequests", "pageInfo"], message: "`cur1` does not appear to be a valid cursor." }] };
+    if (after === "cur2") { refused++; return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] }; }
+    return { data: { repository: { pullRequests: { pageInfo: { hasNextPage: true, endCursor: "cur2" }, nodes: [pr(1, "2026-11-21T00:00:00Z")] } } } };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000, 2_700_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // the walk finished instead of restarting on the same page forever
+  expect(s.prs.replay["after:cur2"]).toMatchObject({ after: "cur2" }); // the refused page is kept to replay later
+  // One try each pass while it is recorded (twice a pass for the restart page), then walked past: the passes go 2, 4, 6 then the
+  // replay's own one; no pass after that pays for it again.
+  expect(refused).toBe(7);
+  expect(pass).toMatchObject({ fetched: 1, total: 1 });
+});
+
+it("velocity: a replay that finds the repo missing leaves the baseline done", async () => {
+  const { store, scopes } = fake();
+  // A done repo has a skipped page; while its replay is due GitHub answers NOT_FOUND. The replay must not leave `done` false: the
+  // baseline was complete, and marking it unfinished would let the resumed walk write the gap's changes as history.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", replay: { "page:start": { after: null, at: "2026-11-21T02:00:00Z", history: true } } },
+    commits: { through: "2026-11-21T09:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" }, checked: "2026-11-21T10:00:00Z",
+  }) });
+  const g = github({ walk: () => { throw new Error("a replay only"); } });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) return { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'o/a'." }] };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // still a completed baseline
+  expect(s.prs.replay["page:start"]).toMatchObject({ after: null }); // its page is kept for when the repo resolves again
+});
+
+it("velocity: a repo inaccessible during a read stays missing until a read answers again", async () => {
+  const { store, scopes } = fake();
+  const base = github({});
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
+  // Its hourly releases/deployments read can't resolve either connection: the repo is recorded missing, though it baselined before.
+  const g = github({ deploys: () => { throw new Error("unused"); } });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("releases(first:") || body?.query?.includes("deployments(")) return { data: { r0: null }, errors: [{ type: "NOT_FOUND", path: ["r0", "releases"], message: "Could not resolve to a Repository with the name 'o/a'." }] };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBe(1);
+  // A pass in which nothing reads the repo (its place is current and its replay is still inside UNREAD_LATER) must not clear that
+  // marker and count it fetched: only a read that answers does.
+  const quiet = github({});
+  const quietRequest = quiet.gh.request;
+  (quiet.gh as any).request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("deployments(")) return { data: { r0: null }, errors: [{ type: "FORBIDDEN", path: ["r0", "deployments"], message: "Resource not accessible by integration" }] };
+    return quietRequest(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, quiet.gh, "o", { now: NOW + 2 * 3_600_000, pass });
+  // GitHub answers normally again: the missing marker clears and the repo counts as fetched.
+  await syncVelocity(store, base.gh, "o", { now: NOW + 3 * 3_600_000, pass });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBeUndefined();
+  expect(pass).toMatchObject({ fetched: 1 });
+});
+
+it("velocity: a repo found missing after it had baselined has its scope marker cleared to match its coverage row", async () => {
+  const { store, scopes } = fake();
+  const base = github({});
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  // A place the server has saved a `baselined_at` for, but whose PR walk is no longer done (a re-baseline resumed): its scope reports
+  // baselined and its coverage row will be rewritten from the walk.
+  const saved = scopes.get("velocity:o/a")!;
+  scopes.set("velocity:o/a", { ...saved, cursor: JSON.stringify({ ...JSON.parse(saved.cursor!), prs: { ...JSON.parse(saved.cursor!).prs, done: undefined } }) });
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
+  // It becomes inaccessible during its walk read; `saveScope(s, .., false)` alone would keep the old baselined_at (the SDK keeps it), so
+  // the scope would report baselined while the coverage row said otherwise.
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) return { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'o/a'." }] };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(false); // cleared along with the coverage row's baselined=false
 });
