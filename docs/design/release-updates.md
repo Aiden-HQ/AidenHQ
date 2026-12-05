@@ -145,4 +145,5 @@ every release that fails a check. Not done: signed releases, or rebuilding image
 - Host-level setup a release might need (new packages, units outside apply): an update runs apply only. A release that needs
   `ops/setup.sh` again says so in its notes, and the owner reruns the installer.
 - Retrying a failed release on its own: it waits for Update now. A check that stops before anything was filed is retried at the
-  next run.
+  next run. An apply the instance's main moved past before it landed is prepared again on the new main; a candidate is prepared
+  again as that same pre-release, keeping its candidate mark.

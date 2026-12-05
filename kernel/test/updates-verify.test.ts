@@ -8,7 +8,7 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { Refused, candidateMarked, check, readState, verify } from "../src/updates.ts";
 import { testGit as git } from "./git.ts";
-import { DAY, NIGHT, release, world } from "./updates-world.ts";
+import { DAY, NIGHT, kernelSide, release, world } from "./updates-world.ts";
 
 test("verification refuses a mismatched sha, a stamp from another or a failed run, a kernel off main, a module off history and a downgrade", async () => {
   const w = world();
@@ -51,6 +51,26 @@ test("verification refuses a mismatched sha, a stamp from another or a failed ru
   assert.equal(s.available.name, "2026.11.3");
   assert.ok(s.events.some((e) => e.id === "refused:2026.11.4"));
   assert.deepEqual([s.ready.release, s.ready.by], ["2026.11.3", "auto-update"]);
+});
+
+test("a candidate flight the instance's moved main refused is prepared again, keeping the candidate exception", async () => {
+  const w = world();
+  w.pre.add("2026.11.3");
+  const filed: { release: string; by: string; candidate?: string; record: string }[] = [];
+  const u = kernelSide(w, { filed });
+  // Graduation's candidate run prepares the pre-release and its apply is filed with the mark.
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" }, "2026.11.3");
+  await u.tick();
+  assert.deepEqual([filed.length, filed[0].release, filed[0].candidate], [1, "2026.11.3", w.D2]);
+  // Another apply landed on main first, so the candidate apply is refused as moved.
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "the instance's main moved on since this commit's base; merge main into it and ask for a new approval" } };
+  await u.tick();
+  // It is prepared and filed again on the new main as the same candidate, not dropped as no longer available.
+  assert.equal(filed.length, 2);
+  assert.deepEqual([filed[1].release, filed[1].by, filed[1].candidate], ["2026.11.3", "graduate", w.D2]);
+  const s = readState(w.d.dir);
+  assert.ok(candidateMarked(s, "2026.11.3", w.D2), "the retried flight carries the candidate mark again");
+  assert.ok(!(s.events ?? []).some((e) => e.id.startsWith("now:")), "the ask is not dropped");
 });
 
 test("only graduated releases install: a pre-release is never offered or said, and the host's candidate run takes exactly the one it names", async () => {
