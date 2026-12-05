@@ -295,3 +295,20 @@ it("src_jira: an issue Jira lists late, older than the newest seen but inside th
   expect(jql[0]).toBe("updated >= -180m ORDER BY updated ASC"); // 1 h since the cursor, plus the 2 h window
   expect(writes.some((w) => w.table === "issue" && w.row.key === "PRJ-2")).toBe(true);
 });
+
+it("src_jira changelog: the queue key carries the issue read revision, so rows stored under an older read are queued again", async () => {
+  const writes: { table: string; row: Record<string, any> }[] = [];
+  let asked = "";
+  const store = {
+    migrate: async () => undefined,
+    upsert: async (t: { name: string }, row: Record<string, any>) => (writes.push({ table: t.name, row }), "new"),
+    pool: { query: async (_sql: string, [, key]: [string[], string]) => ((asked = key), { rows: writes.length ? [] : [{ key: "PRJ-1", source_updated_at: new Date("2026-11-10T10:00:00Z"), first: false }] }) },
+  } as unknown as SourceStore;
+  const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
+  const call = async (tool: string, args: Record<string, any>) =>
+    args.view === "evidence" ? json({ issues: [], isLast: true }) : tool === "searchJiraIssuesUsingJql" ? json({ issues: [{ key: "PRJ-1", fields: { summary: "s", project: { key: "PRJ" }, resolution: { name: "Done" }, updated: "2026-11-10T10:00:00.000Z" } }], isLast: true }) : json({ values: [], isLast: true });
+  await syncChangelogs(store, call, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0);
+  expect(writes.find((w) => w.table === "issue")!.row).toMatchObject({ key: "PRJ-1", resolution: "Done" });
+  expect(asked).toMatch(/^rev\d+,/);
+  expect(writes.find((w) => w.table === "issue_changelog_sync")!.row.fields_key).toBe(asked);
+});
