@@ -1,7 +1,7 @@
 // src_meetings writer (docs/design/sources.md): ops-mcp files every published meeting as a canonical note in the vault; this copies each into the warehouse whole (owner's policy: meeting notes whole, other long docs as summaries) so agents read them with warehouse_query and source_new. Keyed by ops-mcp's meeting id, which survives a rename; every 15 minutes, the first pass is the baseline; notes gone from the vault become tombstones. No LLM: summary and actions are the Librarian's extraction, validated at publish (owners and names are model-written text, never ids).
 import { createHash } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { shortHash } from "./util/ids.js";
+import { actionKey } from "./util/ids.js";
 import type { Logger } from "./util/log.js";
 import { capText, SourceStore, tableDdl, type Table } from "@aidenhq/sdk/source-store";
 import type { Vault } from "./vault/vault.js";
@@ -54,10 +54,10 @@ interface MeetingsSource {
   vault: Pick<Vault, "exists" | "read">;
 }
 
-// Each action carries its task key: the owner and wording, hashed (the key Intake files its task under, stable across note edits).
+// Each action carries the key it was published under; legacy rows written before keys were stored get one synthesized here.
 function withKey(a: unknown) {
-  const { owner, action } = a as { owner?: string | null; action?: string };
-  return { ...(a as object), key: shortHash(`${(owner ?? "").toLowerCase()}|${(action ?? "").toLowerCase().replace(/\s+/g, " ").trim()}`) };
+  const { owner, action, key } = a as { owner?: string | null; action?: string; key?: string };
+  return key ? a : { ...(a as object), key: actionKey(owner, action ?? "") };
 }
 
 // `note` undefined: the note isn't written yet (the vault was down at publish); its actions are still the meeting's.
