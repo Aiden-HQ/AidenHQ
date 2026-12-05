@@ -60,7 +60,11 @@ export async function runLoop(o: {
       ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
     });
     let r = await call();
-    if (last && !clean(r.text)) r = await call();
+    if (last && !clean(r.text)) {
+      const again = await call();
+      // A retry with no answer either keeps the first call's cut-off, so the lane interrupts (keeps the ask) instead of posting a non-answer.
+      r = !clean(again.text) && !again.incomplete && r.incomplete ? { ...again, incomplete: r.incomplete } : again;
+    }
     if (r.incomplete) return { text: r.text.trim(), steps: step, tools: used, incomplete: r.incomplete };
     if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
     const results = await Promise.all(r.calls.map(async (c) => {
