@@ -60,7 +60,7 @@ export async function runLoop(o: {
       ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
     });
     let r = await call();
-    if (last && !r.incomplete && !clean(r.text)) r = await call();
+    if (last && !clean(r.text)) r = await call();
     if (r.incomplete) return { text: r.text.trim(), steps: step, tools: used, incomplete: r.incomplete };
     if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
     const results = await Promise.all(r.calls.map(async (c) => {
