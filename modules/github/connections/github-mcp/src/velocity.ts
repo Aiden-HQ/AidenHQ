@@ -712,7 +712,227 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   const prPage = (r: Repo, after?: string | null, size: number = WALK_PAGE) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${size}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`;
 
+  /** A finished PR window with a read the walk can do on this pass: a replay due, or a numbered item to retry. A window still being
+   *  walked first-time is not this (it is a pass's normal work, not a failure waiting on a pass), so a fresh install changes nothing; nor
+   *  is a page marker waiting out its own replay, which the walk can't retry before that replay is due. */
+  const owedPrs = (r: Repo) => {
+    const w = states.get(r.full)!.prs;
+    if (!w?.done) return false;
+    if (Object.values(w.replay ?? {}).some((v) => now - Date.parse(v.at) >= UNREAD_LATER)) return true;
+    return Object.entries(w.unread ?? {}).some(([k, u]) => /^\d+$/.test(k) && retry(u, now));
+  };
+
+  /** One repo's baseline PR walk: its pull requests, most recently updated first, back 365 days. */
+  const walkBaseline = async (list: Repo[]) => {
+    await each(list, async (r) => {
+      const s = states.get(r.full)!;
+      const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
+      /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
+      const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
+      /** A retried item that is still unread keeps its first attempt's time: a change since that read must still land as news when the issue
+       *  queue reads it later in this pass, not be written as history against this retry's later timestamp. */
+      const recordKept = (key: string, error: string, history?: boolean) => {
+        const prev = walk.unread?.[key];
+        remember((walk.unread ??= {}), key, error, { at: prev?.at ?? iso(now), history: history ?? prev?.history ?? true });
+      };
+      // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
+      // A PR this pass's issue queue already refused is left due for the next pass: retrying it here would spend the same failing read
+      // again and its `cut = true` would end the pass unfinished.
+      const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now) && !refusedThisPass.has(`${r.full.toLowerCase()}|${k}`)).slice(0, WALK_PAGE);
+      if (again.length && !over()) {
+        try {
+          const body = again.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PR}`).join(" ");
+          const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PR_FRAGMENT}`, true, true);
+          if (one.data?.repository) answered.add(r.full);
+          const page = pageErrors(one.errors, PR_SUBPAGE, true);
+          for (const [i, [k]] of again.entries()) {
+            const n = one.data?.repository?.[`p${i}`];
+            const err = page.items.get(i);
+            if (!n) { recordKept(k, err?.text ?? "no content"); continue; }
+            // A field the row itself is made from came back refused: writing it would null the stored one, so it is only recorded.
+            if (err && !err.rowSafe) { recordKept(k, err.text); continue; }
+            // The kind of the first read decides: a retried baseline PR lands as history, a live one stays news — unless it moved after
+            // the baseline's attempt, which is a change since and belongs to `source_new`.
+            const mark = walk.unread?.[k];
+            const historical = mark?.history !== false && !(mark?.at && n.updatedAt && Date.parse(n.updatedAt) > Date.parse(mark.at));
+            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record: recordKept, skip: err ? refusedTables(err.fields) : undefined });
+            if (outcome === "ok" && !err) delete walk.unread![k]; // read whole now; a later page that failed is recorded by writePr
+            else if (err) recordKept(k, err.text);
+          }
+          await save(r);
+        } catch (err) {
+          if (limited(err) || signInChanged(err)) throw err;
+          log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
+          // A refusal of this one read is recorded and left for a later pass, like the issue queue's own: the item stays due and the pass
+          // still finishes, so a persistent refusal can't hold every pass unfinished (and finished-pass monitoring keeps its coverage).
+          if (requestFailure(err)) for (const [k] of again) recordKept(k, String(err).slice(0, 200));
+          else cut = true;
+        }
+      }
+      // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for
+      // the items that already landed), before the walk moves on. Each skipped page keeps its own wait.
+      // The live window starts at the baseline's own start: its newest-updated page overlaps what the walk read, where a body written
+      // during the walk can't turn that row into news. So a replay only has to reach back far enough to read a skipped page again.
+      const due = walk.done ? Object.entries(walk.replay ?? {}).filter(([, v]) => now - Date.parse(v.at) >= UNREAD_LATER) : [];
+      if (walk.done && !due.length) return;
+      const replaying = walk.done === true;
+      // The page whose replay this is: it is the entry cleared when the replay reads through to the end, wherever that ends.
+      const replayKey = replaying ? due[0]![0] : undefined;
+      if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
+      while (!walk.done) {
+        if (over()) {
+          cut = true;
+          // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
+          // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
+          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+          if (replaying) walk.done = true;
+          await save(r);
+          break;
+        }
+        // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
+        // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
+        // replaying a page that will never read. A replay keeps its own size, so a page skipped before the split shrinks on its replay.
+        const entry = replaying && replayKey ? walk.replay?.[replayKey] : undefined;
+        const size = Math.max(WALK_PAGE_MIN, Math.min(entry?.size ?? walk.size ?? WALK_PAGE, WALK_PAGE));
+        let res;
+        try {
+          res = await gql(prPage(r, walk.after, size), true, true);
+          // A page that answered the repository but no `pullRequests` connection read nothing: an answer that reads like an empty window
+          // must not be taken as one (that marked a baseline done with no PR rows: wallet-playground's shape). Thrown here, it takes the
+          // page-failure path below: counted against this page, recorded, replayed after its tries, and never reported as a read window.
+          if (!res.data?.repository?.pullRequests) failPage(res.errors);
+        } catch (err) {
+          if (limited(err) || signInChanged(err)) throw err;
+          log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
+          // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every
+          // pass — the walk never advances or finishes. A cursor GitHub rejects (`INVALID_CURSOR_ARGUMENTS`: the PR it pointed at moved,
+          // or the page is gone) is dropped at once; any other page refusal is counted against this page and, after its tries, dropped
+          // the same way, so a page that never reads can't park a repo forever either. The window is then read from its start once, and
+          // a restart that also fails ends the pass unfinished with the cursor cleared, never on the dead one.
+          // The page's position (a cursor, or the window's start) is its record key: it counts its tries and is what a replay reads from.
+          const key = `page:${walk.after ?? "start"}`;
+          // A page GitHub refused because it was too heavy is retried in smaller reads before it counts as a failed page: a refusal that
+          // names no item would otherwise replay the same heavy read forever, and its PRs never land. Splitting does not spend a try.
+          if (!rejectedCursor(err) && heavyPage(err) && size > WALK_PAGE_MIN) {
+            const next = Math.max(WALK_PAGE_MIN, Math.floor(size / 2));
+            log?.warn({ repo: r.full, after: walk.after, size, next, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page was refused as too heavy; reading it in smaller pages");
+            if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, size: next, at: iso(now) };
+            else walk.size = next;
+            await save(r);
+            continue;
+          }
+          const tries = !replaying ? record(key, String(err).slice(0, 200)) : 0;
+          // One restart per baseline, from the window's start, whether the failing page is the saved cursor's or the first one: rereading
+          // can change a dead cursor's page boundary, or let a page refused at its start be skipped like any other. The walk's own start is
+          // kept as its `prior` place, so a PR created while this restart runs lands as news, not baseline.
+          // A repo GitHub can't resolve is not cured by rereading: it is marked missing and retried a pass, never restarted within one. A
+          // replay that finds it missing keeps the baseline done (the page stays for later), so live reads don't stop.
+          if (goneRepo(err)) { gone.add(r.full); if (replaying) walk.done = true; break; }
+          // A restart only has a cursor to drop when the walk is part-way: at the window's start there is nothing to re-read, and
+          // restarting there would throw away the try count it just recorded, so a page refused every pass would take unbounded
+          // passes before the walk-past branch below. With no cursor, the tries accumulate and the walk past happens on their count.
+          if (!replaying && !!walk.after && !walk.restarted && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+            walk.restarted = true;
+            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read; reading the window from its start");
+            delete walk.unread?.[key]; // the refused cursor is never read again, so it must not drive a retry either
+            walk.after = null;
+            (s.prior ??= {}).prs ??= walk.began ?? walk.from;
+            await save(r);
+            continue;
+          }
+          // A page that still fails after the restart is not made readable by rereading it: looping on it would park the repo for
+          // good (the page's boundary never changes). It is recorded and kept for a later replay, and the walk finishes so the repo
+          // can baseline; the replay reads it and everything after it once its wait has passed.
+          if (!replaying && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read after its tries; recorded and replayed later");
+            (walk.replay ??= {})[key] = { after: walk.after ?? null, at: iso(now), history: true };
+            delete walk.unread?.[key];
+            walk.done = true;
+            walk.live ??= walk.began;
+            await save(r);
+            break;
+          }
+          // A replay that fails again restarts its own wait, so the passes in between read the newest page instead of this one. A cursor
+          // GitHub rejects needs no waiting either: rereading from the baseline's start can change the page boundary, so it does now.
+          if (replaying) {
+            const entry = replayKey ? walk.replay?.[replayKey] : undefined;
+            // A rejected cursor is replayed from the baseline's start: the entry moves with it, so a reread cut short (a deadline or a
+            // transient error) still leaves the gap recorded for the next pass.
+            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; if (replayKey !== "page:start") delete walk.replay![replayKey!]; await save(r); continue; }
+            if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
+            // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
+            // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
+            walk.done = true;
+          }
+          // Not resolving now can't be cured by rereading this page: recorded for the caller, which keeps a baseline and marks the
+          // repo missing (so it doesn't count as fetched) until a read succeeds. It must not leave the pass unfinished: a repo the
+          // listing still shows would otherwise hold every pass open for as long as it stays unreadable.
+          cut = true; // the page is read again next pass, so this pass isn't finished
+          break;
+        }
+        if (res.data?.repository) answered.add(r.full);
+        const conn = res.data.repository.pullRequests;
+        const bad = pageErrors(res.errors).items;
+        let old = false;
+        let replay = false;
+        let skipped = false;
+        for (const [i, n] of (conn?.nodes ?? []).entries()) {
+          const unread = bad.get(i);
+          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
+          if (!n) {
+            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+            skipped = true;
+            continue;
+          }
+          // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
+          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
+          // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
+          // news, while the page's original rows stay history.
+          const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
+          const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
+          if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
+          // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
+          if (unread && outcome === "ok") record(String(n.number), unread.text);
+        }
+        // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
+        // writing a PR updated since the original baseline as history instead of news.
+        if (replay) { if (replaying) walk.done = true; await save(r); break; }
+        const last = `page:${walk.after ?? "start"}`;
+        // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
+        if (!skipped) {
+          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith(`${last}#`)) delete walk.unread![k];
+          // Its page-level failure record (`page:<cursor>`, not an item's `page:<cursor>#<i>`) is done with too: the page read.
+          delete walk.unread?.[last];
+          // A replayed page clears only once it is walked to the end (or past the baseline's boundary): a newer item can push the one it
+          // skipped onto the next page, so a clean page that still has a next one keeps its replay until the rest is read too.
+          if (walk.replay && (old || !conn?.pageInfo?.hasNextPage)) {
+            delete walk.replay[replayKey ?? last];
+            if (!Object.keys(walk.replay).length) delete walk.replay;
+          }
+        } else (walk.replay ??= {})[last] = { after: walk.after ?? null, at: iso(now), history: true };
+        if (old || !conn?.pageInfo?.hasNextPage) {
+          walk.done = true;
+          walk.size = size;
+          walk.live ??= walk.began;
+          // Its unreadable-page attempts are done with: a page read from the start landed whole.
+          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("after:")) delete walk.unread![k];
+          delete walk.restarted; // the window was read from its start: a later baseline may restart again
+        } else walk.after = conn.pageInfo.endCursor;
+        await save(r);
+      }
+    });
+  };
+  // The walk is the pass's last section, so a pass whose earlier reads use all ten minutes never reaches a repo that owes a read: its replay
+  // (or retry) is kept, re-saved unchanged, and never spends a pass — the frozen-row shape. Repos with a read actually owed go first, before
+  // the long sections can spend the budget; everything else is still walked after them, exactly as before.
+  const owedList = repos.filter(owedPrs);
+  const rest = repos.filter((r) => !owedPrs(r));
+
   try {
+    // Inside the pass's own error handling, so a rate limit or a sign-in change here ends the pass the same way it does anywhere else.
+    if (owedList.length) await walkBaseline(owedList);
+
     // 0. Workflow runs: every repo's newest runs come first, before the pull request and commit reads (page 1, the newest 100; after that at most hourly through one stable URL, an unchanged list is a free 304), so a repo shows this week's CI on the first pass.
     // A repo GitHub won't answer for (no Actions access) is logged and left for later: it never fails the pass.
     let restHeld = false;
@@ -1202,196 +1422,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
 
-    // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
-    await each(repos, async (r) => {
-      const s = states.get(r.full)!;
-      const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
-      /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
-      const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
-      // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
-      // A PR this pass's issue queue already refused is left due for the next pass: retrying it here would spend the same failing read
-      // again and its `cut = true` would end the pass unfinished.
-      const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now) && !refusedThisPass.has(`${r.full.toLowerCase()}|${k}`)).slice(0, WALK_PAGE);
-      if (again.length && !over()) {
-        try {
-          const body = again.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PR}`).join(" ");
-          const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PR_FRAGMENT}`, true, true);
-          if (one.data?.repository) answered.add(r.full);
-          const page = pageErrors(one.errors, PR_SUBPAGE, true);
-          for (const [i, [k]] of again.entries()) {
-            const n = one.data?.repository?.[`p${i}`];
-            const err = page.items.get(i);
-            if (!n) { record(k, err?.text ?? "no content"); continue; }
-            // A field the row itself is made from came back refused: writing it would null the stored one, so it is only recorded.
-            if (err && !err.rowSafe) { record(k, err.text); continue; }
-            // The kind of the first read decides: a retried baseline PR lands as history, a live one stays news — unless it moved after
-            // the baseline's attempt, which is a change since and belongs to `source_new`.
-            const mark = walk.unread?.[k];
-            const historical = mark?.history !== false && !(mark?.at && n.updatedAt && Date.parse(n.updatedAt) > Date.parse(mark.at));
-            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: err ? refusedTables(err.fields) : undefined });
-            if (outcome === "ok" && !err) delete walk.unread![k]; // read whole now; a later page that failed is recorded by writePr
-            else if (err) record(k, err.text);
-          }
-          await save(r);
-        } catch (err) {
-          if (limited(err) || signInChanged(err)) throw err;
-          log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
-          cut = true;
-        }
-      }
-      // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for
-      // the items that already landed), before the walk moves on. Each skipped page keeps its own wait.
-      // The live window starts at the baseline's own start: its newest-updated page overlaps what the walk read, where a body written
-      // during the walk can't turn that row into news. So a replay only has to reach back far enough to read a skipped page again.
-      const due = walk.done ? Object.entries(walk.replay ?? {}).filter(([, v]) => now - Date.parse(v.at) >= UNREAD_LATER) : [];
-      if (walk.done && !due.length) return;
-      const replaying = walk.done === true;
-      // The page whose replay this is: it is the entry cleared when the replay reads through to the end, wherever that ends.
-      const replayKey = replaying ? due[0]![0] : undefined;
-      if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
-      while (!walk.done) {
-        if (over()) {
-          cut = true;
-          // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
-          // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
-          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
-          if (replaying) walk.done = true;
-          await save(r);
-          break;
-        }
-        // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
-        // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
-        // replaying a page that will never read. A replay keeps its own size, so a page skipped before the split shrinks on its replay.
-        const entry = replaying && replayKey ? walk.replay?.[replayKey] : undefined;
-        const size = Math.max(WALK_PAGE_MIN, Math.min(entry?.size ?? walk.size ?? WALK_PAGE, WALK_PAGE));
-        let res;
-        try {
-          res = await gql(prPage(r, walk.after, size), true, true);
-          // A page that answered the repository but no `pullRequests` connection read nothing: an answer that reads like an empty window
-          // must not be taken as one (that marked a baseline done with no PR rows: wallet-playground's shape). Thrown here, it takes the
-          // page-failure path below: counted against this page, recorded, replayed after its tries, and never reported as a read window.
-          if (!res.data?.repository?.pullRequests) failPage(res.errors);
-        } catch (err) {
-          if (limited(err) || signInChanged(err)) throw err;
-          log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
-          // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every
-          // pass — the walk never advances or finishes. A cursor GitHub rejects (`INVALID_CURSOR_ARGUMENTS`: the PR it pointed at moved,
-          // or the page is gone) is dropped at once; any other page refusal is counted against this page and, after its tries, dropped
-          // the same way, so a page that never reads can't park a repo forever either. The window is then read from its start once, and
-          // a restart that also fails ends the pass unfinished with the cursor cleared, never on the dead one.
-          // The page's position (a cursor, or the window's start) is its record key: it counts its tries and is what a replay reads from.
-          const key = `page:${walk.after ?? "start"}`;
-          // A page GitHub refused because it was too heavy is retried in smaller reads before it counts as a failed page: a refusal that
-          // names no item would otherwise replay the same heavy read forever, and its PRs never land. Splitting does not spend a try.
-          if (!rejectedCursor(err) && heavyPage(err) && size > WALK_PAGE_MIN) {
-            const next = Math.max(WALK_PAGE_MIN, Math.floor(size / 2));
-            log?.warn({ repo: r.full, after: walk.after, size, next, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page was refused as too heavy; reading it in smaller pages");
-            if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, size: next, at: iso(now) };
-            else walk.size = next;
-            await save(r);
-            continue;
-          }
-          const tries = !replaying ? record(key, String(err).slice(0, 200)) : 0;
-          // One restart per baseline, from the window's start, whether the failing page is the saved cursor's or the first one: rereading
-          // can change a dead cursor's page boundary, or let a page refused at its start be skipped like any other. The walk's own start is
-          // kept as its `prior` place, so a PR created while this restart runs lands as news, not baseline.
-          // A repo GitHub can't resolve is not cured by rereading: it is marked missing and retried a pass, never restarted within one. A
-          // replay that finds it missing keeps the baseline done (the page stays for later), so live reads don't stop.
-          if (goneRepo(err)) { gone.add(r.full); if (replaying) walk.done = true; break; }
-          // A restart only has a cursor to drop when the walk is part-way: at the window's start there is nothing to re-read, and
-          // restarting there would throw away the try count it just recorded, so a page refused every pass would take unbounded
-          // passes before the walk-past branch below. With no cursor, the tries accumulate and the walk past happens on their count.
-          if (!replaying && !!walk.after && !walk.restarted && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
-            walk.restarted = true;
-            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read; reading the window from its start");
-            delete walk.unread?.[key]; // the refused cursor is never read again, so it must not drive a retry either
-            walk.after = null;
-            (s.prior ??= {}).prs ??= walk.began ?? walk.from;
-            await save(r);
-            continue;
-          }
-          // A page that still fails after the restart is not made readable by rereading it: looping on it would park the repo for
-          // good (the page's boundary never changes). It is recorded and kept for a later replay, and the walk finishes so the repo
-          // can baseline; the replay reads it and everything after it once its wait has passed.
-          if (!replaying && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
-            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read after its tries; recorded and replayed later");
-            (walk.replay ??= {})[key] = { after: walk.after ?? null, at: iso(now), history: true };
-            delete walk.unread?.[key];
-            walk.done = true;
-            walk.live ??= walk.began;
-            await save(r);
-            break;
-          }
-          // A replay that fails again restarts its own wait, so the passes in between read the newest page instead of this one. A cursor
-          // GitHub rejects needs no waiting either: rereading from the baseline's start can change the page boundary, so it does now.
-          if (replaying) {
-            const entry = replayKey ? walk.replay?.[replayKey] : undefined;
-            // A rejected cursor is replayed from the baseline's start: the entry moves with it, so a reread cut short (a deadline or a
-            // transient error) still leaves the gap recorded for the next pass.
-            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; if (replayKey !== "page:start") delete walk.replay![replayKey!]; await save(r); continue; }
-            if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
-            // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
-            // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
-            walk.done = true;
-          }
-          // Not resolving now can't be cured by rereading this page: recorded for the caller, which keeps a baseline and marks the
-          // repo missing (so it doesn't count as fetched) until a read succeeds. It must not leave the pass unfinished: a repo the
-          // listing still shows would otherwise hold every pass open for as long as it stays unreadable.
-          cut = true; // the page is read again next pass, so this pass isn't finished
-          break;
-        }
-        if (res.data?.repository) answered.add(r.full);
-        const conn = res.data.repository.pullRequests;
-        const bad = pageErrors(res.errors).items;
-        let old = false;
-        let replay = false;
-        let skipped = false;
-        for (const [i, n] of (conn?.nodes ?? []).entries()) {
-          const unread = bad.get(i);
-          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
-          if (!n) {
-            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
-            skipped = true;
-            continue;
-          }
-          // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
-          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
-          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
-          // news, while the page's original rows stay history.
-          const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
-          const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
-          if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
-          // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
-          if (unread && outcome === "ok") record(String(n.number), unread.text);
-        }
-        // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
-        // writing a PR updated since the original baseline as history instead of news.
-        if (replay) { if (replaying) walk.done = true; await save(r); break; }
-        const last = `page:${walk.after ?? "start"}`;
-        // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
-        if (!skipped) {
-          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith(`${last}#`)) delete walk.unread![k];
-          // Its page-level failure record (`page:<cursor>`, not an item's `page:<cursor>#<i>`) is done with too: the page read.
-          delete walk.unread?.[last];
-          // A replayed page clears only once it is walked to the end (or past the baseline's boundary): a newer item can push the one it
-          // skipped onto the next page, so a clean page that still has a next one keeps its replay until the rest is read too.
-          if (walk.replay && (old || !conn?.pageInfo?.hasNextPage)) {
-            delete walk.replay[replayKey ?? last];
-            if (!Object.keys(walk.replay).length) delete walk.replay;
-          }
-        } else (walk.replay ??= {})[last] = { after: walk.after ?? null, at: iso(now), history: true };
-        if (old || !conn?.pageInfo?.hasNextPage) {
-          walk.done = true;
-          walk.size = size;
-          walk.live ??= walk.began;
-          // Its unreadable-page attempts are done with: a page read from the start landed whole.
-          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("after:")) delete walk.unread![k];
-          delete walk.restarted; // the window was read from its start: a later baseline may restart again
-        } else walk.after = conn.pageInfo.endCursor;
-        await save(r);
-      }
-    });
+    // 4. The baseline walk for the repos that owed nothing at the start of the pass (the ones that did ran first).
+    await walkBaseline(rest);
 
     // 5. An owner whose issues aren't synced (a coverage naming repos of an org the instance doesn't otherwise read) has no issue rows to say which PRs changed:
     // the newest-updated pages are read again each pass, back to the last complete pass less an overlap.
