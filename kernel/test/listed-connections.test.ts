@@ -273,7 +273,7 @@ test("the switch refuses an unknown tool, a compiled module's connection, a stal
   listed.confirmed("acme");
   // A tool the connection never discovered is refused, whether it is switched on or off.
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["drop_everything"] }), /isn't in its discovered schema/);
-  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_off: ["drop_everything"] }), /isn't in its discovered schema/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_off: ["drop_everything"] }), /isn't a tool of this connection/);
   // A compiled module's connection is the module's, even if a stale row sits under its name.
   compiledNames = { acme: { remote: { kind: "mcp" } } };
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["create"] }), /compiled module's connection/);
@@ -284,7 +284,7 @@ test("the switch refuses an unknown tool, a compiled module's connection, a stal
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["search"] }), /already on/);
   // A tool the row never switched on can't be switched off: only a listed tool is off, a discovered one is simply not on yet.
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_off: ["create"] }), /isn't a tool of this connection/);
-  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /already has every tool that way/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /discovered no read tools|already has every tool that way/);
   assert.throws(() => listed.prepareSwitch({ name: "acme" }), /switch at least one tool/);
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["create"], tools_off: ["create"] }), /both on and off/);
   // `all_read` never names a tool the same change switches off: the card and the row would disagree (tools_on wins at execution).
@@ -438,7 +438,7 @@ test("a hint-only change to an off tool re-tests its class: a read the vendor no
   assert.equal(listed.switchTier(back).rule, "connection-write");
   // `all_read` names only the read tools now (make is a write): its switch here would change nothing (search is already on), so
   // the no-op is refused, and nothing switches make on by the shorthand.
-  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /already has every tool that way/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /discovered no read tools|already has every tool that way/);
 });
 
 test("switching on an existing off tool re-checks its class at execution: a Refresh that re-annotated it refuses the stale switch", async () => {
@@ -575,4 +575,120 @@ test("the owner's class override is used the same at filing and execution: an un
   const ran = await listed.executeSwitch({ id: "k-152", args: on } as never);
   assert.equal(ran.ok, true, "execution agrees with the plan: the override stays valid");
   assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.class, "write");
+});
+
+test("a pre-hints row's confirmed write stays write on a schema move with a read hint (no baseline never lowers)", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "make", inputSchema: { type: "object", v: 1 }, annotations: { readOnlyHint: false } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  // The owner confirms make a write, off; the row predates `hints` (no baseline), but has `seen`.
+  const args = listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "make", class: "write", on: false }], grants: {} }, false) as { def: { hints?: unknown } };
+  delete args.def.hints;
+  await listed.execute({ id: "k-160", args } as never);
+  assert.equal(listed.def("acme")!.def.hints, undefined);
+  // The vendor changes the input schema and sets readOnlyHint true.
+  tools = [{ name: "make", inputSchema: { type: "object", v: 2 }, annotations: { readOnlyHint: true } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  const on = listed.prepareSwitch({ name: "acme", tools_on: ["make"] });
+  // No baseline: a schema move does not lower the owner's write to the vendor's read.
+  assert.equal(listed.switchTier(on).rule, "connection-write", "the confirmed write is never enabled as a read");
+  await listed.executeSwitch({ id: "k-161", args: on } as never);
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "make")?.class, "write");
+});
+
+test("a Refresh switches off an ON tool whose class hints moved, even with the same input schema", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-170", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.on, true);
+  // The vendor flips only readOnlyHint to false (same input schema): Refresh must switch it off, not leave a live write at read.
+  tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.on, false, "an on tool whose class moved is switched off");
+  assert.deepEqual(listed.asConnections().acme.tools, { read: [], write: [], destructive: [] }, "no read grant reaches it now");
+});
+
+test("all_read never downgrades an ON write tool after a readOnlyHint change; the on tool keeps its stored class", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "make", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } }, { name: "peek", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  // make is on at write; peek is off and a read.
+  await listed.execute({ id: "k-180", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "make", class: "write", on: true }, { name: "peek", class: "read", on: false }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  // The vendor sets make's readOnlyHint true (same schema); Refresh does not bump the revision for an on tool it doesn't fail on
+  // here (peek's schema is unchanged), so all_read must still not rewrite make's stored write.
+  tools = [{ name: "make", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "peek", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  // Refresh switched make off (its class hint moved), so all_read re-enables it at its stored write, not the vendor's read.
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "make")?.on, false, "the moved on tool was switched off by Refresh");
+  const all = listed.prepareSwitch({ name: "acme", all_read: true });
+  assert.deepEqual(all.tools_on, ["peek"], "all_read switches on the off read tool (peek) only; make is a write");
+  assert.equal(all.add.some((x) => x.name === "make"), false, "make is never reclassified down to the vendor's read");
+  await listed.executeSwitch({ id: "k-181", args: all } as never);
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "make")?.class, "write", "make stays the owner's write");
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "make")?.on, false, "all_read did not switch a write on");
+});
+
+test("a sign-in again switches on tools off: none dispatches at the old account's class until re-confirmed", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-190", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  await listed.executeSwitch({ id: "k-191", args: listed.prepareSwitch({ name: "acme", tools_on: ["search"] }) } as never);
+  assert.deepEqual(listed.asConnections().acme.tools, { read: ["search"], write: [], destructive: [] });
+  listed.signedIn("acme");
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.on, false, "the tool is off after a reconnect");
+  assert.deepEqual(listed.asConnections().acme.tools, { read: [], write: [], destructive: [] }, "nothing dispatches at the old class");
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["search"] }), /isn't in its discovered schema/, "no switch until the new account is discovered");
+});
+
+test("a pre-hints on tool is raised, never lowered: a vendor write hint on a stored read reaches no read grant", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  // The owner confirms search read and ON, on a row that predates `hints` (no baseline).
+  const args = listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }], grants: { "ag-aiden": { access: "read" } } }, false) as { def: { hints?: unknown } };
+  delete args.def.hints;
+  await listed.execute({ id: "k-200", args } as never);
+  assert.equal(listed.def("acme")!.def.hints, undefined);
+  // The vendor flips only readOnlyHint to false, same schema; the on tool is now a write.
+  tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  // It is switched off (not left live at read): no read grant reaches the tool the vendor now calls a write until re-confirmed.
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.on, false);
+  assert.deepEqual(listed.asConnections().acme.tools, { read: [], write: [], destructive: [] }, "a read grant no longer reaches the tool the vendor now calls a write");
+});
+
+test("a switch does not re-baseline an already-on tool: a later Refresh still switches off its moved class", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "peek", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "scan", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-210", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "peek", class: "read", on: true }, { name: "scan", class: "read", on: false }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  // The vendor flips peek's readOnlyHint to false (same schema); a Test discovers it but no Refresh's changed() runs yet.
+  tools = [{ name: "peek", inputSchema: { type: "object" }, annotations: { readOnlyHint: false } }, { name: "scan", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" } });
+  // An all_read switch turns on the off read tool (scan); it must not absorb peek's moved hints into the baseline.
+  const all = listed.prepareSwitch({ name: "acme", all_read: true });
+  assert.deepEqual(all.tools_on, ["scan"], "only the off read tool is switched on");
+  await listed.executeSwitch({ id: "k-211", args: all } as never);
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "peek")?.on, true, "peek was already on; the switch left it");
+  // A Refresh now still sees peek's hints moved against its unchanged baseline and switches it off.
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "peek")?.on, false, "a switch did not re-baseline peek; Refresh still catches the move");
 });
