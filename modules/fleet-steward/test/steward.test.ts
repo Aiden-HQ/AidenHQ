@@ -260,21 +260,34 @@ test("notices (the Steward's checks, and the owner's two lines) are marked told 
   // A dispatch stall whose notice failed is told on the next check, then once.
   const k2 = kvOf(), sent = [];
   let fail = true;
-  const kernel = { call: async () => ({ waiting: { count: 2, oldest_at: minsAgo(20), oldest_cause: "x", reasons: [{ reason: "capacity", count: 1 }, { reason: null, count: 1 }] }, last_started_at: minsAgo(20) }) };
+  const kernel = { call: async () => ({ waiting: { count: 2, oldest_at: minsAgo(30), oldest_cause: "y", oldest_unheld_at: minsAgo(20), reasons: [{ reason: "capacity", count: 1 }, { reason: null, count: 1 }], last_pass: { at: minsAgo(1), duration_ms: 42_000, claimed: 5, startable_left: 2 } }, last_started_at: minsAgo(20) }) };
   const c = checks({ kernel, kv: k2, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner: async (t) => { if (fail) throw new Error("503"); sent.push(t); }, now: () => NOW });
   await c.dispatch();
   fail = false;
   await c.dispatch();
   await c.dispatch();
   assert.equal(sent.length, 1);
-  // The page names why each held wake waits, from the kernel's reasons: a `job.held` reason, and a wake no pass claimed.
-  assert.match(sent[0], /2 wakes wait \(oldest: x\); held: 1 capacity, 1 no claim recorded\./);
+  // The page names why each held wake waits, from the kernel's reasons: a `job.held` reason, a wake no pass claimed, and the
+  // last pass' duration and what it left startable.
+  assert.match(sent[0], /2 wakes wait \(oldest: y\); held: 1 capacity, 1 no claim recorded; the last pass took 1 min and left 2 startable wakes unclaimed\./);
   // A wake a dispatcher claimed but admission never recorded a hold for is not "never claimed": it says so on its own.
   const k2b = kvOf(), sent2 = [];
-  const claimedKernel = { call: async () => ({ waiting: { count: 1, oldest_at: minsAgo(20), oldest_cause: "x", reasons: [{ reason: null, count: 1, claimed: true }] }, last_started_at: minsAgo(20) }) };
+  const claimedKernel = { call: async () => ({ waiting: { count: 1, oldest_at: minsAgo(20), oldest_cause: "x", oldest_unheld_at: minsAgo(20), reasons: [{ reason: null, count: 1, claimed: true }], last_pass: null }, last_started_at: minsAgo(20) }) };
   const c2 = checks({ kernel: claimedKernel, kv: k2b, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner: async (t) => void sent2.push(t), now: () => NOW });
+  // A lease-expired wake with no recorded hold is `claimed: true`: no pass's hold explains it, so it can page, and the text says so.
   await c2.dispatch();
-  assert.match(sent2[0], /1 wake wait \(oldest: x\); held: 1 claimed, no hold recorded\./);
+  assert.match(sent2[0], /1 wake wait \(oldest: x\); held: 1 claimed, no hold recorded; no pass recorded\./);
+  // An empty waiting set, or one that is entirely a recorded hold, is not a stall: no page (the kernel already excludes wakes no
+  // pass can take, and max_parallel/spend_cap/provider_paused hold the rest).
+  for (const waiting of [
+    { count: 0, oldest_at: null, oldest_cause: null, oldest_unheld_at: null, reasons: [], last_pass: null },
+    { count: 4, oldest_at: minsAgo(20), oldest_cause: "x", oldest_unheld_at: null, reasons: [{ reason: "max_parallel", count: 2 }, { reason: "spend_cap", count: 1 }, { reason: "provider_paused", count: 1 }], last_pass: { at: minsAgo(1), duration_ms: 10, claimed: 0, startable_left: 0 } },
+  ]) {
+    const k2c = kvOf(), sent3 = [];
+    const c3 = checks({ kernel: { call: async () => ({ waiting, last_started_at: minsAgo(20) }) }, kv: k2c, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner: async (t) => void sent3.push(t), now: () => NOW });
+    assert.deepEqual(await c3.dispatch(), [], "not a stall");
+    assert.deepEqual(sent3, [], "no page");
+  }
   // The unreachable-Steward notice, and unfiled recoveries beyond 20 are kept.
   const k3 = kvOf(), msgs = [];
   const old = new Date(NOW - 2 * 86_400_000).toISOString();
@@ -996,8 +1009,8 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
     const c = checks({ kernel: kernel(waiting, last), kv, apps: async () => [], alerts: async () => [], openKeys: () => ["dispatch:stalled"], owner, now: () => at(m).getTime() });
     return c.dispatch();
   };
-  const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment", reasons: [{ reason: "capacity", count: 2 }, { reason: null, count: 1 }] };
-  const healthy = { count: 0, oldest_at: null, oldest_cause: null };
+  const stalled = { count: 3, oldest_at: minsAgo(40), oldest_cause: "comment", oldest_unheld_at: minsAgo(40), reasons: [{ reason: "capacity", count: 2 }, { reason: null, count: 1 }], last_pass: { at: minsAgo(1), duration_ms: 900_000, claimed: 4, startable_left: 3 } };
+  const healthy = { count: 0, oldest_at: null, oldest_cause: null, oldest_unheld_at: null };
   await run(stalled, ago(2), 0);
   await run(stalled, ago(2), 60); // an hour into the same stall
   await run(stalled, ago(2), 120); // two hours in
@@ -1013,7 +1026,7 @@ test("dispatch pages once per incident: no retrigger on a blip inside a longer s
   // or the router drops the page as a duplicate inside its hour and `announce` records it as told.
   await run(stalled, ago(2), 220);
   assert.equal(sent.length, 2, "a new incident after a real recovery pages again");
-  assert.match(sent[0], /3 wakes wait \(oldest: comment\); held: 2 capacity, 1 no claim recorded\./);
+  assert.match(sent[0], /3 wakes wait \(oldest: comment\); held: 2 capacity, 1 no claim recorded; the last pass took 15 min and left 3 startable wakes unclaimed\./);
   assert.equal(keys.length, 2, "two incidents, two pages");
   assert.notEqual(keys[0], keys[1], "each episode has its own router dedupe key, even when the oldest waiting wake is unchanged");
 });

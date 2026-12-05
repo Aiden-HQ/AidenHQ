@@ -10,7 +10,8 @@ test("a wake notice during a live run is passed to that run as a notice; no seco
   const comments = [], inputs = [], started = [], jobs = new Map();
   const inbox = [{ key: "issue:t1:1", task: "t1", agent: "eng", cause: "assigned", at: Date.now() }];
   const kernel = {
-    claim: async () => inbox.splice(0),
+    claim: async () => ({ wakes: inbox.splice(0), left: [] }),
+    fact: async () => {},
     drop: async () => {},
     task: async () => task,
     children: async () => [],

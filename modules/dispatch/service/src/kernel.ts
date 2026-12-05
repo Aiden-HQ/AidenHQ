@@ -7,6 +7,8 @@ import { requesterOfListed } from "@aidenhq/sdk/requested-parent";
 
 /** An inbox row the module claimed (kernel wakes.ts); `live_job`: a comment for that running job. */
 export interface Wake { key: string; task: string; agent: string; cause: string; at: number; live_job?: string }
+/** A startable row a pass did not take: another starter holds its task, no joined dispatcher runs its agent, or the batch filled. */
+export interface Left { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }
 /** A job as the kernel shows it (jobs.ts JobView, the fields dispatch reads). */
 /** `refused`, and a coded refusal's rule code with the kind asked for and that kind's module (kernel/src/jobs.ts JobView. `refusedKind` is the kind, not the module: another of the module's kinds could return the same code). */
 export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
@@ -15,8 +17,8 @@ export interface JobView { id: string; task: string; agent: string; state: strin
 export interface Down { connection: string; module: string; cause: string; account?: string; since: string }
 
 export interface Kernel {
-  /** Rows to run; `waitS`: the kernel holds the call up to that many seconds until it has some. */
-  claim(limit: number, waitS?: number): Promise<Wake[]>;
+  /** Rows to run and the startable ones left, with why; `waitS`: the kernel holds the call up to that many seconds until it has some. */
+  claim(limit: number, waitS?: number): Promise<{ wakes: Wake[]; left: Left[] }>;
   drop(key: string, why: string): Promise<void>;
   task(id: string): Promise<Issue>;
   /** A task's comments, oldest first: the newest 200, or with `after` (a comment id; "" for the first) up to 500 from there on. */
@@ -51,6 +53,8 @@ export interface Kernel {
   children(parent: string, company: string): Promise<Issue[]>;
   /** A labelled wake notice on a task (role kernel.wake): it wakes the task's agent, as a module's words. `id`: the producer's own key, so a retry after a lost answer files it once. */
   wake(task: string, text: string, id?: string): Promise<void>;
+  /** One fact into the kernel's log (POST /v1/facts): the module declares its types in module.yaml. */
+  fact(f: { type: string; subject: string; version: string; at: string; task?: string; data?: Record<string, unknown> }): Promise<void>;
   /** A scheduled wake for `agent` (default: the task's assignee) at `at` (role kernel.wake; once per `id`): a run that stopped is tried again. */
   schedule(b: { task: string; agent?: string; at: number; cause: string; id: string }): Promise<void>;
   /** A task of this module's fixed text for an agent (role kernel.tasks), once per source; 409 when it is paused or gone. */
@@ -76,7 +80,7 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
   const { call } = kernelClient(url, token, { fetcher });
   const e = encodeURIComponent;
   return {
-    claim: async (limit, waitS = 0) => (await call("POST", `/v1/wakes/claim${waitS ? `?wait=${waitS}` : ""}`, { limit })).wakes ?? [],
+    claim: async (limit, waitS = 0) => { const r = await call("POST", `/v1/wakes/claim${waitS ? `?wait=${waitS}` : ""}`, { limit }); return { wakes: r.wakes ?? [], left: r.left ?? [] }; },
     drop: async (key, why) => void (await call("POST", `/v1/wakes/${e(key)}/drop`, { why })),
     task: (id) => call("GET", `/v1/cp/read/api/issues/${e(id)}`),
     comments: async (task, after) => (after === undefined
@@ -114,6 +118,8 @@ export function createKernel(url: string, token: string, fetcher: typeof fetch =
     },
     wake: async (task, text, id) => void (await call("POST", "/v1/wakes", { task, text, ...(id ? { id } : {}) })),
     schedule: async (b) => void (await call("POST", "/v1/wakes", b)),
+    /** A fact the kernel's log takes from this module (POST /v1/facts: the module declares each type in module.yaml). */
+    fact: async (f) => void (await call("POST", "/v1/facts", { facts: [f] })),
     fileTask: async (b) => await call("POST", "/v1/tasks", b),
     commentTask: async (task, body) => Boolean((await call("POST", `/v1/tasks/${e(task)}/comment`, { body }))?.comment),
     settleRoute: async (b) => await call("POST", "/v1/escalate", b),

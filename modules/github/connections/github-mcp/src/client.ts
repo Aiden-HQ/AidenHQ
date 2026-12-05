@@ -214,8 +214,15 @@ type Pace = {
   lastWriteEnd: number;
   writeTail: Promise<unknown>;
   hour: { at: number; writes: number };
+  /** Background reads on the wire (see READ_SLOTS) and those waiting for a slot. */
+  reading: number;
+  readQueue: (() => void)[];
 };
-const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 } });
+const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 }, reading: 0, readQueue: [] });
+/** Background reads in flight per identity: the warehouse sync reads repos side by side, and GitHub's secondary limit counts concurrent requests (its guidance: few). Interactive calls never wait for a slot. */
+const READ_SLOTS = 8;
+/** The slot passes straight to the next waiting read, so `reading` only drops when nobody waits. */
+const release = (p: Pace) => { const next = p.readQueue.shift(); if (next) next(); else p.reading--; };
 type Sleep = (ms: number) => Promise<void>;
 type Timer = (ms: number, fire: () => void) => () => void;
 
@@ -344,7 +351,10 @@ export function createAccess(o: {
     const limit = Number(res.headers.get("x-ratelimit-limit"));
     const reset = Number(res.headers.get("x-ratelimit-reset"));
     if (Number.isFinite(remaining) && Number.isFinite(limit) && limit > 0 && Number.isFinite(reset)) {
-      p.rates.set(res.headers.get("x-ratelimit-resource") ?? "core", { remaining, limit, reset: reset * 1000 });
+      // Reads in flight answer out of order: within one window the lowest count seen stands, so a late, older answer can't reopen the reserve.
+      const key = res.headers.get("x-ratelimit-resource") ?? "core";
+      const prev = p.rates.get(key);
+      p.rates.set(key, { remaining: prev && prev.reset === reset * 1000 ? Math.min(prev.remaining, remaining) : remaining, limit, reset: reset * 1000 });
     }
   }
 
@@ -578,21 +588,40 @@ export function createAccess(o: {
     const sentFor = signInScopes();
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
-    const res = await fetchImpl(`${API}${path}`, {
-      method,
-      signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
-      headers: { authorization: `Bearer ${t}`, accept: accept ?? "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(etag ? { "if-none-match": etag } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
-    if (createsContent(method, path, body)) {
-      // Counted as sent, per identity: how much of the owner's write limit the App takes off it.
-      if (now() - p.hour.at >= 3_600_000) p.hour = { at: now(), writes: 0 };
-      p.hour.writes++;
-      o.log?.("github write", { identity: as ? "app" : "owner", key: as?.key ?? "owner", method, path: path.replace(/[0-9a-f]{40}/g, ":sha").replace(/\/[0-9]+/g, "/:n").split("?")[0], status: res.status, writes_this_hour: p.hour.writes });
+    const slot = read && background && caller !== "feed";
+    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go) => p.readQueue.push(go));
+    else if (slot) p.reading++;
+    // The token above was taken before the wait: another account signing in meanwhile must not have this read sent with the old one.
+    if (slot && signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
+      release(p);
+      throw new GitHubSignInChanged("the GitHub sign-in changed while a read waited for a slot");
     }
-    observe(p, res, sentFor);
-    count(caller, as, resource, res.status);
-    const text = await res.text();
+    // A response that came in while this read waited may have used up the reserve or set a hold: the read is admitted again, not sent.
+    if (slot && admissionUntil(p, resource, background, false)) {
+      release(p);
+      return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since ?? signedInAt, failures);
+    }
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetchImpl(`${API}${path}`, {
+        method,
+        signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+        headers: { authorization: `Bearer ${t}`, accept: accept ?? "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(etag ? { "if-none-match": etag } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      observe(p, res, sentFor);
+      count(caller, as, resource, res.status);
+      if (createsContent(method, path, body)) {
+        // Counted as sent, per identity: how much of the owner's write limit the App takes off it.
+        if (now() - p.hour.at >= 3_600_000) p.hour = { at: now(), writes: 0 };
+        p.hour.writes++;
+        o.log?.("github write", { identity: as ? "app" : "owner", key: as?.key ?? "owner", method, path: path.replace(/[0-9a-f]{40}/g, ":sha").replace(/\/[0-9]+/g, "/:n").split("?")[0], status: res.status, writes_this_hour: p.hour.writes });
+      }
+      text = await res.text();
+    } finally {
+      if (slot) release(p);
+    }
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : {}; } catch { /* ignore: a non-JSON answer (a diff, a log) stays text */ }
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }

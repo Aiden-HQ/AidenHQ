@@ -190,6 +190,9 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   const noticed = new Set<string>();
   // A wake the kernel handed back (no computer free, the launcher unreachable).
   const deferred = backoff(DEFER);
+  // A pass's own sequence, so two ticks in one millisecond never share a fact version (its id), and when the last one was
+  // recorded: an idle tick writes a fact only every few minutes, so a quiet instance doesn't fill the fact log by ticking.
+  let passes = 0, lastPassAt = 0;
 
   /**
    * After a run of an agent's task ends, whoever asked hears what it needs: a task left blocked, with the run's reply as the reason;
@@ -562,13 +565,17 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       // follows once more first, so a job that ended during the hold has its outcome posted before a wake starts the next job.
       // The claim is issued only after that follow: a follow that throws stops the tick before anything is claimed, so no wake
       // is left leased for a tick that never handles it. A claim the kernel refuses gives its rows back on its own lease.
+      const began = now();
       await follow();
       await routines.sweep(async () => Object.keys(await kernel.directory()));
-      const claimed = await kernel.claim(20, waitS);
+      const pass = await kernel.claim(20, waitS);
+      const claimed = pass.wakes;
       // A claim that brought wakes follows once more first (so a job that ended during the hold has its outcome posted before a
       // wake starts the next job). That follow is best-effort: a failure there must not abandon the wakes just claimed — they
       // are handled below, and the next tick follows again.
       if (claimed.length) await follow().catch((e: Error) => log("follow after claim failed", { err: e.message }));
+      // The pass as a fact (work.ts `waiting.last_pass`): its duration, what it took and the startable wakes it left (another
+      // starter on the task, an agent no dispatcher runs), so a stall can name a slow pass rather than read one as no pass.
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
       for (const w of claimed) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
@@ -596,6 +603,19 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
           await gone();
         });
+      }
+      // The whole pass as a fact (work.ts `waiting.last_pass`): from the tick's start through handling its wakes, its duration,
+      // what it claimed and the startable wakes it left (another starter on the task, an agent no dispatcher runs, a filled
+      // batch). Sent without waiting, so a slow kernel write never delays the next tick. A tick that claimed work writes, and so
+      // does one at least every five minutes: leftovers alone are throttled like an idle tick, because a wake no pass can take
+      // (an agent whose grant was removed) comes back on every tick and would otherwise fill the fact log's bounded window.
+      const ended = now(), elapsed = ended - began;
+      if (claimed.length || ended - lastPassAt >= 5 * 60_000) {
+        lastPassAt = ended;
+        void kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
+          duration_ms: elapsed, claimed: claimed.length, startable_left: pass.left.length,
+          left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length, "batch-full": pass.left.filter((w) => w.reason === "batch-full").length },
+        } }).catch((e: Error) => log("dispatch pass not recorded", { err: e.message }));
       }
     },
   };

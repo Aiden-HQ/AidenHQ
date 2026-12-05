@@ -9,7 +9,8 @@ function fake({ jobs = [], directory = {} } = {}) {
   const task = { id: "t1", identifier: "WOR-1", title: "Watch acme/widgets#1", description: "When it merges, merge #2.", status: "in_progress", assigneeAgentId: "ses", createdByUserId: "u1" };
   const k = { inbox: [], wakes: [], dropped: [], started: [], stopped: [], scheduled: [] };
   k.kernel = {
-    claim: async () => k.inbox.splice(0),
+    claim: async () => ({ wakes: k.inbox.splice(0), left: [] }),
+    fact: async () => {},
     drop: async (key, why) => void k.dropped.push({ key, why }),
     task: async () => task,
     children: async () => [],
