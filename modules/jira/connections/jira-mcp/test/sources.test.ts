@@ -306,8 +306,9 @@ it("src_jira changelog: the queue key carries the issue read revision, so rows s
   } as unknown as SourceStore;
   const json = (o: unknown) => ({ content: [{ type: "text", text: JSON.stringify(o) }] });
   const call = async (tool: string, args: Record<string, any>) =>
-    args.view === "evidence" ? json({ issues: [], isLast: true }) : tool === "searchJiraIssuesUsingJql" ? json({ issues: [], isLast: true }) : json({ values: [], isLast: true });
+    args.view === "evidence" ? json({ issues: [], isLast: true }) : tool === "searchJiraIssuesUsingJql" ? json({ issues: [{ key: "PRJ-1", fields: { summary: "s", project: { key: "PRJ" }, resolution: { name: "Done" }, updated: "2026-11-10T10:00:00.000Z" } }], isLast: true }) : json({ values: [], isLast: true });
   await syncChangelogs(store, call, "https://acme.atlassian.net", Date.now(), 60_000, undefined, 0);
+  expect(writes.find((w) => w.table === "issue")!.row).toMatchObject({ key: "PRJ-1", resolution: "Done" });
   expect(asked).toMatch(/^rev\d+,/);
   expect(writes.find((w) => w.table === "issue_changelog_sync")!.row.fields_key).toBe(asked);
 });
