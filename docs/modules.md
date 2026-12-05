@@ -130,6 +130,21 @@ reopen never runs, so a card its delegator has closed stays closed. A closed or 
 Use it to keep a card the module already opened current — a module that dedupes its escalations by episode posts the newest
 reason here instead of filing a second card.
 
+## `POST /v1/wakes/claim` — the rows to run, and what the pass left
+
+Grant: `kernel.jobs`.
+
+```json
+{ "wakes": [ { "key": "comment:c1", "task": "…", "agent": "…", "cause": "comment" } ],
+  "left": [ { "key": "comment:c2", "task": "…", "agent": "…", "cause": "comment", "reason": "task-started" } ] }
+```
+
+`wakes` is what this dispatch pass claimed (held for its lease). `left` lists the startable rows it did not take and why:
+`task-started` (another starter holds the task, so the row waits for the job that starter brings), `undispatched` (the
+module runs no agent of that name), or `batch-full` (the row was within the pass's `limit`, which was already reached — it
+is runnable work the next pass takes, not a blocked wake). `/v1/work`'s `waiting` counts its set by this same rule, so a
+row a pass cannot take is never shown as waiting work.
+
 ## `GET /v1/wakes/pending?task=<task>` — is a wake still waiting for a task?
 
 Grant: `kernel.jobs`.

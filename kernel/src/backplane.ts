@@ -1260,7 +1260,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const waitMs = Math.min(Math.max(Number(new URLSearchParams(q ?? "").get("wait")) || 0, 0), 25) * 1000;
           const gone = new AbortController();
           res.on("close", () => gone.abort());
-          return send(res, 200, { wakes: await wakes.claimWait(w.module!, Math.min(Math.max(Number(b.limit) || 20, 1), 100), waitMs, gone.signal) });
+          const pass = await wakes.claimWait(w.module!, Math.min(Math.max(Number(b.limit) || 20, 1), 100), waitMs, gone.signal);
+          return send(res, 200, { wakes: pass.claimed, left: pass.left });
         }
         if (hit.path === "/v1/routines/cancel") {
           const r = await wakes.cancelRoutineRun(w.module!, b).catch((e: { name?: string; status?: number; code?: string; message: string }) => {

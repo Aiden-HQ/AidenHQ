@@ -144,6 +144,34 @@ test("claims are exclusive; a claimed row with no job comes back after its lease
   assert.deepEqual(w.facts.forTask("t5").filter((f) => f.subject === "wake:comment:c5" && f.type === "wake.bound").map((f) => f.data.job), ["j-5"], "its end is a fact: bound to the live job");
 });
 
+test("a pass reports the startable wakes it left: an undispatched agent's, and a task's second wake behind its starter", async () => {
+  const w = world();
+  w.join(OTHER);
+  w.issue("t1");
+  w.issue("t2");
+  await w.wakes.poll();
+  // t1 gets a second startable wake: its first starts the job, this one waits for that job.
+  w.tick();
+  w.comment("t1", "c1");
+  await w.wakes.event({ issueId: "t1" });
+  // A third agent no dispatcher runs, with a due wake of its own.
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state) VALUES ('comment:c9', 't9', 'ghost', 'comment', ?, 'open')").run(w.tick());
+  const pass = w.wakes.claimPass("dispatch");
+  assert.deepEqual(pass.claimed.map((x) => x.task).sort(), ["t1", "t2"]);
+  assert.deepEqual(pass.left.map((x) => [x.task, x.reason]).sort(), [["t1", "task-started"], ["t9", "undispatched"]]);
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the module API still answers the claimed wakes alone");
+});
+
+test("a pass that fills its batch names the startable wakes past the limit, rather than reading as having left none", async () => {
+  const w = world();
+  for (const id of ["t1", "t2", "t3"]) w.issue(id);
+  await w.wakes.poll();
+  const pass = w.wakes.claimPass("dispatch", 2);
+  assert.equal(pass.claimed.length, 2, "the batch limit is the pass's slot count");
+  assert.deepEqual(pass.left, [{ key: pass.left[0].key, task: pass.left[0].task, agent: AGENT, cause: pass.left[0].cause, reason: "batch-full" }], "the third due wake is left because the batch filled");
+  assert.equal(pass.left.length, 1);
+});
+
 test("a comment a later job consumed ends bound to that job, so task state never reads it as still waiting", async () => {
   const w = world();
   w.issue("t30", { status: "in_progress" });
@@ -1068,5 +1096,5 @@ test("a held claim returns when a wake opens, without waiting out its wait", asy
   await w.wakes.poll();
   const got = await Promise.race([held, slow]);
   assert.notEqual(got, "timed out");
-  assert.equal((got as unknown[]).length, 1);
+  assert.equal((got as { claimed: unknown[] }).claimed.length, 1);
 });

@@ -22,7 +22,7 @@ The `facts` table in `kernel/src/facts.ts` (`kernel.db`) is the log. Kernel writ
 |---|---|
 | `seq` | ingestion order, for incremental readers |
 | `id` | `<type>:<subject>:<version>`; a duplicate delivery, a poll seeing the same change, or a re-run backfill records once |
-| `type` | namespaced, past tense: `task.*`, `wake.*`, `job.*`, `record.*`, `check.ended`, `deploy.applied`, `pr.*`, `work.waiting`, ... |
+| `type` | namespaced, past tense: `task.*`, `wake.*`, `job.*`, `record.*`, `check.ended`, `deploy.applied`, `pr.*`, `work.waiting`, `dispatch.pass`, ... |
 | `subject` | `task:<uuid>`, `job:<id>`, `record:<id>`, `pr:<owner/repo>#<n>` (CI per head `...@<head>`), `issue:<owner/repo>#<n>`, `deploy:<generation>`; PR and issue subjects lowercase |
 | `task` | the Paperclip task uuid, the main join key |
 | `at` / `seen_at` | when it happened at the source (UTC `Z`) / when the kernel recorded it |

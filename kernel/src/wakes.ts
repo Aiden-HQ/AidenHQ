@@ -57,6 +57,21 @@ CREATE TABLE IF NOT EXISTS wake_first (task TEXT PRIMARY KEY, at INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS wake_cursor (company TEXT PRIMARY KEY, since TEXT NOT NULL, floor INTEGER NOT NULL, full_at INTEGER NOT NULL DEFAULT 0, after TEXT, after_at INTEGER);`;
 /** What a decision was made from (team_routes.snapshot): the learning loop replays it with other weights or repos (routing-tune.ts). */
 export type RouteSnapshot = { weights: Weights; candidates: Candidate[] };
+/**
+ * The rows a pass can start now, in claim's order: open and due, or a claim whose lease ran out with no job. `claimPass` and
+ * `/v1/work`'s waiting set read this one query, so the two can't disagree on what is startable. Priority (a summon's task
+ * first) is applied by the caller: it changes which task goes first, never which rows are startable.
+ */
+export function startableWakes(db: DatabaseSync, t: number): (Wake & { claimed: number })[] {
+  return db.prepare(`SELECT *, state = 'claimed' AS claimed FROM wakes
+      WHERE (state = 'open' AND (until IS NULL OR until <= ?)) OR (state = 'claimed' AND job IS NULL AND until <= ?)
+      ORDER BY state = 'claimed', at, key`).all(t, t) as unknown as (Wake & { claimed: number })[];
+}
+/** The tasks whose starter a dispatcher is holding right now (claimed, no job, still leased): a later wake of theirs waits for it. */
+export function leasedTasks(db: DatabaseSync, t: number): Set<string> {
+  return new Set((db.prepare("SELECT DISTINCT task FROM wakes WHERE state = 'claimed' AND job IS NULL AND until > ?").all(t) as { task: string }[]).map((r) => r.task));
+}
+
 /** A grants-table entry as the router reads it (compile's grantEntry): a team record lists its members; a member names its record. */
 type TeamGrant = { key?: string; max_parallel?: number; team?: { name: string; members: string[]; weights?: Partial<Weights> }; member_of?: string; repos?: string[] };
 
@@ -1181,11 +1196,24 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
      * re-leased ones, so wakes that keep failing can never fill every slot and starve a new one.
      */
     claim(module: string, limit = 20): (Wake & { live_job?: string })[] {
+      return this.claimPass(module, limit).claimed;
+    },
+    /**
+     * `claim`'s one implementation, with the startable rows it did not take and why (`undispatched`: this module runs no agent of
+     * that name; `task-started`: another starter holds the task; `batch-full`: the pass's limit was already reached). `/v1/work`
+     * counts its waiting set from the same rule (`polls` plus one starter per task), and dispatch records the leftovers beside the
+     * pass.
+     */
+    claimPass(module: string, limit = 20): { claimed: (Wake & { live_job?: string })[]; left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }[] } {
       const t = now();
       db.exec("BEGIN IMMEDIATE");
       try {
         q("INSERT OR IGNORE INTO wake_dispatchers (module, since) VALUES (?, ?)").run(module, t);
-        const rows = (q("SELECT * FROM wakes WHERE ((state = 'open' AND (until IS NULL OR until <= ?)) OR (state = 'claimed' AND job IS NULL AND claimed_by = ? AND until <= ?)) ORDER BY state = 'claimed', EXISTS (SELECT 1 FROM wake_first f WHERE f.task = wakes.task AND f.at > ?) DESC, at, key").all(t, module, t, t - 86_400_000) as unknown as Wake[]).filter((w) => dispatches.may(module, w.agent));
+        // A re-leased row is one this module claimed before its lease ran out; another module's live lease is not this pass's.
+        const summon = new Set((q("SELECT task FROM wake_first WHERE at > ?").all(t - 86_400_000) as { task: string }[]).map((r) => r.task));
+        const rows = startableWakes(db, t)
+          .filter((w) => w.state === "open" || w.claimed_by === module)
+          .sort((a, b) => Number(a.state === "claimed") - Number(b.state === "claimed") || Number(summon.has(b.task)) - Number(summon.has(a.task)) || a.at - b.at || a.key.localeCompare(b.key));
         // Every end has its fact (else task state reads the wake as still pending or held): dropped, or done by the job that consumed it.
         const set = (w: Wake, end: { dropped: string } | { done: string; job: string }) => {
           const state = "job" in end ? "done" : "dropped";
@@ -1195,9 +1223,14 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
         };
         const take = { run: (module: string, until: number, key: string) => q("UPDATE wakes SET state = 'claimed', claimed_by = ?, until = ?, claimed_at = ? WHERE key = ?").run(module, until, t, key) };
         const out: (Wake & { live_job?: string })[] = [];
+        const left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }[] = [];
         const started = new Set<string>();
         for (const w of rows) {
-          if (out.length >= limit) break;
+          // Every row is classified before the batch limit is applied, so a full pass names what it left and why, never reading
+          // as "nothing left" just because the batch filled, and never mislabelling a row another rule would skip.
+          const full = () => out.length >= limit;
+          const hold = () => left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "task-started" });
+          if (!dispatches.may(module, w.agent)) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "undispatched" }); continue; }
           if (grants()[w.agent]?.team) { set(w, { dropped: "a team record never runs: its tasks go to a member" }); continue; }
           const live = liveJob(w.task);
           const comment = w.cause === "comment";
@@ -1207,7 +1240,8 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
             // them as wake notices), whenever they fell due: a session's prompt carries only the wake that started it.
             // Only the task's own agent's wake: a timer set for another agent waits (admission's assignee check), never read as this job's.
             const session = live.profile === "session" && live.agent === w.agent;
-            if (!comment && !session) continue;
+            if (!comment && !session) { hold(); continue; }
+            if (full()) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "batch-full" }); continue; }
             if (comment && w.at < live.at) set(w, { done: `before the live job ${live.id} was claimed`, job: live.id });
             else { take.run(module, t + LEASE_MS, w.key); out.push({ ...w, state: "claimed", claimed_by: module, until: t + LEASE_MS, live_job: live.id }); }
             continue;
@@ -1220,13 +1254,15 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
           // One starter per task: a pending one (claimed, no job yet, still leased) or the first here.
           const pending = q("SELECT key FROM wakes WHERE task = ? AND state = 'claimed' AND job IS NULL AND until > ? AND key != ?").get(w.task, t, w.key) as { key: string } | undefined;
           // Others stay open: the job the starter brings consumes them (older than its claim); a starter dropped without a job doesn't.
-          if (started.has(w.task) || pending) continue;
+          if (started.has(w.task) || pending) { hold(); continue; }
+          // Past the limit, this row is runnable work the next pass takes: the one reason a full batch leaves behind.
+          if (full()) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "batch-full" }); continue; }
           started.add(w.task);
           take.run(module, t + LEASE_MS, w.key);
           out.push({ ...w, state: "claimed", claimed_by: module, until: t + LEASE_MS });
         }
         db.exec("COMMIT");
-        return out;
+        return { claimed: out, left };
       } catch (e) {
         db.exec("ROLLBACK");
         throw e;
@@ -1241,10 +1277,10 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     async claimWait(module: string, limit: number, waitMs: number, signal?: AbortSignal) {
       const end = now() + waitMs;
       for (;;) {
-        if (signal?.aborted) return [];
-        const rows = this.claim(module, limit);
+        if (signal?.aborted) return { claimed: [], left: [] };
+        const pass = this.claimPass(module, limit);
         const t = now();
-        if (rows.length || t >= end) return rows;
+        if (pass.claimed.length || t >= end) return pass;
         const next = (q("SELECT MIN(until) AS u FROM wakes WHERE until > ? AND state IN ('open', 'claimed')").get(t) as { u: number | null }).u;
         await new Promise<void>((res) => {
           const done = () => { clearTimeout(timer); bells.delete(done); signal?.removeEventListener("abort", done); res(); };
@@ -1329,7 +1365,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
       q("DELETE FROM wake_first WHERE at < ?").run(now() - 86_400_000);
     },
     get: (key: string) => q("SELECT * FROM wakes WHERE key = ?").get(key) as unknown as Wake | undefined,
-    /** Whether a dispatcher that has joined runs this agent's wakes. */
+    /** Whether a dispatcher that has joined runs this agent's wakes (`claim`, pending, `/v1/work`'s waiting set). */
     polls: (agent: string) => polled().has(agent),
   };
 }
