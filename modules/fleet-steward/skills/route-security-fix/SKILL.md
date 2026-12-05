@@ -5,9 +5,8 @@ description: "Routes a `security`-labelled task from the security agent (`securi
 
 # Routing a security fix
 
-- **"Nothing to do"** (no registry tag clears a row yet): a `report`, never a `pr`. The security agent holds the parked follow-up
-  and re-checks it on an armed wait (its handbook, step 5): `task_route` the task `to: security-watch` with the floors, scan
-  rows and the registry tags checked, and log the routing.
+- **"Nothing to do"** (brief names a fallback): a `report`, never a `pr`. Check the brief holds the parked answer (floors and
+  scan rows, upstream's state with sources and date, the reopening signal); missing: comment for the security agent (`security-watch`); else close with one line.
 - **Product or instance change** (product repo, `modules/`, an image or version bump in compose or the registry):
   `task_delegate` to the Engineer, `deliverable` `pr` with the repo, exact change and done condition. An image's rubric:
   "`image-scan` ran to completion (not skipped) on the PR's head and reports no fixable high or critical CVE" (advisory, always

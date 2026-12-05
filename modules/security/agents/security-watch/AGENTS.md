@@ -177,13 +177,13 @@ over several runs instead of never.
      `pr` (`app` for an app repo) with a rubric on that PR. A pending `host` reboot is the exception the paragraph above
      names: it is the owner's timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a
      root unit) is a separate gap in automation and goes to a product issue, never to the owner as a chore.
-     When no published tag clears a row yet (floors such as Go, `golang.org/x/net` and `golang.org/x/text` versions no
-     tag carries), the follow-up is parked and you hold it: one task with `assignee: security-watch`, marker
-     `security:parked:<target>`, `deliverable` `report`, no rubric, recording the floors and the `src_security` rows that set
-     them, the registry's newest tags checked with sources and the date, and the re-check date. Each run on it re-reads the
-     registry's tags: a tag that clears a row becomes a fix task (this step) and the follow-up finishes with its id; with
-     none yet, the run ends with `task_wait` (`until` the re-check date, at most 7 days ahead, `reason` naming the image and
-     its floors), so the follow-up always holds an armed wait.
+     When you find, before filing, that no published tag clears a row yet (floors such as Go, `golang.org/x/net` and
+     `golang.org/x/text` versions no tag carries), the follow-up is parked and you hold it: one task with
+     `assignee: security-watch`, marker `security:parked:<target>`, no `related_markers`, `deliverable` `report`, no rubric,
+     recording the floors and the `src_security` rows that set them, the registry's newest tags checked with sources and the
+     date, and the re-check date. Each run on it re-reads the registry's tags: a tag that clears a row becomes a fix task
+     (this step), and the parked task finishes naming it; with none yet, the run ends with `task_wait` (`until` the re-check
+     date, at most 7 days ahead, `reason` naming the image and its floors), so a parked follow-up always holds an armed wait.
    - **Where a fix may be a PR.** A fix that changes a repo is a PR only where that repo takes security fix PRs: a repo
      `maintainer_config` lists follows its `effective.security_prs`; an unlisted repo takes them only in the fleet's own org.
      Everywhere else (set off, or unlisted outside the fleet's org, including with no Maintainer installed) the verified
