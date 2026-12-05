@@ -26,17 +26,22 @@ describe("reconnect routes", () => {
   const lan = createApp({ ...base, allowedHosts: ["aidenhq.local"], mode: "lan", lan: { url: "http://aidenhq.local" } });
   // A board with its own https address (BOARD_LAN_URL): a Web client returns to it, a Desktop one to loopback.
   const https = createApp({ ...base, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
+  // A public install reached at its IPv4 address: Google refuses an IP redirect host, so a Web client's callback is the sign-in name
+  // Caddy answers for it (signin-host.ts).
+  const ip = createApp({ ...base, allowedHosts: ["203.0.113.5"], mode: "lan", lan: { url: "https://203.0.113.5" } });
   let localBase = "";
   let lanBase = "";
   let httpsBase = "";
+  let ipBase = "";
   beforeAll(async () => {
-    for (const s of [local, lan, https]) await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    for (const s of [local, lan, https, ip]) await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
     localBase = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
     lanBase = `http://127.0.0.1:${(lan.address() as AddressInfo).port}`;
     httpsBase = `http://127.0.0.1:${(https.address() as AddressInfo).port}`;
+    ipBase = `http://127.0.0.1:${(ip.address() as AddressInfo).port}`;
   });
   afterAll(() => {
-    for (const s of [local, lan, https]) s.close();
+    for (const s of [local, lan, https, ip]) s.close();
   });
   const get = async (url: string, host: string, owner = true) => {
     const { request } = await import("node:http");
@@ -71,6 +76,12 @@ describe("reconnect routes", () => {
     const paste = await get(`${httpsBase}/google/connect?go=1&via=paste`, "board.example.ts.net");
     expect(paste.status).toBe(302);
     expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+  });
+
+  it("a public install at an IPv4 address uses the sign-in name a Web client can register (Google refuses an IP host)", async () => {
+    const go = await get(`${ipBase}/google/connect?go=1`, "203.0.113.5");
+    expect(go.status).toBe(302);
+    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://0-signin.203-0-113-5.sslip.io/google/callback" } });
   });
 
   it("with the organisation's Desktop app applied, even an https board keeps the loopback redirect", async () => {

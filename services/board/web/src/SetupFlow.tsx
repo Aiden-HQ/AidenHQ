@@ -190,9 +190,10 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
   const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && (launched || !fields.every((f) => flow.present[f.secret])));
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
   // Whether the sign-in returns to the board and finishes by itself: a Web client's callback (the flow's own `redirect_via` says
-  // so), or when this browser is the board's loopback, where even the loopback redirect lands on the board. A Desktop client's
-  // loopback redirect elsewhere ends on a page that can't load and is pasted back.
-  const returnsHere = flow.redirect_via === "callback" || loopbackBrowser();
+  // so), or when this browser is the board's loopback, where even the loopback redirect lands on the board. The organisation's app
+  // (the one-press path, or its applied app) is a Desktop client, so away from loopback it is pasted back whatever the flow says.
+  const orgDesktop = quick || viaOrg;
+  const returnsHere = loopbackBrowser() || (!orgDesktop && flow.redirect_via === "callback");
   const fill = (text: string) =>
     text
       .split("{board_url}").join(board.url)
@@ -333,7 +334,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
                 flow.signin ? (
                   <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
                 ) : connect === "/google/connect" ? (
-                  <GoogleButton word={`Connect ${flow.title}`} web={flow.redirect_via === "callback"} variant="primary" />
+                  <GoogleButton word={`Connect ${flow.title}`} variant="primary" />
                 ) : (
                   <a className="btn primary" href={connect}>Connect {flow.title}</a>
                 )

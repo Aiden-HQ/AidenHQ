@@ -11,8 +11,9 @@ contributes:
   # One Google app (an OAuth client) per Workspace, pasted on the board (#/setup/google): the owner's organisation's (modules/marketplace.json organisations fill the two fields),
   # a colleague's, or a new one. Connect Google is the board's own route (/google/connect), not a board.signins entry, so the flow names it as `connect_url` with `status_url` (via the kernel's
   # /v1/signin/google); the board marks the flow done once an account is connected. The owner's own client is a Web application whose redirect is the board's own https callback (app.ts, the
-  # flow's {redirect_url}), so the sign-in returns to the board by itself; the organisation's app is a Desktop one, which takes a loopback redirect only, so Connect runs on the board's loopback
-  # address or the person pastes the redirected address back (a bare-IP board works that way too). Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor).
+  # flow's {redirect_url}; on a public board at an IPv4 address it is the 0-signin name Caddy answers, since Google refuses an IP redirect host), so the sign-in returns to the board by itself.
+  # The organisation's app is a Desktop one, which takes a loopback redirect only, so Connect runs on the board's loopback address or the person pastes the redirected address back (a board
+  # without an https address works that way too). Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor).
   # `console_scopes` is the one place the steps' scopes are listed (keep equal to SCOPES in connections/google-workspace-mcp/src/google.ts).
   board.setup_flows:
     - order: 40

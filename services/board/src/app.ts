@@ -55,6 +55,7 @@ import { deviceRoutes } from "./device-signin.js";
 import { suggestAddress } from "./suggest.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
+import { isIP } from "node:net";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -1849,12 +1850,19 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   const googleWebClient = () => !appliedOrganisation("google");
   /**
+   * The board's own callback a Google Web client registers and returns to: its https origin, or, on a board reached only at an
+   * IPv4 address (a public install), the `0-signin` name Caddy answers for those callback paths — Google refuses an IP address as
+   * a redirect host (signin-host.ts). Undefined on a board without an https address (the Desktop/loopback path only).
+   */
+  const googleWebCallback = () => (httpsBoard ? `${callbackOrigin(httpsBoard, true)}/google/callback` : undefined);
+  /**
    * How a Google sign-in started from `host` returns, by the one rule every board sign-in uses (signin-route.ts): a Web client
-   * registers the board's own callback and returns to it; a Desktop client (the organisation's, or a pasted one) takes only
-   * loopback. `paste` asks for the loopback way explicitly (an existing instance whose pasted client is a Desktop app).
+   * registers the board's own callback (`named_host`: Google refuses an IP host, so a public board's sign-in name) and returns to
+   * it; a Desktop client (the organisation's, or a pasted one) takes only loopback. `paste` asks for the loopback way explicitly
+   * (an existing instance whose pasted client is a Desktop app).
    */
   const googleRoute = (host: string, paste = false) =>
-    resolveRoute({ redirect: googleWebClient() ? "register" : "loopback", board: httpsBoard, host, signedBefore: false, paste });
+    resolveRoute({ redirect: googleWebClient() ? "register" : "loopback", namedHost: true, board: httpsBoard, host, signedBefore: false, paste });
   const vendorOrigin = (host: string): string | undefined => {
     const h = host.toLowerCase();
     if (loopbackPort(h)) return `http://${h}`;
@@ -3571,12 +3579,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       return `${origin}${s.callback}`;
     },
     // A connect-path flow (Google) that isn't a board.signins entry: the steps show a Web client the board's own callback to
-    // register (or the loopback address on a bare board), and `redirect_via` is the client's path (the page also treats its own
-    // loopback browser as returning by itself: SetupFlow.tsx).
+    // register (or the loopback address on a bare board), shown even while an organisation's Desktop app is applied and the owner
+    // is replacing it (the save clears the marker). `redirect_via` is the path of the client in place now; the page treats its own
+    // loopback browser as returning by itself too (SetupFlow.tsx).
     connectRedirect: (path) => {
       if (path !== "/google/connect") return undefined;
-      const web = googleWebClient() && Boolean(httpsBoard);
-      return { url: `${web ? callbackOrigin(httpsBoard!) : SIGNIN_LOOPBACK}/google/callback`, via: web ? "callback" as const : "loopback" as const };
+      return { url: googleWebCallback() ?? `${SIGNIN_LOOPBACK}/google/callback`, via: googleWebClient() && httpsBoard ? "callback" as const : "loopback" as const };
     },
   }) : undefined;
   const hiring = createTeammates({
