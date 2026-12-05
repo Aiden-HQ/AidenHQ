@@ -35,12 +35,6 @@ warehouse_live=no
 vols=()
 app_vols="$(docker volume ls -q --filter name='^app-')"
 for v in $app_vols; do
-  # The warehouse's retired dump volume: a running warehouse is dumped fresh into this backup below, so its old dumps would
-  # only add size (and fail the free-space check) twice. Without a live warehouse it stays, as the only recovery copy there.
-  if [ "$v" = app-warehouse_backups ] && [ -n "$(docker ps -q --filter volume=app-warehouse_pgdata)" ]; then
-    echo "  volume $v: retired dumps, skipped (warehouse.dump carries the warehouse)"
-    continue
-  fi
   if [ -n "$(docker ps -q --filter volume="$v")" ] && [ -n "$(docker run --rm -v "$v:/v:ro" "$IMG" find /v -name PG_VERSION -print -quit)" ]; then
     # Nothing dumps the warehouse on a schedule: a running one is dumped below, once the free-space check has passed.
     if [ "$v" = app-warehouse_pgdata ]; then
@@ -59,6 +53,10 @@ for v in $app_vols; do
   fi
   vols+=("$v")
 done
+# The warehouse's retired dump volume: a fresh warehouse.dump replaces it, but only once that dump exists, so it stays in
+# the space estimate (a conservative over-estimate) and is dropped below only after the dump succeeded.
+warehouse_backups_vol=app-warehouse_backups
+docker volume inspect "$warehouse_backups_vol" >/dev/null 2>&1 || warehouse_backups_vol=
 
 size_kb() { docker run --rm -v "$1:/d:ro" "$IMG" du -sk "${@:2}" /d 2>/dev/null | cut -f1; }
 need_kb=0
@@ -71,8 +69,13 @@ done
 [ "$warehouse_live" = no ] || need_kb=$((need_kb + $(size_kb app-warehouse_pgdata)))
 # Paperclip's dump is written into the data dir, about the size of the live database the data part leaves out.
 paperclip_dump_kb=0
-[ "$paperclip_running" = no ] || paperclip_dump_kb="$(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1' || true)"
-paperclip_dump_kb="${paperclip_dump_kb:-0}"
+if [ "$paperclip_running" = yes ]; then
+  paperclip_dump_kb="$(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1')" || paperclip_dump_kb=""
+  case "$paperclip_dump_kb" in
+    ''|*[!0-9]*) echo "error: could not measure Paperclip's live database in $data; refusing to plan a dump without its size" >&2; exit 1 ;;
+    0) echo "error: Paperclip's live database in $data measured 0 KB; refusing to plan a dump without its size" >&2; exit 1 ;;
+  esac
+fi
 need_kb=$((need_kb + paperclip_dump_kb))
 need_kb=$((need_kb * 12 / 10 + 20 * 1024 * 1024))
 free_kb="$(df -Pk "$out_dir" | awk 'NR==2 {print $4}')"
@@ -92,6 +95,13 @@ if [ "$warehouse_live" = yes ]; then
   # ops/warehouse-dump.sh's own file, apart from the apply's safety dump.
   AIDENHQ_DATA_DIR="$data" AIDENHQ_SECRETS_DIR="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}" ops/warehouse-dump.sh take "$work/warehouse.dump" \
     || { echo "  WARNING: the warehouse dump failed" >&2; unrecoverable+=("app-warehouse_pgdata"); }
+fi
+# Only a dump that exists replaces the retired volume: on a failed take, its old dumps are the only warehouse copy left.
+if [ -n "$warehouse_backups_vol" ] && [ -s "$work/warehouse.dump" ]; then
+  kept=()
+  for v in "${vols[@]}"; do [ "$v" = "$warehouse_backups_vol" ] || kept+=("$v"); done
+  vols=("${kept[@]}")
+  echo "  volume $warehouse_backups_vol: retired dumps, skipped (warehouse.dump carries the warehouse)"
 fi
 echo "Backing up to $final"
 
