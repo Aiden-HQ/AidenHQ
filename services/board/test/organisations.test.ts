@@ -15,15 +15,20 @@ import { fakeRecords } from "./fake-records.js";
 import { BOARD_KEY, fakeKernel, type FakeAccount } from "./kernel.js";
 
 const CATALOG = "301802573169.12659948265169";
-// The Client ID Slack's sign-in reports for the app in place (the proxy's /auth/status); the tests move it.
-let liveClient: string | undefined;
+// The proxy's /auth/status: `configured` is the saved client the sign-in will use, and the primary workspace's grant is the
+// app that workspace actually signed in with — the two can differ after an app switch, and the migration must read the first.
+let configured: string | undefined;
+let grant: string | undefined;
 const organisations = [{ id: "polygon", name: "Polygon Labs", domains: ["polygon.technology"], clients: [{ module: "slack", secret: "slack_client_id", value: CATALOG }, { module: "chat", secret: "chat_client_id", value: "1234.5678" }] }];
 // Slack's answer for the catalog's Client ID: bad_client_secret means the ID exists (the dummy secret is what failed).
 let slack: { ok: boolean; error: string } = { ok: false, error: "bad_client_secret" };
 const slackCalls: string[] = [];
+// A check held open by a test, so an apply and the owner's paste can be started together.
+let slackGate: Promise<void> | null = null;
 // Slack's own answer: an unknown client id is invalid_client_id, a real one fails on the dummy secret.
 const slackCheck = (async (id: string) => {
   slackCalls.push(id);
+  if (slackGate) await slackGate;
   return id === "999999999999.999999999999" ? { ok: false as const, error: "invalid_client_id" } : { ok: true as const };
 }) as never;
 
@@ -40,8 +45,16 @@ describe("an organisation's app", () => {
     // The Slack sign-in as the proxy answers it: the app in place for the primary workspace, by its Client ID.
     slackAuth = new McpAuth("Slack", "http://slack-mcp", "t", undefined, (async (u: string | URL) => {
       const path = new URL(String(u)).pathname;
+      // The proxy's shape: the saved client at the top level, and each workspace's grant under `accounts` with its own app.
+      const signed = Boolean(configured ?? grant);
       return path === "/auth/status"
-        ? Response.json({ state: liveClient ? "ok" : "missing", configured: Boolean(liveClient), since: "2026-12-05T00:00:00Z", ...(liveClient ? { client_id: liveClient } : {}) })
+        ? Response.json({
+            state: signed ? "ok" : "missing",
+            configured: Boolean(configured),
+            since: "2026-12-05T00:00:00Z",
+            ...(configured ? { client_id: configured } : {}),
+            ...(grant ? { accounts: [{ id: "T1", label: "Acme", state: "ok", primary: true, client_id: grant }] } : {}),
+          })
         : Response.json({}, { status: 404 });
     }) as typeof fetch);
     app = createApp({ paperclip, store, records: fakeRecords(), log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", accounts, allowedHosts: ["localhost:3121"], mode: "lan", lan: { url: "https://aiden.example.com" }, organisations, signIns: [{ id: "slack", label: "Slack", connect: "/slack/connect", callback: "/slack/callback", redirect: "preregistered" as const, missing: "m", stopped: "s", fields: [], auth: slackAuth }], setupFlows: { flows: [{ module: "slack", order: 1, title: "Slack", why: "w", effort: "e", steps: "s", secrets: ["slack_client_id"], fields: [{ secret: "slack_client_id", label: "Client ID", pattern: "^[0-9]+\\.[0-9]+$" }], signin: "slack" }], checkClientId: slackCheck } });
@@ -119,15 +132,17 @@ describe("an organisation's app", () => {
     expect(saves("chat")).toHaveLength(before);
   });
 
-  it("marks an older upgrade's Slack client as the organisation's only when Slack says it is", async () => {
+  it("marks an older upgrade's Slack client as the organisation's only when the saved client is the catalogue's", async () => {
     // Before per-module markers the chosen organisation was the only way a Slack client was set. The upgrade must still
     // recognise that install, or the advanced page would offer a separate bot app for the organisation's sign-in.
+    await savedOwn(CATALOG);
     store.delMeta("organisation_client:slack");
     store.delMeta("organisation_client_backfilled");
     store.delMeta("organisation_client_slack_backfilled");
     store.delMeta("organisation_client_slack_checked");
     store.setMeta("organisation", "polygon");
-    liveClient = CATALOG;
+    configured = CATALOG;
+    grant = CATALOG;
     slackAuth.forget();
     const r = await owner("GET", "/api/organisations");
     expect(r.status).toBe(200);
@@ -142,27 +157,90 @@ describe("an organisation's app", () => {
     store.delMeta("organisation_client_slack_backfilled");
     store.delMeta("organisation_client_slack_checked");
     store.setMeta("organisation", "polygon");
-    const routes = organisationRoutes({ orgs: organisations, accounts: {} as never, store, savedClientId: () => new Promise(() => {}) });
+    const accounts = { call: async () => ({ secrets: { slack_client_id: true } }) };
+    const routes = organisationRoutes({ orgs: organisations, accounts: accounts as never, store, savedClientId: () => new Promise(() => {}) });
     expect(store.meta("organisation_client:chat")).toBe("polygon");
     const began = Date.now();
     const r = await routes[0]!.handle([] as never, undefined, { ready: true, account: { role: "admin", email: "a@b.c" } } as never, "");
     expect(Date.now() - began).toBeLessThan(5_000);
     // Slack answered nothing: the client stays the owner's (the safe side), and the next read within the window does not ask again.
     expect((r as { applied: Record<string, string> }).applied.slack).toBeUndefined();
+    expect(store.meta("organisation_client_slack_backfilled")).toBeUndefined();
   });
 
-  it("never relabels an owner's own saved Slack client on an upgrade", async () => {
+  it("never relabels an owner's own saved Slack client on an upgrade, even while an old grant is the organisation's", async () => {
+    // The owner replaced the organisation's app with their own; Slack still reports the old organisation grant for the primary
+    // workspace. The saved (configured) client is what decides, never the grant: reading the grant would relabel the own app.
+    await savedOwn("111222333.444555666");
     store.delMeta("organisation_client:slack");
     store.delMeta("organisation_client_backfilled");
     store.delMeta("organisation_client_slack_backfilled");
     store.delMeta("organisation_client_slack_checked");
     store.setMeta("organisation", "polygon");
-    liveClient = "111222333.444555666";
+    configured = "111222333.444555666";
+    grant = CATALOG;
     slackAuth.forget();
     const r = await owner("GET", "/api/organisations");
     expect(r.json.applied.slack).toBeUndefined();
     // The question is settled: a later read does not ask again and relabel the own app.
     expect(store.meta("organisation_client_slack_backfilled")).toBe("1");
+  });
+
+  it("leaves an install with no saved Slack client the owner's, whatever a workspace grant says", async () => {
+    // No saved secret means the owner never chose the catalogue's value here: a grant on its own is what some workspace signed
+    // in with, so it cannot make the organisation the owner of a client that isn't saved.
+    store.delMeta("organisation_client:slack");
+    store.delMeta("organisation_client_backfilled");
+    store.delMeta("organisation_client_slack_backfilled");
+    store.delMeta("organisation_client_slack_checked");
+    store.setMeta("organisation", "polygon");
+    const routes = organisationRoutes({ orgs: organisations, accounts: { call: async () => ({ secrets: {} }) } as never, store, savedClientId: async () => CATALOG });
+    const r = await routes[0]!.handle([] as never, undefined, { ready: true, account: { role: "admin", email: "a@b.c" } } as never, "");
+    expect((r as { applied: Record<string, string> }).applied.slack).toBeUndefined();
+    expect(store.meta("organisation_client_slack_backfilled")).toBe("1");
+  });
+
+  it("reads the Slack flow as signed in only when the workspace grant is the saved app", async () => {
+    // The apply saves the new client but performs no OAuth: Slack still reports the old app's grant for the primary workspace,
+    // so the page must show Connect (not "Connected") until the workspace signs in with the app actually saved.
+    store.delMeta("organisation_client:slack");
+    configured = "151515151.161616161";
+    grant = "171717171.181818181";
+    slackAuth.forget();
+    const flow = (await owner("GET", "/api/setup-flows")).json.flows.find((f: { module: string }) => f.module === "slack");
+    expect(flow).toMatchObject({ signedIn: false, done: false });
+    // Signed in with the saved app (or a grant that names no app, as an older proxy's did): the flow is connected.
+    grant = configured;
+    slackAuth.forget();
+    expect((await owner("GET", "/api/setup-flows?fresh=slack")).json.flows.find((f: { module: string }) => f.module === "slack")).toMatchObject({ signedIn: true, done: true });
+    configured = undefined;
+    grant = undefined;
+    slackAuth.forget();
+  });
+
+  it("does not let an own app saved during Slack's check be replaced by a whole-organisation apply", async () => {
+    // No Slack app is saved when the apply starts. The owner pastes their own while Slack checks the catalogue's ID; both paths
+    // share one lock, so the paste can't land between the apply's check and its write. Whichever runs last wins, and the owner's
+    // own app is the state left behind, never the catalogue's marked as applied.
+    await savedOwn("111222333.444555666");
+    store.delMeta("organisation_client:slack");
+    store.delMeta("organisation");
+    const before = saves("slack").length;
+    let release!: () => void;
+    slackGate = new Promise<void>((r) => (release = r));
+    const apply = owner("POST", "/api/organisations/polygon/apply", { explicit: true });
+    // The owner's paste is the second writer; it waits on the apply's lock.
+    const paste = owner("POST", "/api/setup-flows/slack/secret", { secret: "slack_client_id", value: "111222333.444555666" });
+    await new Promise((r) => setTimeout(r, 20));
+    slackGate = null;
+    release();
+    const [a, p] = await Promise.all([apply, paste]);
+    expect(p.status).toBe(200);
+    // The apply either wrote the catalogue first (the paste then replaced it) or refused over the own app: never both split.
+    expect([200, 409]).toContain(a.status);
+    expect(kernel.calls.filter((c) => c.path === "/v1/accounts/save_secret" && c.body.module === "slack").at(-1)!.body.value).toBe("111222333.444555666");
+    expect(store.meta("organisation_client:slack")).toBeUndefined();
+    expect(saves("slack").length).toBeGreaterThanOrEqual(before + 1);
   });
 
   it("refuses a Client ID Slack doesn't have, with Slack's error, and saves nothing", async () => {

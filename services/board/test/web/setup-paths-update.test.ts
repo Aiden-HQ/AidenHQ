@@ -33,7 +33,7 @@ const mount = async (f: SetupFlowView, extra: string[] = []) => {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  const props = { flow: f, board: { url: "https://board.example" }, org: null, reload: async () => {}, fail: () => {}, onSaved: () => {}, initial: "advanced" as const, ...(extra.includes("orgListed") ? { orgListed: true } : {}) };
+  const props = { flow: f, board: { url: "https://board.example" }, org: extra.includes("orgAcme") ? "Acme" : null, reload: async () => {}, fail: () => {}, onSaved: () => {}, initial: (extra.includes("basic") ? "basic" : "advanced") as "basic" | "advanced", ...(extra.includes("orgListed") ? { orgListed: true } : {}) };
   await act(async () => root!.render(createElement(SetupPaths, props)));
   for (let i = 0; i < 4; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   return el;
@@ -97,6 +97,42 @@ describe("the Slack bot step", () => {
     expect(select?.value).toBe("");
     expect((el.querySelector(".org-bare button") as HTMLButtonElement).disabled).toBe(true);
     expect(el.textContent).toContain("Your own Slack app is saved");
+  });
+
+  it("leaves own-app setup when the organisation picker succeeds", async () => {
+    // An owner with their own client opens the page (no organisation), then presses "Use my organisation's app instead" and the
+    // picker's button. The own-app state is cleared, so the page shows the organisation's app, not the own-app prompt.
+    let applied = false;
+    stubGlobal(
+      "fetch",
+      async (path: string, init?: RequestInit) => {
+        if (path === "/api/organisations") {
+          const body = { organisations: [{ id: "acme", name: "Acme", domains: ["acme.example"], connections: ["slack"] }], suggested: "acme", chosen: applied ? "acme" : null, applied: applied ? { slack: "acme" } : {} };
+          return { ok: true, status: 200, text: async () => JSON.stringify(body) };
+        }
+        if (path === "/api/organisations/acme/apply") {
+          applied = true;
+          return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, results: [{ module: "slack", secret: "slack_client_id", ok: true }] }) };
+        }
+        return { ok: false, status: 404, text: async () => JSON.stringify({ error: path }) };
+      },
+    );
+    // Start from the organisation's app in place: the picker is offered there, and "Use my own app instead" is the switch.
+    const f = flow({ app_id: "A0123ABCD", part: "advanced", current: true, url: "https://api.slack.com/apps/A0123ABCD" });
+    const el = await mount({ ...f, present: { slack_client_id: true, slack_bot_token: false, slack_app_token: false }, app: { ...f.app!, org_secrets: ["slack_client_id"] } }, ["orgListed", "basic", "orgAcme"]);
+    expect(el.textContent).toContain("Use my own app instead");
+    // Own app, then change your mind: the picker starts as an explicit choice and its apply clears `own` again.
+    await act(async () => (el.querySelector(".setup-own-app") as HTMLButtonElement).click());
+    const select = el.querySelector("select") as HTMLSelectElement;
+    await act(async () => {
+      select.value = "acme";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+    const button = el.querySelector(".org-bare button") as HTMLButtonElement;
+    expect(button.textContent).toBe("Use Acme's app");
+    await act(async () => (button.click(), await new Promise((r) => setTimeout(r, 20))));
+    // The apply landed: with `own` cleared and the organisation applied, the own-app switch is back, not the own-app prompt.
+    expect(el.textContent).toContain("Use my own app instead");
   });
 
   it("keeps the update form for a bot made outside the board, with no app record", async () => {

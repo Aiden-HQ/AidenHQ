@@ -18,11 +18,11 @@ type Stage = { key: string; title: string; state: "open" | "done" | "wait"; body
  * The organisation's app offered beside the owner's own, as a press that names it ("Use Acme's app"): never a default, so an
  * owner's saved client is replaced only when they choose it. `reload` re-reads the flow and the applied organisation.
  */
-function OrgChoice({ module, ownSaved, reload }: { module: string; /** The flow has the owner's own client saved: the picker starts on none. */ ownSaved?: boolean; reload: () => Promise<void> }) {
+function OrgChoice({ module, ownSaved, reload, onApplied }: { module: string; /** The flow has the owner's own client saved: the picker starts on none. */ ownSaved?: boolean; reload: () => Promise<void>; /** The organisation's app was applied: the owner's own-app choice is over. */ onApplied?: () => void }) {
   return (
     <details className="paths-more">
       <summary>Use my organisation's app instead</summary>
-      <OrganisationPicker bare module={module} ownSaved={ownSaved} onApplied={() => void reload()} />
+      <OrganisationPicker bare module={module} ownSaved={ownSaved} onApplied={() => (onApplied?.(), void reload())} />
     </details>
   );
 }
@@ -232,7 +232,7 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
           </p>
         </>
       )}
-      {orgListed && !orgSigns && <OrgChoice module={flow.module} ownSaved={ownSaved} reload={reload} />}
+      {orgListed && !orgSigns && <OrgChoice module={flow.module} ownSaved={ownSaved} reload={reload} onApplied={() => setOwn(false)} />}
       <div className="paths-steps">
         {steps.map((s, i) => (
           <Step key={s.key} n={i + 1} title={s.title} state={s.state}>
