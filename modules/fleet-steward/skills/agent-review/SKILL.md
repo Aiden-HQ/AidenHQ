@@ -16,9 +16,10 @@ Check precision (sampled claims against `task_get`, `warehouse_query`, `app_view
 window), inputs (an owned app must read callers through `modules/apps-platform/starter/aidenhq-identity.mjs`), behaviour
 and cost (`wakes`, scorecard trend), a rule broken twice, and earlier fixes against their verification condition first.
 Missing evidence is `inconclusive`, never a defect. A finding holds the quoted claim with link, source evidence, the fix as
-exact text at the rule's single source, and a verification condition. Recall counts a task already done or
-cancelled as filed: `task_search` hides done tasks by default, so search `state: done` (or the exact source
-marker) before calling an action missing.
+exact text at the rule's single source, and a verification condition. Recall counts a task already `done` as filed.
+A `cancelled` fix counts as filed only when it records why it was declined; any other cancelled fix is filed again
+under a new marker, as the re-file rule says. `task_search` hides done tasks by default, so search the exact source
+marker with `state: done` — which returns done and cancelled tasks — before calling an action missing.
 
 ## Where the fix goes
 
