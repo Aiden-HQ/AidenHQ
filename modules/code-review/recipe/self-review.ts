@@ -3,7 +3,7 @@
 // codex-native engine (engines.ts), brief, scrub, clean and severity rule (brief.ts), through the job's gateway. It runs the
 // reviews the PR's gate will: code review's `code_review_combos` names the mandatory combos of the change's tier (the repo's rules over
 // the change's files), each run here on codex-native with its model and effort. The first review of a branch runs the tier's on_open
-// combos over the whole change; a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
+// combos over the whole change (a ship fix round, `ship-pr-<n>`, runs on_push over the commits on top of the PR's head); a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
 // reviewed commit when that review left nothing important open (the gate's on_push incremental review: the engine's base is that
 // commit, the brief says incremental), else over the whole change again, which rechecks every open finding.
 //   node self-review.ts <base-branch> <branch>   from the repo's clone with <branch> checked out (one run per branch a task publishes),
@@ -52,21 +52,25 @@ async function main(): Promise<{ out: string[]; code: number }> {
   try { ref = ln("symbolic-ref", "-q", "HEAD"); } catch {}
   if (ref !== `refs/heads/${asked}`) return { out: ["self-review: incomplete: the branch argument is not the checked-out branch; switch to it, the review reads the committed head of the branch in the clone", detail(`branch argument: ${asked}`)], code: 2 };
   const branch = asked, memo = join(ln("rev-parse", "--path-format=absolute", "--git-common-dir"), `self-review-${createHash("sha256").update(asked).digest("hex")}.json`); // shared by linked worktrees; aidenhq publish reads the same file
+  // A ship fix round (`aidenhq ship checkout`): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
+  let shipBase = "";
+  const pr = /^ship-pr-(\d+)$/.exec(branch)?.[1];
+  if (pr) try { shipBase = ln("show-ref", "--verify", "--hash", `refs/ship/base/pr-${pr}`); git("merge-base", "--is-ancestor", shipBase, head); } catch { shipBase = ""; }
   // One file per branch, so reviewing another branch in the clone doesn't reset this one's incremental review.
-  const last: { base?: string; head?: string; open?: number; runs?: number } = (() => { try { return JSON.parse(readFileSync(memo, "utf8")); } catch { return {}; } })();
+  const last: { base?: string; head?: string; open?: number; runs?: number; ship?: string } = (() => { try { const m = JSON.parse(readFileSync(memo, "utf8")); return (m.ship ?? "") === shipBase ? m : {}; } catch { return {}; } })(); // another wake's PR head: a fresh record
   // open: important findings left, or INCOMPLETE. Only a finished clean review lets the next run be incremental.
   const INCOMPLETE = -1;
   // runs: finished model reviews of this branch at this merge base; after REVIEWS of them a run records the head without a model and the PR's own review takes over.
   const runs = last.base === base ? last.runs ?? 0 : 0;
-  const remember = (open: number, n = runs) => writeFileSync(memo, JSON.stringify({ base, head, open, runs: n }));
+  const remember = (open: number, n = runs) => writeFileSync(memo, JSON.stringify({ base, head, open, runs: n, ...(shipBase ? { ship: shipBase } : {}) }));
   // The checkout as captured: anything else and nothing is recorded for what was reviewed.
   // ignore: a detached HEAD has no symbolic ref
   const moved = () => { let r = ""; try { r = ln("symbolic-ref", "-q", "HEAD"); } catch {} return r !== ref || ln("rev-parse", "HEAD") !== head; };
   onError = () => { if (!moved()) remember(INCOMPLETE); }; // any failure from here on is an incomplete review of this head
   const rerun = last.base === base && !!last.head && last.open !== INCOMPLETE && // an unfinished review makes the next one a first review: medium, whole change
      last.head !== head && (() => { try { git("merge-base", "--is-ancestor", last.head!, head); return true; } catch { return false; } })();
-  const incremental = rerun && last.open === 0, from = incremental ? last.head! : base;
-  const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : "merge base"}) head ${head.slice(0, 12)}`;
+  const incremental = rerun && last.open === 0, from = incremental ? last.head! : shipBase || base;
+  const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : shipBase ? "the PR's head" : "merge base"}) head ${head.slice(0, 12)}`;
   if (git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) return { out: [`self-review: ${at}: incomplete: uncommitted changes (commit them first; the review reads the committed head)`], code: 2 };
   if (from === head) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete: nothing to review`], code: 2 }; }
   if (runs >= REVIEWS) {
@@ -97,8 +101,8 @@ async function main(): Promise<{ out: string[]; code: number }> {
   }
   const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; ignore: string[]; on_open: Combo[]; on_push: Combo[] };
   // The PR's push reviews apply once it exists (its branch is on the code host, refreshed by aidenhq clone); until then its opening review is what runs.
-  let opened = true;
-  try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); } catch { opened = false; }
+  let opened = !!shipBase;
+  if (!opened) try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); opened = true; } catch {}
   const wanted = opened && gate.on_push.length ? gate.on_push : gate.on_open;
   for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
   if (!wanted.length) {
@@ -111,7 +115,10 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // ignore: no .gitattributes at that commit declares no generated files
   try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
   const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
-  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head), gate.ignore, prChanged, declared, added);
+  // A ship round leaves out what only merged-in upstream changed: the PR's files are its diff now plus what it changed at the recorded head (a fix may restore one).
+  const inPr = new Set(prChanged);
+  if (shipBase) for (const p of raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", ln("merge-base", tip, shipBase), shipBase).split("\0").filter(Boolean)) inPr.add(p);
+  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head).filter((f) => !shipBase || inPr.has(f.path)), gate.ignore, prChanged, declared, added);
   const gaps = excluded.filter((e) => e.gap).map((e) => e.path);
   const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), gate.ignore, prChanged, declared, added);
   const left = new Set([...excluded, ...mine.excluded].map((x) => x.path));

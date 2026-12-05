@@ -32,6 +32,28 @@ test("self-review counts what the PR check would: an important finding in a file
   } finally { model.close(); }
 });
 
+test("a ship fix round reviews the push (on_push) over the commits on top of the PR's head", { timeout: 240_000 }, async (t) => {
+  const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
+  sh(repo, "update-ref", "refs/remotes/origin/main", base);
+  const prHead = sh(repo, "rev-parse", "HEAD");
+  sh(repo, "checkout", "-qb", "ship-pr-7"); sh(repo, "update-ref", "refs/ship/base/pr-7", prHead);
+  writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
+  try {
+    const dir = codexDir();
+    if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
+    const env = { ...process.env, PATH: dir ? `${dir}:${process.env.PATH}` : process.env.PATH, AIDENHQ_GATEWAY_URL: model.url.replace(/\/api\/v1$/, ""), AIDENHQ_RUN_TOKEN: "test-token" };
+    const out = await new Promise<{ status: number | null; stdout: string }>((ok) => {
+      const c = spawn("node", [join(import.meta.dirname, "../recipe/self-review.ts"), "main", "ship-pr-7"], { cwd: repo, env, stdio: ["ignore", "pipe", "pipe"] });
+      let stdout = ""; c.stdout.on("data", (d) => (stdout += d)); c.stderr.on("data", (d) => (stdout += d));
+      c.on("close", (status) => ok({ status, stdout }));
+    });
+    assert.equal(out.status, 0, out.stdout);
+    assert.ok(out.stdout.includes(`base ${prHead.slice(0, 12)} (the PR's head)`), out.stdout);
+    assert.match(out.stdout, /: clean \(~openai\/gpt-sol-latest, low\)/);
+  } finally { model.close(); }
+});
+
 test("self-review records nothing for a commit that was not the one it reviewed: the checkout moved during the review", { timeout: 240_000 }, async (t) => {
   const { repo, base } = repoWith({ "a.txt": (v) => `a${v}\n` });
   sh(repo, "update-ref", "refs/remotes/origin/main", base);
