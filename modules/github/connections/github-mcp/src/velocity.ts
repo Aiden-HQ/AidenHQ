@@ -524,6 +524,15 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
     return res;
   };
+  /**
+   * A page that answered its repository but no `pullRequests` connection read nothing: an answer that reads like an empty window must not
+   * be taken as one (that marked a baseline done with no PR rows). Thrown into the page-failure path, it is recorded against its position,
+   * retried, and replayed after its tries — never silently skipped, and never counted as a read page.
+   */
+  const failPage = (errors: any): never => {
+    const rest = pageErrors(errors).rest.join("; ");
+    throw new Error(`a pull request page came back without a pullRequests connection${rest ? `: ${rest}` : ""}`);
+  };
   /** The rest of a pull request's reviews, timeline events, comments, threads, files and head check contexts when GitHub paged them (each read gives 100; 20 threads). `types`: the timeline kinds the first page asked for (a cursor only pages the query that made it). */
   const complete = async (r: Repo, n: any, types = ITEM_TYPES, backfill = false) => {
     const head = (conn: any) => conn?.pageInfo?.hasNextPage;
@@ -782,8 +791,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         try {
           for (;;) {
             const res = await gql(historyQuery(r, since, after, pageSize), true);
-            if (res.data?.repository) answered.add(r.full);
-            const hist = res.data?.repository?.defaultBranchRef?.target?.history;
+            const repository = res.data?.repository;
+            if (repository) answered.add(r.full);
+            // An answer with the repository and a default branch but no `history` connection read nothing: treating it as an empty page set
+            // `through` to the window's start with no commits (bor-ghsa's shape). Genuine emptiness (no repository, no default branch, no
+            // target) still reads as the end of the window; a missing connection is thrown into the page-failure path and recorded.
+            if (!repository || (repository.defaultBranchRef && !repository.defaultBranchRef.target)
+              || (repository.defaultBranchRef?.target && !repository.defaultBranchRef.target.history)) {
+              throw new Error("a commits page came back without a history connection");
+            }
+            const hist = repository.defaultBranchRef?.target?.history;
             for (const node of hist?.nodes ?? []) {
               let row;
               try { row = commitRow(r.full, node); } catch (err) {
@@ -1121,6 +1138,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let res;
         try {
           res = await gql(prPage(r, walk.after, size), true, true);
+          // A page that answered the repository but no `pullRequests` connection read nothing: an answer that reads like an empty window
+          // must not be taken as one (that marked a baseline done with no PR rows: wallet-playground's shape). Thrown here, it takes the
+          // page-failure path below: counted against this page, recorded, replayed after its tries, and never reported as a read window.
+          if (!res.data?.repository?.pullRequests) failPage(res.errors);
         } catch (err) {
           if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
@@ -1191,9 +1212,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           break;
         }
         if (res.data?.repository) answered.add(r.full);
-        const conn = res.data?.repository?.pullRequests;
+        const conn = res.data.repository.pullRequests;
         const bad = pageErrors(res.errors).items;
-        let old = !conn;
+        let old = false;
         let replay = false;
         let skipped = false;
         for (const [i, n] of (conn?.nodes ?? []).entries()) {
@@ -1260,6 +1281,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             let res;
             try {
               res = await gql(prPage(r, after, size), true, true);
+              // A missing `pullRequests` connection read nothing; keep the live window open and retry it rather than calling it whole.
+              if (!res.data?.repository?.pullRequests) failPage(res.errors);
             } catch (err) {
               if (limited(err) || signInChanged(err)) throw err;
               // A page refused whole because it was too heavy is read again in smaller pages, and the repository keeps that size for later
@@ -1274,9 +1297,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               throw err;
             }
             if (res.data?.repository) answered.add(r.full);
-            const conn: any = res.data?.repository?.pullRequests;
+            const conn: any = res.data.repository.pullRequests;
             const bad = pageErrors(res.errors).items;
-            let old = !conn;
+            let old = false;
             const record = (key: string, error: string) => remember((s.prs!.unread ??= {}), key, error, { at: iso(now), history: false });
             let nulled = false;
             let pageGap = false;
@@ -1437,9 +1460,16 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         const res = await gql(prxPage(r, after), true, true, true);
         if (res.data?.repository) answered.add(r.full);
         const conn = res.data?.repository?.pullRequests;
-        const bad = pageErrors(res.errors).items;
         const key = `page:${after ?? "start"}`;
-        let old = !conn;
+        // A missing connection read nothing: recorded against this page's position (which is also what clears it once the page reads),
+        // and the caller keeps the details window open instead of marking it done with no rows.
+        if (!conn) {
+          const tries = record(key, "no pullRequests connection");
+          x.unread![key]!.after = after ?? null; // the position the page must be read from, kept on every re-record
+          return { conn, old: false, exhausted: false, refused: true as const, key, tries };
+        }
+        const bad = pageErrors(res.errors).items;
+        let old = false;
         let exhausted = false;
         let gap = false;
         for (const [i, n] of (conn?.nodes ?? []).entries()) {
@@ -1460,24 +1490,58 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             record(String(n.number), "the backfill allowance was used up");
           }
         }
+        // The page's own refusal is done with as soon as its connection answers, whatever the page held: a null node keeps its own
+        // record (with the position to replay), but leaving the whole-page one behind would reopen this page every pass.
+        delete x.unread?.[key];
         if (!gap) for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
-        return { conn, old, exhausted };
+        if (x.unread && !Object.keys(x.unread).length) delete x.unread;
+        return { conn, old, exhausted, refused: false as const, key };
       };
       try {
-        while (!x.done) {
+        // A page kept for a later read can recover inside the same pass: the walk then resumes after it, so `details_done` is not
+        // set while the pages after a recovered one were never read.
+        for (;;) {
+          for (;;) {
+            // A page parked after its tries (see below) is read again once its wait has passed; the walk resumes from its end when it
+            // reads, so the details after that page are not lost.
+            if (x.done) {
+              const parked = Object.entries(x.unread ?? {}).find(([k, u]) => !k.includes("#") && u.after !== undefined && retry(u, now));
+              if (!parked) break;
+              x.after = parked[1].after ?? null;
+              x.done = false;
+            }
+            if (over() || !backfillLeft()) { cut = true; break details; }
+            const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
+            // A missing connection read nothing: it stays recorded at this page's position and this repo's details window stays open, but
+            // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
+            // the waited replay below reads it again rather than dropping it.
+            if (refused) {
+              cut = true;
+              x.unread![key]!.after = x.after ?? null;
+              if ((tries ?? 0) >= UNREAD_TRIES) x.done = true;
+              await save(r);
+              break;
+            }
+            if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
+            else x.after = conn.pageInfo.endCursor;
+            await save(r);
+            if (exhausted) { cut = true; break details; }
+          }
+          // A page that held a null node is read again from its own cursor, once its wait has passed.
+          const page = Object.entries(x.unread ?? {}).find(([, u]) => u.error && u.after !== undefined && retry(u, now));
+          if (!page) break;
           if (over() || !backfillLeft()) { cut = true; break details; }
-          const { conn, old, exhausted } = await readPage(x.after);
-          if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
-          else x.after = conn.pageInfo.endCursor;
+          const replayed = await readPage(page[1].after);
+          // A page still refused on this retry keeps the position it was read from, so it is not lost for good.
+          if (replayed.refused) { x.unread![replayed.key]!.after = page[1].after ?? null; await save(r); break; }
           await save(r);
-          if (exhausted) { cut = true; break details; }
-        }
-        // A page that held a null node is read again from its own cursor, once its wait has passed.
-        const page = Object.values(x.unread ?? {}).find((u) => u.error && u.after !== undefined && retry(u, now));
-        if (page) {
-          if (over() || !backfillLeft()) { cut = true; break details; }
-          await readPage(page.after);
-          await save(r);
+          // A recovered page that reaches past the window's start ends it, exactly as the main walk would: the pages after it hold
+          // nothing newer, so walking them would read past `x.from`.
+          if (replayed.old) { x.done = true; break; }
+          // A recovered page with later ones resumes the walk from its end cursor instead of leaving them unread behind a done window.
+          if (!replayed.conn?.pageInfo?.hasNextPage) break;
+          x.after = replayed.conn.pageInfo.endCursor;
+          x.done = false;
         }
         const retries = again();
         if (retries.length) {
