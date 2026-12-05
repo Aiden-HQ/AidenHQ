@@ -41,7 +41,7 @@ describe("a signed-in form connection with no tools", () => {
     stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
       const body = init?.body ? JSON.parse(init.body) : undefined;
       sent.push({ path, body });
-      if (path === "/api/connections/refresh") return ok({ ok: true, revision: 4, new_tools: 2, tools: [
+      if (path === "/api/connections/refresh") return ok({ ok: true, revision: 3, new_tools: 2, tools: [
         { name: "whoami", description: "Who am I", proposed: "read", known: false },
         { name: "get_spend", description: "Spend by team", proposed: "read", known: false },
       ] });
@@ -66,9 +66,45 @@ describe("a signed-in form connection with no tools", () => {
     await act(async () => save.click());
     await flush();
     const saved = sent.find((s) => s.path === "/api/connections/save")!;
-    expect(saved.body).toMatchObject({ name: "aianalytics", revision: 4, tools: [
+    expect(saved.body).toMatchObject({ name: "aianalytics", revision: 3, tools: [
       { name: "whoami", class: "read", on: false },
       { name: "get_spend", class: "read", on: false },
     ] });
+  });
+
+  it("keeps the draft's revision when another session saves while the automatic refresh is in flight", async () => {
+    const sent: { path: string; body: unknown }[] = [];
+    let answer!: (r: unknown) => void;
+    const inFlight = new Promise((resolve) => (answer = resolve));
+    stubGlobal("fetch", vi.fn(async (path: string, init?: { method?: string; body?: string }) => {
+      const body = init?.body ? JSON.parse(init.body) : undefined;
+      sent.push({ path, body });
+      if (path === "/api/connections/refresh") return inFlight;
+      if (path === "/api/connections/save") return ok({ identifier: "k-1", revision: 5 });
+      throw new Error(`unexpected ${path}`);
+    }));
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    const agents = [{ id: "a1", name: "Aiden", default: "read" }, { id: "a2", name: "Rhea", default: null }] as const;
+    const c = connection({ grants: { a1: { access: "read" }, a2: { access: "read" } } });
+    await act(async () => root!.render(createElement(ListedDialog, { c, agents: [...agents], signIn: signedIn, can: { signIn: true }, onClose: () => {}, onChanged: () => {} })));
+    await flush();
+
+    // The owner edits a grant while the automatic refresh is still asking the server.
+    const pick = [...el.querySelectorAll("select")][1] as HTMLSelectElement;
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(pick, "off");
+    await act(async () => pick.dispatchEvent(new Event("change", { bubbles: true })));
+    await flush();
+
+    // The refresh answers with the revision the other session's save left: the draft keeps its own.
+    answer(ok({ ok: true, revision: 4, new_tools: 1, tools: [{ name: "whoami", description: "Who am I", proposed: "read", known: false }] }));
+    await flush();
+    const save = [...el.querySelectorAll("button")].find((b) => b.textContent === "Save changes")!;
+    expect((save as HTMLButtonElement).disabled).toBe(false);
+    await act(async () => save.click());
+    await flush();
+    const saved = sent.find((s) => s.path === "/api/connections/save")!;
+    expect(saved.body).toMatchObject({ name: "aianalytics", revision: 3, grants: { a1: { access: "read" } }, tools: [{ name: "whoami", class: "read", on: false }] });
   });
 });

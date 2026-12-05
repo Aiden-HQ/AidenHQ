@@ -103,7 +103,9 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
   const fail = (e: unknown) => (e instanceof SignInRequired ? setProblem("Your session ended. Sign in again, then try again.") : setProblem((e as Error).message));
   const edit = <T,>(set: (v: T) => void) => (v: T) => (setDirty(true), set(v));
 
-  const refresh = () => {
+  // `auto`: the Refresh this dialog started itself when its sign-in landed. It never switches a confirmed tool off, so a
+  // revision it answers with that is not the draft's came from another session's save.
+  const refresh = (auto = false) => {
     setBusy("refresh");
     setProblem("");
     api.refreshConnection(c.name).then((r) => {
@@ -120,8 +122,10 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         setTools([...tools.map((t) => (changed.has(t.name) ? { name: t.name, description: changed.get(t.name)!.description, class: changed.get(t.name)!.proposed, on: false, isNew: true } : t)),
           ...fresh.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: false, isNew: true }))]);
       }
-      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one.
-      if (typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
+      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one. The
+      // automatic one switched nothing off, so it keeps the draft's revision even if another session saved meanwhile: that
+      // save is then refused as a conflict instead of overwriting the other session's grants.
+      if (!auto && typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
       if ((fresh.length || changed.size) && mine) setDirty(true);
     }, fail).finally(() => setBusy(""));
   };
@@ -133,7 +137,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
   useEffect(() => {
     if (asked.current || dirty || !mine || c.auth.mode !== "oauth" || signIn?.state !== "ok" || c.tools.length) return;
     asked.current = true;
-    refresh();
+    refresh(true);
   }, [c.name, signIn?.state, c.tools.length, dirty]);
 
   const save = () => {
@@ -163,7 +167,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
       actions={
         <>
           {mine && <Button variant="quiet" onClick={() => setAsking(true)} disabled={Boolean(busy)}>Remove</Button>}
-          <Button onClick={refresh} disabled={Boolean(busy)}>{busy === "refresh" ? "Checking…" : "Refresh tools"}</Button>
+          <Button onClick={() => refresh()} disabled={Boolean(busy)}>{busy === "refresh" ? "Checking…" : "Refresh tools"}</Button>
           {mine && <Button variant="primary" onClick={save} disabled={!dirty || Boolean(busy)}>{busy === "save" ? "Saving…" : "Save changes"}</Button>}
         </>
       }
