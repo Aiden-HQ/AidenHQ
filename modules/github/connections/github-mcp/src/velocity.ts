@@ -92,6 +92,21 @@ const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
 /** Thrown where a backfill read finds the pass's time used up: the pass ends there and the item is read again next time. The client's reserve is the only other limit: it holds a background call until the limit resets or refuses it when that is past the deadline. */
 const timeUp = () => Object.assign(new Error("the pass's time is used"), { timeUp: true, need: { cause: "rate_limited" } });
 const usedUp = (e: unknown) => !!(e as { timeUp?: boolean })?.timeUp;
+/** Repos read at once in a walk: the reads are latency-bound, and the client keeps the requests in flight under GitHub's secondary limit. */
+const READ_POOL = 6;
+/** Runs `fn` over the items with up to READ_POOL at once, in order. A task returns true to stop starting more (its walk's `break`); an error also stops it, and is thrown once the tasks already running have finished. */
+async function eachRepo<T>(items: T[], fn: (item: T) => Promise<boolean | void>): Promise<void> {
+  let next = 0;
+  let stop = false;
+  let failed: { err: unknown } | undefined;
+  const worker = async () => {
+    while (!stop && next < items.length) {
+      try { if (await fn(items[next++]!)) stop = true; } catch (err) { stop = true; failed ??= { err }; }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(READ_POOL, items.length) }, worker));
+  if (failed) throw failed.err;
+}
 /** The workflow runs and jobs window (21 weeks), how often a repo's newest runs are read, and the overlap behind the saved place. */
 const RUN_DAYS = 147;
 const RUNS_EVERY = 3_600_000;
@@ -714,13 +729,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
       return { count: runs.length, old: stale, top };
     };
-    for (const r of byPush) {
+    await eachRepo(byPush, async (r) => {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
-      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
+      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) return;
       const fresh = !rs.through;
-      if (!fresh && now - Date.parse(rs.checked ?? "") < RUNS_EVERY) continue;
-      if (over()) { cut = true; break; }
+      if (!fresh && now - Date.parse(rs.checked ?? "") < RUNS_EVERY) return;
+      if (over()) { cut = true; return true; }
       try {
         const take = (at: number, since: string, began: string | null) => takeRuns(r, rs, fresh, at, since, began);
         const began = iso(now);
@@ -756,12 +771,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       } catch (err) {
         if (signInChanged(err)) throw err;
         // The REST reserve holds the Actions reads only: the GraphQL reads below have their own quota and go on; the place is kept.
-        if (limited(err)) { cut = true; restHeld = true; break; }
+        if (limited(err)) { cut = true; restHeld = true; return true; }
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
       await save(r);
-    }
+    });
     // 1. Pull requests the issue sync saw change since their rows were read (repos whose baseline walk finished; the others are read by the walk).
     const ready = repos.filter((r) => states.get(r.full)?.prs?.done);
     if (ready.length) {
@@ -847,15 +862,15 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
 
     // 2. Default-branch commits of repos pushed to since their last read, or still in their first walk.
-    for (const r of repos) {
+    await eachRepo(repos, async (r) => {
       const s = states.get(r.full)!;
       const c = (s.commits ??= {});
       // A window recorded as refused (no cursor to drop, so none to resume from) is read again once its wait has passed, never left
       // skipped for good: the gap is a real hole in the history and `source_new`/the app must not treat it as read.
       const hole = c.unread?.["page:start"];
       const reopening = !!hole && now - Date.parse(hole.at) >= UNREAD_LATER;
-      if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK) && !reopening) continue;
-      if (over()) { cut = true; break; }
+      if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK) && !reopening) return;
+      if (over()) { cut = true; return true; }
       if (reopening) {
         // Re-open the refused window: clear the marker and `through` so the walk reads its start again; a commit pushed since the walk
         // began stays news (`began` is kept), and the gap is what this read fills.
@@ -993,7 +1008,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         break;
       }
-    }
+    });
 
     // 3. Releases and deployments, hourly per repo (a first read at once): the newest page of several repos per query, further pages only while a page is all inside the window.
     const due = repos.filter((r) => { const s = states.get(r.full)!; return !s.releases?.through || !s.deployments?.through || now - Date.parse(s.checked ?? "") >= RELDEP_EVERY; });
@@ -1184,7 +1199,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     }
 
     // 4. The baseline walk: a repo's pull requests, most recently updated first, back 365 days.
-    for (const r of repos) {
+    await eachRepo(repos, async (r) => {
       const s = states.get(r.full)!;
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
@@ -1225,7 +1240,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       // The live window starts at the baseline's own start: its newest-updated page overlaps what the walk read, where a body written
       // during the walk can't turn that row into news. So a replay only has to reach back far enough to read a skipped page again.
       const due = walk.done ? Object.entries(walk.replay ?? {}).filter(([, v]) => now - Date.parse(v.at) >= UNREAD_LATER) : [];
-      if (walk.done && !due.length) continue;
+      if (walk.done && !due.length) return;
       const replaying = walk.done === true;
       // The page whose replay this is: it is the entry cleared when the replay reads through to the end, wherever that ends.
       const replayKey = replaying ? due[0]![0] : undefined;
@@ -1372,7 +1387,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         } else walk.after = conn.pageInfo.endCursor;
         await save(r);
       }
-    }
+    });
 
     // 5. An owner whose issues aren't synced (a coverage naming repos of an org the instance doesn't otherwise read) has no issue rows to say which PRs changed:
     // the newest-updated pages are read again each pass, back to the last complete pass less an overlap.
@@ -1447,11 +1462,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
     // 8. The workflow runs' history (the 21 weeks behind the newest runs), then every repo's jobs, repos pushed to most recently first, read before the comments, files and commit-stats walks below.
-    for (const r of restHeld ? [] : byPush) {
+    await eachRepo(restHeld ? [] : byPush, async (r) => {
       const s = states.get(r.full)!;
       const rs = (s.runs ??= {});
-      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) continue;
-      if (over()) { cut = true; break; }
+      if (rs.blocked && now - Date.parse(rs.blocked) < UNREAD_LATER) return;
+      if (over()) { cut = true; return true; }
       try {
         const hist = rs.hist;
         const take = (at: number, since: string, began: string | null) => takeRuns(r, rs, false, at, since, began);
@@ -1496,15 +1511,15 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
       } catch (err) {
         if (signInChanged(err)) throw err;
-        if (limited(err)) { cut = true; break; } // the REST reserve holds the Actions reads only: the GraphQL walks below go on
+        if (limited(err)) { cut = true; return true; } // the REST reserve holds the Actions reads only: the GraphQL walks below go on
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
       await save(r);
-    }
+    });
     // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read.
     // A PR that can't be read whole is recorded by number and read again (its tries, then every 6 hours); `details_done` waits for those.
-    details: for (const r of repos) {
+    await eachRepo(repos, async (r) => {
       const x = states.get(r.full)!.x!;
       const record = (key: string, error: string) => remember((x.unread ??= {}), key, error, { at: iso(now), history: true });
       const read = async (n: any, unread?: { text: string; fields: string[] }) => {
@@ -1568,7 +1583,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               x.after = parked[1].after ?? null;
               x.done = false;
             }
-            if (over()) { cut = true; break details; }
+            if (over()) { cut = true; return true; }
             const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
             // A missing connection read nothing: it stays recorded at this page's position and this repo's details window stays open, but
             // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
@@ -1583,12 +1598,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
             else x.after = conn.pageInfo.endCursor;
             await save(r);
-            if (exhausted) { cut = true; break details; }
+            if (exhausted) { cut = true; return true; }
           }
           // A page that held a null node is read again from its own cursor, once its wait has passed.
           const page = Object.entries(x.unread ?? {}).find(([, u]) => u.error && u.after !== undefined && retry(u, now));
           if (!page) break;
-          if (over()) { cut = true; break details; }
+          if (over()) { cut = true; return true; }
           const replayed = await readPage(page[1].after);
           // A page still refused on this retry keeps the position it was read from, so it is not lost for good.
           if (replayed.refused) { x.unread![replayed.key]!.after = page[1].after ?? null; await save(r); break; }
@@ -1603,7 +1618,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         const retries = again();
         if (retries.length) {
-          if (over()) { cut = true; break details; }
+          if (over()) { cut = true; return true; }
           const body = retries.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PRX}`).join(" ");
           const one = await gql(`query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${body} } rateLimit{cost remaining} } ${PRX_FRAGMENT}`, true, true);
           if (one.data?.repository) answered.add(r.full);
@@ -1617,20 +1632,20 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           await save(r);
         }
       } catch (err) {
-        if (usedUp(err)) { cut = true; break details; }
+        if (usedUp(err)) { cut = true; return true; }
         if (limited(err) || signInChanged(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
         cut = true;
       }
-    }
+    });
 
     // 7. Commit stats (additions, deletions, files) of the commits read before they had them: the baseline window again, rows written as history.
-    stats: for (const r of repos) {
+    await eachRepo(repos, async (r) => {
       const s = states.get(r.full)!;
       // A window still recorded as refused has nothing to add stats to yet: the live walk reopens it first.
-      if (!s.commits?.through || s.commits.unread?.["page:start"]) continue;
+      if (!s.commits?.through || s.commits.unread?.["page:start"]) return;
       // A recorded refusal is read again after its wait; until then this walk stays done.
-      if (s.cstats?.done && !(s.cstats.unread && now - Date.parse(s.cstats.unread.at) >= UNREAD_LATER)) continue;
+      if (s.cstats?.done && !(s.cstats.unread && now - Date.parse(s.cstats.unread.at) >= UNREAD_LATER)) return;
       const cs = (s.cstats ??= {});
       // A recorded refusal is read again from the window's start once its wait has passed.
       const retried = cs.unread;
@@ -1641,7 +1656,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       for (;;) {
         try {
           for (;;) {
-            if (over()) { cut = true; break stats; }
+            if (over()) { cut = true; return true; }
             const stats = await gql(historyQuery(r, cs.since, cs.after ?? null), true);
             if (stats.data?.repository) answered.add(r.full);
             const hist = stats.data?.repository?.defaultBranchRef?.target?.history;
@@ -1670,7 +1685,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         break;
       }
-    }
+    });
 
   } catch (err) {
     if (signInChanged(err)) {

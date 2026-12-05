@@ -214,8 +214,13 @@ type Pace = {
   lastWriteEnd: number;
   writeTail: Promise<unknown>;
   hour: { at: number; writes: number };
+  /** Background reads on the wire (see READ_SLOTS) and those waiting for a slot. */
+  reading: number;
+  readQueue: (() => void)[];
 };
-const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 } });
+const newPace = (): Pace => ({ rates: new Map(), blockedUntil: 0, writeBlockedUntil: 0, secondaryStreak: 0, lastWriteEnd: 0, writeTail: Promise.resolve(), hour: { at: 0, writes: 0 }, reading: 0, readQueue: [] });
+/** Background reads in flight per identity: the warehouse sync reads repos side by side, and GitHub's secondary limit counts concurrent requests (its guidance: few). Interactive calls never wait for a slot. */
+const READ_SLOTS = 8;
 type Sleep = (ms: number) => Promise<void>;
 type Timer = (ms: number, fire: () => void) => () => void;
 
@@ -578,12 +583,23 @@ export function createAccess(o: {
     const sentFor = signInScopes();
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
-    const res = await fetchImpl(`${API}${path}`, {
-      method,
-      signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
-      headers: { authorization: `Bearer ${t}`, accept: accept ?? "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(etag ? { "if-none-match": etag } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    });
+    const slot = read && background;
+    if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go) => p.readQueue.push(go));
+    else if (slot) p.reading++;
+    let res: Response;
+    let text: string;
+    try {
+      res = await fetchImpl(`${API}${path}`, {
+        method,
+        signal: AbortSignal.timeout(ATTEMPT_TIMEOUT_MS),
+        headers: { authorization: `Bearer ${t}`, accept: accept ?? "application/vnd.github+json", "x-github-api-version": "2022-11-28", "user-agent": "aidenhq", ...(etag ? { "if-none-match": etag } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      });
+      text = await res.text();
+    } finally {
+      // The slot passes straight to the next waiting read, so `reading` only drops when nobody waits.
+      if (slot) { const next = p.readQueue.shift(); if (next) next(); else p.reading--; }
+    }
     if (createsContent(method, path, body)) {
       // Counted as sent, per identity: how much of the owner's write limit the App takes off it.
       if (now() - p.hour.at >= 3_600_000) p.hour = { at: now(), writes: 0 };
@@ -592,7 +608,6 @@ export function createAccess(o: {
     }
     observe(p, res, sentFor);
     count(caller, as, resource, res.status);
-    const text = await res.text();
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : {}; } catch { /* ignore: a non-JSON answer (a diff, a log) stays text */ }
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
