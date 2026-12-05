@@ -63,6 +63,8 @@ for v in "${vols[@]}"; do need_kb=$((need_kb + $(size_kb "$v")))
 done
 # The warehouse dump is written later, at most about the size of the cluster it comes from.
 [ "$warehouse_live" = no ] || need_kb=$((need_kb + $(size_kb app-warehouse_pgdata)))
+# Paperclip's dump is written into the data dir, about the size of the live database the data part leaves out.
+[ "$paperclip_running" = no ] || need_kb=$((need_kb + $(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1')))
 need_kb=$((need_kb * 12 / 10 + 20 * 1024 * 1024))
 free_kb="$(df -Pk "$out_dir" | awk 'NR==2 {print $4}')"
 echo "Needs $((need_kb / 1048576)) GB free in $out_dir, has $((free_kb / 1048576)) GB"
@@ -134,7 +136,7 @@ if [ "$paperclip_running" = yes ]; then
   # written after this mark counts, so yesterday's never stands in for a failed one.
   : >"$work/.paperclip-mark"
   key="$(cat "${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/paperclip_board_key" 2>/dev/null || true)"
-  [ -z "$key" ] || docker compose --env-file "$env_file" exec -T -e KEY="$key" paperclip node -e 'fetch("http://localhost:3100/api/instance/database-backups", { method: "POST", headers: { authorization: `Bearer ${process.env.KEY}` } }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' >/dev/null 2>&1 \
+  [ -z "$key" ] || KEY="$key" docker compose --env-file "$env_file" exec -T -e KEY paperclip node -e 'fetch("http://localhost:3100/api/instance/database-backups", { method: "POST", headers: { authorization: `Bearer ${process.env.KEY}` } }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' >/dev/null 2>&1 \
     || echo "  WARNING: Paperclip could not be asked for a database dump" >&2
   snapshot data "$data" ${skip[@]+"${skip[@]}"}
   latest_dump="$(find "$data"/paperclip/instances/*/data/backups -type f -size +0 -newer "$work/.paperclip-mark" 2>/dev/null | head -1 || true)"
