@@ -594,7 +594,7 @@ export function createAccess(o: {
     // A response that came in while this read waited may have used up the reserve or set a hold: the read is admitted again, not sent.
     if (slot && admissionUntil(p, resource, background, false)) {
       release(p);
-      return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since, failures);
+      return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since ?? signedInAt, failures);
     }
     let res: Response;
     let text: string;
