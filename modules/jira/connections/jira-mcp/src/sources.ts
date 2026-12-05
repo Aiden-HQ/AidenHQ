@@ -172,6 +172,8 @@ function issueRow(i: any, site: string, ids: FieldIds): Row {
 
 /** The ids of this site's sprint and story-point custom fields (they differ per site), as found by discoverFields; absent when the site has none. */
 type FieldIds = { sprint?: string; points: string[]; failed?: boolean };
+/** Bump when the fields or view the issue read uses change: the changelog queue reads every stored issue again (fieldsKey). */
+const ISSUE_READ_REV = 2;
 const ISSUE_FIELDS = ["summary", "description", "status", "assignee", "reporter", "creator", "priority", "issuetype", "created", "updated", "labels", "fixVersions", "project", "duedate", "parent", "resolution", "resolutiondate"];
 const FIELD_TTL_MS = DAY;
 const discovered = new WeakMap<CallJira, { at: number; ids: FieldIds }>();
@@ -205,7 +207,7 @@ async function discoverFields(call: CallJira, now = Date.now(), log?: Pick<Logge
   return ids;
 }
 
-const fieldsKey = (ids: FieldIds) => [ids.sprint ?? "", ...[...ids.points].sort()].join(",");
+const fieldsKey = (ids: FieldIds) => [`rev${ISSUE_READ_REV}`, ids.sprint ?? "", ...[...ids.points].sort()].join(",");
 const fieldsFor = (ids: FieldIds) => [...ISSUE_FIELDS, ...(ids.sprint ? [ids.sprint] : []), ...ids.points];
 
 async function* search(call: CallJira, jql: string, fields: string[], view: "compact" | "full" = "compact"): AsyncGenerator<any> {
