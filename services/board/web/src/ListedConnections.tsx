@@ -1,7 +1,7 @@
 // Connections added from a form (Add connection), on Settings > Connections: a tile each, and a dialog with its tools, who
 // uses it, Refresh, Reconnect and Remove. A connection a module ships (Glean, Lightdash) shows the same dialog read-only,
 // with Refresh. The kernel keeps the list; every change here is the owner's own save (docs/design/connections-simple.md).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { ConnectButton, connectWord } from "./Connect";
 import { canWriteGrants, cleanGrants, authOf, guideOf } from "./AddConnection";
@@ -24,19 +24,21 @@ export function useListed(): [ListedView | null, () => void] {
   return [data, load];
 }
 
-const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: StatusTone; word: string } => {
+/** A signed-in form connection with no tool on grants agents nothing: it is not merely "Connected". */
+const noTools = (c: ListedConnection) => c.origin === "form" && c.kind === "mcp" && c.tools.every((t) => !t.on);
+export const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: StatusTone; word: string } => {
   if (c.auth.mode !== "oauth") return { tone: "ok", word: "Ready" };
   if (!s || s.state === "missing") return { tone: "needs", word: "Needs sign-in" };
-  if (s.state === "ok") return { tone: "ok", word: "Connected" };
+  if (s.state === "ok") return noTools(c) ? { tone: "needs", word: "Connected, no tools on" } : { tone: "ok", word: "Connected" };
   if (s.state === "expired") return { tone: "needs", word: "Signed out" };
   return { tone: "idle", word: "Checking" };
 };
 export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
 /** The connections added from a form whose sign-in is owed (never done, or stopped, as the kernel reports it): the board's banner asks to connect them. */
 export const unconnectedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && ["missing", "expired"].includes(d.signIns[c.name]?.state ?? ""));
-const toolWords = (c: ListedConnection) => {
+export const toolWords = (c: ListedConnection) => {
   const on = c.tools.filter((t) => t.on).length;
-  return c.kind === "http" ? "Web API" : `${on} tool${on === 1 ? "" : "s"} on`;
+  return c.kind === "http" ? "Web API" : on ? `${on} tool${on === 1 ? "" : "s"} on` : "No tools on";
 };
 
 export function ListedSection({ data, can, open, onOpen, onChanged }: { data: ListedView; can: { signIn: boolean }; open: string | null; onOpen: (name: string | null) => void; onChanged: () => void }) {
@@ -49,7 +51,9 @@ export function ListedSection({ data, can, open, onOpen, onChanged }: { data: Li
         {mine.map((c) => {
           const s = data.signIns[c.name];
           const w = wordOf(c, s);
-          const needs = c.auth.mode === "oauth" && w.tone !== "ok" && can.signIn;
+          // A signed-in connection with no tool on has nothing to Connect: its action opens the dialog, which offers them.
+          const empty = s?.state === "ok" && noTools(c);
+          const needs = c.auth.mode === "oauth" && w.tone !== "ok" && can.signIn && !empty;
           const used = Object.keys(c.grants).length;
           return (
             <Tile
@@ -61,7 +65,7 @@ export function ListedSection({ data, can, open, onOpen, onChanged }: { data: Li
               tone={w.tone === "needs" ? "needs" : undefined}
               facts={<><span>{used ? `${used} agent${used === 1 ? "" : "s"}` : "No agents yet"}</span><span>{toolWords(c)}</span></>}
               foot={c.kind === "http" ? "Web API" : "MCP server"}
-              action={needs ? <ConnectButton c={connectable(c, s)} variant="primary" size="sm" word={connectWord(connectable(c, s).signIn)} /> : undefined}
+              action={needs ? <ConnectButton c={connectable(c, s)} variant="primary" size="sm" word={connectWord(connectable(c, s).signIn)} /> : empty ? <Button variant="primary" size="sm" onClick={() => onOpen(c.name)}>Add its tools</Button> : undefined}
             >
               {new URL(c.url).host}
             </Tile>
@@ -121,6 +125,15 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
       if ((fresh.length || changed.size) && mine) setDirty(true);
     }, fail).finally(() => setBusy(""));
   };
+
+  // A form OAuth connection is saved before its sign-in, so its tools are empty until someone asks: signing in offers them
+  // here, once, with the same off-until-saved flow as Refresh. A connection with tools already has its owner's answer.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current || !mine || c.auth.mode !== "oauth" || signIn?.state !== "ok" || c.tools.length) return;
+    asked.current = true;
+    refresh();
+  }, [c.name, signIn?.state, c.tools.length]);
 
   const save = () => {
     setBusy("save");
