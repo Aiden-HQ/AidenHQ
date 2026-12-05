@@ -113,7 +113,7 @@ export type State = {
   flight?: Ready & { record: string; task: string };
   events?: { id: string; text: string }[];
   /** The owner's Update now, kept until a check has run it: `tries` failed checks so far, the next not before `after`. */
-  asking?: { release: string; by: string; tries: number; after: number };
+  asking?: { release: string; by: string; tries: number; after: number; candidate?: string };
   /** The failed hop retried and the newest release it was retried for (`<hop>><newest>`: once each). */
   hopRetry?: string;
   /** A release the owner asked for that lost its land to another change on main, and how many times (it is prepared again). */
@@ -388,9 +388,13 @@ export type Asked = { release: string; by: string } | null;
 export function check(d: Deps, asked: Asked = null, candidate = ""): Promise<State> {
   return locked(d.dir, () => checkLocked(d, asked, candidate));
 }
-async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<State> {
+async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promise<State> {
   const now = (d.now ?? (() => new Date()))();
   const s = readState(d.dir);
+  // A candidate the host's check prepared whose land lost to another change on main is prepared again on the new main: its mark
+  // rides in the state's ask (follow), at the same distro commit, never from the kernel's environment.
+  const again = asked && s.asking?.release === asked.release && s.asking.candidate ? s.asking.candidate : "";
+  const candidate = hostCandidate || (again ? asked!.release : "");
   const text = instanceText(d.inst);
   const instance = (YAML.parse(text) ?? {}) as Dict;
   const cur = followed(text);
@@ -412,7 +416,7 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
       // Graduated releases only, never said to the owner (a pre-release is still being tested). The candidate run adds that one tag.
       const newer = newerTags(d, cur.name);
       const stable = newer.length ? await stableReleases(d) : null;
-      const tags = newer.filter((t) => t.name === candidate || (!!stable?.has(t.name) && (!candidate || compareRelease(t.name, candidate) < 0)));
+      const tags = newer.filter((t) => (t.name === candidate && (!again || t.sha === again)) || (!!stable?.has(t.name) && (!candidate || compareRelease(t.name, candidate) < 0)));
       if (candidate && !newer.some((t) => t.name === candidate)) s.error = `${plain(candidate, 40)} isn't a release tag newer than ${cur.name}`;
       for (const tag of tags) {
         try {
@@ -475,7 +479,10 @@ async function checkLocked(d: Deps, asked: Asked, candidate: string): Promise<St
       s.error = plain((e as Error).message);
     }
   }
-  if (asked && !by) event(s, `now:${now.toISOString()}`, `Update now didn't start: ${busy ? `${labelOf(busy.release)} is already being installed` : s.error ?? `${plain(asked.release, 40)} isn't the release available any more`}. Nothing changed.`);
+  if (asked && !by) {
+    s.error = busy ? `${labelOf(busy.release)} is already being installed` : s.error ?? `${plain(asked.release, 40)} isn't the release available any more`;
+    event(s, `now:${now.toISOString()}`, `Update now didn't start: ${s.error}. Nothing changed.`);
+  }
   if (a && by) {
     try {
       s.ready = { ...prepare(d, a, text, next, by), ...(a.name === candidate ? { candidate: a.sha } : {}) };
@@ -624,7 +631,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       if (f.by === "auto-update") checked = 0;
       else {
         s.moved = { release: f.release, n: times + 1 };
-        s.asking = { release: f.release, by: f.by, tries: 0, after: 0 };
+        s.asking = { release: f.release, by: f.by, tries: 0, after: 0, ...(f.candidate ? { candidate: f.candidate } : {}) };
       }
       log("release to prepare again: the instance's main moved", { release: f.release });
     } else {
@@ -681,6 +688,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       const s = readState(dir);
       if (s.ready && !s.flight) {
         const r = s.ready;
+        seen = r.sha;
         try {
           s.flight = { ...r, ...(await file(r)) };
           delete s.ready;
@@ -712,7 +720,6 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     poll(): Promise<void> {
       const s = readState(dir);
       const fresh = !!s.ready && !s.flight && s.ready.sha !== seen;
-      if (s.ready) seen = s.ready.sha;
       const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
       return fresh || ended ? this.tick() : Promise.resolve();
     },
@@ -822,7 +829,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
   }
 }
 
-/** The kernel's check: this file's CLI as a child process, so git and network work never block the kernel. Never a candidate run. */
+/** The kernel's check: this file's CLI as a child process, so git and network work never block the kernel. Never a candidate from the environment (only one its own state marks). */
 export function runCheck(product: string) {
   return (asked: Asked) => new Promise<void>((ok, no) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(product, "kernel/src/updates.ts"), "check", ...(asked ? [asked.release, asked.by] : [])], { cwd: product, env: { ...process.env, [CANDIDATE_ENV]: undefined }, timeout: 15 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (e, _out, err) => (e && (e as { code?: unknown }).code !== 3 ? no(new Error(String(err || e.message).trim().slice(0, 500))) : ok())));
 }

@@ -51,6 +51,20 @@ test("a release the host's own check prepared is filed at the next poll, and ins
   assert.equal(readState(w.d.dir).last?.outcome, "installed");
 });
 
+test("a graduation candidate whose land lost to another change on main is prepared again and filed, never dropped", async () => {
+  const w = world();
+  w.pre.add("2026.11.3");
+  const filed = [];
+  const u = kernelSide(w, { filed, now: DAY });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" }, "2026.11.3");
+  await u.poll();
+  w.records[filed[0].record] = { state: "failed", outcome: { text: "Not applied: the instance's main moved on since this commit's base" } };
+  await u.poll();
+  assert.deepEqual([filed.length, filed[1]?.release, filed[1]?.candidate], [2, "2026.11.3", w.D2]);
+  assert.equal(readState(w.d.dir).error, undefined);
+});
+
 test("a release apply that did not install closes its task cancelled; one that installed closes it done", async () => {
   // A rejected card used to close the task done with a "**Not installed:**" body, so a failed release counted as shipped.
   const rej = world();

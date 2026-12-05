@@ -514,7 +514,6 @@ const updatesTick = () => void updates.tick().catch((e) => log("update pass fail
 if (selfHosted) {
   every(updatesTick, 5 * 60_000);
   once(updatesTick, 60_000);
-  every(() => void updates.poll().catch((e) => log("update pass failed", { err: errText(e) })), 2_000);
 }
 // The kernel's review of every record waiting for the AI reviewer (review-loop.ts): each is reviewed the moment it is filed
 // (writes.ts reviewNow); this timer is the recovery for what a restart or a failed review's retry left.
@@ -1469,3 +1468,6 @@ drain = () => {
   done();
   setInterval(done, 1000);
 };
+// Once the kernel is fully up: a release the host's own check prepared is filed, and a filed one's ended record followed, within
+// seconds (updates.poll), not at the next pass.
+if (selfHosted) every(() => void updates.poll().catch((e) => log("update pass failed", { err: errText(e) })), 2_000);
