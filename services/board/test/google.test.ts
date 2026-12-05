@@ -25,7 +25,8 @@ describe("reconnect routes", () => {
   const local = createApp({ ...base, allowedHosts: ["localhost:3121", "127.0.0.1:3121", "board.example.ts.net"], mode: "lan" });
   const lan = createApp({ ...base, allowedHosts: ["aidenhq.local"], mode: "lan", lan: { url: "http://aidenhq.local" } });
   // A board with its own https address (BOARD_LAN_URL): a Web client returns to it, a Desktop one to loopback.
-  const https = createApp({ ...base, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
+  // Its own loopback too: the board always serves the tunnel address (docs/setup.md), which the finding's scenario uses.
+  const https = createApp({ ...base, allowedHosts: ["board.example.ts.net", "localhost:3121", "127.0.0.1:3121"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
   // A public install reached at its IPv4 address: Google refuses an IP redirect host, so a Web client's callback is the sign-in name
   // Caddy answers for it (signin-host.ts).
   const ip = createApp({ ...base, allowedHosts: ["203.0.113.5"], mode: "lan", lan: { url: "https://203.0.113.5" } });
@@ -69,9 +70,11 @@ describe("reconnect routes", () => {
     const go = await get(`${httpsBase}/google/connect?go=1`, "board.example.ts.net");
     expect(go.status).toBe(302);
     expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/google/callback" } });
-    // A tunnel request (the loopback board) from the same Web client still asks for loopback.
-    const tunnel = await get(`${localBase}/google/connect?go=1`, "localhost:3121");
-    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+    // A tunnel request (the loopback board) from the same Web client still returns to the board's callback: that is the one
+    // redirect its client registered (the setup steps show it), so a loopback one would fail with redirect_uri_mismatch.
+    const tunnel = await get(`${httpsBase}/google/connect?go=1`, "localhost:3121");
+    expect(tunnel.status).toBe(302);
+    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/google/callback" } });
     // And the paste way asks for loopback even on the https board (an existing instance with a pasted Desktop client).
     const paste = await get(`${httpsBase}/google/connect?go=1&via=paste`, "board.example.ts.net");
     expect(paste.status).toBe(302);
@@ -88,7 +91,7 @@ describe("reconnect routes", () => {
     const orgStore = new Store(":memory:");
     orgStore.setMeta("organisation_client:google", "acme");
     const org = createApp({
-      ...base, store: orgStore, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" },
+      ...base, store: orgStore, allowedHosts: ["board.example.ts.net", "localhost:3121"], mode: "lan", lan: { url: "https://board.example.ts.net" },
       organisations: [{ id: "acme", name: "Acme", domains: [], clients: [] }],
     });
     await new Promise<void>((r) => org.listen(0, "127.0.0.1", r));
@@ -96,6 +99,9 @@ describe("reconnect routes", () => {
     try {
       const go = await get(`${base64}/google/connect?go=1`, "board.example.ts.net");
       expect(go.status).toBe(302);
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+      // Its Desktop client takes only loopback, so even a tunnel request keeps the loopback redirect (the paste-back warning).
+      await get(`${base64}/google/connect?go=1`, "localhost:3121");
       expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
     } finally {
       org.close();

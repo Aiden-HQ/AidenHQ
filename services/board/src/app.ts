@@ -1856,21 +1856,22 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   const googleClientOf = (account: string | undefined) => (account ? store.meta(`google_client:${account}`) : undefined) as "web" | "desktop" | undefined;
   /**
-   * The board's own callback a Google Web client registers and returns to: its https origin, or, on a board reached only at an
-   * IPv4 address (a public install), the `0-signin` name Caddy answers for those callback paths — Google refuses an IP address as
-   * a redirect host (signin-host.ts). Undefined on a board without an https address (the Desktop/loopback path only).
-   */
-  const googleWebCallback = () => (httpsBoard ? `${callbackOrigin(httpsBoard, true)}/google/callback` : undefined);
-  /**
    * How a Google sign-in started from `host` returns, by the one rule every board sign-in uses (signin-route.ts): a Web client
-   * registers the board's own callback (`named_host`: Google refuses an IP host, so a public board's sign-in name) and returns to
-   * it; a Desktop client (the organisation's, or a pasted one) takes only loopback. `paste` asks for the loopback way explicitly
-   * (an existing instance whose pasted client is a Desktop app).
+   * registers the board's own callback as its one redirect (`named_host`: Google refuses an IP host, so a public board's sign-in
+   * name, signin-host.ts) and returns to it, even when the request reached the board over the tunnel; a Desktop client (the
+   * organisation's, or a pasted one) takes only loopback. `paste` asks for the loopback way explicitly (an existing instance whose
+   * pasted client is a Desktop app). The setup steps' {redirect_url} and Connect both read this same answer.
    */
   const googleRoute = (host: string, paste = false, account?: string) => {
     const kind = googleClientOf(account);
     const web = kind ? kind === "web" : googleWebClient();
-    return resolveRoute({ redirect: web ? "register" : "loopback", namedHost: true, board: httpsBoard, host, signedBefore: false, paste });
+    const route = resolveRoute({ redirect: web ? "register" : "loopback", namedHost: true, board: httpsBoard, host, signedBefore: false, paste });
+    // A Web client registers exactly one redirect, the board's own callback (the setup steps show it): Google refuses any other
+    // with redirect_uri_mismatch. So a request that reached the board over the tunnel (its loopback address) still returns to that
+    // callback, not the loopback one it never registered — the same address the steps showed. The paste way stays loopback (a
+    // pasted Desktop client), and a board without an https name keeps the shared rule.
+    if (web && !paste && httpsBoard && route.via === "loopback") return { ...route, via: "callback" as const, origin: callbackOrigin(httpsBoard, true), why: "a Web client registers only the board's callback" };
+    return route;
   };
   const vendorOrigin = (host: string): string | undefined => {
     const h = host.toLowerCase();
@@ -3600,9 +3601,11 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // register (or the loopback address on a bare board), shown even while an organisation's Desktop app is applied and the owner
     // is replacing it (the save clears the marker). `redirect_via` is the path of the client in place now; the page treats its own
     // loopback browser as returning by itself too (SetupFlow.tsx).
-    connectRedirect: (path) => {
+    connectRedirect: (path, host) => {
       if (path !== "/google/connect") return undefined;
-      return { url: googleWebCallback() ?? `${SIGNIN_LOOPBACK}/google/callback`, via: googleWebClient() && httpsBoard ? "callback" as const : "loopback" as const };
+      // The same answer the start gives from this host, so the steps never show a redirect the sign-in won't use.
+      const route = googleRoute(host);
+      return { url: `${route.origin ?? SIGNIN_LOOPBACK}/google/callback`, via: route.via === "callback" ? "callback" as const : "loopback" as const };
     },
   }) : undefined;
   const hiring = createTeammates({
