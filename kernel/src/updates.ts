@@ -480,8 +480,9 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
     }
   }
   if (asked && !by) {
-    s.error = busy ? `${labelOf(busy.release)} is already being installed` : s.error ?? `${plain(asked.release, 40)} isn't the release available any more`;
-    event(s, `now:${now.toISOString()}`, `Update now didn't start: ${s.error}. Nothing changed.`);
+    const why = busy ? `${labelOf(busy.release)} is already being installed` : s.error ?? `${plain(asked.release, 40)} isn't the release available any more`;
+    s.error ??= why;
+    event(s, `now:${now.toISOString()}`, `Update now didn't start: ${why}. Nothing changed.`);
   }
   if (a && by) {
     try {
@@ -665,8 +666,8 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     });
     const st = readState(dir), waiting = st.asking;
     const ask = waiting && now() >= waiting.after ? waiting : undefined;
-    // While a release is ready or in flight the hourly check can prepare nothing, so it never holds up filing or following.
-    if (ask || (now() - checked >= HOUR && !st.ready && !st.flight)) {
+    // A ready release waiting to be filed goes first: the hourly check can prepare nothing then and would only delay it.
+    if (ask || (now() - checked >= HOUR && !(st.ready && !st.flight))) {
       checked = now();
       let failed: Error | undefined;
       await check(ask ? { release: ask.release, by: ask.by } : null).catch((e: Error) => { failed = e; log("update check failed", { err: e.message.slice(0, 300) }); });
@@ -717,11 +718,11 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     /** A pass now when there is something to do: a release prepared outside this process (the host's own check) waits to be
      * filed, or the flight's record has ended (in this kernel or the one it replaced). A ready release that failed to file
      * waits for the regular pass. */
-    poll(): Promise<void> {
+    async poll(): Promise<void> {
       const s = readState(dir);
       const fresh = !!s.ready && !s.flight && s.ready.sha !== seen;
       const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
-      return fresh || ended ? this.tick() : Promise.resolve();
+      if (fresh || ended) await this.tick();
     },
     view: (): State => {
       const s = readState(dir);
