@@ -9,6 +9,8 @@ import { join } from "node:path";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/streamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
+import { staticAuth } from "@aidenhq/sdk/vendor/oauth";
+import { createVendorProxy } from "@aidenhq/sdk/vendor/proxy";
 import pino from "pino";
 import { afterAll, beforeAll, expect, it } from "bun:test";
 import { slackAnswer } from "../src/slack.js";
@@ -238,6 +240,51 @@ it("answers a write the sign-in's scopes don't serve with the scope to add, and 
   expect(detail).not.toContain("doesn't offer");
   // The tool is absent from the session's tools/list, so the vendor's tools/call is never reached.
   expect(vendorCalls.slice(before)).toEqual([]);
+});
+
+it("lists a declared write the workspace's session doesn't advertise, with its pinned schema", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "slack-ws-"));
+  const w = make(dir);
+  await w.file.put("TACME", { team_id: "TACME", client_id: "111.111", access_token: "xoxp-acme", name: "Acme", scope: "search:read.public" });
+  const proxy = createVendorProxy({
+    name: "Slack",
+    upstream: new URL(mcpUrl),
+    auth: staticAuth({ authorization: "Bearer xoxp-acme" }),
+    log: pino({ level: "silent" }),
+    serviceKey: "svc",
+    readKey: "rd",
+    reads: ["slack_search_public", "slack_read_channel"],
+    caller: async () => ({}),
+    instructions: "",
+    hooks: { connected: w.connected, call: w.call, tools: w.tools },
+  });
+  const base = await new Promise<string>((r) => proxy.listen(0, "127.0.0.1", () => r(`http://127.0.0.1:${(proxy.address() as AddressInfo).port}`)));
+  const list = async (path: string, key: string) => ((await (await fetch(`${base}${path}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${key}`, "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  })).json()) as { result: { tools: { name: string; inputSchema: Record<string, unknown>; annotations?: Record<string, unknown> }[] } }).result.tools;
+  const call = async () => (await (await fetch(`${base}/mcp`, {
+    method: "POST",
+    headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "slack_send_message_draft", arguments: { channel_id: "C1", message: "hi", workspace: "TACME" } } }),
+  })).json()) as { result: { isError?: boolean; structuredContent?: { error?: string; need?: Record<string, unknown> } } };
+  try {
+    const tools = await list("/mcp", "svc");
+    const draft = tools.find((t) => t.name === "slack_send_message_draft");
+    expect(draft?.inputSchema).toMatchObject({ type: "object", required: ["channel_id", "message", "workspace"], properties: { channel_id: { type: "string" }, message: { type: "string" }, thread_ts: { type: "string" }, workspace: { type: "string" } } });
+    expect(draft?.annotations).toMatchObject({ readOnlyHint: false });
+    // The session's own tools stay as they are; only the declared write is added.
+    expect(tools.map((t) => t.name)).toEqual(["slack_search_public", "slack_read_channel", "slack_send_message_draft"]);
+    // Reads aren't faked: the read endpoint still serves only the workspace's own reads.
+    expect((await list("/mcp/read", "rd")).map((t) => t.name)).toEqual(["slack_search_public", "slack_read_channel"]);
+    // The listed stand-in answers the scope need, and the vendor's tools/call is never reached.
+    const before = vendorCalls.length;
+    expect((await call()).result).toMatchObject({ isError: true, structuredContent: { error: "needs_owner", need: { cause: "scope", scope: "chat:write", account: "TACME" } } });
+    expect(vendorCalls.slice(before)).toEqual([]);
+  } finally {
+    proxy.close();
+  }
 });
 
 it("forwards a write the session advertises, even though the same name is missing elsewhere", async () => {

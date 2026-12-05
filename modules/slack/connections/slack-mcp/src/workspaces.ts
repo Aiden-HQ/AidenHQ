@@ -9,7 +9,7 @@ import { needsOwner, signedIn } from "@aidenhq/sdk/vendor/needs";
 import { AuthError, oauth, SignInError, type Auth, type AuthStatus, type OAuthOptions, type SignInFlow, type StoredToken, type TokenStore } from "@aidenhq/sdk/vendor/oauth";
 import { canSaveState, saveState, type StateOptions } from "@aidenhq/sdk/state-secrets";
 import { createVendorProxy, type Hooks, type VendorProxy } from "@aidenhq/sdk/vendor/proxy";
-import { SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
+import { addDeclaredWrites, SUMMON_SCOPES, TOOL_SCOPES } from "./slack.js";
 
 export interface Workspace extends StoredToken {
   team_id: string;
@@ -193,6 +193,8 @@ export function workspaces(o: WorkspacesOptions) {
     oauth({ name: "Slack", mcpUrl: o.mcpUrl, stateDir: o.stateDir, client, ...o.oauth, store, fetchImpl });
 
   const live = new Map<string, { auth: Auth; proxy: VendorProxy }>();
+  // The declared writes each session only stands in for: `advertises` must not read a stand-in back as served.
+  const standIns = new Map<string, Set<string>>();
   function team(id: string) {
     let t = live.get(id);
     if (!t) {
@@ -205,7 +207,14 @@ export function workspaces(o: WorkspacesOptions) {
         reads: o.reads,
         caller: async () => { throw new Error("a workspace session takes no calls of its own"); },
         instructions: "",
-        hooks: o.hooks(id),
+        hooks: {
+          ...o.hooks(id),
+          async connected(_client, tools) {
+            const added = addDeclaredWrites(tools);
+            // Published only when this connect becomes the session, like the session's own tool list.
+            return () => void standIns.set(id, new Set(added));
+          },
+        },
       });
       t = { auth, proxy };
       live.set(id, t);
@@ -364,6 +373,7 @@ export function workspaces(o: WorkspacesOptions) {
     if (!list) return undefined;
     const tool = list.find((x: Tool) => x.name === name);
     if (!tool) return false;
+    if (standIns.get(id)?.has(name)) return false;
     return !readOnly || (o.reads.includes(name) && tool.annotations?.readOnlyHint === true);
   }
 
@@ -458,6 +468,9 @@ export function workspaces(o: WorkspacesOptions) {
 
   const tools = (list: Tool[]): Tool[] => list.map((t) => ({ ...t, inputSchema: { ...t.inputSchema, properties: { ...(t.inputSchema.properties ?? {}), workspace: WORKSPACE_ARG } } }));
 
+  /** The `connected` hook both proxies use: the session's list gains the declared writes it doesn't serve. There is nothing to commit: the hook edits the list `open()` keeps. */
+  const connected: NonNullable<Hooks["connected"]> = async (_client, list) => void addDeclaredWrites(list);
+
   async function describe() {
     for (const id of ws.teams()) {
       const w = ws.get(id)!;
@@ -471,5 +484,5 @@ export function workspaces(o: WorkspacesOptions) {
     }
   }
 
-  return { file: ws, team, auth, status, call, tools, label, describe, bindPrimary, advertises };
+  return { file: ws, team, auth, status, call, tools, connected, label, describe, bindPrimary, advertises };
 }
