@@ -47,13 +47,17 @@ const CODE = "input[autocomplete=one-time-code], input[name*=otp i], input[name*
 const visible = async (page: PwPage, sel: string) => { const l = page.locator(sel).filter({ visible: true }); return (await l.count()) ? l.first() : null; };
 
 async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined) {
+  // The stored login is filled only on the login URL's own origin: a redirect to another host (another IdP, a hijacked link) gets nothing.
+  const own = new URL(url).origin;
+  const onOwn = () => { if (new URL(page.url()).origin !== own) fail(`the sign-in page left ${own} for ${new URL(page.url()).origin}: the login is filled only on its own address`); };
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
+  onOwn();
   const login = { loginPath: pathOf(new URL(page.url())), loginTitle: await page.title(), origin: new URL(page.url()).origin };
   const u = (await visible(page, USER)) ?? (await visible(page, "input[type=text]")) ?? fail("no user field on the sign-in page");
   await u.fill(user);
   let pw = await visible(page, "input[type=password]");
-  if (!pw) { await u.press("Enter"); await ready(page); pw = (await visible(page, "input[type=password]")) ?? fail("no password field on the sign-in page"); }
+  if (!pw) { await u.press("Enter"); await ready(page); onOwn(); pw = (await visible(page, "input[type=password]")) ?? fail("no password field on the sign-in page"); }
   // An error page (401, 403, …) is a refused sign-in, whatever inputs it shows.
   let status = 0;
   page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
@@ -65,6 +69,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   const c = await visible(page, CODE);
   if (c && !(await visible(page, "input[type=password]"))) {
     if (!code) fail("the sign-in asks for a one-time code and no TOTP seed was given");
+    onOwn();
     const codeAt = page.url();
     await c.fill(code!());
     await c.press("Enter");

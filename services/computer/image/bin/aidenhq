@@ -356,9 +356,10 @@ if (command === "publish" || command === "review") {
   const sha = g(["rev-parse", "HEAD"]);
   if (sha === head) fail("no commit on top of the PR's head to push", 2);
   bundle(repo, branch, sha);
-  const before = bad.length;
-  lines.push(`${link}: ${(await write("codehost.push", { only: [{ repo, branch, sha }], pr: { repo, number }, expected: head, generation: Number(gen) }))}`);
-  if (bad.length === before) g(["update-ref", `refs/ship/pushed/pr-${number}`, sha]);
+  const pushed = await write("codehost.push", { only: [{ repo, branch, sha }], pr: { repo, number }, expected: head, generation: Number(gen) });
+  lines.push(`${link}: ${pushed}`);
+  // Marked pushed only once the push landed: one still under review (or refused) may never reach GitHub, and \`ship checkout\` trusts the mark.
+  if (/^\S+: done/.test(pushed)) g(["update-ref", `refs/ship/pushed/pr-${number}`, sha]);
 } else {
   if (command === "engine" ? !words.length || words.length > 2 : words.length) fail(usage, 2);
   const body = command === "engine" ? { engine: words[0], ...(words[1] ? { model: words[1] } : {}) } : {};

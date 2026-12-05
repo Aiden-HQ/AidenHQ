@@ -13,7 +13,7 @@ import type { Blocked, Bug, Click, Report, Step } from "./types.ts";
 const STEP_MS = 5000;
 const judgePrompt = readFileSync(new URL("./prompts/repro-judge.md", import.meta.url), "utf8").trim();
 const fence = (s: string) => `<untrusted>\n${s.replace(/<\/?untrusted>/gi, "")}\n</untrusted>`;
-const judgeSchema = { type: "object", additionalProperties: false, required: ["shows", "why"], properties: { shows: { type: "boolean" }, why: { type: "string" } } };
+const judgeSchema = { type: "object", additionalProperties: false, required: ["shows", "clear", "why"], properties: { shows: { type: "boolean" }, clear: { type: "boolean" }, why: { type: "string" } } };
 
 type ReproOptions = { out: string; model?: string; session?: string; mode: Mode; maxUsd?: number; base?: string; key?: string };
 type Replay = { ok: true; before: string; after: string; changed: { text: boolean; url: boolean }; writes: number; refused: number } | { ok: false; why: string };
@@ -84,7 +84,8 @@ async function replay(newContext: () => Promise<BrowserContext>, base: string, c
   finally { await ctx.close().catch(() => {}); }
 }
 
-async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o: ReproOptions): Promise<boolean> {
+/** `shows`: the replay showed the defect; `clear`: the pictures decided it either way (false: ambiguous or still loading, which never disproves it). */
+async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o: ReproOptions): Promise<{ shows: boolean; clear: boolean }> {
   const a = await ask({
     model: o.model ?? DEFAULT_MODEL, system: judgePrompt, base: o.base, key: o.key,
     images: [join(out, r.before), join(out, r.after)],
@@ -95,9 +96,9 @@ async function judge(c: Click, r: Extract<Replay, { ok: true }>, out: string, o:
       `Measured across the last step: the page's text ${r.changed.text ? "changed" : "did not change"}; the address ${r.changed.url ? "changed" : "did not change"}; the page sent ${r.writes} write request${r.writes === 1 ? "" : "s"} (a live-app guard may have refused them).`,
     ].join("\n\n"),
     over: () => o.maxUsd !== undefined && spend.usd >= o.maxUsd,
-    schema: judgeSchema, validate: (x) => { if (typeof (x as { shows?: unknown })?.shows !== "boolean") throw new Error('"shows" must be true or false'); },
-  }) as { shows: boolean };
-  return a.shows;
+    schema: judgeSchema, validate: (x) => { for (const k of ["shows", "clear"]) if (typeof (x as Record<string, unknown>)?.[k] !== "boolean") throw new Error(`"${k}" must be true or false`); },
+  }) as { shows: boolean; clear: boolean };
+  return { shows: a.shows, clear: a.clear };
 }
 
 type ReproResult = { bugs: Bug[]; friction: number; dropped: string[] };
@@ -146,7 +147,10 @@ export async function repro(base: string, clicksFile: string, o: ReproOptions): 
           if (c.kind === "bug" && r.refused) { dropped.push(`${c.title}: not testable in ${o.mode} mode (the live-app guard refused a request its steps made)`); verified = false; break; }
           if (c.kind === "bug") {
             if (over()) { dropped.push(`${c.title}: the --max-usd budget was reached`); verified = false; break; }
-            try { if (!(await judge(c, r, o.out, o))) { dropped.push(`${c.title}: replay ${k} did not show it`); disproved.add(`${c.page}|${c.title}`); verified = false; break; } }
+            try {
+              const j = await judge(c, r, o.out, o);
+              if (!j.shows) { dropped.push(`${c.title}: replay ${k} ${j.clear ? "did not show it" : "could not tell"}`); if (j.clear) disproved.add(`${c.page}|${c.title}`); verified = false; break; }
+            }
             catch (e) { if (e instanceof VisionUnavailable) throw e; dropped.push(`${c.title}: judging failed: ${(e as Error).message.split("\n")[0]}`); verified = false; break; }
           }
         }

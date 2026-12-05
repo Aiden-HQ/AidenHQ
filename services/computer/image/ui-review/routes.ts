@@ -96,6 +96,8 @@ async function openAt(s: Session, base: string, path: string) {
   await ready(s.page);
 }
 async function settle(s: Session) { await ready(s.page); }
+/** A link reached its target: the same route (query aside), or a route below it. */
+const lands = (reached: string, to: string) => { const r = reached.split("?")[0]!, t = to.split("?")[0]!.replace(/\/$/, ""); return r === t || r === `${t}/` || r.startsWith(`${t}/`) || (t === "" && r === "/"); };
 const look = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.view()); };
 const snap = async (s: Session) => { await prep(s); return s.page.evaluate(() => (window as unknown as { __uiRoutes: R }).__uiRoutes.snap()); };
 const toFoot = (s: Session) => s.page.evaluate(() => { window.scrollTo({ top: document.documentElement.scrollHeight, behavior: "instant" }); return Math.round(scrollY); });
@@ -268,6 +270,8 @@ export async function routesCommand(argv: string[]): Promise<number> {
       await settle(s);
       const clicked = await look(s);
       if (clicked.route === start.route) c.problems.push(`clicking it leaves the URL at ${start.route}`);
+      // It must reach the page it names: its own route, or one below it (a section redirecting to its first tab).
+      else if (!lands(clicked.route, l.to)) c.problems.push(`clicking it opens ${clicked.route}, not ${l.to}`);
       const stays = clicked.route !== start.route && clicked.all === start.all;
       const bad = await brokenView(s);
       if (bad) c.problems.push(`clicking it: ${bad}`);
@@ -288,6 +292,7 @@ export async function routesCommand(argv: string[]): Promise<number> {
       const fresh = await look(s);
       if (fresh.status >= 400) c.problems.push(`a reload of ${clicked.route} answers ${fresh.status}`);
       else if (fresh.blank || isNotFound(fresh.text)) c.problems.push(`a reload of ${clicked.route} shows ${fresh.blank ? "an empty page" : "the app's own not-found view"}`);
+      else if (s.errs.length) c.problems.push(`a reload of ${clicked.route} throws: ${s.errs[0].split("\n")[0].slice(0, 160)}`);
       else if (!stays && alike(fresh.all, clicked.all) < 0.8) c.problems.push(`a reload of ${clicked.route} shows a different page than the click did`);
       // The click left the page as it was: a broken route if the target opened afresh is another page; else an alias or unknown route.
       if (stays) c.problems.push(alike(fresh.all, start.all) < 0.8 ? `clicking it changes the URL to ${clicked.route} but the page stays the same` : SAME);
