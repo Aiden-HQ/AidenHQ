@@ -176,12 +176,12 @@ function holdProblems(text) {
   const monitor = /`Monitor:` task/.test(p) && /re-?arms/.test(p);
   if (!monitor) missing.push("the `Monitor:` recheck task that re-arms");
   if (!/two different tasks/.test(p)) missing.push("the hold and its recheck as two different tasks");
-  if (!/`task_wait` naming that task/.test(p)) missing.push("that the hold itself is a `task_wait` naming the held task");
+  if (!/`task_wait`[^.]*`hold`/.test(p)) missing.push("that the hold itself is a `task_wait` with `hold` on the held task");
   if (!/releases the hold or rechecks it, names the next release and re-arms/.test(p)) missing.push("release, next release and re-arm");
   return { missing };
 }
 
-const holdMessage = (file, { missing }) => missing.length ? `${file}: the hold rule is missing ${missing.join(" and ")}: state that the hold stops the held task's runs, the recheck is the Steward's own \`Monitor:\` task (a different task, which re-arms), and the hold itself is a \`task_wait\` naming the held task` : "";
+const holdMessage = (file, { missing }) => missing.length ? `${file}: the hold rule is missing ${missing.join(" and ")}: state that the hold stops the held task's runs, the recheck is the Steward's own \`Monitor:\` task (a different task, which re-arms), and the hold itself is a \`task_wait\` with \`hold\` on the held task` : "";
 
 test("the Steward handbook's monitor rule arms the next check and re-arms instead of parking", () => {
   const problems = monitorProblems(stewardHandbook);

@@ -449,6 +449,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           };
         }
         if (deadlineError) throw deadlineError;
+        // A hold on another agent's task is the one wait it has: a hold would replace its own wait and resume it before what that wait names.
+        if (caller.task !== job.task) {
+          const held = q("SELECT key FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL AND key LIKE 'wait:%' LIMIT 1").get(caller.task) as { key: string } | undefined;
+          if (held) throw fail(409, "conflict", "this task already waits on its own release; its holder's wait stands, so nothing was held: release it (task_route, or its comment) before placing a hold");
+        }
         const to = r?.to ?? (who === "owner" ? "owner" : "delegator");
         // A marker only for a question the kernel actually asked, or it could later block a real question as "still open".
         const askedOf = r && (r.sent === "asked" || r.sent === "recorded") ? (r.to as AskTo) : undefined;
@@ -457,6 +462,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (askedOf) escalate!.record(caller.task, askedOf, t);
           // A wait the kernel didn't ask leaves no ask for the gate: an earlier marker would pair with this wait's question and hold the task.
           else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
+          // A hold on another agent's task parks it: its queued wakes would otherwise start a job that ends the hold before the release it names.
+          if (caller.task !== job.task) db.prepare("UPDATE wakes SET state = 'dropped', until = NULL WHERE task = ? AND job IS NULL AND state IN ('open', 'claimed')").run(caller.task);
           // A replacement can arrive in the same millisecond: give its fact and wake their own id (the suffix also makes the wake replace the old one) or both drop as duplicates.
           let n = 0;
           while (facts && !facts.record({ type: "work.waiting", subject: `wait:${caller.task}`, version: `wait@${t}${n ? `:${n}` : ""}`, at: iso(t), actor: `agent:${caller.key}`, task: caller.task, data: { reason: who ? (to === "owner" ? "owner_wait" : "delegator_wait") : "agent_wait", note: reason, until: iso(until), ...(r?.agent && to !== "owner" ? { agent: r.agent } : {}), ...(on ? { on } : {}), ...(question ? { question } : {}), ...(detail ? { detail } : {}), ...(b.handoff === true ? { handoff: true } : {}) } })) n++;
