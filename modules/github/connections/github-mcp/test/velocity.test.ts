@@ -1969,3 +1969,26 @@ it("velocity: a commits page GitHub refuses as too heavy is read in smaller page
   expect(c.unread).toBeUndefined(); // not recorded as a hole
   expect(pass).toMatchObject({ fetched: 1, finished: true });
 });
+
+it("velocity: a live PR read refused as too heavy is re-read smaller, and the repo keeps that size", async () => {
+  const { store, tables, scopes } = fake();
+  // A repo baselined before the split (no saved size). Its live read (issues not synced) is refused whole at the full page size: the live
+  // window must shrink like the baseline walk does, or its new PRs would never land.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" }, checked: "2026-11-21T10:00:00Z",
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(5, "2026-11-21T23:00:00Z")] }) });
+  const request = g.gh.request;
+  let heavy = 1;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    if (heavy > 0 && body.query.includes("pullRequests(first:25")) { heavy--; throw new Error("GitHub GraphQL answered 504"); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/5")).toMatchObject({ state: "merged" }); // the live PR landed on the smaller read
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.size).toBe(12); // and the repo keeps it for later passes
+  expect(pass).toMatchObject({ finished: true });
+});

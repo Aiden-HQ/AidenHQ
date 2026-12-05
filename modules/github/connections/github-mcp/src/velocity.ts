@@ -1248,9 +1248,27 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let after: string | null = null;
         let whole = false;
         let skippedAny = false;
+        // A repo whose baseline had to read smaller pages (its full page is refused as too heavy) keeps that size for its live reads too,
+        // or every later read of it would be refused the same way and its changes would never land.
+        let size = Math.max(WALK_PAGE_MIN, Math.min(s.prs.size ?? WALK_PAGE, WALK_PAGE));
         try {
           while (!over()) {
-            const res = await gql(prPage(r, after), true, true);
+            let res;
+            try {
+              res = await gql(prPage(r, after, size), true, true);
+            } catch (err) {
+              if (limited(err) || signInChanged(err)) throw err;
+              // A page refused whole because it was too heavy is read again in smaller pages, and the repository keeps that size for later
+              // passes: a live read that replays the same refused query would otherwise never land the repo's new PRs.
+              if (!rejectedCursor(err) && heavyPage(err) && size > WALK_PAGE_MIN) {
+                size = Math.max(WALK_PAGE_MIN, Math.floor(size / 2));
+                log?.warn({ repo: r.full, size, err: String(err).slice(0, 200) }, "src_github velocity: a recent pull request page was refused as too heavy; reading it in smaller pages");
+                s.prs.size = size;
+                await save(r);
+                continue;
+              }
+              throw err;
+            }
             if (res.data?.repository) answered.add(r.full);
             const conn: any = res.data?.repository?.pullRequests;
             const bad = pageErrors(res.errors).items;
@@ -1284,7 +1302,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
           if (goneRepo(err)) gone.add(r.full); // the caller marks it missing; it must not keep every pass unfinished as well
         }
-        if (whole && !skippedAny) s.prs.live = started;
+        if (whole && !skippedAny) { s.prs.live = started; s.prs.size = size; }
         // A repo GitHub can't resolve is marked missing by the caller (retried a pass), not left holding every pass open.
         else if (!gone.has(r.full)) cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }
