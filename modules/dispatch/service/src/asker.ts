@@ -1,24 +1,26 @@
-// No dead ends (ported from the runner's tellAsker, askDelegator, tellOwner and reportToParent): what an agent's task needs
-// reaches whoever asked for it. An open parent hears it as a wake notice, which wakes its agent; with no open parent, what
-// someone must decide goes to the asking agent as a task of its own (kernel POST /v1/tasks), and when that agent is paused or
-// gone, to the owner through the one notify (kernel POST /v1/notify), in fixed words. A comment on a closed parent would reopen
-// it, so a closed parent hears nothing.
-import { createHash } from "node:crypto";
-import { KernelError, type Kernel } from "./kernel.ts";
+// No dead ends: what an agent's task needs reaches whoever can decide it. An open parent hears it as a wake notice, which wakes
+// its agent; with no open parent, the kernel's settler routing (kernel POST /v1/escalate, escalate.ts route()) decides who
+// settles: the Fleet Steward (the chief of staff for the Steward's own task), which gets one task per blocked episode, stop or
+// missing request, keyed so a retry files nothing twice. Dispatch files no card of its own and tells the owner nothing itself:
+// it only remembers which route the kernel took. A comment on a closed parent would reopen it, so a closed parent hears nothing.
+import { type Kernel } from "./kernel.ts";
 import { agentMade, type Directory, type Issue } from "./thread.ts";
 import { requestedParentOf, requesterOfListed } from "@aidenhq/sdk/requested-parent";
 
 const CLOSED = new Set(["done", "cancelled"]);
-const h16 = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
 
 /**
- * Who heard it: the open parent, the asking agent's own task (with the card it is filed as or already had), the owner, or nobody
- * (an owner's task: its note stays on it).
+ * Who heard it: the open parent; with no open parent the kernel's settler route, "steward" or "chief_of_staff" (with the
+ * settler task's id, when it was filed, so the blocked episode can be remembered against it), or "gone" (the task or its
+ * key was already settled); or nobody (an owner's task: its note stays on it).
  */
-export type Told = { heard: "parent"; } | { heard: "asker"; card: string } | { heard: "owner" } | { heard: false };
+export type Told = { heard: "parent"; } | { heard: "steward" | "chief_of_staff"; card: string } | { heard: "gone" } | { heard: false };
 
 export function createAsker(kernel: Kernel) {
-  /** `needs`: what the owner's line says the task needs ("was stopped"); without it only an open delegator hears. */
+  /**
+   * `needs`: what the task needs ("was stopped"); without it only an open delegator hears. With no open parent, the kernel's
+   * settler routing files the settler's task once per `key` (the blocked episode, the run) and reports which route it took.
+   */
   async function tell(task: Issue, text: string, needs?: string, key = text, id?: string): Promise<Told> {
     // The task that asked for this one, not the task the control plane placed it under: a grandchild request becomes a
     // sibling of its requester, and its requester still hears it (requested-parent.ts).
@@ -27,18 +29,10 @@ export function createAsker(kernel: Kernel) {
     const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
     if (parent && !CLOSED.has(String(parent.status))) return (await kernel.wake(parent.id, text, id), { heard: "parent" });
     if (!needs || !agentMade(task)) return { heard: false };
-    try {
-      const card = await kernel.fileTask({
-        agent: task.createdByAgentId!, title: `Decision needed: ${task.identifier}`, source: `escalation:${task.id}:${h16(key)}`,
-        description: `${text}\n\nDecide on ${task.identifier} itself (it is not this task), as the note above says: your comment there is read as your next word on it. Then close this task.`,
-      });
-      return { heard: "asker", card: card?.id ?? "" };
-    } catch (e) {
-      if (!(e instanceof KernelError && e.status === 409)) throw e; // 409: the asker is paused or gone
-    }
-    await kernel.notify({ kind: "decision", task: String(task.identifier), dedupe_key: `owner-told:${task.id}:${h16(key)}`,
-      text: `🔧 **${task.identifier} ${needs}**, and the agent that asked for it is paused or gone. What it needs is on ${task.identifier}: reply there to carry on, or cancel it.` });
-    return { heard: "owner" };
+    const told = await kernel.settleRoute({ task: task.id, key: `tell:${task.id}:${key}`, body: text });
+    if (told.to === "parent") return { heard: "parent" };
+    if (told.to === "steward" || told.to === "chief_of_staff") return { heard: told.to, card: told.id ?? "" };
+    return { heard: "gone" };
   }
 
   /**

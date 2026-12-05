@@ -7,7 +7,7 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set() };
+  const k = { inbox: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set() };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
     claim: async () => k.inbox.splice(0),
@@ -24,6 +24,14 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
       const card = { ...b, id: `card-${k.filed.length + 1}`, open: true };
       k.filed.push(card);
       return { id: card.id };
+    },
+    // The no-parent path: the kernel's settler routing files the settler's task once per key and answers the route.
+    settleRoute: async (b) => {
+      const had = k.routed.find((r) => r.key === b.key);
+      if (had) return had.out;
+      const out = { to: "steward", id: `settler-${k.routed.length + 1}` };
+      k.routed.push({ ...b, out });
+      return out;
     },
     // A closed card takes no comment (the kernel answers already): its caller notes the reason on the task instead.
     commentTask: async (task, body) => {
@@ -201,7 +209,7 @@ test("an ended run's reply carries the last turn's routing, so its channel messa
   assert.deepEqual(k.posts, [{ job: "j1", kind: "reply", body: "Fixed.", turn_start: 1.7e12, turn_reads: ["c-1"] }]);
 });
 
-test("a blocked task that ends two runs on the same open blocker files one decision card", async () => {
+test("a blocked task that ends two runs on the same open blocker routes to the settler once and remembers the episode", async () => {
   const blocker = { id: "b1", identifier: "WOR-9", status: "todo" };
   const task = { id: "t1", identifier: "WOR-3", title: "Create hello", description: "Create local/hello.", status: "blocked", assigneeAgentId: "eng", createdByAgentId: "asker", parentId: null, blockedBy: [blocker] };
   const k = fake({ task });
@@ -209,13 +217,14 @@ test("a blocked task that ends two runs on the same open blocker files one decis
     k.jobs.set(job, { id: job, task: "t1", agent: "eng", state: "done", exit: 0, final: said, session: null, timedOut: false, at: Number(job.slice(1)), ended: Number(job.slice(1)), acked: false });
     await k.dispatch.tick();
   }
-  assert.equal(k.filed.length, 1, "the unchanged blocker set re-uses the episode's card");
-  assert.match(k.filed[0].source, /^escalation:t1:[0-9a-f]{16}$/);
-  assert.match(k.filed[0].description, /Waiting on WOR-9 for the repo\./, "the card keeps the first reason");
-  assert.deepEqual(k.commented.map((c) => c.task), ["card-1"], "the later reason goes on the open card, not a second one");
-  assert.match(k.commented[0].body, /Nothing changed: WOR-9 is still open\./, "the card carries the newest reason");
-  const episode = k.db.prepare("SELECT episode FROM escalated WHERE task = ?").get("t1").episode;
-  assert.equal(episode, "blocked:b1", "keyed on the blocker, never on the run");
+  assert.equal(k.routed.length, 1, "the unchanged blocker set is one blocked episode, so it reaches the settler once");
+  assert.equal(k.routed[0].task, "t1");
+  assert.equal(k.routed[0].key, "tell:t1:blocked:b1", "keyed on the blocked episode, never on the run");
+  assert.match(k.routed[0].body, /Waiting on WOR-9 for the repo\./, "the settler hears the reason");
+  assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card of dispatch's own and no owner notify");
+  const row = k.db.prepare("SELECT episode, card FROM escalated WHERE task = ?").get("t1");
+  assert.equal(row.episode, "blocked:b1", "keyed on the blocker, never on the run");
+  assert.equal(row.card, "settler-1", "the episode remembers the settler's task");
 });
 
 test("a wake the kernel refuses is dropped; a transient failure keeps it; a job whose outcome can't be posted is given up", async () => {
@@ -604,4 +613,27 @@ test("an engineer text-only run past the retry bound posts a notice that it made
   assert.equal(k.posts[0].kind, "notice");
   assert.match(k.posts[0].body, /made no tool call/);
   assert.doesNotMatch(k.posts[0].body, /I'll look into it/);
+});
+
+test("a blocked delegated task no one holds in an open parent reaches the settler route, never a creator card or the owner", async () => {
+  const task = { id: "t1", identifier: "WOR-3", title: "Fix the totals", description: "Fix it.", status: "blocked", assigneeAgentId: "eng", createdByAgentId: "tester", createdByUserId: null, parentId: null, blockedBy: [{ id: "b1", identifier: "WOR-9", status: "todo" }] };
+  const k = fake({ task });
+  k.jobs.set("j1", { id: "j1", task: "t1", agent: "eng", state: "done", exit: 0, final: "Waiting on WOR-9.", session: null, timedOut: false, at: 1, ended: 1, acked: false });
+  await k.dispatch.tick();
+  assert.equal(k.routed.length, 1, "the kernel's settler route is asked");
+  assert.equal(k.routed[0].task, "t1");
+  assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card to the task's creator and no owner notify");
+});
+
+test("a stopped task with no open parent reaches the settler route", async () => {
+  const task = { id: "t1", identifier: "WOR-4", title: "Fix the totals", description: "Fix it.", status: "in_progress", assigneeAgentId: "eng", createdByAgentId: "tester", createdByUserId: null, parentId: null };
+  // A task that asked for nothing: a run's quiet end has no batch to report, so its stop goes to the asker.
+  const k = fake({ task });
+  k.jobs.set("j1", { id: "j1", task: "t1", agent: "eng", state: "cancelled", exit: null, cancelled: true, stopped: "the budget ran out", stoppedBy: null, final: "", session: null, timedOut: false, at: 1, ended: 1, acked: false });
+  // Past its retry bound: the stop is reported rather than tried again.
+  k.kernel.schedule = async () => { throw new KernelError(400, "no retry"); };
+  await k.dispatch.tick();
+  assert.equal(k.routed.length, 1, "the settler route hears the stop");
+  assert.match(k.routed[0].body, /^\*\*WOR-4 stopped:\*\*/);
+  assert.deepEqual([k.filed.length, k.notified.length], [0, 0]);
 });

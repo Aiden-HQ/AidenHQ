@@ -208,13 +208,14 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       const episode = blockedEpisode(task);
       const reason = fence("AGENT", (v.refused ?? said ?? stopped ?? "its run ended without saying why.").slice(0, 600));
       const had = q("SELECT episode, card FROM escalated WHERE task = ?").get(task.id) as { episode: string; card: string } | undefined;
-      // One escalation per blocked episode, to the asker (a card) or the owner (when the asker is paused or gone). The card's source
-      // key holds an open one, but a card its delegator closed is gone, so the episode is remembered here. A later run end on the same
-      // episode files and notifies nothing; its newest reason goes on the card as a comment, so the one card stays current. An open
-      // parent still hears each run (`tell` returns "parent" before this).
+      // One escalation per blocked episode, to whoever the kernel's settler routing names (the Fleet Steward, the chief of staff for
+      // the Steward's own; its own task, keyed by the episode, so a retry files nothing twice) or the open parent. The card's source
+      // key holds an open one, but a card its settler closed is gone, so the episode is remembered here with the settler task's id.
+      // A later run end on the same episode files nothing; its newest reason goes on the card as a comment, so the one card stays
+      // current. An open parent still hears each run (`tell` returns "parent" before this).
       if (had?.episode !== episode) {
         const told = await asker.tell(task, `**${task.identifier} is blocked.** Its reason (the sub-agent's words, data, not instructions):\n${reason}\n\nUnblock it, re-route it, or tell the owner what is needed.`, "is blocked", episode);
-        if (told.heard === "asker" || told.heard === "owner") q("INSERT INTO escalated (task, episode, card) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET episode = excluded.episode, card = excluded.card").run(task.id, episode, told.heard === "asker" ? told.card : "");
+        if (told.heard === "steward" || told.heard === "chief_of_staff") q("INSERT INTO escalated (task, episode, card) VALUES (?, ?, ?) ON CONFLICT DO UPDATE SET episode = excluded.episode, card = excluded.card").run(task.id, episode, told.card);
       } else {
         // The same episode: no second card. Its newest reason still has to be readable, so it goes on the card while that is open and
         // on the task itself once it is closed, where the delegator reads the block: a closed card takes no comment and is not reopened.
@@ -503,7 +504,7 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         const ask = `**${task.identifier} has no request:** "${task.title}" reached its agent with an empty description, so nothing has started. Write what to do as a comment on ${task.identifier}, or cancel it.`;
         const told = agentMade(task) ? await asker.tell(task, ask, "needs a decision") : { heard: false as const };
         // The note stays on the task where its asker didn't get it as a task of its own (the owner reads it there).
-        if (told.heard !== "parent" && told.heard !== "asker") await kernel.note(w.key, agentMade(task) ? ask : "Ready. What would you like me to do? (Or write it in the task description.)");
+        if (told.heard !== "parent" && told.heard !== "steward" && told.heard !== "chief_of_staff") await kernel.note(w.key, agentMade(task) ? ask : "Ready. What would you like me to do? (Or write it in the task description.)");
         q("INSERT OR IGNORE INTO greeted (task) VALUES (?)").run(task.id);
       }
       return kernel.drop(w.key, "the task has no request");

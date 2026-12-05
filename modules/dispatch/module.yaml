@@ -5,9 +5,10 @@ license: MIT
 # follows and feeds jobs (kernel.jobs), and reads tasks through the kernel (kernel.cp-read). The kernel owns admission,
 # limits, identity and the job's lifecycle, and posts outcomes on the task as the agent.
 roles:
-  # kernel.jobs: the one job dispatcher (compile gives it every agent). kernel.wake, kernel.tasks, kernel.owner-notice: what an
-  # agent's task needs reaches whoever asked (asker.ts).
-  requests: [ kernel.jobs, kernel.cp-read, kernel.wake, kernel.tasks, kernel.owner-notice ]
+  # kernel.jobs: the one job dispatcher (compile gives it every agent). kernel.wake, kernel.settle-route: what an agent's task
+  # needs reaches whoever asked (asker.ts): its open parent as a wake notice, else the kernel's settler routing (the Fleet
+  # Steward, the chief of staff for the Steward's own). kernel.tasks posts a note on the task.
+  requests: [ kernel.jobs, kernel.cp-read, kernel.wake, kernel.settle-route, kernel.tasks ]
 # An Engineer job's workspace (kernel/src/boxes.ts): the kernel clones the repositories its task names, for this module as the
 # agent's dispatcher, on its default branch: the fleet's own repos (the agents org's, the product's and the instance's) and the
 # listed ones (the repos listed for the Maintainer or Ship), where ship's tasks fix PRs it adopted.

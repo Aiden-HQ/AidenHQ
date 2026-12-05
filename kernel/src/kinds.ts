@@ -65,7 +65,7 @@ export const KERNEL_ROLES: Record<string, KernelRole> = {
   "kernel.facts": M(), "kernel.flow-read": M(), "kernel.grader": M(true), "kernel.jobs": M(true), "kernel.lane": M(true),
   "kernel.memory": M(), "kernel.notify": M(true), "kernel.owner-notice": M(), "kernel.routing": M(true), "kernel.settings": M(),
   "kernel.tasks": M(), "kernel.test-session": M(true), "kernel.wake": M(), "kernel.work-read": M(),
-  "kernel.session": A(true), "kernel.platform-engineer": A(true), "kernel.architect": A(true), "kernel.fleet-admin": A(true),
+  "kernel.settle-route": M(), "kernel.session": A(true), "kernel.platform-engineer": A(true), "kernel.architect": A(true), "kernel.fleet-admin": A(true),
   "kernel.fleet-audit": A(true), "kernel.fleet-settle": A(true), "kernel.routing-tuner": A(true), "kernel.librarian": A(true),
   "kernel.repo-checkout": A(true), "kernel.app-tester": A(true), "kernel.board-writer": A(), "kernel.fleet-read": A(), "kernel.ops-key": A(), "kernel.security-fixes": A(true),
   "kernel.researcher": A(true),
