@@ -3,6 +3,7 @@
 // the connections then sign in as usual: one client path, nothing looked up at sign-in.
 import { existsSync, readFileSync } from "node:fs";
 import { AccountError, type KernelAuth } from "./kernel-auth.js";
+import { checkSlackClientId } from "./slack-client.js";
 import type { SetupRoute } from "./setup-flows.js";
 import type { Store } from "./store.js";
 
@@ -36,11 +37,18 @@ export const appliedKey = (module: string) => `organisation_client:${module}`;
 function backfillApplied(store: Store, orgs: OrganisationPoint[]) {
   const org = orgs.find((o) => o.id === store.meta(CHOSEN));
   if (!org || store.meta("organisation_client_backfilled")) return;
-  for (const mod of new Set(org.clients.map((c) => c.module))) if (!store.meta(appliedKey(mod))) store.setMeta(appliedKey(mod), org.id);
+  for (const mod of new Set(org.clients.map((c) => c.module))) {
+    // A Slack client with no per-module marker may be the owner's own (pasted, or made by "Make my app"); never relabel it as
+    // the organisation's, or the next apply would be free to replace it.
+    if (mod === "slack") continue;
+    if (!store.meta(appliedKey(mod))) store.setMeta(appliedKey(mod), org.id);
+  }
   store.setMeta("organisation_client_backfilled", "1");
 }
 
-export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: KernelAuth; store: Store; onApplied?: () => void }): SetupRoute[] {
+export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: KernelAuth; store: Store; onApplied?: () => void; fetchImpl?: typeof fetch; checkClientId?: typeof checkSlackClientId }): SetupRoute[] {
+  const doFetch = d.fetchImpl ?? fetch;
+  const checkClient = d.checkClientId ?? checkSlackClientId;
   backfillApplied(d.store, d.orgs);
   const routes: SetupRoute[] = [
     {
@@ -63,9 +71,31 @@ export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: Ker
         if (!org) throw new AccountError(404, "no such organisation");
         // A setup page applies only its own module's client; onboarding and Settings apply the organisation's whole entry.
         const only = typeof (b as { module?: unknown } | null)?.module === "string" ? (b as { module: string }).module : undefined;
-        const results: { module: string; secret: string; ok: boolean; error?: string }[] = [];
+        // The owner pressed a button that names the organisation's app. A whole-organisation apply (onboarding, Settings) does
+        // not: it keeps an owner's own Slack app in place rather than replacing it by itself.
+        const explicit = (b as { explicit?: unknown } | null)?.explicit === true;
         const clients = org.clients.filter((x) => !only || x.module === only);
         if (!clients.length) throw new AccountError(404, `${org.name} has no app for ${only}`);
+        // Slack's Client ID is checked before anything is written: a refusal (or Slack being unreachable) leaves every module's
+        // secrets as they were, rather than saving an earlier module and then stopping.
+        for (const c of clients.filter((x) => x.module === "slack" && x.secret === "slack_client_id")) {
+          // Fail closed: with the saved state unknown, a write could replace an owner's own app, so the apply refuses instead.
+          const status = await d.accounts.call<{ secrets: Record<string, boolean> }>("setup_status", who, { module: c.module }).catch(() => {
+            throw new AccountError(503, "The board couldn't read whether a Slack app is saved, so nothing was written. Try again.");
+          });
+          const present = status?.secrets?.[c.secret] === true;
+          const applied = d.store.meta(appliedKey(c.module)) === org.id;
+          if (present && !applied && !explicit) {
+            // Only a press that names the organisation's app may replace an own one.
+            throw new AccountError(409, `Your own Slack app is saved. Use the Slack setup page and press "Use ${org.name}'s app" to replace it.`);
+          }
+          // Check before saving: Slack's own invalid_client_id refuses the value, and no write happens.
+          const check = await checkClient(c.value, doFetch);
+          if (!check.ok) {
+            return { ok: false, results: [{ module: c.module, secret: c.secret, ok: false, error: check.error }] };
+          }
+        }
+        const results: { module: string; secret: string; ok: boolean; error?: string }[] = [];
         for (const c of clients) {
           try {
             await d.accounts.call("save_secret", who, { module: c.module, secret: c.secret, value: c.value });
@@ -76,7 +106,8 @@ export function organisationRoutes(d: { orgs: OrganisationPoint[]; accounts: Ker
         }
         // A module's client is the organisation's only when all its values were written; a partial write leaves a mixed one.
         for (const mod of new Set(clients.map((c) => c.module))) {
-          if (results.filter((r) => r.module === mod).every((r) => r.ok)) d.store.setMeta(appliedKey(mod), org.id);
+          const mine = results.filter((r) => r.module === mod);
+          if (mine.every((r) => r.ok)) d.store.setMeta(appliedKey(mod), org.id);
           else d.store.delMeta(appliedKey(mod));
         }
         const ok = results.every((r) => r.ok);

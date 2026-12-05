@@ -56,6 +56,7 @@ import { suggestAddress } from "./suggest.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
+import type { checkSlackClientId } from "./slack-client.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { getStartedRoutes } from "./get-started.js";
@@ -158,8 +159,8 @@ export interface AppOptions {
   connections?: KernelConnections;
   /** Organisations that run internal apps (organisations.ts): choosing one writes its public client values. */
   organisations?: OrganisationPoint[];
-  /** The modules' setup flows (board.setup_flows, setup-flows.ts), with each pair token read from the vault; fetchImpl stands in for fetch to the module's pairing endpoint. */
-  setupFlows?: { flows: (SetupFlowPoint & { token?: string })[]; fetchImpl?: typeof fetch };
+  /** The modules' setup flows (board.setup_flows, setup-flows.ts), with each pair token read from the vault; fetchImpl stands in for fetch to the module's pairing endpoint and checkClientId for Slack's Client ID check. */
+  setupFlows?: { flows: (SetupFlowPoint & { token?: string })[]; fetchImpl?: typeof fetch; checkClientId?: typeof checkSlackClientId };
   /** Onboarding's finished marker (data/board/welcome-sent): present means onboarding is done. */
   welcomeMarker?: string;
   /** The kernel's push test (POST /v1/notify/test): the fixed test card to one channel's transport, its answer back. */
@@ -3690,7 +3691,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return opts.accounts!.call("save_secret", who, { module: page.module, secret: sm.secret, key: m[3]!, value });
       },
     },
-    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, onApplied: () => store.events.emit("connections") }) : []),
+    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, fetchImpl: opts.setupFlows?.fetchImpl ?? opts.fetch, checkClientId: opts.setupFlows?.checkClientId, onApplied: () => store.events.emit("connections") }) : []),
     ...((opts.signIns ?? []).length ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
     // App admins (docs/design/access.md, Per-app roles): every shared app, its admins and default; name or remove one.
     ...(setupFlows?.routes ?? []),

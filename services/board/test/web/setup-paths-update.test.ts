@@ -6,7 +6,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { SetupPaths } from "../../web/src/SetupPaths";
 import type { SetupFlowView } from "../../web/src/api";
-import { unstubAllGlobals } from "../stubs";
+import { stubGlobal, unstubAllGlobals } from "../stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -16,7 +16,7 @@ const flow = (status: { app_id: string | null; part: "basic" | "advanced" | null
   signin: "slack", present: { slack_client_id: true, slack_bot_token: true, slack_app_token: true }, signedIn: false, paired: false, done: false, dismissed: false,
   app: { label: "App Configuration Token", pattern: "^xoxe\\.xoxp-.+$", help: "Paste it.", console_url: "https://api.slack.com/apps", status, org_secrets: [] },
   advanced: {
-    title: "Slack with a bot", why: "w", effort: "e", steps: "Install it.", capabilities: ["c"],
+    title: "Aiden's Slack bot", why: "w", effort: "e", steps: "Install it.\n\n> **Token rotation:** when the bot and the sign-in share one app, turning it on also rotates the bot token (`xoxb-`), which `slack_live` reads once and never refreshes.", capabilities: ["c"],
     secrets: ["slack_bot_token", "slack_app_token"], fields: [{ secret: "slack_bot_token", label: "Bot token", pattern: "^xoxb-.+$" }, { secret: "slack_app_token", label: "App token", pattern: "^xapp-.+$" }],
     pair_url: "http://slack-live:8090/pair", done: false,
   },
@@ -29,11 +29,12 @@ afterEach(() => {
   unstubAllGlobals();
 });
 
-const mount = async (f: SetupFlowView) => {
+const mount = async (f: SetupFlowView, extra: string[] = []) => {
   const el = document.createElement("div");
   document.body.append(el);
   root = createRoot(el);
-  await act(async () => root!.render(createElement(SetupPaths, { flow: f, board: { url: "https://board.example" }, org: null, reload: async () => {}, fail: () => {}, onSaved: () => {}, initial: "advanced" })));
+  const props = { flow: f, board: { url: "https://board.example" }, org: null, reload: async () => {}, fail: () => {}, onSaved: () => {}, initial: "advanced" as const, ...(extra.includes("orgListed") ? { orgListed: true } : {}) };
+  await act(async () => root!.render(createElement(SetupPaths, props)));
   for (let i = 0; i < 4; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 20))));
   return el;
 };
@@ -66,6 +67,24 @@ describe("the Slack bot step", () => {
     expect(el.textContent).not.toContain("Update your bot app");
     const app = [...document.querySelectorAll(".setup-step")].find((x) => (x.textContent ?? "").includes("Your Slack app"))!;
     expect(app.className).toContain("done");
+  });
+
+  it("warns that rotation on a shared app rotates the bot token too", async () => {
+    const el = await mount(flow({ app_id: "A0123ABCD", part: "advanced", current: true, url: "https://api.slack.com/apps/A0123ABCD" }));
+    expect(el.textContent).toContain("Token rotation");
+    expect(el.textContent).toContain("xoxb");
+    expect(el.textContent).toContain("never refreshes");
+    // The step is the page's real title ("Aiden's Slack bot"), never the old one.
+    expect(flow({ app_id: null, part: null, current: false, url: null }).advanced!.title).toBe("Aiden's Slack bot");
+  });
+
+  it("offers the organisation's app as an explicit choice when no Slack client is saved", async () => {
+    // The whole-organisation apply refuses over an own app, so the advanced bot page must keep the choice that names the app.
+    stubGlobal("fetch", async () => ({ ok: true, status: 200, text: async () => JSON.stringify({ organisations: [{ id: "acme", name: "Acme", domains: ["acme.example"], connections: ["slack"] }], suggested: "acme", chosen: null, applied: {} }) }));
+    const f = flow({ app_id: null, part: null, current: false, url: null });
+    const el = await mount({ ...f, present: { slack_client_id: false, slack_bot_token: false, slack_app_token: false } }, ["orgListed"]);
+    expect(el.textContent).toContain("Use my organisation's app instead");
+    expect((el.querySelector("select") as HTMLSelectElement | null)?.textContent).toContain("Acme");
   });
 
   it("keeps the update form for a bot made outside the board, with no app record", async () => {

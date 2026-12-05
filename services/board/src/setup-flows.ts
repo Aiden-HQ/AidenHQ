@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { AccountError, type AccountSession, type KernelAuth } from "./kernel-auth.js";
 import { appliedKey } from "./organisations.js";
+import { checkSlackClientId } from "./slack-client.js";
 import type { Store } from "./store.js";
 
 /** A pair code's life when the channel doesn't say: the 15 minutes every pairing module keeps. */
@@ -147,6 +148,8 @@ interface SetupFlowDeps {
   /** A flow's state changed: the open boards refresh their setup state (the `setup` event). */
   onSetupChange?: () => void;
   fetchImpl?: typeof fetch;
+  /** Slack's Client ID check (slack-client.ts); a test stands in for Slack's HTTP. */
+  checkClientId?: typeof checkSlackClientId;
 }
 
 export type SetupRoute = { method: string; path: RegExp; /** The request body's cap (readJson's), for a route that takes a larger one than the default. */ maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string, url?: URL) => Promise<unknown> };
@@ -163,6 +166,7 @@ const stalledOf = (v: unknown): Stalled | undefined => {
 
 export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string, fresh?: boolean) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
   const doFetch = d.fetchImpl ?? fetch;
+  const checkClient = d.checkClientId ?? checkSlackClientId;
   const changed = () => d.onSetupChange?.();
   /** A pairing read's answer: the module's `paired` and the time it reports, both from that one answer. */
   type Pairing = { paired: boolean; paired_at?: string | number; stalled?: Stalled };
@@ -410,6 +414,12 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
         if (!parsed.success) throw new AccountError(400, "secret and value are required");
         const { secret, value } = parsed.data;
         if (!f.secrets?.includes(secret) && !f.advanced?.secrets?.includes(secret)) throw new AccountError(400, "not one of this flow's secrets");
+        // A Slack Client ID is checked with Slack before it is written: an invalid one is never saved, and no other module's
+        // secrets are checked (this runs only for the Slack flow's Client ID field).
+        if (f.module === "slack" && secret === "slack_client_id") {
+          const check = await checkClient(value, doFetch);
+          if (!check.ok) throw new AccountError(400, check.error);
+        }
         const saved = await d.accounts.call<{ ok: boolean; restarted?: string[] }>("save_secret", who, { module: f.module, secret, value });
         // A pasted client is the owner's own, not an organisation's; a bot token beside the organisation's sign-in changes nothing.
         if (!d.orgSecrets || d.orgSecrets(f.module).includes(secret)) d.store.delMeta(appliedKey(f.module));

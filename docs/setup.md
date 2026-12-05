@@ -321,7 +321,7 @@ Slack is one module (`slack`) with two parts, both served by one Slack app made 
 **b. Aiden's bot** (Aiden DMs you, agents post to channels you list, live events, Slack triage and 📌 tasks; your own
 app, never shared):
 
-1. Pick **Slack with Aiden's bot** on the same page and paste an App Configuration Token: the board makes the full app,
+1. Pick **Aiden's Slack bot** on the same page and paste an App Configuration Token: the board makes the full app,
    adds the bot to the app it made for the sign-in, or (beside an organisation's sign-in) makes your own bot app. An existing
    bot app is offered **Update your bot app** instead (its App ID, `apps.manifest.update`).
 2. [human] Install it on the app's Install page in Slack (the setup page links it), then paste the Bot User OAuth Token
