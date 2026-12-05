@@ -2234,6 +2234,68 @@ it("velocity: a reopened baseline replay keeps the page it reached when the pass
   } finally { setSystemTime(); }
 });
 
+it("velocity: a section stopped by the reserve asks for the next pass at once, not at the quarter-hour", async () => {
+  const { store, scopes, issues } = fake();
+  // The reserve holds the queue back while a failed read waits, but the queue's own work is not finished. Reporting that as an ordinary
+  // pass would leave it for the 15-minute schedule; the pass is unfinished and its remainder is waiting, like a deadline cut.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+      replay: { "page:start": { after: null, at: "2026-11-21T00:00:00Z", history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const queue: Record<number, any> = {};
+  for (let n = 200; n < 240; n++) {
+    queue[n] = pr(n, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null });
+    issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  }
+  let queueReads = 0;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }), queue });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The first batch alone eats 95% of the pass: the second is cut by the reserve, not by the deadline.
+    if (/p(2[0-3]\d): pullRequest\(number:/.test(body?.query ?? "")) { queueReads++; if (queueReads === 1) setSystemTime(NOW + Math.round(BUDGET * 0.95)); }
+    return request(org, method, path, body, o);
+  };
+  setSystemTime(NOW);
+  try {
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + BUDGET, pass });
+    expect(queueReads).toBe(1); // the second batch was held back by the reserve
+    expect(pass).toMatchObject({ finished: false, timedOut: true }); // and the caller is told to run the next pass at once
+  } finally { setSystemTime(); }
+});
+
+it("velocity: a null page waiting out its replay does not reserve the budget, since the walk can't retry it yet", async () => {
+  const { store, scopes } = fake();
+  // A page's null node is recorded and its replay put six hours out; `retry()` reports that marker as due, but the walk retries only numbered
+  // items and the page's replay is not due. Reserving for it would cut the PR queue and commits on every pass in between for work that can't run.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+      unread: { "page:start#0": { at: new Date(NOW - 60_000).toISOString(), error: "FORBIDDEN", tries: 3 } },
+      replay: { "page:start": { after: null, at: new Date(NOW - 60_000).toISOString(), history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  let commitReads = 0;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }) });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // A push recheck takes 95% of the pass. With no retryable owed read, nothing is reserved, so the section finishes on the deadline rather
+    // than being cut early (which would also ask for an immediate next pass it doesn't need).
+    if (body?.query?.includes("history(")) { commitReads++; setSystemTime(NOW + Math.round(BUDGET * 0.95)); }
+    return request(org, method, path, body, o);
+  };
+  setSystemTime(NOW);
+  try {
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + BUDGET, pass });
+    expect(commitReads).toBeGreaterThan(0);
+    expect(pass).toMatchObject({ finished: true }); // nothing was cut early: the section ran to its own end
+    expect(pass.timedOut).toBeUndefined(); // and no forced immediate pass was asked for
+  } finally { setSystemTime(); }
+});
+
 it("velocity: a repo owed a replay is walked before repos that are not, so a long pass can't starve it", async () => {
   const { store, tables, scopes } = fake();
   // Repos are walked in listing order and the budget is spent as they are reached. A repo late in that order whose page failed keeps its

@@ -544,9 +544,13 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
    *  commit and release walks), and a pass that spends the whole budget there reaches the owed replay with nothing left and never reads it.
    *  It is not sticky: the walk runs on past the reserve with whatever is left, and only the real deadline ends the pass. */
   let hold = 0;
+  /** Why the pass stopped early: `time` at the real deadline; `reserved` when the reserve held back a section that had work left, so the
+   *  caller runs the next pass at once rather than leaving that work for the quarter-hour (the walk spends the reserve itself). */
+  let stop: "time" | "reserved" | undefined;
   const over = () => {
-    if (Date.now() >= deadline) { timedOut = true; return true; }
-    return Date.now() >= deadline - hold;
+    if (Date.now() >= deadline) { timedOut = true; stop ??= "time"; return true; }
+    if (hold && Date.now() >= deadline - hold) { stop ??= "reserved"; return true; }
+    return false;
   };
   let cut = false;
   /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
@@ -703,13 +707,14 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   const prPage = (r: Repo, after?: string | null, size: number = WALK_PAGE) => `query{ repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ pullRequests(first:${size}, orderBy:{field:UPDATED_AT, direction:DESC}${after ? `, after:${JSON.stringify(after)}` : ""}){
     pageInfo{hasNextPage endCursor} nodes{...PR} } } rateLimit{cost remaining} } ${PR_FRAGMENT}`;
 
-  /** A finished PR window with a read already owed: a replay due, or an item to retry. A window still being walked first-time is not
-   *  this (it is a pass's normal work, not a failure waiting on a pass), so a fresh install reserves nothing. */
+  /** A finished PR window with a read the walk can do on this pass: a replay due, or a numbered item to retry. A window still being
+   *  walked first-time is not this (it is a pass's normal work, not a failure waiting on a pass), so a fresh install reserves nothing; nor
+   *  is a page marker waiting out its own replay, which the walk can't retry before that replay is due. */
   const owedPrs = (r: Repo) => {
     const w = states.get(r.full)!.prs;
     if (!w?.done) return false;
     if (Object.values(w.replay ?? {}).some((v) => now - Date.parse(v.at) >= UNREAD_LATER)) return true;
-    return Object.values(w.unread ?? {}).some((u) => retry(u, now));
+    return Object.entries(w.unread ?? {}).some(([k, u]) => /^\d+$/.test(k) && retry(u, now));
   };
   // Held back only while a failed read is actually waiting for a pass, so a busy pass without one keeps its whole budget.
   if (repos.some(owedPrs)) hold = Math.min(BASELINE_RESERVE_MAX, Math.max(BASELINE_RESERVE_MIN, Math.round((deadline - Date.now()) / 10)));
@@ -1740,6 +1745,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // A repo this pass answered "no such repository" for (or a previous one, still marked missing) is not fetched, whatever its kept
   // cursors say: monitoring must see the gap, not a repo counted as read when no read of it answered.
   const fetched = (r: Repo) => !gone.has(r.full) && !states.get(r.full)!.goneTries && !!baselined(states.get(r.full)!);
+  // The reserve cut a section early while it still had work: the caller's pass is unfinished either way, and the next one should run at
+  // once (the walk does the reserved read) rather than wait for the schedule.
+  if (stop === "reserved") timedOut = true;
   if (o.pass) Object.assign(o.pass, { total: live.length, fetched: live.filter(fetched).length, finished: !cut, ...(cut && timedOut ? { timedOut } : {}) });
   log?.info({ org, repos: live.length, rows: written, baselined: live.filter(fetched).length }, "src_github velocity pass done");
   return written;
