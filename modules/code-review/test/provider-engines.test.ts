@@ -10,7 +10,7 @@ test("recipe invalid on target is listed", () => {
   assert.ok("error" in bad && /codegenie doesn't run on chatgpt/.test(bad.error), JSON.stringify(bad));
   assert.ok(!("error" in combo(codegenie, "openrouter")));
 
-  const text = JSON.stringify({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [codegenie] }, sensitive: { on_open: [{ engine: "claude-code", model: "anthropic/claude-sonnet-5.5", effort: "medium" }] } } }] });
+  const text = JSON.stringify({ repos: [{ repo: "acme/app", by_tier: { standard: { on_open: [codegenie] }, sensitive: { on_open: [{ engine: "claude-code", model: "anthropic/claude-sonnet-5.5", effort: "medium", mandatory: true }] } } }] });
   // OpenRouter: nothing swapped, today's recipe.
   assert.deepEqual(readConfig(text).swaps, []);
   // ChatGPT: the codegenie combo, the preset's OpenRouter models and Claude Code each swap to Codex on the plan's checker model.
