@@ -213,19 +213,27 @@ main() {
   local baseline="$GEN_DIR/apply-$n.baseline" staged=0 why=""
   : > "$baseline"
   # 1. Validate the whole generation before anything restarts (a product that predates staging compiles in place, as before).
-  local dump_pid="" dumped_warehouse=0
+  local dump_pid="" dump_part="" dumped_warehouse=0
   if grep -q AIDENHQ_COMPILE_STAGE scripts/compile.ts; then
     staged=1
-    # A product move's warehouse dump (the copy its migrations stand behind) runs beside validate's pulls and builds, without
-    # the lock's descriptor; it has finished, or refused the generation, before anything stops, migrates or is recreated.
-    if [ "$before" != "$product" ]; then ops/warehouse-dump.sh 9>&- & dump_pid=$!; fi
+    # A product move's warehouse dump (the copy its migrations stand behind) is taken beside validate's pulls and builds, without
+    # the lock's descriptor. It has finished, or refused the generation, before anything stops, migrates or is recreated, and
+    # gets its name (rotating the older dumps) only once the generation goes ahead; a refusal deletes it. A product from before
+    # the script dumps in its own compose step.
+    if [ "$before" != "$product" ] && [ -x ops/warehouse-dump.sh ]; then
+      dump_part="${AIDENHQ_DATA_DIR:-data}/dumps/.warehouse.gen-$n.part"
+      ops/warehouse-dump.sh take "$dump_part" 9>&- & dump_pid=$!
+    fi
     validate || refuseGeneration
   fi
   lap validate
   if [ -n "$dump_pid" ]; then
     local drc=0; wait "$dump_pid" || drc=$?; dump_pid=""
-    [ "$drc" = 0 ] || { why="the warehouse dump failed (exit $drc)"; refuseGeneration; }
-    dumped_warehouse=1
+    case "$drc" in
+      0) ;;
+      10) dump_part="" ;; # nothing to dump now (no warehouse, or it isn't running): the compose step decides again
+      *) why="the warehouse dump failed (exit $drc)"; refuseGeneration ;;
+    esac
     lap dump
   fi
   # Before anything stops: the claimed records of the modules this apply removes or replaces are settled through their
@@ -244,6 +252,10 @@ main() {
     lap snapshot
   fi
 
+  if [ -n "$dump_part" ]; then
+    ops/warehouse-dump.sh publish "$dump_part" || { why="the warehouse dump could not be kept"; refuseGeneration; }
+    dump_part=""; dumped_warehouse=1
+  fi
   # 3. Switch, in a subshell with errexit of its own: a failing step ends the switch and goes to the health verdict.
   local rc=0 switchErr="" switchErrFile
   switchErrFile="$(mktemp)"
@@ -723,8 +735,10 @@ applyGeneration() {
 # apply's reclaim runs anyway: a refused image build is exactly what left build cache and dangling layers with no reclaim
 # (AidenHQ#2295), and this generation never ran, so nothing here is needed for a rollback.
 refuseGeneration() {
-  # A dump still running beside a refused validate is let finish: the checkout it runs from is about to move back.
+  # A dump still running beside a refused validate is let finish (the checkout it runs from is about to move back), then
+  # deleted: a refused generation never rotates a recovery copy away.
   [ -z "${dump_pid:-}" ] || wait "$dump_pid" 2>/dev/null || true
+  [ -z "${dump_part:-}" ] || rm -f -- "$dump_part"
   genMark "$n" refused "$why" "$log"
   reclaimAfterApply "$n"
   genRecordReclaim "$n"
@@ -864,7 +878,8 @@ validateChecks() {
     local inst_args=(); [ -z "$inst_before" ] || inst_args=("$inst" "$inst_before" "$want")
     node scripts/compiler/authority-cli.ts "$before" "$product" "${inst_args[@]}" || { why="the authority diff could not be computed"; return 1; }
   fi
-  ops/computer-images.sh --stage 9>&- & cimg=$!
+  # A product from before --stage pulls and builds them in its switch.
+  if grep -q -- --stage ops/computer-images.sh; then ops/computer-images.sh --stage 9>&- & cimg=$!; fi
   # The instance repo's own images, built in a build box before compose pulls anything: a pull of a missing aidenhq-local/*
   # tag would ask a registry for it (compose's pull ignores a service's pull_policy: never).
   local lerr; lerr="$(mktemp)"

@@ -148,10 +148,10 @@ echo "compose: recreated what moved"
   // The warehouse dump, beside validate: it ends only once validate's pull has run, so a dump that blocked validate would hang
   // the apply (bounded), and ctrl/fail-dump fails it.
   "ops/warehouse-dump.sh": `#!/usr/bin/env bash
-echo "dump start" >> "$CALLS"
+[ "$1" = publish ] && { echo "dump published" >> "$CALLS"; exit 0; }
 for _ in $(seq 100); do grep -q "compose pull" "$CALLS" && break; sleep 0.1; done
 [ -f "$CTRL/fail-dump" ] && { echo "dump failed" >> "$CALLS"; exit 3; }
-echo "dump end" >> "$CALLS"
+echo "dump taken" >> "$CALLS"
 `,
   "ops/paperclip-pg-tune.sh": "#!/usr/bin/env bash\n", // exit 0: nothing changed, no Paperclip restart
   "ops/computer-images.sh": "#!/usr/bin/env bash\n",
@@ -355,15 +355,15 @@ test("a product move dumps the warehouse beside validate and recreates only afte
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   const calls = w.calls(), at = (s) => calls.indexOf(s);
-  assert.ok(at("dump start") >= 0 && at("dump start") < at("compose pull") && at("compose pull") < at("dump end"), `the dump ran beside validate: ${calls}`);
-  assert.ok(at("dump end") < at("recreate dumped=1"), `nothing is recreated before the dump has finished, and compose takes no second one: ${calls}`);
+  assert.ok(at("compose pull") >= 0 && at("compose pull") < at("dump taken"), `validate's pull ran while the dump was taken: ${calls}`);
+  assert.ok(at("dump taken") < at("dump published") && at("dump published") < at("recreate dumped=1"), `nothing is recreated before the dump is kept, and compose takes no second one: ${calls}`);
   const f = world();
   writeFileSync(f.d("ctrl/fail-dump"), "");
   f.commitInstance(f.commitProduct("2"));
   const bad = await f.run();
   assert.notEqual(bad.status, 0, bad.out);
   assert.deepEqual([f.gens().at(-1).health, f.gens().at(-1).reason], ["refused", "the warehouse dump failed (exit 3)"]);
-  assert.ok(!f.calls().includes("recreate"), "nothing was recreated");
+  assert.ok(!f.calls().includes("recreate") && !f.calls().includes("dump published"), "nothing was recreated or rotated");
 });
 
 // three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to

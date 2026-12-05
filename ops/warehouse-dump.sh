@@ -1,12 +1,13 @@
 #!/usr/bin/env bash
-# A logical dump of the warehouse: the copy a product's migrations stand behind. The apply starts it at the start of a product
-# move, beside validate's pulls and builds, and waits for it before anything stops or recreates (ops/apply-config-work.sh);
-# ops/compose-recreate.sh takes it itself when the apply didn't (the same product, an image moved).
-#   ops/warehouse-dump.sh          dump; exit non-zero when the dump can't be written (the apply stops)
-#   ops/warehouse-dump.sh check    whether this host can dump: a warehouse without its password stops the apply
-# The file is written to a hidden .part beside the dumps and given its name only once pg_dump succeeded, so a dump that dies
-# never counts as one; it is 0600 from the first byte (umask 077, 0700 directory). A name already taken is never rewritten.
-# The newest two dumps are kept and the rest removed, so a host applying often doesn't fill its disk.
+# A logical dump of the warehouse: the copy a product's migrations stand behind.
+#   ops/warehouse-dump.sh                  dump and publish (ops/compose-recreate.sh, when the apply took none)
+#   ops/warehouse-dump.sh take <part>      dump into <part> only (the apply, beside validate): exit 10 when there is nothing to
+#                                          dump (no warehouse, or it isn't running), so the compose step decides again
+#   ops/warehouse-dump.sh publish <part>   give a taken dump its name and rotate (the apply, once the generation goes ahead;
+#                                          a refused one deletes <part>, so it never rotates a recovery copy away)
+#   ops/warehouse-dump.sh check            whether this host can dump: a warehouse without its password stops the apply
+# Any failure exits non-zero, and the apply stops. A dump is 0600 from the first byte (umask 077, 0700 directory) and only a
+# finished one gets a name; a name already taken is never rewritten. The newest two dumps are kept.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 data="${AIDENHQ_DATA_DIR:-data}"
@@ -37,31 +38,47 @@ dumpTo() {
   return 1
 }
 
-if [ "${1:-}" = check ]; then requirePassword; exit; fi
-requirePassword
-[ -d "$secrets/apps/warehouse" ] || { echo "warehouse dump: no warehouse on this host: nothing dumped"; exit 0; }
-[ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
-  echo "warehouse dump: $warehouse_container is not running: nothing dumped"
-  exit 0
+# Dumps into $1, or exits 10 when there is nothing to dump.
+take() {
+  requirePassword
+  [ -d "$secrets/apps/warehouse" ] || { echo "warehouse dump: no warehouse on this host: nothing dumped"; exit 10; }
+  [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
+    echo "warehouse dump: $warehouse_container is not running: nothing dumped"
+    exit 10
+  }
+  mkdir -p "$dump_dir"; chmod 0700 "$dump_dir"
+  # Parts a killed apply left behind, a day on.
+  find "$dump_dir" -maxdepth 1 -name ".$dump_base.*.part" -mmin +1440 -delete 2>/dev/null || true
+  # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
+  local status=0
+  docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
+      pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$1" || status=$?
+  [ "$status" = 0 ] || { rm -f -- "$1"; echo "refusing: the warehouse dump failed (exit $status)" >&2; exit 1; }
 }
+
+publish() {
+  local file
+  file="$(dumpTo)" || { rm -f -- "$1"; echo "refusing: no free dump name in $dump_dir" >&2; exit 1; }
+  mv -f -- "$1" "$file"
+  # Older dumps in the same place, without reading or rewriting them.
+  find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
+  # A cleanup that fails is reported, never fails an apply that already has its dump.
+  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
+    || echo "warehouse dump: could not remove the older dumps in $dump_dir" >&2
+  echo "warehouse dump: $file"
+}
+
 umask 077
-mkdir -p -m 0700 "$dump_dir"; chmod 0700 "$dump_dir"
-part="$dump_dir/.$dump_base.dump.part"
-rm -f -- "$part"
-# The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
-status=0
-docker run --rm -i --network host -e PGPASSWORD="$(cat "$secrets/apps/warehouse/POSTGRES_PASSWORD")" "$dump_image" \
-    pg_dump -h 127.0.0.1 -p 5433 -U warehouse -d warehouse -Fc -Z 1 >"$part" || status=$?
-if [ "$status" -ne 0 ]; then
-  rm -f -- "$part"
-  echo "refusing: the warehouse dump failed (exit $status)" >&2
-  exit 1
-fi
-file="$(dumpTo)" || { rm -f -- "$part"; echo "refusing: no free dump name in $dump_dir" >&2; exit 1; }
-mv -f -- "$part" "$file"
-# Older dumps in the same place, without reading or rewriting them.
-find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
-# A cleanup that fails is reported, never fails an apply that already has its dump.
-find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
-  || echo "warehouse dump: could not remove the older dumps in $dump_dir" >&2
-echo "warehouse dump: $file"
+case "${1:-}" in
+  check) requirePassword ;;
+  take) take "${2:?a part file}" ;;
+  publish) publish "${2:?a part file}" ;;
+  "")
+    part="$dump_dir/.$dump_base.$$.part"
+    trap 'rm -f -- "$part"' EXIT
+    status=0; ( take "$part" ) || status=$?
+    [ "$status" = 10 ] && exit 0
+    [ "$status" = 0 ] || exit "$status"
+    publish "$part" ;;
+  *) echo "usage: ops/warehouse-dump.sh [take <part> | publish <part> | check]" >&2; exit 2 ;;
+esac
