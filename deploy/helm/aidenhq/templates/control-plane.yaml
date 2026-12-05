@@ -56,7 +56,7 @@ spec:
             - { name: PAPERCLIP_ALLOWED_HOSTNAMES, value: "paperclip,localhost" }
             - { name: USER_UID, value: "1000" }
             - { name: USER_GID, value: "1000" }
-            - { name: PAPERCLIP_DB_BACKUP_ENABLED, value: "false" }
+            - { name: PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES, value: "360" }
             - { name: PAPERCLIP_TELEMETRY_DISABLED, value: "1" }
             - { name: PAPERCLIP_LOG_LEVEL, value: warn }
             - { name: DO_NOT_TRACK, value: "1" }
