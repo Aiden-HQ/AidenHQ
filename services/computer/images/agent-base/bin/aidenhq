@@ -335,6 +335,7 @@ if (command === "publish" || command === "review") {
     const kept = at(`refs/heads/ship-pr-${number}`);
     if (kept && kept !== at(`refs/ship/pushed/pr-${number}`)) { try { execFileSync("git", ["-C", dir, "merge-base", "--is-ancestor", kept, head]); } catch { fail(`ship-pr-${number} has commits beyond ${head.slice(0, 12)}: push them with \`aidenhq ship push\`, or rename the branch, then check out again`, 2); } }
     execFileSync("git", ["-C", dir, "checkout", "--quiet", "-B", `ship-pr-${number}`, head], { stdio: ["ignore", "ignore", "inherit"] });
+    execFileSync("git", ["-C", dir, "update-ref", `refs/ship/base/pr-${number}`, head]); // the PR's own review covers what lands on top of this: self-review starts here
     console.log(`${link}: ship-pr-${number} is checked out at ${head.slice(0, 12)} in ${dir}`);
     process.exit(0);
   }

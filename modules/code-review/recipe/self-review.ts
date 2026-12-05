@@ -3,7 +3,7 @@
 // codex-native engine (engines.ts), brief, scrub, clean and severity rule (brief.ts), through the job's gateway. It runs the
 // reviews the PR's gate will: code review's `code_review_combos` names the mandatory combos of the change's tier (the repo's rules over
 // the change's files), each run here on codex-native with its model and effort. The first review of a branch runs the tier's on_open
-// combos over the whole change; a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
+// combos over the whole change (a ship fix round, `ship-pr-<n>`, runs on_push over the commits on top of the PR's head); a re-run runs its on_push combos (the on_open ones when none), over what changed since the last
 // reviewed commit when that review left nothing important open (the gate's on_push incremental review: the engine's base is that
 // commit, the brief says incremental), else over the whole change again, which rechecks every open finding.
 //   node self-review.ts <base-branch> <branch>   from the repo's clone with <branch> checked out (one run per branch a task publishes),
@@ -65,8 +65,12 @@ async function main(): Promise<{ out: string[]; code: number }> {
   onError = () => { if (!moved()) remember(INCOMPLETE); }; // any failure from here on is an incomplete review of this head
   const rerun = last.base === base && !!last.head && last.open !== INCOMPLETE && // an unfinished review makes the next one a first review: medium, whole change
      last.head !== head && (() => { try { git("merge-base", "--is-ancestor", last.head!, head); return true; } catch { return false; } })();
-  const incremental = rerun && last.open === 0, from = incremental ? last.head! : base;
-  const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : "merge base"}) head ${head.slice(0, 12)}`;
+  // A ship fix round (`aidenhq ship checkout`): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
+  let shipBase = "";
+  const pr = /^ship-pr-(\d+)$/.exec(branch)?.[1];
+  if (pr) try { shipBase = ln("show-ref", "--verify", "--hash", `refs/ship/base/pr-${pr}`); git("merge-base", "--is-ancestor", shipBase, head); } catch { shipBase = ""; }
+  const incremental = rerun && last.open === 0, from = incremental ? last.head! : shipBase || base;
+  const at = `branch ${branch} base ${from.slice(0, 12)} (${incremental ? "since the last review" : shipBase ? "the PR's head" : "merge base"}) head ${head.slice(0, 12)}`;
   if (git("status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none")) return { out: [`self-review: ${at}: incomplete: uncommitted changes (commit them first; the review reads the committed head)`], code: 2 };
   if (from === head) { remember(INCOMPLETE); return { out: [`self-review: ${at}: incomplete: nothing to review`], code: 2 }; }
   if (runs >= REVIEWS) {
@@ -97,8 +101,8 @@ async function main(): Promise<{ out: string[]; code: number }> {
   }
   const gate = JSON.parse(/<untrusted-data[^>]*>\n([^]*)\n<\/untrusted-data>\s*$/.exec(fenced)?.[1] ?? "") as { tier: string; ignore: string[]; on_open: Combo[]; on_push: Combo[] };
   // The PR's push reviews apply once it exists (its branch is on the code host, refreshed by aidenhq clone); until then its opening review is what runs.
-  let opened = true;
-  try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); } catch { opened = false; }
+  let opened = !!shipBase;
+  if (!opened) try { git("rev-parse", "--verify", "--quiet", `refs/remotes/origin/${branch}`); opened = true; } catch {}
   const wanted = opened && gate.on_push.length ? gate.on_push : gate.on_open;
   for (const c of wanted) { const bad = comboProblem(c); if (bad) throw new Error(`code review named a combo that can't run: ${bad}`); }
   if (!wanted.length) {

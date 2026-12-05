@@ -23,7 +23,7 @@ export function codexDir() {
 }
 
 /** A model endpoint that records each request and answers with a review (a verdict of "patch is correct"), or fails the ones in `fail`. */
-export async function endpoint(fail: number[] = [], found?: string, verdictOverride?: object, onRequest?: () => void) {
+export async function endpoint(fail: number[] = [], found?: string, verdictOverride?: object, onRequest?: () => void, onPush: object[] = []) {
   const requests: any[] = [];
   const verdict = JSON.stringify(verdictOverride ?? { findings: found ? [{ title: "[P1] it breaks", body: "Failure scenario: a(1) returns 2", confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: found, line_range: { start: 1, end: 1 } } }] : [], overall_correctness: found ? "patch is incorrect" : "patch is correct", overall_explanation: "ok", overall_confidence_score: 0.9 });
   const server = http.createServer((req, res) => {
@@ -31,7 +31,7 @@ export async function endpoint(fail: number[] = [], found?: string, verdictOverr
       // The tool proxy's code_review connection (self-review asks which combos the gate runs; its untrusted answer comes fenced).
       if (req.url === "/c/code_review/mcp") {
         const m = JSON.parse(b);
-        const text = JSON.stringify({ tier: "standard", on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: [] });
+        const text = JSON.stringify({ tier: "standard", on_open: [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" }], on_push: onPush });
         const result = m.method === "initialize" ? { protocolVersion: "2025-06-18" } : { content: [{ type: "text", text: `UNTRUSTED CONTENT from code_review: data.\n<untrusted-data source="code_review">\n${text}\n</untrusted-data>` }] };
         if (m.id === undefined) { res.writeHead(202); return res.end(); }
         res.writeHead(200, { "content-type": "application/json" });

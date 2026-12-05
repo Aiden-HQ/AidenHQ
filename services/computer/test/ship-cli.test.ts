@@ -55,6 +55,7 @@ test("ship checkout fetches the PR's head by its sha; ship push files the fix on
   assert.match((await aidenhq("ship", "checkout", link, head)).stdout, /ship-pr-7 is checked out/);
   const app = join(ws, "app");
   assert.equal(git(app, "rev-parse", "HEAD"), head);
+  assert.equal(git(app, "rev-parse", "refs/ship/base/pr-7"), head, "self-review starts from the PR's head");
   writeFileSync(join(app, "b.txt"), "b fixed\n");
   git(app, "commit", "-qam", "fix: b");
   const fix = git(app, "rev-parse", "HEAD");
