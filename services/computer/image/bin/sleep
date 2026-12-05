@@ -27,7 +27,7 @@ secs=$(for a in "$@"; do printf '%s\n' "$a"; done | awk '
 tally="${TMPDIR:-/tmp}/.aidenhq-slept"
 before=$(cat "$tally" 2>/dev/null || echo 0)
 if [ "$secs" = inf ] || [ "$secs" -gt "$ONE" ] || [ $((before + secs)) -gt "$TOTAL" ]; then
-  echo "sleep (aidenhq): refused (sleep $*): this job has paused ${before}s already, and pauses stop at ${ONE}s each and ${TOTAL}s in all. Don't poll for checks, reviews or merges: end your turn, and the kernel wakes you when a check fails, a card is decided or a merge lands. If this turn truly needs the outcome first, \`aidenhq wait\` waits for it in one call." >&2
+  echo "sleep (aidenhq): refused (sleep $*): this job has paused ${before}s already, and pauses stop at ${ONE}s each and ${TOTAL}s in all. Don't poll for checks, reviews or merges: end your turn, and the kernel wakes you when a check fails, a card is decided or a merge lands." >&2
   exit 1
 fi
 echo $((before + secs)) > "$tally"

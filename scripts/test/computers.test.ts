@@ -47,10 +47,12 @@ test("the launcher learns the one image's tag and the connections it may reach; 
   retireImages(agents, (w) => warned.push(w));
   assert.deepEqual([agents.e, warned.length], [{ profile: "engineer" }, 1]);
   assert.match(warned[0]!, /delete the line/);
-  // `image: null` switched the section off: it stays off.
-  const off = { d: { image: null, computer: true } as Record<string, unknown> };
-  retireImages(off, () => {});
-  assert.deepEqual(off.d, { computer: false });
+  // An explicit `computer:` (an override's) wins over a module's old `image:`; an override's `image: null` (it switched the section
+  // off) turns off a module's `computer: true`.
+  const kept = { d: { image: "agent-base", computer: false } as Record<string, unknown> };
+  retireImages(kept, () => {});
+  assert.deepEqual(kept.d, { computer: false });
+  assert.equal(compile(product, inst({ agents: { "ui-designer": { image: null } } })).paperclip.agents["ui-designer"].computer, false);
   // `computer:` is a crew agent's alone.
   assert.throws(() => validateImages({ x: { computer: true, profile: "engineer" } }), /computer: true is for a crew agent/);
   // No URL or secret reaches the launcher: every connection goes through the kernel's proxy, tasks included.

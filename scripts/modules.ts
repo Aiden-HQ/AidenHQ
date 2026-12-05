@@ -1389,7 +1389,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       const target = paperclip[kind][key] ?? fail(`unknown ${kind.slice(0, -1)}: ${key}`);
       for (const [f, v] of Object.entries<any>(fields ?? {})) {
         if (kind === "routines" && f === "status") fail(`override not allowed: routines.${key}.status: a routine's pause and resume are live (its module's page, or Aiden's fleet_control), never a file; delete it`);
-        if (kind === "agents" && f === "image") { target.image = v; continue; } // retireImages converts it below
+        // An override's old `image:` is the owner's word: it replaces the module's `computer:` before the conversion.
+        if (kind === "agents" && f === "image") { delete target.computer; target.image = v; retireImages({ [key]: target }, (w) => warnings.push(w)); continue; }
         if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE].includes(f)) fail(`override not allowed: ${kind}.${key}.${f}`);
         if (kind === "agents" && (f === "connections" || f === "skills")) continue; // connections: merged before grants resolved, above; skills: effectiveSkills, below
         if (kind === "agents" && f === "handbook_fork") {

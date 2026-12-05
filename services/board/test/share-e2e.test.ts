@@ -45,7 +45,7 @@ const SETTING = `acme-agents-${randomBytes(4).toString("hex")}`;
 const root = mkdtempSync(join(tmpdir(), "share-e2e-"));
 const MODULE = {
   name: "review-chaser", description: "Chases pull request reviews",
-  agents: { chaser: { name: "Chaser", description: "Chases PR reviews until they land", model: "openrouter/acme-model", reports_to: "chief-of-staff", image: "acme/box" } },
+  agents: { chaser: { name: "Chaser", description: "Chases PR reviews until they land", model: "openrouter/acme-model", reports_to: "chief-of-staff", computer: true } },
   routines: {
     "chase-daily": { title: "Chase daily", description: "Chase the open reviews.", agent: "chaser", schedules: [{ schedule: "5 9 * * *" }] },
     "digest-for-cos": { title: "Digest for the chief", description: "A digest.", agent: "chief-of-staff", schedules: [{ schedule: "7 9 * * *" }] },
@@ -218,7 +218,7 @@ describe("sharing a local module (V4)", () => {
     expect(p.body.base).toBe(tip(market));
     expect(p.body.removes).toEqual([]);
     expect(p.body.files.map((f: any) => f.path)).toEqual(["agents/chaser/AGENTS.md", "module.yaml", "skills/chase/SKILL.md"]);
-    expect(p.body.notShared.map((n: any) => n.path).sort()).toEqual(["memory.md", "module.yaml agents.chaser.image", "module.yaml agents.chaser.reports_to", "module.yaml routines.digest-for-cos"]);
+    expect(p.body.notShared.map((n: any) => n.path).sort()).toEqual(["memory.md", "module.yaml agents.chaser.reports_to", "module.yaml routines.digest-for-cos"]);
     expect([p.body.isolation, p.body.grants.chaser]).toEqual(["trusted", ["paperclip_tasks.task_comment", "paperclip_tasks.task_get"]]);
     const shown = Object.fromEntries(p.body.files.map((f: any) => [f.path, f.text]));
 
@@ -231,7 +231,7 @@ describe("sharing a local module (V4)", () => {
     for (const [path, text] of Object.entries(shown)) expect(git(gh(market), "show", `${head}:review-chaser/${path}`)).toBe(String(text).trimEnd());
     expect(JSON.parse(git(gh(market), "show", `${head}:marketplace.json`)).plugins).toEqual([{ name: "other", source: "./other" }, { name: "review-chaser", source: "./review-chaser" }]);
     const everything = git(gh(market), "grep", "-h", "-e", ".", head, "--");
-    for (const never of [SECRET, FACT, PROFILE, SETTING, "chief-of-staff", "acme/box"]) expect(everything).not.toContain(never);
+    for (const never of [SECRET, FACT, PROFILE, SETTING, "chief-of-staff"]) expect(everything).not.toContain(never);
 
     // The round trip: another instance adds that marketplace at the published commit; the agent comes in, its routine paused.
     const inst = mkdtempSync(join(root, "importer-"));

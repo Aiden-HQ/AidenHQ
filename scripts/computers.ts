@@ -45,7 +45,7 @@ export function retireImages(agents: Record<string, ComputerAgent>, warn: (w: st
     const crew = (a.profile ?? "crew") === "crew";
     const on = a.image !== null;
     delete a.image;
-    if (crew) a.computer = on;
+    if (crew) a.computer ??= on; // an explicit `computer:` (an override's) wins over a module's old `image:`
     warn(`agents.${key}.image is retired (every agent computer runs one image): ${crew ? `write \`computer: ${on}\` instead` : "delete the line"} in instance.yaml or the agent's module`);
   }
 }

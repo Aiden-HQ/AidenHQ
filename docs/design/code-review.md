@@ -71,8 +71,7 @@ whole repo, or `false` to leave out a skill that only reviews a change, like Tra
 **Threat model** (owner, 2026-11-23: "we trust our agents, so malicious PRs from our agents are not an attack vector, and we don't
 run it by default on external PRs"). The review computer is the only boundary: the computer image under gVisor, with no credential
 but the run's capped token, thrown away after the run. It is the same boundary Engineers run in. Inside it there is no second
-sandbox: no jail around Claude Code, no separate users, no read-only mounts, no guard on the result. A hostile PR is out of scope,
-and a finding that only argues one tampering with the review is answered "by design".
+sandbox: no jail around Claude Code, no separate users, no read-only mounts, no guard on the result. A hostile PR is out of scope.
 
 **One access policy for every reviewer** (owner, 2026-11-21: the same settings across all reviewers, no special case per
 engine). An engine that runs commands gets a shell that reads the repo and the system, with the network open. The shell
