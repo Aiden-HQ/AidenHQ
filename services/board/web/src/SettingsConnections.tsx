@@ -122,7 +122,7 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
     r.signIn ? (
       <ConnectButton c={c} variant={v.status === "connected" || v.status === "error" ? undefined : "primary"} size="sm" word={v.action.label} />
     ) : r.google ? (
-      <GoogleButton account={new URL(v.action.href, location.href).searchParams.get("account") ?? undefined} web={r.google.web} variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
+      <GoogleButton account={new URL(v.action.href, location.href).searchParams.get("account") ?? undefined} web={r.google.web} accountVia={(a => (a ? r.google?.clients?.[a] : undefined))(new URL(v.action.href, location.href).searchParams.get("account") ?? undefined)} variant={v.status === "signed_out" ? "primary" : undefined} size="sm" word={v.action.label} />
     ) : (
       <LinkButton variant={v.status === "signed_out" ? "primary" : undefined} size="sm" href={v.action.href}>
         {v.action.label}
@@ -157,7 +157,7 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
       >
         {v.reason}
       </Tile>
-      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} web={r.google.web} onClose={onAsked} /> : <ConnectDialog c={{ ...c, params: { ...(asked.account ? { account: asked.account } : {}), ...(asked.clientId ? { client_id: asked.clientId } : {}) } }} error={asked.error} onClose={onAsked} />)}
+      {asked && (r.google ? <GoogleConnect account={asked.account} error={asked.error} redo={asked.redo} web={r.google.web} accountVia={asked.account ? r.google.clients?.[asked.account] : undefined} onClose={onAsked} /> : <ConnectDialog c={{ ...c, params: { ...(asked.account ? { account: asked.account } : {}), ...(asked.clientId ? { client_id: asked.clientId } : {}) } }} error={asked.error} onClose={onAsked} />)}
       {seeTools && shipped && <ListedDialog c={shipped} agents={agents} signIn={undefined} can={can} onClose={() => setSeeTools(false)} onChanged={onRefresh} />}
       {/* A sign-in that lists its accounts acts on each one in its row: no footer action that leaves the account unsaid. */}
       <Dialog open={open} onClose={() => setOpen(false)} title={displayName(r.name)} wide actions={r.signIn?.accounts?.length ? undefined : connect ?? again}>
@@ -311,7 +311,7 @@ function GoogleAccounts({ g }: { g: NonNullable<ConnectionRow["google"]> }) {
             {a.primary && <span className="muted"> (calendar and meeting notes)</span>}
           </span>
           {!a.primary && <MakePrimary account={a.email} />}
-          <GoogleButton account={a.email} web={g.web} word="Reconnect" variant="quiet" size="sm" />
+          <GoogleButton account={a.email} web={g.web} accountVia={g.clients?.[a.email]} word="Reconnect" variant="quiet" size="sm" />
         </li>
       ))}
       {g.accounts.length > 1 && <li className="muted">The primary account is the one Calendar and meeting notes use, and the one writes use when they name no account.</li>}

@@ -584,7 +584,7 @@ const googlePath = (account?: string | null, paste = false) => `/google/connect?
  * on. "Use the paste way" starts the loopback way for an existing instance whose pasted client is a Desktop app. `web`: whether
  * the client on file is a Web one (the board sends it with the connection list).
  */
-export function GoogleConnect({ account, error, redo: redoFrom, started, web, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; started?: Started; web?: boolean; onClose: () => void }) {
+export function GoogleConnect({ account, error, redo: redoFrom, started, web, accountVia, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; started?: Started; web?: boolean; accountVia?: "callback" | "loopback"; onClose: () => void }) {
   const [opened, setOpened] = useState(Boolean(started));
   const [redo, setRedo] = useState<Redo | null>(redoFrom ?? null);
   const [pasted, setPasted] = useState("");
@@ -622,7 +622,8 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, web, on
   };
   // A Web client, or this browser at the board's loopback, returns and connects by itself; the field below stays as the way back
   // if it doesn't. The paste way always ends on the loopback page.
-  const back = !paste && googleReturnsHere(web);
+  // The account reconnecting keeps its own client's return (a Web client's callback even after another, Desktop client is applied).
+  const back = !paste && (accountVia ? accountVia === "callback" : googleReturnsHere(web));
   // The paste way restarts the sign-in on the loopback redirect: a fresh tab, the same account.
   const sharePasteWay = () => {
     setPaste(true);
@@ -683,7 +684,7 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, web, on
  * Connect or reconnect a Google account in one press: Google's consent opens in a new tab in the click itself, and the dialog
  * waits for the address it ends on (GoogleConnect). `account`: the one to reconnect.
  */
-export function GoogleButton({ account, word, variant, size, web, before }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm"; web?: boolean; before?: () => Promise<void> }) {
+export function GoogleButton({ account, word, variant, size, web, accountVia, before }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm"; web?: boolean; accountVia?: "callback" | "loopback"; before?: () => Promise<void> }) {
   const [started, setStarted] = useState<Started | undefined>();
   const [busy, setBusy] = useState(false);
   // `before`: what must be in place first (the organisation's app applied); the tab is opened in the click, then sent on.
@@ -707,7 +708,7 @@ export function GoogleButton({ account, word, variant, size, web, before }: { ac
   return (
     <>
       <Button variant={variant} size={size} disabled={busy} onClick={() => void press()}>{busy ? "Working…" : word}</Button>
-      {started && <GoogleConnect account={account} started={started} web={web} onClose={() => setStarted(undefined)} />}
+      {started && <GoogleConnect account={account} started={started} web={web} accountVia={accountVia} onClose={() => setStarted(undefined)} />}
     </>
   );
 }
