@@ -2235,7 +2235,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
         try {
           const back = pastedCallback(pasted, `${SIGNIN_LOOPBACK}/google/callback`);
-          const { email } = await opts.google.finish(back.state, back.code, back.code ? undefined : back.error);
+          const kind = store.meta(`google_client_by_state:${back.state}`) as "web" | "desktop" | undefined;
+          let email: string;
+          try {
+            ({ email } = await opts.google.finish(back.state, back.code, back.code ? undefined : back.error));
+          } finally {
+            if (kind) store.delMeta(`google_client_by_state:${back.state}`);
+          }
+          // The pasted way is the loopback one: keep that for the account's next reconnect too.
+          store.setMeta(`google_client:${email}`, kind ?? "desktop");
           log.info({ account: email }, "Google account connected");
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");

@@ -124,6 +124,39 @@ describe("reconnect routes", () => {
     }
   });
 
+  it("a pasted-back sign-in records its Desktop client for the account's next reconnect", async () => {
+    const store = new Store(":memory:");
+    const app = createApp({ ...base, store, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
+    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    const at = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    const post = async (path: string, body: unknown, host: string) => {
+      const { request } = await import("node:http");
+      return new Promise<{ status: number; body: string }>((resolve, reject) => {
+        const r = request(at + path, { method: "POST", headers: { host, "x-test-owner": "1", "content-type": "application/json", "x-aidenhq-board": "1", "x-forwarded-proto": "https", origin: `https://${host}` } }, (res) => {
+          let data = "";
+          res.on("data", (c) => (data += c));
+          res.on("end", () => resolve({ status: res.statusCode!, body: data }));
+        });
+        r.on("error", reject);
+        r.end(JSON.stringify(body));
+      });
+    };
+    try {
+      await get(`${at}/google/connect?go=1&account=me%40work.com&via=paste`, "board.example.ts.net");
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+      expect(store.meta("google_client_by_state:s")).toBe("desktop");
+      const done = await post("/api/google/finish", { url: "http://localhost:3121/google/callback?state=s&code=good" }, "board.example.ts.net");
+      expect(done.status).toBe(200);
+      expect(store.meta("google_client:me@work.com")).toBe("desktop");
+      expect(store.meta("google_client_by_state:s")).toBeUndefined();
+      // The next reconnect keeps the Desktop client's loopback redirect.
+      await get(`${at}/google/connect?go=1&account=me%40work.com`, "board.example.ts.net");
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+    } finally {
+      app.close();
+    }
+  });
+
   it("finishes the sign-in and returns to the board, or to its page with why not", async () => {
     const ok = await get(`${localBase}/google/callback?state=s&code=good`, "127.0.0.1:3121");
     expect(ok).toMatchObject({ status: 302, location: "/#/settings/connections?connected=google_workspace" });
