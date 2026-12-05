@@ -218,7 +218,7 @@ main() {
     staged=1
     # A product move's warehouse dump (the copy its migrations stand behind) is taken beside validate's pulls and builds, without
     # the lock's descriptor. It has finished, or refused the generation, before anything stops, migrates or is recreated, and
-    # gets its name (rotating the older dumps) only once the generation goes ahead; a refusal deletes it. A product from before
+    # gets its name (rotating the older dumps) only once validate passed; a refused validate deletes it. A product from before
     # the script dumps in its own compose step.
     if [ "$before" != "$product" ] && [ -x ops/warehouse-dump.sh ]; then
       dump_part="${AIDENHQ_DATA_DIR:-data}/dumps/.warehouse.gen-$n.part"
@@ -230,10 +230,12 @@ main() {
   if [ -n "$dump_pid" ]; then
     local drc=0; wait "$dump_pid" || drc=$?; dump_pid=""
     case "$drc" in
-      0) ;;
-      10) dump_part="" ;; # nothing to dump now (no warehouse, or it isn't running): the compose step decides again
+      0) ops/warehouse-dump.sh publish "$dump_part" || { why="the warehouse dump could not be kept"; refuseGeneration; }
+         dumped_warehouse=1 ;;
+      10) ;; # nothing to dump now (no warehouse, or it isn't running): the compose step decides again
       *) why="the warehouse dump failed (exit $drc)"; refuseGeneration ;;
     esac
+    dump_part=""
     lap dump
   fi
   # Before anything stops: the claimed records of the modules this apply removes or replaces are settled through their
@@ -252,10 +254,6 @@ main() {
     lap snapshot
   fi
 
-  if [ -n "$dump_part" ]; then
-    ops/warehouse-dump.sh publish "$dump_part" || { why="the warehouse dump could not be kept"; refuseGeneration; }
-    dump_part=""; dumped_warehouse=1
-  fi
   # 3. Switch, in a subshell with errexit of its own: a failing step ends the switch and goes to the health verdict.
   local rc=0 switchErr="" switchErrFile
   switchErrFile="$(mktemp)"

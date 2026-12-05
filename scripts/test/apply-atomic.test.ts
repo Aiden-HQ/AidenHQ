@@ -149,6 +149,7 @@ echo "compose: recreated what moved"
   // the apply (bounded), and ctrl/fail-dump fails it.
   "ops/warehouse-dump.sh": `#!/usr/bin/env bash
 [ "$1" = publish ] && { echo "dump published" >> "$CALLS"; exit 0; }
+touch "$CTRL/dump-started"
 for _ in $(seq 100); do grep -q "compose pull" "$CALLS" && break; sleep 0.1; done
 [ -f "$CTRL/fail-dump" ] && { echo "dump failed" >> "$CALLS"; exit 3; }
 echo "dump taken" >> "$CALLS"
@@ -161,7 +162,7 @@ const BINS = {
   // With ctrl/badrestore a module data restore (genRestore's container) fails.
   // `system df` reports one row (Images) whose size drops by ctrl/df-reclaim-bytes after each reclaim, so the before/after
   // read the reclaim records on the generation can be exercised; every other call is the no-op above.
-  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\nif [ "$1" = system ] && [ "$2" = df ]; then\n  [ -f "$CTRL/df-fail" ] && exit 1\n  # Every read of system df drops the reported size by ctrl/df-reclaim-bytes, so one reclaim's before/after (two reads) sees\n  # exactly one step gone. No step set (the default): every read equal, so a reclaim records 0.\n  n=$(cat "$CTRL/df-reclaims" 2>/dev/null || echo 0)\n  step=$(cat "$CTRL/df-reclaim-bytes" 2>/dev/null || echo 0)\n  echo $((n + 1)) > "$CTRL/df-reclaims"\n  bytes=$(( 10000000000 - n * step ))\n  printf '{"Type":"Images","TotalCount":"3","Active":"1","Size":"%sGB","Reclaimable":"0B"}\\n' "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b / 1000000000}')"\n  exit 0\nfi\ncase "$*" in "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) grep -q badcompose compose.modules.next.yaml && exit 1; printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
+  docker: `#!/usr/bin/env bash\nprintf 'docker %s\\n' "$*" >> "$CALLS"\ncase "$*" in *"compose pull"*) if [ -f "$CTRL/expect-dump" ]; then for _ in $(seq 100); do [ -f "$CTRL/dump-started" ] && { echo "pull saw the dump running" >> "$CALLS"; break; }; sleep 0.1; done; fi ;; esac\ncase "$*" in run*.restore-*) [ -f "$CTRL/badrestore" ] && exit 1 ;; esac\n[ "$1" = run ] && exec node "$(dirname "$0")/docker-run.mjs" "\${@:2}"\nif [ "$1" = system ] && [ "$2" = df ]; then\n  [ -f "$CTRL/df-fail" ] && exit 1\n  # Every read of system df drops the reported size by ctrl/df-reclaim-bytes, so one reclaim's before/after (two reads) sees\n  # exactly one step gone. No step set (the default): every read equal, so a reclaim records 0.\n  n=$(cat "$CTRL/df-reclaims" 2>/dev/null || echo 0)\n  step=$(cat "$CTRL/df-reclaim-bytes" 2>/dev/null || echo 0)\n  echo $((n + 1)) > "$CTRL/df-reclaims"\n  bytes=$(( 10000000000 - n * step ))\n  printf '{"Type":"Images","TotalCount":"3","Active":"1","Size":"%sGB","Reclaimable":"0B"}\\n' "$(awk -v b="$bytes" 'BEGIN{printf "%.1f", b / 1000000000}')"\n  exit 0\nfi\ncase "$*" in "compose build") [ -f "$CTRL/badbuild" ] && exit 1 ;; *"config --format json"*) grep -q badcompose compose.modules.next.yaml && exit 1; printf '{"services":{"svc":{"image":"svc:local","build":{"context":"%s/svc","dockerfile":"Dockerfile"}}}}\\n' "$PWD" ;; esac\nexit 0\n`,
   // docker run [--rm] [-i] [--network x] [-v host:ctr[:ro]]... [-e K=V]... image cmd...: cmd on the host, container paths mapped.
   "docker-run.mjs": `import { spawnSync } from "node:child_process";
 const a = process.argv.slice(2), vols = [], env = {};
@@ -351,10 +352,12 @@ test("a first apply seeds the running pair as the last known good, validates, sw
 
 test("a product move dumps the warehouse beside validate and recreates only after it; a failed dump refuses before anything stops", async () => {
   const w = world();
+  writeFileSync(w.d("ctrl/expect-dump"), "");
   w.commitInstance(w.commitProduct("2"));
   const r = await w.run();
   assert.equal(r.status, 0, r.out);
   const calls = w.calls(), at = (s) => calls.indexOf(s);
+  assert.ok(calls.includes("pull saw the dump running"), `the dump started before validate's pull: ${calls}`);
   assert.ok(at("compose pull") >= 0 && at("compose pull") < at("dump taken"), `validate's pull ran while the dump was taken: ${calls}`);
   assert.ok(at("dump taken") < at("dump published") && at("dump published") < at("recreate dumped=1"), `nothing is recreated before the dump is kept, and compose takes no second one: ${calls}`);
   const f = world();

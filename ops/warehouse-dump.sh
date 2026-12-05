@@ -3,8 +3,8 @@
 #   ops/warehouse-dump.sh                  dump and publish (ops/compose-recreate.sh, when the apply took none)
 #   ops/warehouse-dump.sh take <part>      dump into <part> only (the apply, beside validate): exit 10 when there is nothing to
 #                                          dump (no warehouse, or it isn't running), so the compose step decides again
-#   ops/warehouse-dump.sh publish <part>   give a taken dump its name and rotate (the apply, once the generation goes ahead;
-#                                          a refused one deletes <part>, so it never rotates a recovery copy away)
+#   ops/warehouse-dump.sh publish <part>   give a taken dump its name and rotate (the apply, once validate passed; a refused
+#                                          validate deletes <part>, so it never rotates a recovery copy away)
 #   ops/warehouse-dump.sh check            whether this host can dump: a warehouse without its password stops the apply
 # Any failure exits non-zero, and the apply stops. A dump is 0600 from the first byte (umask 077, 0700 directory) and only a
 # finished one gets a name; a name already taken is never rewritten. The newest two dumps are kept.
@@ -40,13 +40,14 @@ dumpTo() {
 
 # Dumps into $1, or exits 10 when there is nothing to dump.
 take() {
-  requirePassword
+  # Every failure exits explicitly: the standalone dump runs this under `||`, where errexit is off.
+  requirePassword || exit 1
   [ -d "$secrets/apps/warehouse" ] || { echo "warehouse dump: no warehouse on this host: nothing dumped"; exit 10; }
   [ "$(docker inspect -f '{{.State.Running}}' "$warehouse_container" 2>/dev/null || true)" = "true" ] || {
     echo "warehouse dump: $warehouse_container is not running: nothing dumped"
     exit 10
   }
-  mkdir -p "$dump_dir"; chmod 0700 "$dump_dir"
+  { mkdir -p "$dump_dir" && chmod 0700 "$dump_dir"; } || exit 1
   # Parts a killed apply left behind, a day on.
   find "$dump_dir" -maxdepth 1 -name ".$dump_base.*.part" -mmin +1440 -delete 2>/dev/null || true
   # The warehouse publishes 127.0.0.1:5433 (apps/warehouse/compose.yaml), so the host's own pinned client reaches it.
