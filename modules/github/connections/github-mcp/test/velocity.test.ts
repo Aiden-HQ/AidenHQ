@@ -2770,3 +2770,103 @@ it("velocity: a PR whose own read the early walk is refused leaves the pass fini
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.prs.unread["300"]).toMatchObject({ at: t1, tries: 5 }); // still due, its own wait kept
 });
+
+it("velocity: a clean PR page with a next page is saved in progress, not refused as a page kept for replay", async () => {
+  const { store, scopes } = fake();
+  // Page 1 reads clean and names a next page, so the walk saves its cursor there. The GitHub rate reserve then stops the page-2 request while
+  // the pass's wall clock is still running. GitHub refused no page and no page was parked for replay, so the saved verdict is "in progress":
+  // "refused ... a page is kept for its replay" would claim a replay that does not exist and hide that page 1 read clean.
+  const g = github({
+    walk: (after) => after === null
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-20T09:00:00Z")] },
+    limitOn: (q) => !!q && q.includes("pullRequests(first:") && /after:"p2"/.test(q),
+  });
+  setSystemTime(NOW);
+  try {
+    await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET });
+  } finally { setSystemTime(); }
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.after).toBe("p2"); // page 1's cursor is where the next pass resumes
+  expect(s.prs.replay).toBeUndefined(); // nothing was refused, so no page is parked
+  expect(s.reads.prs).toContain("in progress");
+  expect(s.reads.prs).not.toContain("refused");
+});
+
+
+
+
+it("velocity: an overlap read that leaves a refused start-page hole open does not claim the commit window empty", async () => {
+  const { store, scopes } = fake();
+  // GitHub refused the commit window's start page; a push's overlap read now returns no commits while the hole is still recorded. That read
+  // covered only the overlap, not the window's start, so it must not replace the refusal with an "empty, read whole" claim.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  const t1 = new Date(NOW - 60_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, reads: { commits: "refused: Resource not accessible by integration" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z", began: t1, holeSince: through, unread: { "page:start": { at: t1, error: "Resource not accessible by integration", tries: 4 } } },
+    releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ pushed: "2026-11-21T23:00:00Z" });
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [] } } } } } };
+    return base(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.empty).toBeUndefined(); // the window was not read whole
+  expect(s.commits.unread["page:start"]).toBeDefined(); // the hole is still recorded for its own replay
+  expect(s.reads.commits).not.toContain("empty");
+});
+
+it("velocity: a targeted commit reopen still refused stops after MAX_REOPENS instead of being retried every six hours", async () => {
+  const { store, scopes } = fake();
+  // bor-ghsa's shape taken one step further: a completed window with no rows whose three targeted reopens are all spent (`commitReset` counted
+  // them when it queued each hole) and whose history query GitHub keeps refusing. The refusal must not queue a fourth: the window is left
+  // through with the refusal in the verdict, not as a start-page hole retried every six hours forever.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  const spent = new Date(NOW - 24 * 3_600_000).toISOString();
+  const t0 = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z", began: through, reopens: 3, auditAt: spent,
+      holeSince: through, unread: { "page:start": { at: t0, error: "Resource not accessible by integration", tries: 3 } } },
+    releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  // The window's commit rows are absent (the silent-done shape), so nothing has been read for it yet.
+  const g = github({});
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 });
+    return base(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 7 * 3_600_000 });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.reopens).toBe(3); // never past the bounded limit
+  expect(s.commits.auditAt).toBe(spent);
+  expect(s.commits.unread?.["page:start"]).toBeUndefined(); // not a hole retried every six hours
+  expect(s.reads.commits).toContain("refused"); // the refusal is still recorded, never silently skipped
+});
+
+it("velocity: a repo that owes only its commits still gets its PR baseline read when the pass has budget left", async () => {
+  const { store, tables, scopes } = fake();
+  // A repo whose first commit walk ran out of time before its PR baseline: next pass its commit cursor puts it on the owed list, but no PR
+  // read is owed. It must still reach its PR baseline (switching to that repo's own PR window), so a finished pass never leaves it unread.
+  const since = new Date(NOW - 365 * 86_400_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z" },
+    commits: { since, pushed: "2026-11-21T10:00:00Z", began: "2026-11-21T00:00:00Z", after: "c1", top: "2026-11-20T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(7, "2026-11-21T09:00:00Z")] }) });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/7")).toMatchObject({ state: "merged" }); // the PR baseline ran on the pass that owed only commits
+  expect(pass).toMatchObject({ finished: true });
+});

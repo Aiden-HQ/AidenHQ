@@ -854,6 +854,19 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       // Whether this read covers the window from its own start: only then does landing nothing prove the window is empty (a part-read or a
       // mid-window replay says nothing about the pages before it).
       const fromStart = (walk.after ?? null) === null;
+      /** Why the walk stopped short of done, for the coverage verdict. "refused" is for a page or item this pass actually failed to read and
+       *  kept (a replay, or a recorded retry with GitHub's own text); a walk that only stopped between clean pages is in progress. */
+      const stopped = () => {
+        if (Object.keys(walk.replay ?? {}).length) {
+          delete walk.empty;
+          note(r, "prs", "refused: the window is not whole; a page is kept for its replay");
+          return;
+        }
+        const bad = Object.entries(walk.unread ?? {}).find(([, u]) => !!u?.error);
+        delete walk.empty;
+        if (bad) note(r, "prs", `refused: ${String(bad[1]!.error).slice(0, 120)}; recorded and retried next pass`);
+        else note(r, "prs", "in progress: the walk stopped before it finished; the next pass resumes it");
+      };
       while (!walk.done) {
         if (over()) {
           cut = true;
@@ -978,7 +991,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
         // writing a PR updated since the original baseline as history instead of news.
-        if (replay) { if (replaying) walk.done = true; await save(r); break; }
+        if (replay) { stopped(); if (replaying) walk.done = true; await save(r); break; }
         const last = `page:${walk.after ?? "start"}`;
         // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
         if (!skipped) {
@@ -1010,7 +1023,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           if (!have && fromStart) { walk.empty = iso(now); note(r, "prs", "empty: the window was read whole with a real connection, no PRs in it"); }
           else note(r, "prs", landed ? "rows: the read landed PR rows" : (sawPr ? "refused: the page carried PRs its read couldn't write; kept for a retry" : (fromStart ? "rows: the window's PRs were already in the warehouse" : "current: pages before this replay already held the PRs")));
         } else if (unfinished) { note(r, "prs", "in progress: the pass ended before the walk finished; the next pass resumes it"); }
-        else { delete walk.empty; note(r, "prs", "refused: the window is not whole; a page is kept for its replay"); }
+        else stopped();
         await save(r);
       }
     });
@@ -1103,7 +1116,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           const have = landed || commitsHaveRows.has(r.full.toLowerCase());
           s.commits = { through: end, pushed: r.pushed, ...(c.began ? { began: c.began } : {}), ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), ...keeps,
             ...(first && !have ? { empty: iso(now) } : {}) };
-          note(r, "commits", !have ? "empty: the window was read whole with a real connection, no commits in it" : (landed ? "rows: the commit read landed rows" : "rows: the window's commits were already in the warehouse"));
+          // A read that leaves the recorded start-page hole open (`holeOpen`) has not read the window whole, whatever it landed: the
+          // empty claim is for a window read from its own start, and the hole's own replay is what can prove emptiness.
+          note(r, "commits", !have ? (holeOpen ? "refused: the window's start page is a recorded hole, not read whole; it is read again after its wait" : "empty: the window was read whole with a real connection, no commits in it") : (landed ? "rows: the commit read landed rows" : "rows: the window's commits were already in the warehouse"));
           delete c.restarted; // the window was read to its end: a later baseline may restart once again
           if (withStats) s.cstats = { done: true };
           await save(r);
@@ -1157,8 +1172,21 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // `since` stays unset: a saved window with one is a walk part-way, and the next pass would resume it instead of waiting out the
           // hole. `holeSince` carries the start the reopened read must use.
           note(r, "commits", refusedText(err));
+          // A targeted reopen is bounded: `commitReset` counts each one as it queues the hole, so once MAX_REOPENS are spent this refusal leaves
+          // the window through with the refusal in the coverage verdict, not as a `page:start` hole retried every six hours forever. The
+          // record stays in `commits_read`, so the gap is never silently skipped.
+          const reopens = c.auditAt ? (c.reopens ?? 0) : undefined;
+          if (reopens != null && reopens >= MAX_REOPENS) {
+            log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit window is still refused after its reopens; recorded and left through");
+            s.commits = { through, pushed: r.pushed, began: c.began ?? s.prior?.commits ?? c.through ?? iso(now),
+              ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), reopens, auditAt: c.auditAt };
+            if (!s.cstats) s.cstats = { done: true };
+            await save(r);
+            break;
+          }
           s.commits = { through, pushed: r.pushed, began: c.began ?? s.prior?.commits ?? c.through ?? iso(now), holeSince: c.holeSince ?? c.since ?? since,
-            ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
+            ...(pageSize < COMMIT_PAGE ? { pageSize } : {}), ...(reopens != null ? { reopens, auditAt: c.auditAt } : {}),
+            unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
           // Nothing was read to add stats to, so a walk that hasn't started is done; an unfinished or pending one keeps its own state
           // (a cursor, or a recorded retry) rather than losing the commits it hasn't enriched yet.
           if (!s.cstats) s.cstats = { done: true };
@@ -1176,12 +1204,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // (or retry) is kept, re-saved unchanged, and never spends a pass — the frozen-row shape. Repos with a read actually owed go first, before
   // the long sections can spend the budget; everything else is still walked after them, exactly as before.
   const owedList = repos.filter(owed);
-  const rest = repos.filter((r) => !owed(r));
+  const earlyPrs = owedList.filter(owedPrs);
 
   try {
     // Inside the pass's own error handling, so a rate limit or a sign-in change here ends the pass the same way it does anywhere else.
     if (owedList.length) {
-      await walkBaseline(owedList.filter(owedPrs));
+      await walkBaseline(earlyPrs);
       await each(owedList.filter(owedCommits), (r) => walkCommitsFor(r));
     }
 
@@ -1528,8 +1556,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       }
     }
 
-    // 4. The baseline walk for the repos that owed nothing at the start of the pass (the ones that did ran first).
-    await walkBaseline(rest);
+    // 4. The baseline walk for every repo whose PR walk didn't run early: one owed only its commits (walked first above) still reaches its
+    //    PR baseline here, so a pass never reports finished with a repo's PR history unread merely because its commits were the part owed.
+    const walkedEarly = new Set(earlyPrs.map((r) => r.full));
+    await walkBaseline(repos.filter((r) => !walkedEarly.has(r.full)));
 
     // 5. An owner whose issues aren't synced (a coverage naming repos of an org the instance doesn't otherwise read) has no issue rows to say which PRs changed:
     // the newest-updated pages are read again each pass, back to the last complete pass less an overlap.
