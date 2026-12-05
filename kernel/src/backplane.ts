@@ -493,7 +493,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
         case "GET /healthz": return void res.writeHead(200, { "content-type": "text/plain" }).end("ok");
         case "GET /v1/jwks": return send(res, 200, asserter.jwks);
         case "POST /v1/wait": {
-          // The wait is on the job's own task or, named in the body, another open task its agent holds (idle.ts checks it).
+          // The wait is on the job's own task or, named in the body, another open task its agent holds, or any open agent task for the fleet-settle role (idle.ts checks it).
           const w = await caller();
           if (!idle) throw fail(503, "unavailable", "waits are off");
           const live = await asserter.inFlight(String(req.headers["x-aidenhq-caller"] ?? ""), w.module!);
@@ -501,7 +501,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           const job = live?.flight.bearer ? await whoami(live.flight.bearer).catch(() => undefined) : undefined;
           if (!live || job?.kind !== "run" || !job.task || !job.agent || job.agent !== live.caller.agent) throw fail(401, "unauthorized", "only a kernel job's tool call in flight records a wait on its task");
           if (!WAIT_TOOLS.includes(String(live.caller.tool ?? "").split(".").pop()!)) throw fail(403, "forbidden", `a wait is recorded by ${WAIT_TOOLS.join(", ")} only`);
-          return send(res, 200, await idle.wait({ agent: job.agent, key: job.key ?? "", task: job.task }, await json(req)));
+          return send(res, 200, await idle.wait({ agent: job.agent, key: job.key ?? "", task: job.task, roles: job.roles ?? [] }, await json(req)));
         }
         case "GET /v1/facts": {
           // The fact log in ingestion order, for an incremental reader: each fact's seq, type and task (no data), after `since`;

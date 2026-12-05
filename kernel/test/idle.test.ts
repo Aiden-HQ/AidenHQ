@@ -613,6 +613,30 @@ test("an armed wait parks the issue in backlog: outside the pinned sweep's eligi
   assert.equal(w.writes.filter((x) => x.body.status === "backlog").length, 2, "one park, then one re-park after the restore");
 });
 
+test("a fleet-settle caller holds another agent's open task: it parks and resumes like its own; a closed task or a caller without the role is refused", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 61 * MIN).toISOString();
+  // No role on the same task: the pre-existing refusal.
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0" }, { reason: "retest held", until, task: "t1" }), { status: 409 });
+  // The role reaches the call and the named task is another agent's, open.
+  const r = await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t1" });
+  assert.deepEqual([r.waiting, r.until], [true, until]);
+  assert.equal(w.issues.t1.status, "backlog", "the held task is parked, not the run's own");
+  assert.equal(w.issues.t0.status, "blocked", "the Steward's own task is left alone");
+  assert.deepEqual(w.parks().map((x) => ({ ...x })), [{ task: "t1", agent: AGENT, from_status: "todo" }], "the park row names the held task's assignee");
+  const wake = w.db.prepare("SELECT task, agent, state FROM wakes WHERE key LIKE 'wait:%' AND task = 't1'").get();
+  assert.deepEqual([wake.task, wake.agent, wake.state], ["t1", AGENT, "open"], "the wait's wake resumes the held agent");
+  // It resumes at `until`, exactly as an own-task hold does.
+  w.tick(62 * MIN);
+  assert.deepEqual(w.wakes.claim("dispatch").map((x) => [x.task, x.agent]), [["t1", AGENT]]);
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: ["t1"], resolved: [] });
+  assert.equal(w.issues.t1.status, "in_progress");
+  // A closed task is refused for everyone, the Steward included.
+  w.issues.t1.status = "done";
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t1" }), { status: 409 });
+  assert.equal(w.issues.t1.status, "done", "a closed task is never moved by a hold");
+});
+
 test("a wake ends the wait and reconciles the issue exactly once (backlog → in_progress, never todo: no second dispatch)", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 61 * MIN).toISOString();

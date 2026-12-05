@@ -21,7 +21,7 @@ import type { Facts } from "./facts.ts";
 import type { TaskStateRead } from "./task-state-read.ts";
 import { httpError as fail } from "./http.ts";
 import type { Wakes } from "./wakes.ts";
-import type { AskTo, Escalate } from "./escalate.ts";
+import { SETTLER, type AskTo, type Escalate } from "./escalate.ts";
 import { CODEHOSTS } from "./codehost.ts";
 import { TTL_MS } from "./records.ts";
 import type { WaitOn } from "../sdk/src/task-state-types.ts";
@@ -377,8 +377,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   }
   if (untyped) log("task wait untyped made due", { n: untyped });
   const api = {
-    /** The job's own task waits (or, with `task`, another open task its agent holds): `reason`, `until` (ISO) and/or `on` (what it waits for: WaitOn); `for` owner or delegator with the `question` they answer. `asked: true` (with `for: owner`): the question already went, so it is recorded, not sent; `handoff: true` marks a wait on the owner's reply to a handoff. */
-    async wait(job: { agent: string; key: string; task: string }, b: { reason?: unknown; until?: unknown; on?: unknown; task?: unknown; for?: unknown; question?: unknown; detail?: unknown; asked?: unknown; handoff?: unknown }) {
+    /** The job's own task waits (or, with `task`, another open task its agent holds, or any open agent task for a fleet-settle caller): `reason`, `until` (ISO) and/or `on` (what it waits for: WaitOn); `for` owner or delegator with the `question` they answer. `asked: true` (with `for: owner`): the question already went, so it is recorded, not sent; `handoff: true` marks a wait on the owner's reply to a handoff. */
+    async wait(job: { agent: string; key: string; task: string; roles?: string[] }, b: { reason?: unknown; until?: unknown; on?: unknown; task?: unknown; for?: unknown; question?: unknown; detail?: unknown; asked?: unknown; handoff?: unknown }) {
       const reason = typeof b.reason === "string" ? b.reason.trim().slice(0, 300) : "";
       // A caller still on the old schema (a module not yet recreated during an apply) sends words: a plain timer, as words always were unless parsed.
       const words = typeof b.on === "string" && b.on.trim() !== "";
@@ -395,17 +395,23 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // `asked`: the question already went to the owner: recorded, never sent again; otherwise the chief of staff gets it (escalate.ts).
       const asked = b.asked === true;
       if (asked && (who !== "owner" || !question)) throw fail(400, "bad_request", "asked: true goes with for: owner and the question that was asked");
-      // The task that waits: the job's own, or a named open task its agent holds. Neither is refused; a failed read is a 503 to retry, never a refusal.
+      // The task that waits: the job's own, a named open task its agent holds, or (the Fleet Steward) any named open agent task. A failed read is a 503 to retry, never a refusal.
       let task = job.task;
+      // Whose wake resumes it: the named task's own agent, so a hold on another agent's task ends by starting that agent's run, as an own-task hold does.
+      let agent = job.agent;
       if (b.task !== undefined) {
         const r = await owner("GET", `/api/issues/${encodeURIComponent(String(b.task).slice(0, 100))}`).catch((e: Error) => { throw fail(503, "unavailable", `reading the task: ${e.message}`); });
         if (r.status !== 200 && r.status !== 404) throw fail(503, "unavailable", `reading the task: the control plane answered ${r.status}; try again`);
         const named = r.status === 200 ? (r.json as { id?: unknown; status?: unknown; assigneeAgentId?: unknown }) : undefined;
-        const own = named?.id === job.task || (typeof named?.id === "string" && named.assigneeAgentId === job.agent && !CLOSED.has(String(named.status)));
-        if (!own) throw fail(409, "refused", "a wait is recorded on this job's own task, or another open task assigned to you, only");
+        const open = typeof named?.id === "string" && !CLOSED.has(String(named.status));
+        const own = named?.id === job.task || (open && named.assigneeAgentId === job.agent);
+        // The Steward's hold is on another agent's open task; a closed task is refused for everyone.
+        const settlerHolds = open && (job.roles ?? []).includes(SETTLER) && typeof named!.assigneeAgentId === "string" && Boolean(named!.assigneeAgentId);
+        if (!own && !settlerHolds) throw fail(409, "refused", "a wait is recorded on this job's own task, another open task assigned to you, or any open agent task when you hold the fleet-settle role");
         task = String(named!.id);
+        agent = String(named!.assigneeAgentId || job.agent);
       }
-      const caller = { ...job, task };
+      const caller = { ...job, task, agent };
       const t = now();
       // Validate the deadline before anything is sent: a question the recipient gets must arm a wait. Its failure is held: a retry of the open question reuses that wait and its own `until`.
       const deadline = (): number => {

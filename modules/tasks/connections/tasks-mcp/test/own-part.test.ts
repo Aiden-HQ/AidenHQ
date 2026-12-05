@@ -276,6 +276,14 @@ test("an ordinary agent can still hand off its own part of another task, as befo
   assert.deepEqual(patches, [{ issue: "other", status: "todo", comment: "Over to you." }]);
 });
 
+test("a fleet-settle caller holds another open agent task with `hold`, and no other caller names one", async () => {
+  const held = { reason: "retest waits on the covering monitor", hold: "WOR-9", until: "2026-12-05T19:00Z" };
+  assert.equal((await call("task_wait", held, undefined, "in_progress", ["kernel.fleet-settle"])).error, undefined);
+  assert.deepEqual(waits.at(-1), { reason: held.reason, until: held.until, task: "WOR-9" });
+  assert.match((await call("task_wait", { ...held, for: "owner", question: "Keep it?" }, undefined, "in_progress", ["kernel.fleet-settle"])).error, /\`hold\` is another task's wait alone/);
+  assert.match((await call("task_wait", { ...held, hold: " " }, undefined, "in_progress", ["kernel.fleet-settle"])).error, /\`hold\` is another task's wait alone/);
+});
+
 test("task_wait passes a typed `on` to the kernel as sent, and refuses one in words", async () => {
   const on = { ref: "acme/widgets#12", until: "merged" };
   assert.equal((await call("task_wait", { reason: "the fix lands", on })).error, undefined);
