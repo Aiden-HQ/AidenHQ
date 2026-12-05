@@ -1774,7 +1774,16 @@ export function createEngine(d: EngineDeps) {
   const tried = new Map<string, { key: string; at: number }>();
   /** Last full reconcile of every repo. */
   let fullAt = 0;
-  /** One tick (every TICK_SECONDS, main.ts): feed, reconcile, kernel answers (checks, posts, due runs), status mirror. */
+  /** One feed pass at a time: a slow read (a page, a fleet discovery) holds this, never a review tick. */
+  let feeding = false;
+  /** Reads the feed on its own timer (main.ts): it acknowledges events whatever a reconcile or bootstrap is doing, and it is the only
+   *  path that fills `after`, `boot`, `hot`, `closes`, `claimsDue` and `due`. A tick still does the bootstraps it is handed. */
+  async function feedTick() {
+    if (feeding) return;
+    feeding = true;
+    try { await feed(); errors.delete("feed"); } catch (e) { said("feed", String((e as Error).message).slice(0, 200), "the feed's log not read; the next pass asks again", {}); } finally { feeding = false; }
+  }
+  /** One tick (every TICK_SECONDS, main.ts): the bootstraps the feed handed over, reconcile, kernel answers (checks, posts, due runs), status mirror. */
   async function tick() {
     try {
       await tickWork();
@@ -1783,35 +1792,43 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
-    try { await feed(); errors.delete("feed"); } catch (e) { said("feed", String((e as Error).message).slice(0, 200), "the feed's log not read; the next tick asks again", {}); }
-    // After the feed: it may have admitted a fleet repo this tick.
+    // The first look is the feed pass's own (its timer, main.ts): this tick never waits on it, so a discovery or page read the code host
+    // holds can't keep finished reviews from settling. Until it lands, the tick does only what doesn't depend on the feed; the next feed
+    // pass asks again.
+    const looked = after !== undefined;
+    // The feed may have admitted a fleet repo or queued a bootstrap since the last tick.
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
-    for (const r of [...boot]) {
-      const cfg = repos.get(r);
-      if (!cfg) { boot.delete(r); continue; }
-      try { await bootstrap(cfg); boot.delete(r); errors.delete(r); } catch (e) { said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
+    if (looked) {
+      // Take the entry out before reading the repo, so a resync the feed adds while the read runs survives and is done next tick.
+      for (const r of [...boot]) {
+        const cfg = repos.get(r);
+        if (!cfg) { boot.delete(r); continue; }
+        boot.delete(r);
+        try { await bootstrap(cfg); errors.delete(r); } catch (e) { boot.add(r); said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
+      }
+      // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
+      for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
+        // The feed may have admitted the repo since the map was built: its live entry, never "unwatched", decides a command's fate.
+        const cfg = repos.get(x.repo) ?? d.config().repos.find((e) => e.repo === x.repo), c = JSON.parse(x.json) as PrComment;
+        if (cfg && boot.has(cfg.repo)) continue;
+        // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
+        // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
+        if (!cfg) { if (listed) run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); continue; }
+        try { await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
+      }
+      for (const k of [...claimsDue]) {
+        const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
+        if (cfg) await claims(cfg, Number(k.slice(k.lastIndexOf("#") + 1)));
+        else claimsDue.delete(k);
+      }
+      const full = now() - fullAt >= RECONCILE_MS;
+      if (full) fullAt = now();
+      for (const [r, cfg] of repos) {
+        if (boot.has(r) || (!full && (hot.get(r) ?? 0) < now())) continue;
+        try { await reconcile(cfg, full); errors.delete(`open:${r}`); } catch (e) { said(`open:${r}`, String((e as Error).message).slice(0, 200), "open pull requests not reconciled; the next tick asks again", { repo: r }); hot.set(r, now() + HOT_MS); }
+      }
+      for (const [r, until] of hot) if (until < now()) hot.delete(r);
     }
-    // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
-    for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
-      const cfg = repos.get(x.repo), c = JSON.parse(x.json) as PrComment;
-      if (cfg && boot.has(cfg.repo)) continue;
-      // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
-      // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
-      if (!cfg) { if (listed) run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); continue; }
-      try { await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
-    }
-    for (const k of [...claimsDue]) {
-      const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
-      if (cfg) await claims(cfg, Number(k.slice(k.lastIndexOf("#") + 1)));
-      else claimsDue.delete(k);
-    }
-    const full = now() - fullAt >= RECONCILE_MS;
-    if (full) fullAt = now();
-    for (const [r, cfg] of repos) {
-      if (boot.has(r) || (!full && (hot.get(r) ?? 0) < now())) continue;
-      try { await reconcile(cfg, full); errors.delete(`open:${r}`); } catch (e) { said(`open:${r}`, String((e as Error).message).slice(0, 200), "open pull requests not reconciled; the next tick asks again", { repo: r }); hot.set(r, now() + HOT_MS); }
-    }
-    for (const [r, until] of hot) if (until < now()) hot.delete(r);
     await replies();
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'pending' AND write_id IS NOT NULL")) await settle(r);
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'retry' AND (post_due IS NULL OR post_due <= ?)", now())) await repost(r);
@@ -1853,13 +1870,18 @@ export function createEngine(d: EngineDeps) {
     // A repo review whose last run ended before a restart (or whose report didn't render) gets its report now.
     for (const b of all<{ id: string }>("SELECT id FROM batches WHERE status = 'running'")) await batchEnded(b.id);
     // A head held for an earlier head's opening review (decide()) gets its triggers once that review is posted, failed or gone; a head
-    // seen while its tier was pending is run here too once classified. decide() is a no-op for every other row.
-    for (const p of all<PrRow>("SELECT * FROM prs WHERE open = 1 AND handled IS NOT NULL AND handled != head")) {
+    // seen while its tier was pending is run here too once classified. decide() is a no-op for every other row. Nothing starts from the
+    // persisted rows until the feed's first pass has landed: a review queued before a restart may be obsolete at a head only that look
+    // can learn (the rows aren't a snapshot until a pass has looked).
+    for (const p of looked ? all<PrRow>("SELECT * FROM prs WHERE open = 1 AND handled IS NOT NULL AND handled != head") : []) {
       const cfg = repos.get(p.repo);
       if (cfg && !boot.has(p.repo)) decide(cfg, asPr(p), p);
     }
     for (const r of all<RunRow>("SELECT * FROM runs WHERE status = 'queued' AND due <= ? ORDER BY created, rowid", now())) {
       // An automatic review starts only for the head it was queued for: a newer push supersedes it; a head whose tier is pending waits.
+      // And not before the feed's first pass has landed, since only that look says whether the PR has moved on from a row persisted by
+      // an earlier process. An explicit ask (a command or a one-off) is the head it was asked at, so it starts without waiting.
+      if (r.target === "pr" && r.kind === "auto" && !looked) continue;
       if (r.target === "pr" && r.kind === "auto" && repoCfg(r.repo)) {
         const p = prRow(r.repo, r.number);
         if (p?.open && p.head !== r.head) { skipQueued(r.id, "superseded: a newer push"); continue; }
@@ -2211,6 +2233,7 @@ export function createEngine(d: EngineDeps) {
 
   return {
     tick,
+    feedTick,
     verdict,
     evidence,
     dismiss,
