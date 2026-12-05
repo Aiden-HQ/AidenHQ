@@ -3152,3 +3152,28 @@ it("velocity: a queued replay that a failed read kept stays waiting instead of b
   expect(s.prs.replay?.["page:abc"]).toBeTruthy();
   expect(s.prs.reopens).toBe(3);
 });
+
+it("velocity: a PR reopen whose read recorded unread items still waits out its interval before another", async () => {
+  const { store, scopes } = fake();
+  // A reopened window whose rows GitHub refuses records the PRs as unread but keeps no page replay. That is a read that happened, so the next
+  // reopen must wait REOPEN_EVERY like any other: no queue at all must not mean "due now", or three passes of one transient failure spend the bound.
+  const spent = new Date(NOW - 3_600_000).toISOString(); // an hour ago, not twelve
+  const t1 = new Date(NOW - 6 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2, reads: { prs: "refused: the page carried PRs its read couldn't write; kept for a retry" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 1, auditAt: spent,
+      unread: { 69: { at: t1, error: "GitHub answered with errors", tries: 3, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens).toBe(1); // the hour-old reopen is not followed by another yet
+  expect(s.prs.replay?.["page:start"]?.reopen ?? false).toBe(false);
+  // Twelve hours on, the spacing has passed and the next reopen queues.
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 12 * 3_600_000 });
+  const after = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(after.prs.reopens).toBe(2);
+});

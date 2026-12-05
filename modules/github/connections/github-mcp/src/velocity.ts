@@ -585,8 +585,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const mayReopen = !!s.prs?.done && !prProven && !prsHaveRows.has(name) && (s.prs.reopens ?? 0) < MAX_REOPENS;
     // A queued replay is a read already owed: it is due (or read) on its own, and the spacing below is only for a window with nothing queued.
     // A never-read window's queued replay is not a page a failed read kept (that one writes `prs_read`), so it must not sit out a wait either.
-    const owedNow = queued ? (neverRead && !!s.prs!.replay!["page:start"]) : now - Date.parse(s.prs?.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY;
-    if (mayReopen && (!queued || owedNow)) {
+    const owedNow = queued ? neverRead && !!s.prs!.replay!["page:start"] : now - Date.parse(s.prs?.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY;
+    if (mayReopen && owedNow) {
       s.prs!.auditAt = iso(now);
       // An unproven `empty` goes with the reopen: the read that follows earns its own verdict, and a replay that stops mid-window can't leave
       // the old proof standing in place of one it never checked.
