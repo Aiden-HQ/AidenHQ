@@ -1,5 +1,5 @@
 import { expect, it } from "bun:test";
-import { createAccess, GitHubNeed, MUTATIONS, needResult, withOwnerTrace, withWriteBudget, type Actor, type AppSource, type GitHubAccess } from "../src/client.js";
+import { createAccess, GitHubNeed, GitHubSignInChanged, MUTATIONS, needResult, withOwnerTrace, withWriteBudget, type Actor, type AppSource, type GitHubAccess } from "../src/client.js";
 import { AppError } from "../src/github-app.js";
 import { readNeed } from "@aidenhq/sdk/vendor/needs";
 import type { Auth } from "@aidenhq/sdk/vendor/oauth";
@@ -266,6 +266,126 @@ it("a GET answered 304 returns the kept body, is free, and is counted as a 304",
   clock += 3_600_000;
   await access.rest("GET", "/repos/acme/api/pulls/1");
   expect(logs.find((l) => l.msg === "github calls this hour")?.f.calls).toEqual({ "code-review owner 200": 1, "code-review owner 304": 1, "feed owner 304": 1 });
+});
+
+it("a read answered 502 once is sent again after a backoff and resolves with the 200 body", async () => {
+  const time = fakeTime();
+  let n = 0;
+  const sent: number[] = [];
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep,
+    fetchImpl: async () => {
+      sent.push(time.at);
+      return n++ === 0 ? answer(502, { message: "Bad Gateway" }) : answer(200, { title: "api" });
+    },
+  });
+  const start = time.at;
+  const r = await access.rest("GET", "/repos/acme/api");
+  expect(r.status).toBe(200);
+  expect(r.body).toEqual({ title: "api" });
+  expect(sent).toHaveLength(2);
+  // The second attempt slept a backoff, at least half the 250 ms base.
+  expect(sent[1]! - start).toBeGreaterThanOrEqual(125);
+});
+
+it("a read answered 502 every time is sent three times in all, then rejects with the status", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  const logs: string[] = [];
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep, log: (msg) => void logs.push(msg),
+    fetchImpl: async () => (fetches++, answer(502, { message: "Bad Gateway" })),
+  });
+  const err = await access.graphql("query", { org: "acme" }, { background: true }).catch((e) => e);
+  expect(err).toBeInstanceOf(Error);
+  expect(err.message).toContain("502");
+  expect(fetches).toBe(3);
+  expect(logs.some((m) => /retries exhausted/.test(m))).toBe(true);
+});
+
+it("a read whose deadline leaves no room for another attempt is refused without sleeping past it", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep,
+    fetchImpl: async () => (fetches++, answer(502, { message: "Bad Gateway" })),
+  });
+  const start = time.at;
+  const err = await access.graphql("query", { org: "acme" }, { background: true, deadline: start + 5_000 }).catch((e) => e);
+  expect(err.message).toContain("502");
+  expect(fetches).toBe(1);
+  expect(time.at).toBe(start); // no backoff sleep: the next attempt cannot fit
+});
+
+it("a non-idempotent write answered 502 is not retried: it may already have landed", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep,
+    fetchImpl: async () => (fetches++, answer(502, { message: "Bad Gateway" })),
+  });
+  const r = await own(access).rest("POST", "/repos/acme/api/issues/1/comments", { body: "hi" });
+  expect(r.status).toBe(502);
+  expect(fetches).toBe(1);
+});
+
+it("a read's 502 is not retried once a different account has signed in during the backoff", async () => {
+  const time = fakeTime();
+  let n = 0;
+  let fetches = 0;
+  const a = { ...auth(), headers: async () => ({ authorization: `Bearer ${n === 0 ? "gho_old" : "gho_new"}` }), signInCount: () => n };
+  const access = createAccess({
+    auth: a, now: time.now,
+    // The backoff's sleep is where the new sign-in lands.
+    sleep: async (ms) => { await time.sleep(ms); n = 1; },
+    fetchImpl: async () => {
+      fetches++;
+      return n === 0 ? answer(502, { message: "Bad Gateway" }) : answer(200, { private: "the new account's" });
+    },
+  });
+  const err = await access.graphql("query", { org: "acme" }, { background: true }).catch((e) => e);
+  expect(err.message).toContain("502");
+  expect(fetches).toBe(1);
+});
+
+it("a read refuses a retry when the rate-limit wait admission still needs would pass the deadline", async () => {
+  const time = fakeTime();
+  let fetches = 0;
+  // The 502's own answer says the GraphQL budget is spent until this reset: the retry would have to wait it out before it could be sent.
+  const reset = String(Math.ceil(time.at / 1000) + 120);
+  const access = createAccess({
+    auth: auth(), now: time.now, sleep: time.sleep,
+    fetchImpl: async () => (fetches++, answer(502, { message: "Bad Gateway" }, { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": reset, "x-ratelimit-resource": "graphql" })),
+  });
+  const start = time.at;
+  // Room for the backoff and one attempt (30 s), not for the 120 s admission wait in front of it.
+  const err = await access.graphql("query", { org: "acme" }, { background: true, deadline: start + 60_000 }).catch((e) => e);
+  expect(err.message).toContain("502");
+  expect(fetches).toBe(1);
+  expect(time.at).toBe(start); // refused at once: neither the backoff nor the admission wait was slept
+});
+
+it("a read's 502 retry refused because another account signed in during admission is a typed identity change", async () => {
+  const time = fakeTime();
+  let n = 0;
+  let fetches = 0;
+  const a = { ...auth(), headers: async () => ({ authorization: `Bearer ${n === 0 ? "gho_old" : "gho_new"}` }), signInCount: () => n };
+  const reset = String(Math.ceil(time.at / 1000) + 60);
+  const access = createAccess({
+    auth: a, now: time.now,
+    // The short backoff sleep is not where it lands: the admission wait in front of the retry is.
+    sleep: async (ms) => { await time.sleep(ms); if (ms > 2_000) n = 1; },
+    fetchImpl: async () => {
+      fetches++;
+      return n === 0
+        ? answer(502, { message: "Bad Gateway" }, { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "5000", "x-ratelimit-reset": reset, "x-ratelimit-resource": "graphql" })
+        : answer(200, { private: "the new account's" });
+    },
+  });
+  const err = await access.graphql("query", { org: "acme" }, { background: true }).catch((e) => e);
+  expect(err).toBeInstanceOf(GitHubSignInChanged);
+  expect((err as GitHubSignInChanged).signInChanged).toBe(true);
+  expect(fetches).toBe(1); // nothing sent, or returned, under the new account
 });
 
 it("repo reads go as the App where its installation holds the permission; a write goes as the actor the chooser picks", async () => {

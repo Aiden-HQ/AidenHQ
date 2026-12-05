@@ -92,6 +92,17 @@ export class GitHubNeed extends Error {
   }
 }
 
+/** A read retry the client declined because another account signed in while it waited: the retry would go out, and answer, under the
+ *  new account, showing its private data to a caller that asked under the old one. A caller that would otherwise recover (the velocity
+ *  batch split) must stop instead of continuing under the new identity. */
+export class GitHubSignInChanged extends Error {
+  readonly signInChanged = true;
+  constructor(message = "the GitHub sign-in changed before a retry could be sent") {
+    super(message);
+    this.name = "GitHubSignInChanged";
+  }
+}
+
 export function needResult(e: GitHubNeed): { isError: true; content: { type: "text"; text: string }[] } {
   const n = e.need;
   if (n.cause === "unreachable" || n.cause === "rate_limited" || n.cause === "write_busy" || n.cause === "app_broken" || n.cause === "app_refused") {
@@ -217,6 +228,12 @@ const SECONDARY_BASE_MS = 60_000;
 const ATTEMPT_TIMEOUT_MS = 30_000;
 /** A content-creating call's whole budget, fixed at its start: the kernel gives a tool 300 s plus 30 s more (kernel/src/proxy.ts:156,239) and the tool timeout is 300 s (services/computer/lib.ts:28), so a write waits and retries only inside this. The module can't read its own allowance: this is the conservative constant. */
 const WRITE_BUDGET_MS = 240_000;
+/** A read's request-level failures (GitHub's edge, or its own overload) are sent again this many times in all, after a backoff that doubles from the base and never passes the cap. */
+const READ_ATTEMPTS = 3;
+const READ_BACKOFF_BASE_MS = 250;
+const READ_BACKOFF_CAP_MS = 4_000;
+/** The answers that are a refused request rather than an answer: no body to read, and a read creates nothing, so it may be sent again. */
+const REQUEST_FAILURE = new Set([408, 500, 502, 503, 504]);
 const SECONDARY = /secondary rate limit|abuse detection|submitted too quickly/i;
 const invocation = new AsyncLocalStorage<{ deadline: number; owner: boolean }>();
 const callers = new AsyncLocalStorage<string>();
@@ -296,17 +313,23 @@ export function createAccess(o: {
     throw new GitHubNeed(n, (n.cause === "sso" || n.cause === "restricted") && n.message ? `${needText(n)}. GitHub said: ${n.message}` : undefined);
   }
 
+  /** When `admit` would sleep to before the request can go out: a blocked identity, or a background read's depleted reserve. 0 when it wouldn't wait. */
+  const admissionUntil = (p: Pace, resource: string, background: boolean, feed: boolean): number => {
+    const t = now();
+    const r = p.rates.get(resource);
+    const low = r && r.limit > 0 && r.remaining < (feed ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * reserve) && r.reset > t ? r.reset : 0;
+    const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
+    return until > t ? until : 0;
+  };
+
   /** Waits out a rate-limit refusal (background) or refuses (interactive: a tool can't sleep past its timeout). A background call sleeps on the reserve and on a refusal alike, only where a write can still see its attempt through inside its budget; anything it can't wait out is the same typed need. A read's `deadline` bounds the wait, never the attempt. */
   async function admit(p: Pace, resource: string, background: boolean, deadline?: number, read = false, feed = false): Promise<void> {
     for (;;) {
-      const t = now();
-      const r = p.rates.get(resource);
-      const low = r && r.limit > 0 && r.remaining < (feed ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * reserve) && r.reset > t ? r.reset : 0;
-      const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
+      const until = admissionUntil(p, resource, background, feed);
       if (!until) return;
       const canWait = read ? deadline === undefined || until <= deadline : fits(deadline, until);
       if (!background || (deadline !== undefined && !canWait)) fail({ cause: "rate_limited", until: new Date(until).toISOString() });
-      await sleep(until - t);
+      await sleep(until - now());
     }
   }
 
@@ -538,15 +561,20 @@ export function createAccess(o: {
     calls.n.set(k, (calls.n.get(k) ?? 0) + 1);
   };
 
-  async function attempt(p: Pace, method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, deadline?: number, as?: Identity, retried = false, etag?: string, caller?: string, since?: number): Promise<{ status: number; body: any; headers: Headers }> {
+  async function attempt(p: Pace, method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, deadline?: number, as?: Identity, retried = false, etag?: string, caller?: string, since?: number, failures = 0): Promise<{ status: number; body: any; headers: Headers }> {
     // Only the path asked for: a `.` or `..` segment (encodeURIComponent leaves them) would move the request elsewhere.
     if (!path.startsWith("/") || new URL(path, API).pathname !== path.split("?")[0]) throw new Error(`refused a GitHub path that resolves elsewhere: ${path.slice(0, 200)}`);
     // A read's `deadline` bounds only its rate-limit wait (admit); the attempt has its own timeout, and a read creates nothing, so nothing lands after a caller was told it failed.
     const read = !createsContent(method, path, body);
     await admit(p, resource, background, deadline, read, caller === "feed");
+    // A retry was captured under `since`; if another account signed in while admission waited, the retry would carry the new account's
+    // token and return its private data to the caller who asked under the old one, so it is refused instead of sent.
+    if (since !== undefined && o.auth.signInCount?.() !== since) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry waited to be admitted");
     // The sign-in this request belongs to: a 401 is retried only within it (see `replaced`); a retry keeps the count its first attempt captured, so a sign-in landing between the two isn't mistaken for the same one.
     const signedInAt = as ? undefined : (since ?? o.auth.signInCount?.());
     const t = as ? await appCall(() => as.token(retried)) : await token();
+    // token() may itself wait (a refresh): recheck once more before the request goes out.
+    if (since !== undefined && o.auth.signInCount?.() !== since) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry fetched its token");
     const sentFor = signInScopes();
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
@@ -568,6 +596,37 @@ export function createAccess(o: {
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : {}; } catch { /* ignore: a non-JSON answer (a diff, a log) stays text */ }
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
+    // A read GitHub's edge refused (a 502/504 with no body to read) is sent again a bounded number of times. A read creates nothing,
+    // so a second attempt is safe; a write may already have landed, so it is never retried here. The wait doubles from the base,
+    // with jitter, and never passes the cap; an attempt that cannot see its own timeout through inside the caller's deadline is
+    // refused instead of sleeping past it.
+    if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
+      const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
+      const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
+      // The next attempt sleeps this backoff and then, inside `attempt`, may still have to wait out a rate limit before it can be sent
+      // (a 5xx can carry depleted rate-limit headers): both waits count against the caller's deadline.
+      const sendAt = Math.max(now() + wait, admissionUntil(p, resource, background, caller === "feed"));
+      // A different account signing in during the wait is a new identity: resending would answer the caller who asked under the old
+      // one with the new account's private data (as the 401 path refuses), so the failure is refused as that identity change instead.
+      const sameSignIn = signedInAt === undefined || o.auth.signInCount?.() === signedInAt;
+      if (!sameSignIn) {
+        o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+        throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
+      } else if (deadline === undefined || sendAt + ATTEMPT_TIMEOUT_MS <= deadline) {
+        o.log?.("github read answered a request-level failure; trying again", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS, wait_ms: wait });
+        await sleep(wait);
+        // Checked again after the wait: a new sign-in during it is the same identity change as above.
+        if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
+          o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+          throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
+        }
+        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
+      } else {
+        o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+      }
+    } else if (read && REQUEST_FAILURE.has(res.status)) {
+      o.log?.("github read answered a request-level failure; retries exhausted", { method, path: path.split("?")[0], status: res.status, attempts: READ_ATTEMPTS });
+    }
     // Another identity's token GitHub refused (revoked, or the installation changed): once more with a new token.
     if (as && res.status === 401 && !retried) return attempt(p, method, path, body, resource, background, accept, deadline, as, true, etag, caller);
     // The owner's 401 is a refusal only when GitHub refuses the token itself: a stray 401 (another resource, a blip) is an answer.
@@ -653,7 +712,7 @@ export function createAccess(o: {
     const res = await send("POST", "/graphql", { query, variables }, "graphql", Boolean(opts.background), undefined, as, undefined, opts.deadline);
     const body = res.body;
     // A failed answer (a 502 with no `errors`) is not an empty result: a caller would read it as "no items" and drop what it holds.
-    if (res.status >= 300) throw new Error(`GitHub GraphQL answered ${res.status}`);
+    if (res.status >= 300) throw Object.assign(new Error(`GitHub GraphQL answered ${res.status}`), { status: res.status });
     // The App's refusals (attempt: a FORBIDDEN "not accessible by integration" is the REST 403's) are thrown already.
     if (as) return body;
     const org = typeof variables.org === "string" ? variables.org : "";

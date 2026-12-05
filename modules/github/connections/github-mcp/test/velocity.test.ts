@@ -1,5 +1,6 @@
 import { expect, it } from "bun:test";
 import { pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
+import { GitHubSignInChanged } from "../src/client.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
 // The velocity pass against an in-memory store (keyed upserts that answer new / changed / same, like the real one) and a fake GitHub that
@@ -87,7 +88,7 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string; details?: (after: string | null) => any; rest?: (path: string) => any; cost?: number } = {}) {
+function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; failOn?: (q: string) => boolean; signInChangeOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string; details?: (after: string | null) => any; rest?: (path: string) => any; cost?: number } = {}) {
   const queries: string[] = [];
   const repos = [
     { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
@@ -104,6 +105,8 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
       wellFormed(q);
       queries.push(q);
       if (o.limitOn?.(q)) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
+      if (o.failOn?.(q)) throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 });
+      if (o.signInChangeOn?.(q)) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry waited to be admitted");
       if (o.errorOn?.(q)) return { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"] }] };
       if (q.includes("contexts(first:100, after:")) return o.more!(q);
       if (q.includes("...PRX")) return { data: { repository: { pullRequests: o.details?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } }, rateLimit: { cost: o.cost ?? 1 } } };
@@ -290,6 +293,74 @@ it("velocity: a baseline page where one PR's later pages fail still lands the re
   await syncVelocity(store, next.gh, "o", { now: NOW + 900_000 });
   expect(tables.get("ci_check")!.get("o/a/31/head31/run:B")).toMatchObject({ conclusion: "success" });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["31"]).toBeUndefined();
+});
+
+it("velocity: a batched PR read the edge refuses is halved until it lands, and the pass finishes", async () => {
+  const { store, tables, issues } = fake();
+  // A first pass baselines o/a (the issue queue only reads repos whose PR walk is done).
+  await syncVelocity(store, github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) }).gh, "o", { coverage: ["o/a"], now: NOW });
+  const numbers = Array.from({ length: 20 }, (_, i) => 100 + i);
+  for (const n of numbers) issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const queue = Object.fromEntries(numbers.map((n) => [n, pr(n, "2026-11-21T20:00:00Z")]));
+  // A read of more than five PRs is what the edge refuses (a request-level 5xx): 20 → 10 → 5, then each lands.
+  let biggest = 0;
+  const reads: number[] = [];
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue,
+    failOn: (q) => { const count = [...q.matchAll(/pullRequest\(number:/g)].length; biggest = Math.max(biggest, count); if (count) reads.push(count); return count > 5; },
+  });
+  const pass: any = {};
+  const warnings: string[] = [];
+  const log = { info: () => undefined, warn: ((_f: object, m: string) => void warnings.push(m)) as any };
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000, pass, log });
+
+  // Every one of the 20 PRs landed: the refused batch was re-read in smaller ones, not dropped.
+  expect([...tables.get("pr_stat")!.keys()].filter((k) => k.startsWith("o/a/1")).sort()).toEqual(numbers.map((n) => `o/a/${n}`));
+  // The pass still completes, with the other sections reached (non-null counters, finished true).
+  expect(pass).toMatchObject({ total: 1, fetched: 1, finished: true });
+  expect(biggest).toBe(20);
+  expect(reads).toContain(10);
+  expect(warnings.some((m) => /reading it in smaller batches/.test(m))).toBe(true);
+});
+
+it("velocity: a batch refused during a changed sign-in ends the pass instead of reading smaller batches as the new account", async () => {
+  const { store, tables, issues } = fake();
+  await syncVelocity(store, github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) }).gh, "o", { coverage: ["o/a"], now: NOW });
+  const numbers = Array.from({ length: 20 }, (_, i) => 200 + i);
+  for (const n of numbers) issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const queue = Object.fromEntries(numbers.map((n) => [n, pr(n, "2026-11-21T20:00:00Z")]));
+  const reads: number[] = [];
+  // The client declined the retry because another account signed in: every read would now answer for that account.
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue,
+    signInChangeOn: (q) => { const count = [...q.matchAll(/pullRequest\(number:/g)].length; if (count) reads.push(count); return count > 0; },
+  });
+  const pass: any = {};
+  const warnings: string[] = [];
+  const log = { info: () => undefined, warn: ((_f: object, m: string) => void warnings.push(m)) as any };
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000, pass, log });
+
+  // The 20-PR batch was refused once and nothing was split: no smaller read ran under the new account.
+  expect(reads).toEqual([20]);
+  expect(tables.get("pr_stat")?.size ?? 0).toBe(0);
+  // The pass stopped where it was and will run again, rather than completing as the wrong identity.
+  expect(pass.finished).toBe(false);
+  expect(warnings.some((m) => /sign-in changed/.test(m))).toBe(true);
+});
+
+it("velocity: a single PR refused by the issue queue is left for the next pass, not re-read by the baseline walk", async () => {
+  const { store, tables, issues } = fake();
+  await syncVelocity(store, github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) }).gh, "o", { coverage: ["o/a"], now: NOW });
+  issues.push({ repo: "o/a", number: 300, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const { gh, queries } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue: { 300: pr(300, "2026-11-21T20:00:00Z") }, failOn: (q) => q.includes("pullRequest(number:") });
+  const pass: any = {};
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000, pass });
+
+  // Exactly the queue's one read was spent; the baseline walk skipped the item it had just recorded, so nothing failed twice and the
+  // pass finished with the PR still due for the next one.
+  expect(queries.filter((q) => q.includes("pullRequest(number:"))).toHaveLength(1);
+  expect(tables.get("pr_stat")).toBeUndefined();
+  expect(pass.finished).toBe(true);
 });
 
 it("velocity: a baseline page error on one PR doesn't stall the page or the repo", async () => {

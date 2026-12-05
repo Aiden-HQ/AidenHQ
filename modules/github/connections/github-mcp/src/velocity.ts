@@ -7,6 +7,7 @@
 import type { Logger } from "pino";
 import { capText, USERS, type Row, type SourceStore, type Table, tableDdl } from "@aidenhq/sdk/source-store";
 import { aiTools } from "./ai-markers.js";
+import { GitHubSignInChanged } from "./client.js";
 import type { Projects } from "./projects.js";
 
 type Gh = Pick<Projects, "request" | "account">;
@@ -108,6 +109,11 @@ const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@
 const lower = (s: unknown) => (typeof s === "string" ? s.toLowerCase() : null);
 /** A rate limit the pass can't wait out (its deadline): the pass ends here and resumes next time, it isn't a failure. */
 const limited = (e: unknown) => (e as { need?: { cause?: string } })?.need?.cause === "rate_limited";
+/** A request-level failure GitHub's edge answered (the client retried it first): a read of a batch this heavy is the likeliest to get one. */
+const requestFailure = (e: unknown) => [408, 500, 502, 503, 504].includes(Number((e as { status?: unknown })?.status));
+/** The client declined a retry because another account signed in: continuing would read under that account and store its private data
+ *  for a pass the old one started, so the pass stops here instead. */
+const signInChanged = (e: unknown) => e instanceof GitHubSignInChanged || (e as { signInChanged?: unknown })?.signInChanged === true;
 /** A page cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone): retrying the saved place forever never reads past it. */
 const rejectedCursor = (e: unknown) => /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i.test(String((e as { message?: string })?.message ?? e));
 /** GitHub no longer resolves the repository itself (deleted, renamed, or no longer visible to the sign-in): no page of its can ever be read. */
@@ -411,7 +417,7 @@ async function coveredRepos(gh: Gh, org: string, coverage: string[], deadline: n
   for (const e of mine) {
     if (e === org.toLowerCase() || repos.has(e)) continue;
     try { add(await read(`/repos/${e}`), true); } catch (err) {
-      if (limited(err)) throw err;
+      if (limited(err) || signInChanged(err)) throw err;
       if (!/failed \(404\)/.test(String(err))) complete = false;
       log?.warn({ repo: e, err: String(err).slice(0, 200) }, "src_github velocity: a covered repo can't be read");
     }
@@ -487,6 +493,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   };
   const over = () => Date.now() >= deadline;
   let cut = false;
+  /** Pull requests the issue queue left due this pass (a request-level refusal still standing at a batch of one): the baseline walk
+   *  must not read them again in the same pass, or a second refusal would cut the pass after the first already deferred them. */
+  const refusedThisPass = new Set<string>();
   /** Repos a read this pass got GitHub's "no such repository" for: kept and marked missing until a read of them succeeds again. */
   const gone = new Set<string>();
   /** Repos a GraphQL read answered this pass (its data, even if one item was refused): what clears a repo's missing marker. */
@@ -579,7 +588,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       return "skipped";
     }
     try { await complete(r, n, o.types, o.backfill); } catch (err) {
-      if (limited(err)) throw err;
+      if (limited(err) || signInChanged(err)) throw err;
       log?.warn({ repo: r.full, number: n?.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request's later pages couldn't be read; what the first page gave is written and the rest recorded");
       record?.(key, String(err), baseline);
       // A queue read leaves the row due (its stored `source_updated_at` stays older than the issue's), so the next pass reads it again; a baseline row is written now.
@@ -617,7 +626,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (!Array.isArray(files) || files.length < 100) break;
       }
     } catch (err) {
-      if (limited(err)) throw err;
+      if (limited(err) || signInChanged(err)) throw err;
       log?.warn({ repo: r.full, number: n.number, err: String(err).slice(0, 200) }, "src_github velocity: a renamed file's old path couldn't be read");
     }
     for (const x of renamed) x.row.previous_path = before.get(String(x.row.path)) ?? null;
@@ -649,15 +658,44 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
          ORDER BY s.source_updated_at DESC LIMIT ${RUNNING_LIMIT}`, [names, new Date(now - RUNNING_DAYS * DAY).toISOString()])).rows as { repo: string; number: number; source_updated_at: string }[];
       // A running PR's own last update, never the pass time: a baseline PR retried here must still compare as history, not turn into news.
       for (const q of running) if (!queue.some((x) => x.repo.toLowerCase() === q.repo.toLowerCase() && x.number === q.number)) queue.push(q);
-      for (let i = 0; i < queue.length && !over(); i += PR_BATCH) {
-        const batch = queue.slice(i, i + PR_BATCH).filter((q) => byName.has(q.repo.toLowerCase()));
+      // A batched read GitHub refuses outright (a request-level 5xx after the client's own retries) is split in half and sent again
+      // (20 → 10 → 5 → 1): the heaviest query is the one the edge is most likely to refuse, and the rest of the batch must still land.
+      // Only an item still refused at a batch of one is left due for the next pass; the other sections of this pass still run.
+      const work: { repo: string; number: number; source_updated_at: string }[][] = [];
+      for (let i = 0; i < queue.length; i += PR_BATCH) work.push(queue.slice(i, i + PR_BATCH));
+      for (let w = 0; w < work.length && !over(); w++) {
+        const batch = work[w]!.filter((q) => byName.has(q.repo.toLowerCase()));
+        if (!batch.length) continue;
         const byRepo = new Map<string, { n: number; at: string }[]>();
         for (const q of batch) byRepo.set(q.repo.toLowerCase(), [...(byRepo.get(q.repo.toLowerCase()) ?? []), { n: q.number, at: q.source_updated_at }]);
         const body = [...byRepo].map(([name, nums], k) => {
           const r = byName.get(name)!;
           return `r${k}: repository(owner:${JSON.stringify(r.owner)}, name:${JSON.stringify(r.name)}){ ${nums.map((x) => `p${x.n}: pullRequest(number:${Number(x.n)}){...PR}`).join(" ")} }`;
         }).join("\n");
-        const res = await gql(`query{ ${body} rateLimit{cost remaining} } ${PR_FRAGMENT}`);
+        let res: any;
+        try {
+          res = await gql(`query{ ${body} rateLimit{cost remaining} } ${PR_FRAGMENT}`);
+        } catch (err) {
+          if (signInChanged(err) || limited(err) || !requestFailure(err)) throw err;
+          if (batch.length > 1) {
+            const half = Math.ceil(batch.length / 2);
+            work.splice(w + 1, 0, batch.slice(0, half), batch.slice(half));
+            log?.warn({ org, count: batch.length, err: String(err).slice(0, 200) }, "src_github velocity: a batched pull request read was refused; reading it in smaller batches");
+            continue;
+          }
+          // One PR the edge still refuses: record it as unread on its repo (the next pass reads it again), and go on with the others.
+          log?.warn({ org, repo: batch[0]!.repo, number: batch[0]!.number, err: String(err).slice(0, 200) }, "src_github velocity: a pull request read was refused; left for the next pass");
+          const r = byName.get(batch[0]!.repo.toLowerCase());
+          if (r) {
+            const walk = (states.get(r.full)!.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
+            // Keep the record's original history boundary and flag: a retry of a read that failed later must compare the same PR update
+            // against the same instant, or a change between the two would be written as history and never reach `source_new`.
+            const prev = walk.unread?.[String(batch[0]!.number)];
+            remember((walk.unread ??= {}), String(batch[0]!.number), String(err).slice(0, 200), { at: prev?.at ?? iso(now), history: prev?.history ?? false });
+            refusedThisPass.add(`${r.full.toLowerCase()}|${batch[0]!.number}`);
+          }
+          continue;
+        }
         for (const [k, name] of [...byRepo.keys()].entries()) if (res.data?.[`r${k}`]) answered.add(byName.get(name)!.full);
         // A repo or the whole page errored: nothing in it is usable, so it stays due and the others in the batch land.
         // An error that names one PR (`p<n>`) still lets that PR's readable rows land (`keepDue` leaves it due for the refused parts).
@@ -764,7 +802,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             break;
           }
         } catch (err) {
-          if (limited(err)) throw err;
+          if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, after, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
           // A repo GitHub no longer resolves can't be cured by rereading: it is marked missing and retried a pass.
           if (goneRepo(err)) { gone.add(r.full); break; }
@@ -871,7 +909,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         while (pending.size && !over()) {
           let results;
           try { results = await fetchPage([...pending.values()], kind, afters); } catch (err) {
-            if (limited(err)) throw err;
+            if (limited(err) || signInChanged(err)) throw err;
             log?.warn({ kind, err: String(err).slice(0, 200) }, "src_github velocity: a releases/deployments read failed");
             break;
           }
@@ -1006,7 +1044,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
       const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
       // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
-      const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now)).slice(0, WALK_PAGE);
+      // A PR this pass's issue queue already refused is left due for the next pass: retrying it here would spend the same failing read
+      // again and its `cut = true` would end the pass unfinished.
+      const again = Object.entries(walk.unread ?? {}).filter(([k, u]) => /^\d+$/.test(k) && retry(u, now) && !refusedThisPass.has(`${r.full.toLowerCase()}|${k}`)).slice(0, WALK_PAGE);
       if (again.length && !over()) {
         try {
           const body = again.map(([k], i) => `p${i}: pullRequest(number:${Number(k)}){...PR}`).join(" ");
@@ -1029,7 +1069,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           }
           await save(r);
         } catch (err) {
-          if (limited(err)) throw err;
+          if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
           cut = true;
         }
@@ -1050,7 +1090,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         try {
           res = await gql(prPage(r, walk.after), true, true);
         } catch (err) {
-          if (limited(err)) throw err;
+          if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
           // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every
           // pass — the walk never advances or finishes. A cursor GitHub rejects (`INVALID_CURSOR_ARGUMENTS`: the PR it pointed at moved,
@@ -1201,7 +1241,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             after = conn.pageInfo.endCursor;
           }
         } catch (err) {
-          if (limited(err)) throw err;
+          if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
           if (goneRepo(err)) gone.add(r.full); // the caller marks it missing; it must not keep every pass unfinished as well
         }
@@ -1285,7 +1325,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
       } catch (err) {
         if (usedUp(err)) { cut = true; break details; }
-        if (limited(err)) throw err;
+        if (limited(err) || signInChanged(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a details page failed");
         cut = true;
       }
@@ -1323,7 +1363,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             if (cs.done) break;
           }
         } catch (err) {
-          if (limited(err)) throw err;
+          if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: the commit stats of a repo failed");
           refused++;
           // A cursor GitHub rejects would fail identically every pass: drop it and read the window from its start once.
@@ -1383,7 +1423,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           [r.full.toLowerCase(), windowStart, iso(now - RUN_OVERLAP)])).rows as { run_id: string }[];
         for (const u of unsettled) {
           try { await put(WF_RUN, runRow(r.full, await gh.request(org, "GET", `/repos/${r.full}/actions/runs/${Number(u.run_id)}`, undefined, { deadline })), false); } catch (err) {
-            if (limited(err)) throw err;
+            if (limited(err) || signInChanged(err)) throw err;
             log?.warn({ repo: r.full, run: u.run_id, err: String(err).slice(0, 200) }, "src_github velocity: an unsettled workflow run couldn't be read");
           }
         }
@@ -1411,16 +1451,20 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           await put(WF_RUN, { repo: r.full, run_id: run.run_id, jobs_attempt: run.run_attempt }, true); // bookkeeping, not a change of the run
         }
       } catch (err) {
-        if (limited(err)) throw err;
+        if (limited(err) || signInChanged(err)) throw err;
         log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: workflow runs of a repo can't be read (the GitHub App needs Actions read access); tried again in 6 hours");
         s.runs = { ...(s.runs ?? {}), blocked: iso(now) };
       }
       await save(r);
     }
   } catch (err) {
-    if (!limited(err)) throw err;
-    cut = true;
-    log?.info({ org }, "src_github velocity: the rate reserve ended this pass; it resumes next time");
+    if (signInChanged(err)) {
+      cut = true;
+      log?.warn({ org, err: String(err).slice(0, 200) }, "src_github velocity: the GitHub sign-in changed during the pass; stopping rather than reading under the new account");
+    } else if (limited(err)) {
+      cut = true;
+      log?.info({ org }, "src_github velocity: the rate reserve ended this pass; it resumes next time");
+    } else throw err;
   }
 
   for (const r of repos) {
