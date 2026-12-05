@@ -361,6 +361,7 @@ export function makeLane(d: LaneDeps) {
           return out;
         },
         ...(c ? { maxSteps: CONTINUE_STEPS } : {}),
+        clean: (raw) => sanitizeToolText(beforeUnclosedArgument(raw)).trim(),
         signal: abort.signal,
         onText: (piece) => void (partial += piece),
       });

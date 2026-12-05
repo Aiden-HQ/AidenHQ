@@ -28,7 +28,9 @@ export async function complete(o: { gatewayUrl: string; token: string; body: { m
   return { text: r.text, toolCalls: r.calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: c.arguments } })), ...(r.incomplete ? { incomplete: r.incomplete } : {}) };
 }
 
-/** The tool loop: call the model, run tool calls, repeat until it answers in text or `maxSteps` is spent (the last call is sent without tools, so it must answer). */
+const FINAL = "You have used all your tool steps. Answer now in plain words from the tool results above; say what you could not check. Write no tool calls.";
+
+/** The tool loop: call the model, run tool calls, repeat until it answers in text or `maxSteps` is spent. The last call is sent without tools and with an instruction to answer from the results so far; if its text is empty (`clean` reads what would be shown), it is asked once more. */
 export async function runLoop(o: {
   gatewayUrl: string;
   token: string;
@@ -38,21 +40,27 @@ export async function runLoop(o: {
   tools: ToolDef[];
   callTool: (name: string, args: Record<string, unknown>) => Promise<string>;
   maxSteps?: number;
+  /** The text a reader would see (tool-call markup removed); empty means the model did not answer. */
+  clean?: (raw: string) => string;
   signal?: AbortSignal;
   onText?: (piece: string) => void;
 }): Promise<{ text: string; steps: number; tools: string[]; incomplete?: string }> {
   const used: string[] = [];
-  const max = o.maxSteps ?? 6;
+  const max = o.maxSteps ?? 8;
+  const clean = o.clean ?? ((t: string) => t.trim());
   const { instructions, input: first } = asInput(o.messages);
   let input: Item[] = first;
   for (let step = 1; step <= max; step++) {
     const last = step === max;
-    const r = await respond({
+    const system = last && max > 1 ? [instructions, FINAL].filter(Boolean).join("\n\n") : instructions;
+    const call = () => respond({
       url: apiOf(o.gatewayUrl), headers: { authorization: `Bearer ${o.token}` }, model: o.model, effort: o.reasoning === "low" ? "low" : "none",
-      ...(instructions ? { instructions } : {}), input,
+      ...(system ? { instructions: system } : {}), input,
       ...(!last && o.tools.length ? { tools: o.tools.map((t) => ({ name: t.function.name, description: t.function.description ?? "", parameters: t.function.parameters as object, run: () => "" })) } : {}),
       ...(o.signal ? { signal: o.signal } : {}), ...(o.onText ? { onText: o.onText } : {}),
     });
+    let r = await call();
+    if (last && !r.incomplete && !clean(r.text)) r = await call();
     if (r.incomplete) return { text: r.text.trim(), steps: step, tools: used, incomplete: r.incomplete };
     if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
     const results = await Promise.all(r.calls.map(async (c) => {
