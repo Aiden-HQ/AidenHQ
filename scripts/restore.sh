@@ -125,4 +125,4 @@ if compgen -G "$work/primer.sql*" >/dev/null; then
   echo "      zcat -f \"$work\"/primer.sql* >/dev/null && docker compose stop primer-server && docker compose up -d --wait primer-db && docker compose exec -T primer-db psql -U primer -d postgres -c 'DROP DATABASE IF EXISTS primer WITH (FORCE)' -c 'CREATE DATABASE primer' && zcat -f \"$work\"/primer.sql* | docker compose exec -T primer-db psql -v ON_ERROR_STOP=1 -U primer -d primer && docker compose up -d primer-server"
 fi
 echo "Restored. Start with: docker compose up -d (then systemctl --user start aidenhq-kernel)"
-echo "A live Postgres cluster skipped by the backup (the warehouse) comes back from its app's dumps: see its AGENTS.md."
+echo "A live Postgres cluster skipped by the backup (the warehouse) comes back from warehouse.dump in the backup: see its AGENTS.md."

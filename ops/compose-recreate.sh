@@ -7,7 +7,7 @@
 #      keeps running. When there are any, the warehouse is dumped first (ops/warehouse-dump.sh), unless the apply already
 #      did (AIDENHQ_WAREHOUSE_DUMPED=1: a product move dumps beside validate); a step that recreates nothing dumps nothing,
 #      and neither does one on the product already running (AIDENHQ_PRODUCT_MOVED=0) where no recreated service's image
-#      moved: a settings-only apply runs the same code, so no migration runs and the nightly dump is the copy;
+#      moved: a settings-only apply runs the same code, so no migration runs and the last product move's dump is the copy;
 #   3. compose's leftovers for services this config dropped are removed, and never a CI job's runner;
 #   4. a service still left `created` (never started) is started;
 #   5. a container, running or already stopped, of a service this config dropped (a removed or replaced module's, or Caddy

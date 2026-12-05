@@ -353,8 +353,8 @@ On the new host:
    done
    ```
 
-   For a Postgres app, also take a logical dump as a second copy before stopping it in step 6.1. The warehouse dumps
-   nightly into its `_backups` volume (`modules/warehouse/apps/warehouse/AGENTS.md`), and that volume moves too.
+   For a Postgres app, also take a logical dump as a second copy before stopping it in step 6.1. `ops/warehouse-dump.sh`
+   dumps the warehouse (`modules/warehouse/apps/warehouse/AGENTS.md`); the apply's last dump is in `data/dumps/`, which moves with the data dir.
 6. Write the host-specific files on the new host:
    - **`.env`.** Copy it from the old host, then change:
      - `DOCKER_GID`: set it to `getent group docker | cut -d: -f3`;
@@ -500,9 +500,9 @@ every night with restic.
 
 **What it sends:**
 
-- `scripts/backup.sh --plain`. This covers the whole data dir, with every SQLite database copied online, Paperclip's
-  hourly dumps in place of its live `db/`, and the board's accounts and `auth.secret`. It also covers the jobs'
-  state, every `app-*` volume (the warehouse through its nightly dump volume, not its live `pgdata`), the YAML config and
+- `scripts/backup.sh --plain`. This covers the whole data dir, with every SQLite database copied online, a dump Paperclip
+  makes through its API in place of its live `db/`, and the board's accounts and `auth.secret`. It also covers the jobs'
+  state, every `app-*` volume (the warehouse through `warehouse.dump`, not its live `pgdata`), the YAML config and
   the instance repo bundle.
 - The vault's ciphertext, `~/.local/share/aidenhq/vault.enc`. It is safe off-host: without the TPM, the host key or
   the recovery key, nobody can read it.
@@ -511,7 +511,7 @@ every night with restic.
 
 **Not sent:** images, the build cache, `~/aidenhq-work` (rebuildable) and caches.
 
-**When:** `aidenhq-backup.timer` runs it at 03:00 UTC, after the warehouse's 02:00 dump. It keeps 7 daily, 4 weekly and
+**When:** `aidenhq-backup.timer` runs it at 03:00 UTC. It keeps 7 daily, 4 weekly and
 6 monthly snapshots, and runs `restic check` on the 1st of each month. `scripts/healthcheck.sh` fails when its last run
 failed.
 

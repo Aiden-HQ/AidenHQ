@@ -62,9 +62,9 @@ services:
       USER_UID: "${PUID:-1000}"
       USER_GID: "${PGID:-100}"
       # No usage telemetry to Paperclip's servers.
-      # One database dump every 6 hours (the default is hourly: 73 dumps of 780 MB filled 50 GB); how many are kept is the
-      # instance setting scripts/modules.ts ensureBackupRetention writes.
-      PAPERCLIP_DB_BACKUP_INTERVAL_MINUTES: "360"
+      # No scheduled database dumps (the default is hourly: 73 dumps of 780 MB filled 50 GB). scripts/backup.sh asks for one when
+      # it runs.
+      PAPERCLIP_DB_BACKUP_ENABLED: "false"
       PAPERCLIP_TELEMETRY_DISABLED: "1"
       # Paperclip logs every request with full headers at its default level (~370 MB a day).
       PAPERCLIP_LOG_LEVEL: warn

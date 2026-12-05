@@ -7,7 +7,7 @@
 #                                          validate deletes <part>, so it never rotates a recovery copy away)
 #   ops/warehouse-dump.sh check            whether this host can dump: a warehouse without its password stops the apply
 # Any failure exits non-zero, and the apply stops. A dump is 0600 from the first byte (umask 077, 0700 directory) and only a
-# finished one gets a name; a name already taken is never rewritten. The newest two dumps are kept.
+# finished one gets a name; a name already taken is never rewritten. Only the newest dump is kept.
 set -euo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")/.."
 data="${AIDENHQ_DATA_DIR:-data}"
@@ -60,10 +60,8 @@ take() {
 publish() {
   local file
   file="$(dumpTo "$1")" || { rm -f -- "$1"; echo "refusing: no free dump name in $dump_dir" >&2; exit 1; }
-  # Older dumps in the same place, without reading or rewriting them.
-  find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
   # A cleanup that fails is reported, never fails an apply that already has its dump.
-  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +3 | cut -d' ' -f2- | xargs -r rm -f \
+  find "$dump_dir" -maxdepth 1 -name "$dump_base*.dump" -printf '%T@ %p\n' | sort -rn | tail -n +2 | cut -d' ' -f2- | xargs -r rm -f \
     || echo "warehouse dump: could not remove the older dumps in $dump_dir" >&2
   echo "warehouse dump: $file"
 }

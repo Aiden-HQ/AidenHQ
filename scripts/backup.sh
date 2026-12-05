@@ -21,7 +21,8 @@ stamp="$(date +%Y%m%d-%H%M%S)"
 final="$out_dir/aidenhq-$stamp"
 work="$out_dir/.aidenhq-$stamp.part"
 ext=.tar.gz; [ -z "$plain" ] || ext=.tar
-trap 'rm -rf "$work"' EXIT
+wdump="$out_dir/.aidenhq-$stamp.warehouse.part"
+trap 'rm -rf "$work" "$wdump"' EXIT
 trap 'exit 130' INT TERM
 # Any small image with tar, already pinned: the warehouse's Postgres (scripts/restore.sh uses the same).
 IMG=postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f
@@ -29,12 +30,22 @@ IMG=postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292
 running="$(docker compose --env-file "$env_file" ps --status running --services 2>/dev/null || true)"
 paperclip_running=no; echo "$running" | grep -qx paperclip && paperclip_running=yes
 
+# Nothing dumps the warehouse or Paperclip on a schedule: a running warehouse is dumped now (ops/warehouse-dump.sh, its own file
+# apart from the apply's safety dump), and Paperclip is asked for a dump below.
+warehouse_dumped=no
+s=0; AIDENHQ_DATA_DIR="$data" AIDENHQ_SECRETS_DIR="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}" ops/warehouse-dump.sh take "$wdump" || s=$?
+if [ "$s" = 0 ]; then warehouse_dumped=yes; elif [ "$s" != 10 ]; then echo "  WARNING: the warehouse dump failed" >&2; fi
+
 # Volumes to copy. A Postgres cluster (PG_VERSION in the volume) a running container uses is skipped when its app's <project>_backups volume has a non-empty *.dump from the last two days; otherwise it is copied (not consistent), recorded in `unrecoverable`, and the script exits 1.
 unrecoverable=()
 vols=()
 app_vols="$(docker volume ls -q --filter name='^app-')"
 for v in $app_vols; do
   if [ -n "$(docker ps -q --filter volume="$v")" ] && [ -n "$(docker run --rm -v "$v:/v:ro" "$IMG" find /v -name PG_VERSION -print -quit)" ]; then
+    if [ "$v" = app-warehouse_pgdata ] && [ "$warehouse_dumped" = yes ]; then
+      echo "  volume $v: a live Postgres cluster, skipped (warehouse.dump carries it)"
+      continue
+    fi
     bv="$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$v")_backups"
     if docker volume inspect "$bv" >/dev/null 2>&1 \
       && docker run --rm -v "$bv:/b:ro" "$IMG" sh -c "find /b -name '*.dump' -size +0 -mtime -2 | grep -q ." 2>/dev/null; then
@@ -61,6 +72,7 @@ echo "Needs $((need_kb / 1048576)) GB free in $out_dir, has $((free_kb / 1048576
 
 umask 077
 mkdir "$work"
+[ "$warehouse_dumped" = no ] || mv "$wdump" "$work/warehouse.dump"
 echo "Backing up to $final"
 
 # tar in a container, to stdout. A live tree changes while it is read: GNU tar exits 1 for "file changed as we read it",
@@ -116,6 +128,11 @@ if [ -n "$primer_db" ]; then
   echo "  Primer is running: its database is dumped to primer.sql$ext"
 fi
 if [ "$paperclip_running" = yes ]; then
+  # Paperclip's scheduler is off: its own dump API writes one now, into the data dir the snapshot below reads (a failure leaves
+  # the freshness check to name it).
+  key="$(cat "${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/paperclip_board_key" 2>/dev/null || true)"
+  [ -z "$key" ] || docker compose --env-file "$env_file" exec -T -e KEY="$key" paperclip node -e 'fetch("http://localhost:3100/api/instance/database-backups", { method: "POST", headers: { authorization: `Bearer ${process.env.KEY}` } }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' >/dev/null 2>&1 \
+    || echo "  WARNING: Paperclip could not be asked for a database dump" >&2
   snapshot data "$data" ${skip[@]+"${skip[@]}"}
   latest_dump="$(find "$data"/paperclip/instances/*/data/backups -type f -size +0 -mtime -2 2>/dev/null | head -1 || true)"
   if [ -n "$latest_dump" ]; then echo "  Paperclip is running: its database comes from dump $(basename "$latest_dump")"

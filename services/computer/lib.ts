@@ -301,7 +301,7 @@ function guardHooks(runnerWork: string) {
   return hooks;
 }
 
-/** Every job box's shared npm cache (npm_config_cache): content-addressed and integrity-checked on read, so tasks reuse downloads. The disk sweep (kernel/src/workspaces.ts) resets it weekly and under disk pressure. */
+/** Every job box's shared npm cache (npm_config_cache; Bun's cache is its `bun` folder, BUN_INSTALL_CACHE_DIR): content-addressed and integrity-checked on read, so tasks reuse downloads. The disk sweep (kernel/src/workspaces.ts) resets it weekly and under disk pressure. */
 export const npmCacheDir = (runnerWork: string) => path.join(runnerWork, ".cache", "npm");
 const NPM_CACHE = "/opt/aidenhq/npm-cache";
 
@@ -310,7 +310,7 @@ const JOB_PATH = "/opt/aidenhq/bin:/opt/rust/cargo/bin:/usr/local/sbin:/usr/loca
 const homeBins = (home: string) => [".local/bin", ".bun/bin", "go/bin"].map((d) => `${home}/${d}`).join(":");
 
 export const JOB_ENV_NAMES = [
-  "AIDENHQ_RUN_TOKEN", "AIDENHQ_AGENT_NAME", "AIDENHQ_GATEWAY_URL", "OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "AIDENHQ_MCP_B64", "AIDENHQ_TASK_WORKTREE", "HOME", "CODEX_HOME", "PATH", "npm_config_cache",
+  "AIDENHQ_RUN_TOKEN", "AIDENHQ_AGENT_NAME", "AIDENHQ_GATEWAY_URL", "OPENROUTER_BASE_URL", "OPENROUTER_API_KEY", "AIDENHQ_MCP_B64", "AIDENHQ_TASK_WORKTREE", "HOME", "CODEX_HOME", "PATH", "npm_config_cache", "BUN_INSTALL_CACHE_DIR",
   "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME", "GIT_COMMITTER_EMAIL", "GIT_TERMINAL_PROMPT",
   "GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0", "GIT_CONFIG_KEY_1", "GIT_CONFIG_VALUE_1", "GIT_CONFIG_KEY_2", "GIT_CONFIG_VALUE_2",
   "AIDENHQ_SESSION_PORT", "AIDENHQ_TERM_PORT", "OPENCODE_SERVER_PASSWORD", "AIDENHQ_TERM_CREDENTIAL",
@@ -331,6 +331,7 @@ export function jobEnvFile({ token, mcp, gatewayUrl, identity = {}, lease }: { t
     CODEX_HOME: "/codex-home",
     PATH: `${JOB_PATH}:${homeBins(home)}`,
     npm_config_cache: NPM_CACHE,
+    BUN_INSTALL_CACHE_DIR: `${NPM_CACHE}/bun`,
     GIT_AUTHOR_NAME: clean(identity.name), GIT_AUTHOR_EMAIL: clean(identity.email),
     GIT_COMMITTER_NAME: clean(identity.name), GIT_COMMITTER_EMAIL: clean(identity.email),
     GIT_TERMINAL_PROMPT: "0",

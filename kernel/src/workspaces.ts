@@ -8,7 +8,9 @@
 //                                        kernel's LIVE job state despite its name: it and each engine folder in it are never
 //                                        removed, only these per-task homes, which the next job's engineState makes again;
 //   <workDir>/checks/<attempt>           a check attempt's folder (checkjobs.ts), left by a kernel that died mid-check;
-//   <workDir>/.cache/npm                 every job box's shared npm cache (services/computer/lib.ts npmCacheDir): started
+//   <stateDir>/logs/<label>-<ts>.log*    a job run's log, its .exit and .last.md: deleted LOG_DAYS after their last write, never
+//                                        those of an admitted or running job;
+//   <workDir>/.cache/npm                 every job box's shared npm cache, which holds Bun's cache too (services/computer/lib.ts npmCacheDir): started
 //                                        afresh once it is CACHE_DAYS old while no job is live, or under pressure once it is
 //                                        an hour old (a parked box still mounting the old one never fits a job again).
 // A folder goes when nothing live uses it (no admitted or running job, no box released less than a day ago; no running check
@@ -21,14 +23,14 @@
 // Each folder is checked and renamed into its root's .trash in one synchronous step (no admission can slip in between),
 // and the trash is then removed off the event loop, so a 100 GB first pass never stalls the gateway.
 import { lstatSync, mkdirSync, readdirSync, renameSync, statfsSync, statSync, unlinkSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
 import { npmCacheDir } from "../../services/computer/lib.ts";
 import { checkAttempt } from "./checkjobs.ts";
 import { emptyTrash, removeTree, trashAway } from "./trash.ts";
 import { maxOf } from "./extent.ts";
 
-const IDLE_DAYS = 3, CLOSED_DAYS = 1, CACHE_DAYS = 7;
+const IDLE_DAYS = 3, CLOSED_DAYS = 1, CACHE_DAYS = 7, LOG_DAYS = 7;
 export const PRESSURE = 0.8;
 /** How long the closed rule waits on the control plane's answer before it counts as none. */
 export const LOOKUP_MS = 10_000;
@@ -156,6 +158,20 @@ export function createDiskSweep({ db, workDir, stateDir, engines, stillClosed, l
       // Off the event loop: chmod first (read-only Go module caches, an overlay's mode-000 work dir), then remove.
       try { statSync(trash); } catch { continue; }
       await removeTree(trash).catch((e: Error) => log("trash not removed", { trash, err: e.message }));
+    }
+    // Run logs: files, not folders, so not a root above. A live job's log is named by its row; the rest go by their last write.
+    const logs = join(stateDir, "logs");
+    const liveLogs = new Set((db.prepare("SELECT log FROM jobs WHERE state IN ('admitted', 'running') AND log IS NOT NULL").all() as { log: string }[]).map((r) => basename(r.log)));
+    let names: string[] = [];
+    try { names = readdirSync(logs); } catch { /* ignore: no log folder yet */ }
+    for (const name of names) {
+      await new Promise((ok) => setImmediate(ok));
+      if (stopping()) break;
+      if ([...liveLogs].some((l) => name.startsWith(l))) continue;
+      try {
+        const f = join(logs, name), st = lstatSync(f);
+        if (st.isFile() && now() - st.mtimeMs > LOG_DAYS * DAY) unlinkSync(f);
+      } catch { /* ignore: gone, or can't be removed: the next pass tries again */ }
     }
     // The shared npm cache, started afresh (the next job's box makes it again); an earlier one a restart left half removed goes.
     emptyTrash(join(workDir, ".cache", ".trash"), log);
