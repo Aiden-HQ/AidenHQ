@@ -700,26 +700,36 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   /** Handbacks whose task couldn't be read, until when they are raised unread (a failed read backs off, so later ones get read). */
   const unreadUntil = new Map<string, number>();
   let unresumedAt = 0; // where the next `unresumed` pass starts in its list, so a bounded pass reaches every eligible wait
-  let jobCache = new Map<string, JobRow[]>(); // one check run's job reads, shared by `component` and `run`
-  const jobsOf = async (agent: string) => {
-    let jobs = jobCache.get(agent);
-    if (!jobs) jobCache.set(agent, (jobs = ((await d.kernel.call("GET", `/v1/work?agent=${encodeURIComponent(agent)}`)).jobs ?? []) as JobRow[]));
+  // One pass's job reads, shared by `component` and the checks after it. Each entry is stamped with the `component` run that
+  // owns it: a pass the deadline abandoned reads on after a newer pass started, and its late responses are discarded rather than
+  // overwriting the newer pass's cache (`run`/`routine` would then see stale jobs).
+  let jobCache = new Map<string, { run: number; jobs: JobRow[] }>();
+  let componentRun = 0; // the `component` run that owns the shared state; a late read from an older one never commits
+  /** A check's job reads share one cache, keyed by the `component` run that owns it. A read from an abandoned or superseded
+   * `component` never writes the cache (`alive` false, or a newer run started), so it cannot hand `run`/`routine`/`pingpong` a
+   * snapshot it is no longer entitled to; the read it was waiting on is still returned to its own caller. */
+  const jobsOf = async (agent: string, owner: { run: number; alive?: () => boolean } = { run: componentRun }): Promise<JobRow[]> => {
+    const hit = jobCache.get(agent);
+    if (hit && hit.run === owner.run) return hit.jobs;
+    const jobs = ((await d.kernel.call("GET", `/v1/work?agent=${encodeURIComponent(agent)}`)).jobs ?? []) as JobRow[];
+    if (owner.run === componentRun && (owner.alive?.() ?? true)) jobCache.set(agent, { run: owner.run, jobs });
     return jobs;
   };
   let explained = new Set<string>();
-  // Which `component` run owns the shared state: a pass the deadline abandoned completes after a newer one started, and its
-  // result is discarded (never mutating what a later check reads).
-  let componentRun = 0;
   // A notice per incident (a Steward check task, main.ts toSteward), recorded as told only once it went out: a failed send is tried again on the next check, and
   // forgotten when the incident is gone, so its next occurrence is told again.
   const told = (): string[] => JSON.parse(d.kv.get("owner_told") ?? "[]");
-  const announce = async (key: string, text: string, send = (x: string) => d.notify?.(x, key)) => {
+  // `alive` is a check's own liveness: once the pass has stopped waiting on it, its notice is not committed, so the next pass
+  // retries it rather than a later pass treating an incident absent from state as already told.
+  const announce = async (key: string, text: string, send = (x: string) => d.notify?.(x, key), alive: () => boolean = () => true) => {
     if (told().includes(key)) return;
+    if (!alive()) return;
     try {
       await send(text);
     } catch {
       return;
     }
+    if (!alive()) return;
     d.kv.set("owner_told", JSON.stringify([...told(), key]));
   };
   const forgetTold = (prefix: string, keep: string[]) => {
@@ -731,13 +741,13 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     // The same failure on several tasks is one component down (the job runner), whatever the per-task checks below see.
     // Runs first: it fills `explained` for them. A job's cause is read from its ledger line (written by code, never by an agent).
     async component(alive = () => true) {
-      ++componentRun;
+      const gen = ++componentRun;
       const t = now();
       jobCache = new Map();
       explained = new Set();
       const explainedNow = new Set<string>();
       const failed: JobRow[] = [];
-      for (const a of await agents()) for (const j of await jobsOf(a.id)) {
+      for (const a of await agents()) for (const j of await jobsOf(a.id, { run: gen, alive })) {
         if (!j.task || j.state !== "failed" || age(j.ended_at, t) > SHARED_FAIL.windowMs || failed.length >= SHARED_FAIL.lookups) continue;
         failed.push(j);
       }
@@ -763,7 +773,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       // explain away a later check's incident or tell the owner about one state never holds. The notice runs before the commit
       // (and the commit re-checks liveness), so a slow send past the deadline still commits nothing.
       if (!alive()) return [];
-      for (const i of out) await announce(`component:${i.key}`, `A component is down: the job runner has failed the same way on ${SHARED_FAIL.n} or more tasks. The Fleet Steward is on it.`);
+      for (const i of out) await announce(`component:${i.key}`, `A component is down: the job runner has failed the same way on ${SHARED_FAIL.n} or more tasks. The Fleet Steward is on it.`, undefined, alive);
       if (!alive()) return [];
       explained = explainedNow;
       forgetTold("component:", out.map((i) => `component:${i.key}`));

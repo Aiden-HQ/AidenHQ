@@ -152,6 +152,54 @@ test("the same failed-job error on 3 tasks in 30 minutes is one component incide
   assert.equal(detectorState(kv).recovered.length, 1);
 });
 
+test("a component check abandoned at its deadline does not hand a later pass its late job reads", async () => {
+  const running = { id: "j1", agent: "a1", state: "running", started_at: ago(10), ended_at: null };
+  let reads = 0;
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : [{ id: "a1", name: "A1", status: "idle" }]),
+    call: async (_m, p) => {
+      if (!p.startsWith("/v1/work?agent=")) return {};
+      // The first read is the component's, and it lands only after the pass stopped waiting for it.
+      if (++reads === 1) return new Promise((r) => setTimeout(() => r({ jobs: [running] }), 40));
+      return { jobs: [] };
+    },
+  };
+  const kv = kvOf();
+  const all = checks({ kernel, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), now: () => NOW });
+  await tick(kv, { component: all.component }, async () => true, async () => {}, new Date(NOW), 0, undefined, undefined, { deadlineMs: 10 });
+  assert.equal(reads, 1, "the pass stopped waiting on the component read");
+  await new Promise((r) => setTimeout(r, 80)); // the abandoned read lands after the pass
+  // The next pass runs only `run`: it must read its own jobs, not the stale snapshot the abandoned check left behind.
+  await tick(kv, { run: all.run }, async () => true, async () => {}, new Date(NOW), 0, undefined, undefined, { deadlineMs: 200 });
+  assert.deepEqual(Object.keys(detectorState(kv).open), [], "the stale running job must not raise a1:stuck");
+  assert.equal(reads, 2, "the later pass made its own read");
+});
+
+test("a component notice that completes after the deadline is not recorded as told, so the next pass sends it", async () => {
+  const job = (n, task) => ({ id: `j${n}`, agent: "a1", task, state: "failed", exit: 1, started_at: minsAgo(n + 1), ended_at: minsAgo(n) });
+  const w = world({
+    tasks: { a: task("a", { status: "in_progress", updatedAt: minsAgo(5) }), b: task("b", { status: "in_progress", updatedAt: minsAgo(5) }), c: task("c", { status: "in_progress", updatedAt: minsAgo(5) }) },
+    jobs: { a1: [job(1, "a"), job(2, "b"), job(3, "c")] },
+    finals: { j1: "The job failed: engine crashed", j2: "The job failed: engine crashed", j3: "The job failed: engine crashed" },
+  });
+  const kv = kvOf();
+  const sent = [];
+  const slow = () => new Promise((r) => setTimeout(() => (sent.push("sent"), r()), 40));
+  const first = checks({ kernel: w, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), notify: slow, now: () => NOW });
+  await tick(kv, { component: first.component }, async () => true, async () => {}, new Date(NOW), 0, undefined, undefined, { deadlineMs: 10 });
+  await new Promise((r) => setTimeout(r, 80)); // the abandoned notice's send lands
+  assert.equal(sent.length, 1, "the send itself went out");
+  assert.deepEqual(JSON.parse(kv.get("owner_told") ?? "[]"), [], "a notice past the deadline is not marked told");
+  // The next pass has time: it raises the incident and records the notice, so a later pass does not repeat it.
+  const second = checks({ kernel: w, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), notify: async (_t, key) => void sent.push(key), now: () => NOW });
+  await tick(kv, { component: second.component }, async () => true, async () => {}, new Date(NOW), 0, undefined, undefined, { deadlineMs: 200 });
+  const open = Object.keys(detectorState(kv).open);
+  assert.equal(open.length, 1, open.join());
+  assert.match(open[0], /^component:job-runner:/);
+  assert.equal(sent.length, 2);
+  assert.deepEqual(JSON.parse(kv.get("owner_told")), [`component:${open[0].slice("component:".length)}`], "the notice is recorded once it is committed");
+});
+
 test("an owner message on a chat task unanswered for 15 minutes is a critical incident; a reply, a relayed notice, or a recent message is not", async () => {
   const chat = (id) => task(id, { labels: [{ name: "chat" }], updatedAt: minsAgo(30) });
   const own = (m, body = "hello") => ({ authorType: "user", body, createdAt: minsAgo(m) });
