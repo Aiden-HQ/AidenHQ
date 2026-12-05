@@ -89,10 +89,8 @@ export function spawnDetached(argv: string[], logPath: string): number {
   child.unref();
   return child.pid ?? 0;
 }
-/**
- * A failed run's cause from its log: the first line that is neither the kernel's header nor the engine's JSON output (its stderr), secret
- * shapes blanked: it reaches the ledger, the Steward and the task. Read from the log's head only.
- */
+/** A failed run's cause from its log: the first line that is neither the kernel's header nor the engine's JSON output (its stderr), secret
+ * shapes blanked: it reaches the ledger, the Steward and the task. Read from the log's head and tail. */
 /** The run's last message beside its log. The logs folder can be gone: it is made again, and a failed write is logged, never thrown, so a job's end can't take the kernel down. */
 export function writeLastMessage(logPath: string, text: string, log: (msg: string, fields?: Record<string, unknown>) => void) {
   try {
@@ -105,20 +103,27 @@ export function writeLastMessage(logPath: string, text: string, log: (msg: strin
 /** A log line that says something went wrong (an engine's startup banner, such as "listening on …", is not one). */
 const WARNING = /^(\[[^\]]*\]\s*)?W:/;
 const ERRORISH = /error|fail|fatal|exception|panic|cannot|can't|unable|denied|refused|invalid|not set|not found|enoent|timed out/i;
-export function firstError(logPath: string): string {
-  const HEAD = 256 * 1024;
+const HEAD = 256 * 1024;
+/**
+ * The log's edges: its first HEAD bytes (cut back to a whole line, so a fragment that continues past the window is not read as a line of
+ * its own) and its last 64 KB. A run's first diagnostic is at its head (an engine that fails to start says so there) and its last at the
+ * end, so both windows are read wherever a log is long enough to fill them.
+ */
+function logEdges(logPath: string): string[] {
   let head = "", more = false;
   try {
     head = readFrom(logPath, 0, HEAD).toString("utf8");
     more = statSync(logPath).size > HEAD;
-  } catch { return ""; }
-  // A long log's head ends mid-line; that fragment only continues past the window, so it isn't a whole line of its own.
+  } catch { return []; }
   if (more) {
     const cut = head.lastIndexOf("\n");
     head = cut < 0 ? "" : head.slice(0, cut);
   }
+  return [head, logTail(logPath)];
+}
+export function firstError(logPath: string): string {
   // The head first (an engine that fails to start says so there); a long run's own final diagnostic is at the end.
-  const line = [head, logTail(logPath)].flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
+  const line = logEdges(logPath).flatMap((t) => diagnostics(t)).find((l) => !WARNING.test(l) && ERRORISH.test(l));
   return line ? clip(redact(line), 300) : "";
 }
 /**
@@ -132,9 +137,9 @@ const gigabytes = (bytes: number) => `${(bytes / 1024 ** 3).toFixed(bytes % 1024
 /**
  * Why a failed run's box went: an OOM kill (instead of the exec's `WaitPID … EOF`), the container's own error, or `killed`'s signal kill.
  * `code` is the run's exec exit, never the container's (a long-lived box whose exec was killed keeps running with ExitCode 0). An OOM
- * flag on a still-running container is stale from an earlier warm-box run; `killed` needs the exec's wait EOF with 128/137, so an engine
- * that returns 128 itself is no kill. `state` is undefined where the box couldn't be inspected (a hosted box, a container gone): a kill is
- * still said. Empty when the box says nothing useful: the caller then quotes the run's log.
+ * flag on a still-running container is stale from an earlier warm-box run; exit 137 is a SIGKILL on its own, while 128 needs the exec's
+ * wait EOF so an engine that returns 128 itself is no kill. `state` is undefined where the box couldn't be inspected (a hosted box, a
+ * container gone): a kill is still said. Empty when the box says nothing useful: the caller then quotes the run's log.
  */
 export function boxFailure(state: BoxState | undefined, code: number | null, killed: boolean): string {
   // HostConfig.Memory is the container's configured limit, not necessarily the cgroup that enforced the kill: it is said as configured.
@@ -549,8 +554,9 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
       // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
-      // The exec's bare wait EOF is a symptom: only with its own 128/137 does it mean the process was killed; an engine that simply returned 128 keeps its log's error.
-      const killed = (code === 137 || code === 128) && WAIT_EOF.test(logError);
+      // Exit 137 (128 + SIGKILL) is a kill however the box surfaced it: an engine killed inside its box writes no stderr line. Exit 128
+      // is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
+      const killed = code === 137 || (code === 128 && WAIT_EOF.test(logError));
       // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
       const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
@@ -574,7 +580,8 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       // No status: the run died without its shell, by its own stop or timeout (killed), else by hand (a failure).
       const exit = code === null && !killed ? 1 : code;
       // A hosted run whose Job went, or a run whose exec lost the Docker daemon: lost, which dispatch retries, whatever the engine last said.
-      const gone = existsSync(`${logPath}.gone`) || (failed && daemonLost(logTail(logPath)));
+      // Read the same head and tail firstError does: a Docker client line at the head of a long log is as much a lost exec as one at its end.
+      const gone = existsSync(`${logPath}.gone`) || (failed && logEdges(logPath).some(daemonLost));
       const state = cancelled ? "cancelled" : timedOut ? "timeout" : gone ? "lost" : exit ? "failed" : "done";
       return { state, exit, lastMessage };
     };
