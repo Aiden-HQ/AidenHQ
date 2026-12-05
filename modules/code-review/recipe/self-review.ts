@@ -115,7 +115,10 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // ignore: no .gitattributes at that commit declares no generated files
   try { declared = generatedRules(git("show", `${base}:.gitattributes`)); } catch {}
   const added = new Set(raw("diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", base, head).split("\0").filter(Boolean));
-  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head).filter((f) => !shipBase || prChanged.has(f.path)), gate.ignore, prChanged, declared, added);
+  // A ship round leaves out what only merged-in upstream changed: the PR's files are its diff now plus what it changed at the recorded head (a fix may restore one).
+  const inPr = new Set(prChanged);
+  if (shipBase) for (const p of raw("diff", "--no-renames", "--ignore-submodules=none", "--name-only", "-z", ln("merge-base", tip, shipBase), shipBase).split("\0").filter(Boolean)) inPr.add(p);
+  const { reviewed, excluded } = scope(changed((a) => raw(...a), from, head).filter((f) => !shipBase || inPr.has(f.path)), gate.ignore, prChanged, declared, added);
   const gaps = excluded.filter((e) => e.gap).map((e) => e.path);
   const mine = scope([...prChanged].map((path) => ({ path, added: 0, removed: 0, binary: false })), gate.ignore, prChanged, declared, added);
   const left = new Set([...excluded, ...mine.excluded].map((x) => x.path));
