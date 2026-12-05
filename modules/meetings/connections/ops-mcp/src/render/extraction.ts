@@ -70,7 +70,14 @@ const owner = (a: Action): string => (a.owner ?? "").trim().toLowerCase();
 const normalized = (a: Action): string => `${owner(a)}|${a.action.toLowerCase().replace(/\s+/g, " ").trim()}`;
 
 const STOP = new Set(["the", "and", "for", "with", "from", "that", "this", "into", "out", "onto", "over", "about", "a", "an", "of", "to", "in", "on", "by", "at", "as", "be", "is"]);
-const NEGATION = /\b(not|never|no|without|cancel|instead|stop|avoid)\b|n't\b/;
+const NEGATION = /\b(not|never|no|without|cancel|instead|stop|avoid)\b|n't\b/i;
+/** Opposing verbs: the same context with one of these swapped asks for the opposite outcome. */
+const OPPOSITE = [
+  ["approve", "reject"], ["approve", "deny"], ["accept", "refuse"], ["accept", "reject"],
+  ["send", "hold"], ["publish", "withdraw"], ["start", "halt"], ["continue", "discontinue"],
+  ["confirm", "revoke"], ["renew", "terminate"], ["include", "exclude"], ["raise", "lower"],
+  ["increase", "decrease"], ["keep", "remove"], ["allow", "forbid"],
+] as const;
 const tokens = (text: string): string[] => text.toLowerCase().replace(/'/g, "").split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
 
 /** A reworded action is the same one only when its owner is unchanged, no number or negation moved, and most of its wording survives. */
@@ -79,8 +86,10 @@ function reworded(a: Action, s: Action): boolean {
   if (NEGATION.test(a.action) !== NEGATION.test(s.action)) return false;
   const [x, y] = [new Set(tokens(a.action)), new Set(tokens(s.action))];
   if (!x.size || !y.size) return false;
-  // A number (quarter, version, count) is a distinct ask: all of one side's numbers must be in the other.
-  if ([...x].some((t) => /^[0-9]+$/.test(t) && !y.has(t)) || [...y].some((t) => /^[0-9]+$/.test(t) && !x.has(t))) return false;
+  // A numbered identifier (quarter, version, count, "Q1" vs "Q2") is a distinct ask: all of one side's must be in the other.
+  if ([...x].some((t) => /\d/.test(t) && !y.has(t)) || [...y].some((t) => /\d/.test(t) && !x.has(t))) return false;
+  // Opposite verbs share their context, so similarity alone would merge them.
+  if (OPPOSITE.some(([p, q]) => (x.has(p) && y.has(q)) || (x.has(q) && y.has(p)))) return false;
   let shared = 0;
   for (const t of x) if (y.has(t)) shared++;
   return shared / (x.size + y.size - shared) >= 0.6;

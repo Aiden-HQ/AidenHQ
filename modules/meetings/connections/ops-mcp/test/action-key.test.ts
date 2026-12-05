@@ -10,6 +10,10 @@ const ACTION = { owner: "Alice", action: "Send the bank strategy note to the boa
 const extraction = (actions: unknown[]) => ({ ...EXTRACTION, actions });
 
 async function publishMeeting() {
+  return publishMeetingWith(ACTION);
+}
+
+async function publishMeetingWith(action: { owner: string; action: string; deadline: null }) {
   const env = makeEnv();
   writeFileSync(join(env.vault, "Projects", "Open Merchant Stack.md"), "# Open Merchant Stack\n\n## Meeting Log\n\n## Links\n");
   writeAt(join(env.transcripts, "2026-10-04_1401.md"), TRANSCRIPT);
@@ -17,7 +21,7 @@ async function publishMeeting() {
   const sourceId = scan.work[0]!.source_id;
   const m = (await env.app.meetings.match({ source_id: sourceId, calendar_status: "ok", events: [OMS_PRIVY], hints: { title_guesses: ["Nimbus wallet integration"], people: [] } })) as { status: string };
   expect(m.status).toBe("matched");
-  const pub = (await env.app.meetings.publish(sourceId, extraction([ACTION]))) as { meeting_id: string };
+  const pub = (await env.app.meetings.publish(sourceId, extraction([action]))) as { meeting_id: string };
   return { env, sourceId, meetingId: pub.meeting_id };
 }
 
@@ -98,6 +102,37 @@ describe("a meeting action keeps one key", () => {
     await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Approve the bank strategy budget", deadline: null }]));
     const [next] = storedActions(env, meetingId);
     expect(next!.key).not.toBe(first!.key);
+  });
+
+  it("does not match an action to its capitalized negation", async () => {
+    const { env, sourceId, meetingId } = await publishMeeting();
+    const [first] = storedActions(env, meetingId);
+    await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Never send the bank strategy note to the board", deadline: null }]));
+    const [next] = storedActions(env, meetingId);
+    expect(next!.key).not.toBe(first!.key);
+  });
+
+  it("distinguishes numbered identifiers such as Q1 and Q2", async () => {
+    const { env, sourceId, meetingId } = await publishMeetingWith({ owner: "Alice", action: "Communicate the Q1 bank strategy note to the board", deadline: null });
+    const [first] = storedActions(env, meetingId);
+    expect(first!.key).toBe(shortHash("alice|communicate the q1 bank strategy note to the board"));
+    await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Send the Q1 bank strategy note to the board", deadline: null }]));
+    const [q1] = storedActions(env, meetingId);
+    expect(q1!.key).toBe(first!.key);
+    await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Send the Q2 bank strategy note to the board", deadline: null }]));
+    const [q2] = storedActions(env, meetingId);
+    expect(q2!.key).not.toBe(first!.key);
+  });
+
+  it("does not match opposite verbs that share their context", async () => {
+    const { env, sourceId, meetingId } = await publishMeetingWith({ owner: "Alice", action: "Approve the bank strategy report for the board", deadline: null });
+    const [first] = storedActions(env, meetingId);
+    await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Accept the bank strategy report for the board", deadline: null }]));
+    const [approved] = storedActions(env, meetingId);
+    expect(approved!.key).toBe(first!.key);
+    await env.app.meetings.publish(sourceId, extraction([{ owner: "Alice", action: "Reject the bank strategy report for the board", deadline: null }]));
+    const [rejected] = storedActions(env, meetingId);
+    expect(rejected!.key).not.toBe(first!.key);
   });
 
   it("reserves an exact match before a reworded one claims it", async () => {
