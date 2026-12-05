@@ -594,7 +594,7 @@ export function createAccess(o: {
           o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
           return { status: res.status, body: parsed, headers: res.headers };
         }
-        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since, failures + 1);
+        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
       } else {
         o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
       }
