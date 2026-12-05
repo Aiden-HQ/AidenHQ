@@ -563,10 +563,9 @@ const gatewayServer = http.createServer(async (req, res) => {
     }
     const m = /^\/c\/([a-z0-9_]+)\/mcp$/.exec(req.url!.split("?")[0]!);
     if (!m) return deny(403, "refused");
-    if (!readJson(CFG.computersFile).connections?.[m[1]!]) return deny(404, `no connection ${m[1]}`);
     const token = String(req.headers["x-agent-key"] ?? "");
     if (!liveBox(token)) return deny(401, "not a live computer");
-    // The kernel's proxy decides: the job token is the caller; only MCP transport headers go on.
+    // The kernel's proxy decides, including which connections exist (compiled and the owner's listed ones): the job token is the caller; only MCP transport headers go on.
     const k = new URL(`/c/${m[1]}/mcp`, KERNEL_URL);
     const headers: Record<string, string> = { authorization: `Bearer ${token}` };
     for (const h of ["accept", "content-type", "content-length", "mcp-session-id", "mcp-protocol-version"]) if (req.headers[h]) headers[h] = req.headers[h] as string;
