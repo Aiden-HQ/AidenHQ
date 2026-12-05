@@ -1016,6 +1016,16 @@ buildImages() {
   if [ "${#todo[@]}" = 0 ]; then echo "images: inputs unchanged since each last built: skipped"; return 0; fi
   echo "images: building ${#todo[@]} of ${#order[@]}: ${todo[*]}"
   mkdir -p "$stamps"; for svc in "${todo[@]}"; do rm -f "$stamps/$svc"; done
+  # A service on the shared runtime image gets its tag as the BASE build arg (scripts/service-base.ts, named by content): the base builds
+  # first when this host lacks that tag, since compose starts every service's build at once. Its tag is in each service's build config, so
+  # a changed base rebuilds them.
+  for svc in "${todo[@]}"; do
+    ref="$(jq -r --arg s "$svc" '.services[$s].build.args.BASE // empty | select(startswith("aidenhq/service-base:"))' <<< "$model")"
+    if [ -n "$ref" ] && ! docker image inspect "$ref" >/dev/null 2>&1; then
+      echo "images: building the service base $ref"
+      env BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --quiet -t "$ref" services/service-base >/dev/null || return
+    fi
+  done
   env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build "${todo[@]}" || return
   for svc in "${todo[@]}"; do printf '%s %s\n' "${hash[$svc]}" "$(docker image inspect -f '{{.Id}}' "${img[$svc]}")" > "$stamps/$svc"; done
 }
