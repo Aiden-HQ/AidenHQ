@@ -167,11 +167,12 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const hold = holdOf(task);
     if (hold) {
       const w = q("SELECT state, until FROM wakes WHERE task = ? AND key LIKE 'hold:%' ORDER BY at DESC LIMIT 1").get(task) as { state: string; until: number | null } | undefined;
-      // Its own wake is the release (taken by a dispatcher, or due); so is a person moving it out of backlog after the hold went on
-      // (a status fact newer than the hold's row: a move that predates it, like the unblock that landed while the hold was placed,
-      // is not). A `todo`/`in_progress` with no row at all was never parked by the hold, so a later move is the board's own.
+      // Its own wake is the release: claimed for a run, due, or already over (`done`, `delivered`, `dropped`) before this pass saw
+      // it. So is a person moving it out of backlog after the hold went on (a status fact newer than the hold's row: a move that
+      // predates it, like the unblock that landed while the hold was placed, is not). A `todo`/`in_progress` with no row at all was
+      // never parked by the hold, so a later move is the board's own.
       const moved = Date.parse(lastStatus(task)?.at ?? "");
-      const released = !w || w.state === "claimed" || (w.state === "open" && w.until !== null && w.until <= now())
+      const released = !w || w.state !== "open" || w.until === null || w.until <= now()
         || (status === "todo" || status === "in_progress") && Number.isFinite(moved) && moved > heldFrom(task);
       // Over: its row goes and this pass settles the task as any wait's end does.
       if (released) {
@@ -361,7 +362,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     freshAgents();
     const tasks = new Set<string>([
       ...(q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%'").all() as { task: string }[]).map((r) => r.task),
+      ...(q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'hold:%'").all() as { task: string }[]).map((r) => r.task),
       ...(q("SELECT task FROM wait_parks").all() as { task: string }[]).map((r) => r.task),
+      // A hold whose park row or wake a failed write left behind is still this pass's: nothing else reads its row.
+      ...(q("SELECT task FROM wait_holds").all() as { task: string }[]).map((r) => r.task),
     ]);
     const out = { parked: [] as string[], resumed: [] as string[], resolved: [] as string[] };
     for (const task of tasks) {

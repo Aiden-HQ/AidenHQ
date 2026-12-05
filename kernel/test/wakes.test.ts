@@ -1096,6 +1096,24 @@ test("a task the Fleet Steward holds (idle.ts's row) is not moved by a dependenc
   assert.deepEqual(w.rows("t1"), ["wake_at:dispatch.hold open"]);
 });
 
+test("reassigning a held task re-points its hold wake to the new holder, so the release starts their run", async () => {
+  const w = world();
+  w.issue("t1", { status: "todo" });
+  w.join(OTHER);
+  await w.wakes.poll();
+  w.db.prepare("CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)").run();
+  const at = w.tick();
+  w.db.prepare("INSERT INTO wait_holds (task, agent, until, at) VALUES ('t1', ?, ?, ?)").run(AGENT, at + 3_600_000, at);
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, until, state) VALUES ('hold:t1:x', 't1', ?, 'hold: retest', ?, ?, 'open')").run(AGENT, at + 3_600_000, at + 3_600_000);
+  // The owner hands it to another agent while the hold stands.
+  Object.assign(w.issues.t1, { assigneeAgentId: OTHER, updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.equal(w.db.prepare("SELECT agent FROM wakes WHERE key = 'hold:t1:x'").get().agent, OTHER, "the release wakes the new holder");
+  assert.equal(w.db.prepare("SELECT agent FROM wait_holds WHERE task = 't1'").get().agent, OTHER, "and the row names them");
+  assert.equal(w.db.prepare("SELECT state FROM wakes WHERE key = 'hold:t1:x'").get().state, "open", "the hold is still the task's one run");
+});
+
 test("a todo task with an open blocker still files the move's wake, so it is never stranded", async () => {
   const w = world();
   const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });

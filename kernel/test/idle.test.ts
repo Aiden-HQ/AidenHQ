@@ -670,6 +670,31 @@ test("a hold parks another agent's task and its own wake restores it: a timer du
   assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "a closed task keeps no hold");
 });
 
+test("a hold whose release run already ended is over: settle does not re-park the task, and a row whose park failed is still settled", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until, task: "t4" });
+  // The release run is claimed and ends before this pass: the wake is `done`, the task back in progress.
+  w.tick(21 * MIN);
+  const [claimed] = w.wakes.claim("dispatch").filter((x) => x.task === "t4");
+  w.db.prepare("UPDATE wakes SET state = 'done', until = NULL WHERE key = ?").run(claimed.key);
+  w.issues.t4 = { ...w.issues.t4, status: "in_progress" };
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] }, "released: not re-parked");
+  assert.equal(w.issues.t4.status, "in_progress");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+  // A park write that failed as the hold landed leaves no park row: the hold's row still selects the task, and its due wake ends
+  // it exactly as any other release.
+  w.issues.t5 = { id: "t5", identifier: "T5", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  w.refusePatch("backlog");
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until: new Date(w.now() + 20 * MIN).toISOString(), task: "t5" });
+  w.refusePatch(undefined);
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_parks WHERE task = 't5'").get().n, 0, "no park row");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't5'").get().n, 1, "the hold row outlives the failed park");
+  assert.deepEqual(await w.idle.settle(), { parked: ["t5"], resumed: [], resolved: [] }, "settled from its hold row, not stranded");
+  assert.equal(w.issues.t5.status, "backlog");
+});
+
 test("a wake ends the wait and reconciles the issue exactly once (backlog → in_progress, never todo: no second dispatch)", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 61 * MIN).toISOString();
