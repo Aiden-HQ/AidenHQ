@@ -334,7 +334,7 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
   /**
    * To `d` (the task's open delegator, resolved once by the caller) as a wake notice, else the settler for the task's agent
    * (settlerFor; the chief of staff's own is the Steward's: the owner is never a handback's). Returns the route and, when the
-   * settler's task was filed, its id.
+   * settler's task was filed, its id; throws (status 409) when no agent holds the settler's role.
    */
   async function deliver(t: Issue, d: Issue | undefined, body: string, source: string): Promise<{ to: Exclude<AskTo, "owner">; id?: string }> {
     const settler = settlerFor((await agentOf(t))?.roles);
@@ -345,20 +345,37 @@ export function createEscalate({ db, issue, state, asker, notice, owner, chief, 
     log("escalated", { task: t.id, to });
     return { to, ...(id ? { id } : {}) };
   }
-  /** The route a no-open-delegator ask takes: the open delegator's task, else the Steward's (the chief of staff for the Steward's own), and the settler's task id when one was filed. */
-  async function route(task: string, key: string, text: (id: string) => { body: string; ownerText: string }): Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone"; id?: string }> {
+  /**
+   * The route a no-open-delegator ask takes: the open delegator's task, else the Steward's (the chief of staff for the Steward's
+   * own), and the settler's task id when one was filed; "unavailable" when no agent holds the settler's role (a stable state, not
+   * a failure to retry), "gone" when the task is closed.
+   */
+  async function route(task: string, key: string, text: (id: string) => { body: string; ownerText: string }): Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone" | "unavailable"; id?: string }> {
     // A retry of a key already routed finds the same answer, and the settler task's id it filed then (the kind records it).
-    const prior = db.prepare("SELECT kind FROM escalations WHERE key = ?").get(key) as { kind: string } | undefined;
+    // The row's key is the full key's hash (`escalation:<sha256>`, the settler's source too): a long episode key never collides
+    // with another at a truncated prefix, so a new episode files a new settler task.
+    const row = `route:${sha256(key)}`;
+    const prior = db.prepare("SELECT kind FROM escalations WHERE key = ?").get(row) as { kind: string } | undefined;
     if (prior) {
-      const m = /^route:(parent|steward|chief_of_staff):?(.*)$/.exec(prior.kind);
-      return m ? { to: m[1] as "parent" | "steward" | "chief_of_staff", ...(m[2] ? { id: m[2] } : {}) } : { to: "parent" };
+      const m = /^route:(parent|steward|chief_of_staff|unavailable):?(.*)$/.exec(prior.kind);
+      return m ? { to: m[1] as "parent" | "steward" | "chief_of_staff" | "unavailable", ...(m[2] ? { id: m[2] } : {}) } : { to: "parent" };
     }
     const t = await issue(task);
     if (!t || CLOSED.includes(String(t.status))) return { to: "gone" };
     const d = await delegatorOf(t);
-    const r = await deliver(t, d, text(t.identifier ?? t.id).body, `escalation:${sha256(key).slice(0, 32)}`);
+    let r: { to: Exclude<AskTo, "owner">; id?: string };
+    try {
+      r = await deliver(t, d, text(t.identifier ?? t.id).body, `escalation:${sha256(key).slice(0, 32)}`);
+    } catch (e) {
+      // A role with no holder (or a paused one) is a stable state, not a retryable failure: nobody can settle here, and dispatch
+      // says so once on the task. A control-plane failure still throws, for the caller to retry.
+      if ((e as { status?: number }).status !== 409) throw e;
+      mark(row, t.id, "route:unavailable");
+      log("settle route unavailable", { task: t.id });
+      return { to: "unavailable" };
+    }
     const to = r.to === "delegator" ? "parent" : r.to;
-    mark(key, t.id, `route:${to}${r.id ? `:${r.id}` : ""}`);
+    mark(row, t.id, `route:${to}${r.id ? `:${r.id}` : ""}`);
     return { to, ...(r.id ? { id: r.id } : {}) };
   }
 }

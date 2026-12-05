@@ -1,8 +1,9 @@
-// No dead ends: what an agent's task needs reaches whoever can decide it. An open parent hears it as a wake notice, which wakes
-// its agent; with no open parent, the kernel's settler routing (kernel POST /v1/escalate, escalate.ts route()) decides who
-// settles: the Fleet Steward (the chief of staff for the Steward's own task), which gets one task per blocked episode, stop or
-// missing request, keyed so a retry files nothing twice. Dispatch files no card of its own and tells the owner nothing itself:
-// it only remembers which route the kernel took. A comment on a closed parent would reopen it, so a closed parent hears nothing.
+// No dead ends: what an agent's task needs reaches whoever can decide it. The kernel's settler routing (kernel POST /v1/escalate,
+// escalate.ts route()) decides: an open parent that can take wakes hears it as a wake notice, which wakes its agent; with no such
+// parent, the Fleet Steward gets it (the chief of staff for the Steward's own task) as one task per blocked episode, stop or missing
+// request, keyed so a retry files nothing twice. When no agent holds the settler's role, the kernel answers "unavailable" and
+// dispatch leaves one note on the task. Dispatch files no card of its own and tells the owner nothing itself: it only remembers
+// which route the kernel took. A closed parent, or one whose agent takes no wakes, hears nothing and falls through to the settler.
 import { type Kernel } from "./kernel.ts";
 import { agentMade, type Directory, type Issue } from "./thread.ts";
 import { requestedParentOf, requesterOfListed } from "@aidenhq/sdk/requested-parent";
@@ -10,29 +11,38 @@ import { requestedParentOf, requesterOfListed } from "@aidenhq/sdk/requested-par
 const CLOSED = new Set(["done", "cancelled"]);
 
 /**
- * Who heard it: the open parent; with no open parent the kernel's settler route, "steward" or "chief_of_staff" (its task is
- * kernel-filed, so dispatch only remembers the route), or "gone" (the task is closed); or nobody (an owner's task: its note
- * stays on it).
+ * Who heard it: the open (and reachable) parent; with no open parent the kernel's settler route, "steward" or "chief_of_staff"
+ * (its task is kernel-filed, so dispatch only remembers the route), or "unavailable" (no agent holds the settler's role: dispatch
+ * leaves one note on the task); or "gone" (the task is closed); or nobody (an owner's task, or no request: its note stays on it).
  */
-export type Told = { heard: "parent"; } | { heard: "steward" | "chief_of_staff" } | { heard: "gone" } | { heard: false };
+export type Told = { heard: "parent"; } | { heard: "steward" | "chief_of_staff" } | { heard: "unavailable" | "gone" } | { heard: false };
 
 export function createAsker(kernel: Kernel) {
   /**
-   * `needs`: what the task needs ("was stopped"); without it only an open delegator hears. With no open parent, the kernel's
-   * settler routing files the settler's task once per `key` (the blocked episode, the run) and reports which route it took.
+   * `needs`: what the task needs ("was stopped"). The needs cases always go to the kernel's settler routing, which wakes the open
+   * parent when it can receive, else files the settler's task (the Fleet Steward, or the chief of staff for the Steward's own) once
+   * per `key` (the blocked episode, the run) and reports which route it took. Without a need (a batch summary) only an open parent
+   * hears it, as a wake notice.
    */
   async function tell(task: Issue, text: string, needs?: string, key = text, id?: string): Promise<Told> {
     // The task that asked for this one, not the task the control plane placed it under: a grandchild request becomes a
     // sibling of its requester, and its requester still hears it (requested-parent.ts).
     const asked = requestedParentOf(task);
-    // ignore: a failed read reads as none
-    const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
-    if (parent && !CLOSED.has(String(parent.status))) return (await kernel.wake(parent.id, text, id), { heard: "parent" });
-    if (!needs || !agentMade(task)) return { heard: false };
+    // The needs cases always go to the kernel's settler routing: it alone knows whether the parent can receive (open, with an
+    // agent whose wakes are taken), so a parent closed since dispatch's read, or one with no agent, falls through to the settler
+    // rather than being reported heard. Without a need (a batch summary) only an open parent hears it, as before.
+    if (!needs) {
+      // ignore: a failed read reads as none
+      const parent = asked ? await kernel.task(asked).catch(() => undefined) : undefined;
+      if (!parent || CLOSED.has(String(parent.status))) return { heard: false };
+      await kernel.wake(parent.id, text, id);
+      return { heard: "parent" };
+    }
+    if (!agentMade(task)) return { heard: false };
     const told = await kernel.settleRoute({ task: task.id, key: `tell:${task.id}:${key}`, body: text });
     if (told.to === "parent") return { heard: "parent" };
     if (told.to === "steward" || told.to === "chief_of_staff") return { heard: told.to };
-    return { heard: "gone" };
+    return { heard: told.to };
   }
 
   /**
@@ -73,7 +83,11 @@ export function createAsker(kernel: Kernel) {
     const label = (r: (typeof rows)[number], n: { working: boolean; waiting: boolean }) =>
       n.waiting ? "waiting" : n.working ? "working" : r.c.status === "cancelled" ? "cancelled" : r.run ? `${r.c.status === "blocked" ? "blocked, " : ""}last run ${r.run.state}` : String(r.c.status);
     const text = `**The ${rows.length} task${rows.length === 1 ? "" : "s"} for this ${rows.length === 1 ? "has" : "have"} finished a run:**\n\n${rows.map((r, i) => `- ${r.c.identifier}: ${label(r, now[i])}`).join("\n")}\n\nTheir replies are on each task.`;
-    await tell(task, text, failed.length ? `has ${failed.length === 1 ? "a run" : "runs"} that stopped` : undefined, text, `batch-${asked}-${batch}`);
+    // To the task that asked for it, as a wake notice. With no open parent to hear it, and a run that stopped, the task still open
+    // carries the escalation: one that ended its run and closed would route nowhere, while an open failed sibling is what the settler
+    // must see. A batch with nothing failed has no ask (a stop notice for work that ended cleanly), as before.
+    const open = failed.length ? rows.find((r) => r.c.status !== "cancelled" && r.c.status !== "done")?.c ?? task : task;
+    await tell(open, text, failed.length ? `has ${failed.length === 1 ? "a run" : "runs"} that stopped` : undefined, text, `batch-${asked}-${batch}`);
     return batch;
   }
   return { tell, summarize };

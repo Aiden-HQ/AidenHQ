@@ -60,8 +60,8 @@ export interface Kernel {
    * task is closed (it takes no comment and is not reopened), so the caller can say it where the reader already is.
    */
   commentTask(task: string, body: string): Promise<boolean>;
-  /** The kernel's settler routing for a task with no open parent (escalate.ts route(), role kernel.settle-route): its open parent as a wake notice, else the Fleet Steward's (the chief of staff's for the Steward's own) task, once per key, and the route taken. */
-  settleRoute(b: { task: string; key: string; body: string }): Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone"; id?: string }>;
+  /** The kernel's settler routing (escalate.ts route(), role kernel.settle-route): its open, reachable parent as a wake notice, else the Fleet Steward's (the chief of staff's for the Steward's own) task, once per key, and the route taken; "unavailable" when no agent holds the settler's role. */
+  settleRoute(b: { task: string; key: string; body: string }): Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone" | "unavailable"; id?: string }>;
   /** A message for the owner through the one notify (role kernel.owner-notice). */
   notify(b: { kind: "decision"; text: string; task?: string; dedupe_key: string }): Promise<void>;
   /** The connections `agent` is granted that are down now (role kernel.jobs); the prompt lists them. */

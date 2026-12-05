@@ -14,7 +14,7 @@ const CHIEF = "10000000-0000-4000-8000-0000000000bb";
 const ORDINARY = "10000000-0000-4000-8000-0000000000cc";
 
 /** An escalate wired on an in-memory db; `roles` is each agent's kernel role list, and the filings are recorded. */
-function world({ roles }: { roles: Record<string, string[]> }) {
+function world({ roles, settle = true }: { roles: Record<string, string[]>; settle?: boolean }) {
   const issues: Record<string, Json> = {
     WOR1: { id: "WOR1", identifier: "WOR-1", status: "blocked", assigneeAgentId: ORDINARY, parentId: null },
     WOR2: { id: "WOR2", identifier: "WOR-2", status: "blocked", assigneeAgentId: STEWARD, parentId: null },
@@ -29,7 +29,12 @@ function world({ roles }: { roles: Record<string, string[]> }) {
     asker: async (id) => ({ name: id, key: id, roles: roles[id] ?? [] }),
     notice: (task, body) => void seen.notices.push({ task, body }),
     owner: (n) => void seen.owner.push(n as Json),
-    settle: async (b) => (seen.steward.push(b as Json), { id: `settle-${seen.steward.length}` }),
+    // A role with no holder: the kernel's module tasks answer 409, which route() reads as "unavailable", never a retry.
+    settle: async (b) => {
+      if (!settle) throw Object.assign(new Error("no agent holds the role kernel.fleet-settle"), { name: "TaskError", status: 409 });
+      seen.steward.push(b as Json);
+      return { id: `settle-${seen.steward.length}` };
+    },
     chief: async (b) => (seen.chief.push(b as Json), { id: `chief-${seen.chief.length}` }),
     conversing: async () => false,
   });
@@ -86,4 +91,29 @@ test("a task with an open parent still wakes the parent, and no settler task is 
   assert.deepEqual(await (await post(url, "dispatch", { task: "WOR3", key: "c", body: "blocked" })).json(), { to: "parent" });
   assert.deepEqual(seen.notices.map((n) => n.task), ["PARENT"]);
   assert.deepEqual([seen.steward.length, seen.chief.length, seen.owner.length], [0, 0, 0]);
+});
+
+test("no Fleet Steward: the route is unavailable, once per key, and nothing is filed or notified", async (t) => {
+  const { esc, seen } = world({ roles: {}, settle: false });
+  const { s, url } = await serve(backplane(esc.route));
+  t.after(() => s.close());
+  const body = { task: "WOR1", key: "no-steward", body: "**WOR-1 is blocked.**" };
+  const first = await post(url, "dispatch", body);
+  assert.equal(first.status, 200, "a missing role holder is a stable answer, not a retryable 502");
+  assert.deepEqual(await first.json(), { to: "unavailable" });
+  assert.deepEqual(await (await post(url, "dispatch", body)).json(), { to: "unavailable" }, "a retry answers the same route");
+  assert.deepEqual([seen.steward.length, seen.owner.length, seen.notices.length], [0, 0, 0], "no settler task, no owner notify, no notice");
+});
+
+test("two long episode keys sharing their first 300 characters are two episodes, each with its own settler task", async (t) => {
+  const { esc, seen } = world({ roles: {} });
+  const { s, url } = await serve(backplane(esc.route));
+  t.after(() => s.close());
+  const prefix = `tell:WOR1:blocked:${"b".repeat(200)}`;
+  const a = await (await post(url, "dispatch", { task: "WOR1", key: `${prefix}:episode-a`, body: "first" })).json();
+  const b = await (await post(url, "dispatch", { task: "WOR1", key: `${prefix}:episode-b`, body: "second" })).json();
+  assert.deepEqual(a, { to: "steward", id: "settle-1" });
+  assert.deepEqual(b, { to: "steward", id: "settle-2" }, "a new episode files a new settler task, never the old id");
+  assert.equal(seen.steward.length, 2);
+  assert.deepEqual(await (await post(url, "dispatch", { task: "WOR1", key: `${prefix}:episode-a`, body: "first" })).json(), a, "each key still answers its own route");
 });

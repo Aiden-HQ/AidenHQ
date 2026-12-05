@@ -7,7 +7,7 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set() };
+  const k = { inbox: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), unavailable: false };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
     claim: async () => k.inbox.splice(0),
@@ -25,11 +25,19 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
       k.filed.push(card);
       return { id: card.id };
     },
-    // The no-parent path: the kernel's settler routing files the settler's task once per key and answers the route.
+    // The kernel's settler routing: an open parent with an agent hears it as a wake notice (this fake treats every parent as
+    // reachable), else the settler's task is filed once per key; the route is answered.
     settleRoute: async (b) => {
+      const asked = all[b.task];
+      const parent = asked?.parentId ? all[asked.parentId] : undefined;
+      if (parent && !["done", "cancelled"].includes(String(parent.status))) {
+        k.wakes.push({ task: parent.id, text: b.body });
+        return { to: "parent" };
+      }
       const had = k.routed.find((r) => r.key === b.key);
       if (had) return had.out;
-      const out = { to: "steward", id: `settler-${k.routed.length + 1}` };
+      // No agent holds the settler's role (an install without a Fleet Steward): the kernel answers "unavailable", never a task.
+      const out = k.unavailable ? { to: "unavailable" } : { to: "steward", id: `settler-${k.routed.length + 1}` };
       k.routed.push({ ...b, out });
       return out;
     },
@@ -43,7 +51,7 @@ function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) 
     comments: async (_t, after) => (after === undefined ? comments.slice(-200) : comments.slice(after ? comments.findIndex((c) => c.id === after) + 1 : 0)),
     schedule: async (b) => void k.scheduled.push(b),
     agent: async (id) => ({ id, name: { cos: "Aiden", asker: "Researcher", coach: "Coach", eng: "Kai" }[id] ?? id }),
-    directory: async () => directory,
+    directory: async () => (Object.keys(directory).length ? directory : { eng: { key: "crew" }, cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } }),
     start: async (req) => {
       if (k.busy) return (k.busy--, { busy: true });
       if (k.defer) return (k.defer--, { job: { id: "deferred", task: task.id, state: "deferred" } });
@@ -227,6 +235,23 @@ test("a blocked task that ends two runs on the same open blocker routes to the s
   assert.equal(row.card, "", "no card of dispatch's own: the settler's task is the kernel's");
 });
 
+test("a blocked episode no settler can take is noted on the task once and remembered, never notified to the owner", async () => {
+  const blocker = { id: "b1", identifier: "WOR-9", status: "todo" };
+  const task = { id: "t1", identifier: "WOR-3", title: "Create hello", description: "Create local/hello.", status: "blocked", assigneeAgentId: "eng", createdByAgentId: "asker", parentId: null, blockedBy: [blocker] };
+  const k = fake({ task });
+  k.unavailable = true;
+  for (const [job, said] of [["j1", "Waiting on WOR-9 for the repo."], ["j2", "Nothing changed: WOR-9 is still open."]]) {
+    k.jobs.set(job, { id: job, task: "t1", agent: "eng", state: "done", exit: 0, final: said, session: null, timedOut: false, at: Number(job.slice(1)), ended: Number(job.slice(1)), acked: false });
+    await k.dispatch.tick();
+  }
+  assert.equal(k.routed.length, 1, "the episode is asked once, not on each run");
+  const notes = k.posts.filter((p) => p.kind === "notice" && /No Fleet Steward is set up/.test(p.body));
+  assert.equal(notes.length, 1, "one note says nothing can settle it");
+  assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card of dispatch's own and no owner notify");
+  const row = k.db.prepare("SELECT episode FROM escalated WHERE task = ?").get("t1");
+  assert.equal(row.episode, "blocked:b1", "the episode is remembered, so it does not re-fire each run");
+});
+
 test("a wake the kernel refuses is dropped; a transient failure keeps it; a job whose outcome can't be posted is given up", async () => {
   const k = fake({ task: { id: "t1", identifier: "WOR-1", title: "Fix", description: "Do it", status: "todo", assigneeAgentId: "eng", createdByUserId: "u1" } });
   const tasks = k.kernel.task;
@@ -389,8 +414,15 @@ test("a parent's summary waits while a child's retry is still pending", async ()
   const c1 = { id: "c1", identifier: "WOR-2", title: "One", description: "Do it", status: "in_progress", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
   const c2 = { id: "c2", identifier: "WOR-3", title: "Two", description: "Do it", status: "in_progress", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
   const k = fake({ task: parent, tasks: { c1, c2 }, directory: { eng: { key: "crew" }, cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } } });
+  // Either path says it on the parent: an open parent's wake (no need) or the kernel's settler route (a failed run).
   const wakes = [];
   k.kernel.wake = async (task, text) => void wakes.push({ task, text });
+  const route = k.kernel.settleRoute;
+  k.kernel.settleRoute = async (b) => {
+    const out = await route(b);
+    if (out.to === "parent") wakes.push({ task: b.task, text: b.body });
+    return out;
+  };
   k.jobs.set("jc1", { id: "jc1", task: "c1", agent: "eng", state: "cancelled", exit: 0, final: "", cancelled: true, stoppedBy: null, at: 1, ended: 1, acked: true });
   k.jobs.set("jc2", { id: "jc2", task: "c2", agent: "eng", state: "done", exit: 0, final: "Two done.", at: 2, ended: 2, acked: true });
   k.pending.add("c1");
@@ -403,6 +435,22 @@ test("a parent's summary waits while a child's retry is still pending", async ()
   await k.dispatch.tick();
   assert.equal(wakes.length, 1, "with the retry gone the batch reports once");
   assert.match(wakes[0].text, /WOR-2/);
+});
+
+test("a failed batch whose last child closed escalates the sibling still open, not the closed child", async () => {
+  // The parent closed while both children ran: c1 stopped and stays open; c2 finishes and closes, ending the batch. The batch must
+  // route on c1 (the child that still needs help), never on the closed c2 (route() would answer "gone").
+  const parent = { id: "p1", identifier: "WOR-1", title: "Parent", description: "Whole job", status: "cancelled", assigneeAgentId: "cos", createdByUserId: "u1" };
+  const c1 = { id: "c1", identifier: "WOR-2", title: "One", description: "Do it", status: "blocked", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
+  const c2 = { id: "c2", identifier: "WOR-3", title: "Two", description: "Do it", status: "done", assigneeAgentId: "eng", parentId: "p1", createdByAgentId: "cos" };
+  const k = fake({ task: c2, tasks: { p1: parent, c1 }, directory: { eng: { key: "crew" }, cos: { key: "chief-of-staff", roles: ["kernel.fleet-admin"] } } });
+  k.jobs.set("jc1", { id: "jc1", task: "c1", agent: "eng", state: "cancelled", exit: 0, final: "", cancelled: true, stopped: "the budget ran out", stoppedBy: null, at: 1, ended: 1, acked: true });
+  k.jobs.set("jc2", { id: "jc2", task: "c2", agent: "eng", state: "done", exit: 0, final: "Two done.", at: 2, ended: 2, acked: false });
+  await k.dispatch.tick();
+  assert.equal(k.routed.length, 1, "the batch reached the settler route");
+  assert.equal(k.routed[0].task, "c1", "carried by the open failed child, not the closed one");
+  assert.match(k.routed[0].body, /WOR-2: blocked/);
+  assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card of dispatch's own and no owner notify");
 });
 
 test("a retry due after the task was put on hold is dropped, not started", async () => {

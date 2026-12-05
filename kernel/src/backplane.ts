@@ -416,7 +416,7 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
     /** The owner's Claude's module proposal (settings-change.ts proposeModule): files a kernel.apply the AI reviewer decides. */
     proposeModule?: (task: unknown, b: unknown, credential?: unknown) => Promise<unknown>; head?: () => Promise<string>; appStart?: (repo: unknown) => Promise<unknown> };
   /** The kernel's settler routing for a task with no open parent (escalate.ts route()). */
-  escalateRoute?: (task: string, key: string, text: (id: string) => { body: string; ownerText: string }) => Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone"; id?: string }>;
+  escalateRoute?: (task: string, key: string, text: (id: string) => { body: string; ownerText: string }) => Promise<{ to: "parent" | "steward" | "chief_of_staff" | "gone" | "unavailable"; id?: string }>;
   /** A local module's app service image, built in a build box (main.ts appBuild over local-images.ts ensureContextImage). */
   appBuild?: (b: Record<string, unknown>) => Promise<{ image: string }>;
   /** Hosted: an app service image built by Cloud Build from the context the caller sent (main.ts over local-images.ts ensureUploadedImage). */
@@ -1194,7 +1194,8 @@ export function createBackplane({ appPrincipal, connectionsApi, summon, projects
           if (!escalateRoute) throw fail(503, "unavailable", "the settler routing is off");
           const b = await json(req);
           const task = typeof b.task === "string" ? b.task.slice(0, 100) : "";
-          const key = typeof b.key === "string" ? b.key.slice(0, 300) : "";
+          // The full key (route() hashes it): a truncated one would make two long episode keys look like one retry.
+          const key = typeof b.key === "string" ? b.key.slice(0, 2000) : "";
           const body = typeof b.body === "string" ? neutral(b.body).trim().slice(0, 2000) : "";
           if (!task || !key || !body) throw fail(400, "bad_request", "send {task, key, body}");
           // The caller's text is data for the settler, never its assignment: it sits fenced in the settler's task (a product module
