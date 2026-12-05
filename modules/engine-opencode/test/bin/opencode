@@ -2,7 +2,7 @@
 // A stand-in `opencode serve` (1.19.6's routes): sessions, prompt_async with a busy window, abort, status, and an SSE stream of the
 // events the real server emits (captured from 1.19.6).
 import { createServer } from "node:http";
-import { appendFileSync } from "node:fs";
+import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 const port = Number(args[args.indexOf("--port") + 1]);
 const log = (o) => appendFileSync(process.env.FAKE_LOG, JSON.stringify(o) + "\n");
@@ -11,7 +11,12 @@ const busyMs = Number(process.env.FAKE_BUSY_MS ?? 100);
 const busy = new Set();
 const streams = new Set();
 const send = (ev) => { for (const r of streams) r.write(`data: ${JSON.stringify(ev)}\n\n`); };
-log({ serve: args, env: { config: process.env.OPENCODE_CONFIG, dir: process.env.OPENCODE_CONFIG_DIR, data: process.env.XDG_DATA_HOME, pw: process.env.OPENCODE_SERVER_PASSWORD, token: process.env.AIDENHQ_RUN_TOKEN } });
+// FAKE_SPAWN_LOG: one line per spawn, so a test can count attempts and tell which child answered.
+const spawns = process.env.FAKE_SPAWN_LOG ? (() => { try { return readFileSync(process.env.FAKE_SPAWN_LOG, "utf8").split("\n").filter(Boolean).length; } catch { return 0; } })() : 0;
+if (process.env.FAKE_SPAWN_LOG) appendFileSync(process.env.FAKE_SPAWN_LOG, process.pid + "\n");
+// FAKE_HANG_FIRST: the first spawn hangs GET /session/status, later ones answer (a wedged server that a respawn recovers).
+const hangFirst = process.env.FAKE_HANG_FIRST ? spawns === 0 : false;
+log({ serve: args, pid: process.pid, env: { config: process.env.OPENCODE_CONFIG, dir: process.env.OPENCODE_CONFIG_DIR, data: process.env.XDG_DATA_HOME, pw: process.env.OPENCODE_SERVER_PASSWORD, token: process.env.AIDENHQ_RUN_TOKEN } });
 // FAKE_STATUS_HANG: bind the port and never answer GET /session/status (a server that started but hung on its first request).
 // FAKE_EXIT: never bind at all (a server that failed to start).
 if (process.env.FAKE_EXIT) process.exit(Number(process.env.FAKE_EXIT));
@@ -23,7 +28,7 @@ createServer((req, res) => {
     const json = (o, code = 200) => { res.writeHead(code, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
     const m = req.url.match(/^\/session\/([^/]+)(?:\/(\w+))?$/);
     if (req.method === "GET" && req.url === "/event") { res.writeHead(200, { "content-type": "text/event-stream" }); res.write(`data: ${JSON.stringify({ type: "server.connected", properties: {} })}\n\n`); streams.add(res); return res.on("close", () => streams.delete(res)); }
-    if (req.method === "GET" && req.url === "/session/status" && process.env.FAKE_STATUS_HANG) return;   // bound, but never answered
+    if (req.method === "GET" && req.url === "/session/status" && (process.env.FAKE_STATUS_HANG || hangFirst)) return;   // bound, but never answered
     if (req.method === "GET" && req.url === "/session/status") return json(Object.fromEntries([...busy].map((s) => [s, { type: "busy" }])));
     if (req.method === "POST" && req.url === "/session") { const id = "ses_new"; known.add(id); log({ create: JSON.parse(b) }); return json({ id }); }
     if (m && req.method === "GET" && !m[2]) return known.has(m[1]) ? json({ id: m[1] }) : json({ name: "NotFoundError" }, 404);

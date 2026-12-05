@@ -14,6 +14,7 @@ let port = 24000 + (process.pid % 1000) * 4;
 const gwPort = 23000 + (process.pid % 1000);
 const gw = await fakeGateway(gwPort);
 after(() => gw.close());
+const spawnCount = (f: string) => readFileSync(f, "utf8").split("\n").filter(Boolean).length;
 
 function setup(session?: string, known = session ?? "", pending?: string[], extra: Record<string, string> = {}) {
   const root = mkdtempSync(join(tmpdir(), "oc-engine-"));
@@ -118,11 +119,32 @@ test("a server that exits before answering is distinguished from one that hangs"
   assert.match(e.err(), /opencode serve exited before it answered/);
 });
 
-test("a server that binds but never answers fails with one line", async () => {
-  const p = port += 4;
-  const err = await serve({ bin: join(bin, "opencode"), port: p, password: "pw", hostname: "127.0.0.1", readyMs: 1000, env: { ...process.env, FAKE_LOG: join(mkdtempSync(join(tmpdir(), "oc-hang-")), "fake.log"), FAKE_STATUS_HANG: "1" } }).then(() => null, (e: Error) => e);
+test("a server that binds but never answers fails with one line after two attempts", async () => {
+  const p = (port += 4), root = mkdtempSync(join(tmpdir(), "oc-hang-")), spawns = join(root, "spawns.jsonl");
+  const err = await serve({ bin: join(bin, "opencode"), port: p, password: "pw", hostname: "127.0.0.1", readyMs: 1000, env: { ...process.env, FAKE_LOG: join(root, "fake.log"), FAKE_SPAWN_LOG: spawns, FAKE_STATUS_HANG: "1" } }).then(() => null, (e: Error) => e);
   assert.match(err?.message ?? "", /^opencode serve never answered within 1 s \(still running/);
   assert.ok(!err!.message.includes("\n"));
+  assert.equal(spawnCount(spawns), 2);   // one respawn, then it gives up
+});
+
+test("a server that hangs on readiness is respawned once and the second answers", async () => {
+  const p = (port += 4), root = mkdtempSync(join(tmpdir(), "oc-hang-first-")), spawns = join(root, "spawns.jsonl"), logFile = join(root, "fake.log");
+  const server = await serve({ bin: join(bin, "opencode"), port: p, password: "pw", hostname: "127.0.0.1", readyMs: 1500, env: { ...process.env, FAKE_LOG: logFile, FAKE_SPAWN_LOG: spawns, FAKE_HANG_FIRST: "1" } });
+  try {
+    const served = readFileSync(logFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((x: any) => x.serve);
+    assert.equal(served.length, 2);
+    assert.equal(server.child.pid, served[1].pid);   // the live child, not the wedged one
+    assert.equal(server.child.exitCode, null);
+    assert.throws(() => process.kill(served[0].pid, 0), /ESRCH/);   // the first child is gone
+    assert.deepEqual(await server.call("GET", "/session/status"), {});
+  } finally { await server.stop(); }
+});
+
+test("a server that exits without binding is not respawned", async () => {
+  const p = (port += 4), root = mkdtempSync(join(tmpdir(), "oc-exit-")), spawns = join(root, "spawns");
+  const err = await serve({ bin: join(bin, "opencode"), port: p, password: "pw", hostname: "127.0.0.1", readyMs: 1000, env: { ...process.env, FAKE_LOG: join(root, "fake.log"), FAKE_SPAWN_LOG: spawns, FAKE_EXIT: "3" } }).then(() => null, (e: Error) => e);
+  assert.match(err?.message ?? "", /^opencode serve exited before it answered/);
+  assert.equal(spawnCount(spawns), 1);
 });
 
 test("a turn the gateway refuses ends the job loudly", async () => {

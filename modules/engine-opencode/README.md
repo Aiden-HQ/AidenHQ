@@ -37,6 +37,10 @@ state folder on every start:
 - **Skills and instructions.** The kernel places the agent's `skills/` and `AGENTS.md` in the state folder, which is
   `OPENCODE_CONFIG_DIR`: opencode lists the skills (name and description) and loads `AGENTS.md` through `instructions`.
 - Self-update, sharing, model-list fetching and plugin self-updates are off; nothing is fetched at run time.
+- **Readiness retry.** A `GET /session/status` readiness timeout (1.19.6 can bind the socket and never answer its first request)
+  kills that child and respawns `opencode serve` once on the same port with the same budget; `serve()` holds the child that
+  answered, and only a second timeout throws, as one line naming "still running" and the last probe. A child seen to exit before
+  answering is not retried.
 
 ## Checked on opencode 1.19.6
 

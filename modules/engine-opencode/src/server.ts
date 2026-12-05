@@ -14,10 +14,13 @@ const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 export async function serve(o: { bin?: string; port: number; password: string; env: NodeJS.ProcessEnv; cwd?: string; hostname?: string; readyMs?: number }): Promise<Server> {
   const url = `http://127.0.0.1:${o.port}`;
   const auth = `Basic ${Buffer.from(`opencode:${o.password}`).toString("base64")}`;
-  const child = spawn(o.bin ?? "opencode", ["serve", "--hostname", o.hostname ?? "0.0.0.0", "--port", String(o.port)], { env: { ...o.env, OPENCODE_SERVER_PASSWORD: o.password }, cwd: o.cwd, stdio: ["ignore", "inherit", "inherit"] });
-  let dead = false;
-  child.on("exit", () => { dead = true; });
-  child.on("error", () => { dead = true; });
+  const spawnChild = () => {
+    const child = spawn(o.bin ?? "opencode", ["serve", "--hostname", o.hostname ?? "0.0.0.0", "--port", String(o.port)], { env: { ...o.env, OPENCODE_SERVER_PASSWORD: o.password }, cwd: o.cwd, stdio: ["ignore", "inherit", "inherit"] });
+    let dead = false;
+    child.on("exit", () => { dead = true; });
+    child.on("error", () => { dead = true; });
+    return { child, isDead: () => dead };
+  };
   let stopped = false;
   // Every call has a deadline: a request opencode accepts while still starting can go unanswered for good (1.19.6).
   const call = async (method: string, path: string, body?: unknown, timeoutMs = 60_000) => {
@@ -26,19 +29,38 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     if (!r.ok) throw new Error(`opencode ${method} ${path}: ${r.status} ${text.slice(0, 200)}`);
     return text ? JSON.parse(text) : undefined;
   };
-  // Ready once /session/status answers; each try gets 10 s (the first one also builds opencode's instance) or what is left of the 2 minutes, so a probe never outlives the deadline.
   const readyMs = o.readyMs ?? 120_000;
-  const until = Date.now() + readyMs;
-  for (;;) {
-    if (dead) throw new Error("opencode serve exited before it answered");
-    try { await call("GET", "/session/status", undefined, Math.max(1, Math.min(10_000, until - Date.now()))); break; } catch (e) {
-      if (Date.now() > until) {
-        child.kill("SIGKILL");   // a server that never came up is not left behind by the failed job
-        throw new Error(`opencode serve never answered within ${Math.round(readyMs / 1000)} s (${dead ? "child exited" : "still running"}, last probe: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)})`);
+  // Ready once /session/status answers; each try gets 10 s (the first one also builds opencode's instance) or what is left of the 2 minutes, so a probe never outlives the deadline.
+  const waitReady = async ({ isDead }: { isDead: () => boolean }): Promise<string | undefined> => {
+    const until = Date.now() + readyMs;
+    for (;;) {
+      if (isDead()) throw new Error("opencode serve exited before it answered");
+      try { await call("GET", "/session/status", undefined, Math.max(1, Math.min(10_000, until - Date.now()))); return; } catch (e) {
+        if (Date.now() > until) {
+          const exited = isDead();
+          return `opencode serve never answered within ${Math.round(readyMs / 1000)} s (${exited ? "child exited" : "still running"}, last probe: ${String((e as Error)?.message ?? e).replace(/\s+/g, " ").slice(0, 200)})`;
+        }
+        await sleep(200);
       }
-      await sleep(200);
     }
+  };
+  // opencode 1.19.6 can bind the socket and never answer its first request: a readiness timeout gets one respawn on the same
+  // port, with the same budget. A child that exited is not retried, and only the second timeout gives up.
+  const stopChild = async ({ child, isDead }: { child: ChildProcess; isDead: () => boolean }) => {
+    if (isDead()) return;
+    const exited = new Promise<void>((r) => child.once("exit", () => r()));
+    child.kill("SIGKILL");   // a server that never came up is not left behind by the failed job
+    await Promise.race([exited, sleep(2000)]);
+  };
+  let current = spawnChild();
+  for (let attempt = 1; ; attempt++) {
+    const failure = await waitReady(current);
+    if (!failure) break;
+    await stopChild(current);
+    if (attempt === 2) throw new Error(failure);
+    current = spawnChild();
   }
+  const { child, isDead: dead } = current;
   const events: Server["events"] = (onEvent) => {
     let connected!: () => void;
     let failed!: (e: Error) => void;
@@ -47,7 +69,7 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     void ready.then(() => clearTimeout(deadline), () => clearTimeout(deadline));
     void (async () => {
       while (!stopped) {
-        if (dead) { failed(new Error("opencode serve exited before its event stream connected")); return; }
+        if (dead()) { failed(new Error("opencode serve exited before its event stream connected")); return; }
         try {
           // The stream's headers get 10 s; once they arrive the stream stays open as long as the server keeps it.
           const ac = new AbortController();
@@ -78,7 +100,7 @@ export async function serve(o: { bin?: string; port: number; password: string; e
     url, child, call, events,
     async stop() {
       stopped = true;
-      if (dead) return;
+      if (dead()) return;
       child.kill("SIGTERM");
       await new Promise((r) => { child.on("exit", r); setTimeout(() => { child.kill("SIGKILL"); r(0); }, 5000); });
     },
