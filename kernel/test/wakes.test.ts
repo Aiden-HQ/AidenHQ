@@ -162,6 +162,16 @@ test("a pass reports the startable wakes it left: an undispatched agent's, and a
   assert.deepEqual(w.wakes.claim("dispatch"), [], "the module API still answers the claimed wakes alone");
 });
 
+test("a pass that fills its batch names the startable wakes past the limit, rather than reading as having left none", async () => {
+  const w = world();
+  for (const id of ["t1", "t2", "t3"]) w.issue(id);
+  await w.wakes.poll();
+  const pass = w.wakes.claimPass("dispatch", 2);
+  assert.equal(pass.claimed.length, 2, "the batch limit is the pass's slot count");
+  assert.deepEqual(pass.left, [{ key: pass.left[0].key, task: pass.left[0].task, agent: AGENT, cause: pass.left[0].cause, reason: "batch-full" }], "the third due wake is left because the batch filled");
+  assert.equal(pass.left.length, 1);
+});
+
 test("a comment a later job consumed ends bound to that job, so task state never reads it as still waiting", async () => {
   const w = world();
   w.issue("t30", { status: "in_progress" });

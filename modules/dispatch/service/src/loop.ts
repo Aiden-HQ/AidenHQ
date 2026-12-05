@@ -605,15 +605,16 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
         });
       }
       // The whole pass as a fact (work.ts `waiting.last_pass`): from the tick's start through handling its wakes, its duration,
-      // what it claimed and the startable wakes it left (another starter on the task, an agent no dispatcher runs). Sent without
-      // waiting, so a slow kernel write never delays the next tick. A tick with work, or one at least every five minutes, writes:
-      // a tick every few seconds would otherwise fill the fact log's retention on an instance doing nothing.
+      // what it claimed and the startable wakes it left (another starter on the task, an agent no dispatcher runs, a filled
+      // batch). Sent without waiting, so a slow kernel write never delays the next tick. A tick that claimed work writes, and so
+      // does one at least every five minutes: leftovers alone are throttled like an idle tick, because a wake no pass can take
+      // (an agent whose grant was removed) comes back on every tick and would otherwise fill the fact log's bounded window.
       const ended = now(), elapsed = ended - began;
-      if (claimed.length || pass.left.length || ended - lastPassAt >= 5 * 60_000) {
+      if (claimed.length || ended - lastPassAt >= 5 * 60_000) {
         lastPassAt = ended;
         void kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
           duration_ms: elapsed, claimed: claimed.length, startable_left: pass.left.length,
-          left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length },
+          left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length, "batch-full": pass.left.filter((w) => w.reason === "batch-full").length },
         } }).catch((e: Error) => log("dispatch pass not recorded", { err: e.message }));
       }
     },

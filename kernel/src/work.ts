@@ -6,7 +6,9 @@
 //                            rule: count, oldest_at, oldest_cause, `reasons` grouping them by the newest `job.held` reason admission recorded
 //                            (`reason: null` with `claimed: true` for one a pass took without a hold, else `null` for one no pass claimed), and
 //                            `last_pass` from dispatch's newest fact: its at, duration_ms, claimed and startable_left; `oldest_unheld_at` is the
-//                            oldest wake no recorded hold explains, which is what a stall is timed from) and `last_started_at`
+//                            oldest wake no hold that intentionally parks work explains (`capacity`, `max_parallel`, `spend_cap`,
+//                            `provider_paused`; a `launcher_unavailable`/`no_computer` wake is dispatch failing, so it stays unheld),
+//                            which is what a stall is timed from) and `last_started_at`
 //                            say whether dispatch has stalled
 //   GET /v1/work?job=<id>    one job for its run page (the board): state, times, why it ended, its engine's token count, its
 //                            progress (said, plan, steps) and final words (both the agent's: untrusted)
@@ -38,6 +40,12 @@ import { MALICE } from "./tier.ts";
 import type { Records } from "./records.ts";
 import { leasedTasks, startableWakes } from "./wakes.ts";
 
+/**
+ * The `job.held` reasons that intentionally park a wake, so a wait on one is not a stall: admission's own refusals (`capacity` for
+ * a full pool, `max_parallel`, the task's `spend_cap`, a paused `provider_paused`). A wake admission could not even launch
+ * (`launcher_unavailable`, `no_computer`) is dispatch failing to start work, which is exactly what the stall page is for.
+ */
+const HOLDING = new Set(["capacity", "max_parallel", "spend_cap", "provider_paused"]);
 /** Job duration buckets, seconds: a quick reply to a two-hour build. */
 const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
 /** The columns job() reads, and enough of a job's final words for its first line (cut to 200). */
@@ -280,14 +288,31 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       // counted: max_parallel holds that queue, which is not a stall. `last_pass` is dispatch's newest `dispatch.pass` fact.
       const t = now;
       const live = new Set(rows("SELECT DISTINCT agent FROM jobs WHERE state IN ('admitted', 'running')").map((r) => r.agent as string));
+      // A task with a live job takes no second starter, whichever agent its due wake names (a reassigned task's wake waits for
+      // the job already running). Claim still takes a comment onto that live job, and a session agent's own wake for it, so those
+      // count; a comment older than the live job's claim is one claim settles `done`, so it does not. An agent's own live job
+      // means its queue is held, not stalled: claim skips that too.
+      // When the wake that started each live job was claimed (a comment's age is read against it). A database without the wakes
+      // table (or an older one without `claimed_at`) falls back to the job's own start, which only over-counts a comment.
+      const claimedAt = (() => {
+        try { return new Map(rows("SELECT job, claimed_at FROM wakes WHERE job IS NOT NULL AND claimed_at IS NOT NULL").map((r) => [String(r.job), r.claimed_at as number])); } catch { return new Map<string, number>(); }
+      })();
+      const liveTasks = new Map(rows("SELECT DISTINCT id, task, agent, profile, at FROM jobs WHERE state IN ('admitted', 'running')").map((r) => [r.task as string, { task: r.task as string, agent: r.agent as string, profile: r.profile as string | null, at: claimedAt.get(String(r.id)) ?? (r.at as number) }]));
       const heldTasks = leasedTasks(db, t);
       const seenTasks = new Set<string>();
       const got = startableWakes(db, t)
-        .filter((r) => dispatched(r.agent) && !live.has(r.agent) && !heldTasks.has(r.task) && (!seenTasks.has(r.task) && (seenTasks.add(r.task), true)))
+        .filter((r) => {
+          const running = liveTasks.get(r.task);
+          // The wake claim would take for the task's live job: a comment not older than its claim, or a session's own wake.
+          const joins = Boolean(running) && ((r.cause === "comment" && r.at >= running!.at) || (running!.profile === "session" && running!.agent === r.agent));
+          return dispatched(r.agent) && !live.has(r.agent) && (!running || joins) && !heldTasks.has(r.task) && (!seenTasks.has(r.task) && (seenTasks.add(r.task), true));
+        })
         .map((r) => ({ ...r, hold: reasonOf(r.key, r.at) }));
       const oldest = got.reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
-      // The oldest unheld wake is what a stall is timed from: a capped or full agent's queue can sit for hours without it.
-      const oldestUnheld = got.filter((r) => r.hold === null).reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
+      // The oldest unheld wake is what a stall is timed from: a capped or paused agent's queue can sit for hours without it. Only
+      // the holds that intentionally park work suppress the alert (an agent's max_parallel, the spend cap, a paused provider);
+      // a refusal admission records for a broken launcher or no computer is exactly the silence a stall page is for.
+      const oldestUnheld = got.filter((r) => !HOLDING.has(r.hold ?? "")).reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
       // Why each of those wakes waits: admission's newest `job.held` on its subject (admission.ts), counted together by reason.
       // Only a fact at or after the wake's own `at` attaches, so one from an earlier episode (the key reopened later) never does.
       // A wake with no fact was not admitted. A `claimed` row is one a dispatcher took and never admitted (`lease` expired, no

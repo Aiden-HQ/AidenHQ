@@ -1200,10 +1200,11 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     },
     /**
      * `claim`'s one implementation, with the startable rows it did not take and why (`undispatched`: this module runs no agent of
-     * that name; `task-started`: another starter holds the task). `/v1/work` counts its waiting set from the same rule (`polls` plus
-     * one starter per task), and dispatch records the leftovers beside the pass.
+     * that name; `task-started`: another starter holds the task; `batch-full`: the pass's limit was already reached). `/v1/work`
+     * counts its waiting set from the same rule (`polls` plus one starter per task), and dispatch records the leftovers beside the
+     * pass.
      */
-    claimPass(module: string, limit = 20): { claimed: (Wake & { live_job?: string })[]; left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" }[] } {
+    claimPass(module: string, limit = 20): { claimed: (Wake & { live_job?: string })[]; left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }[] } {
       const t = now();
       db.exec("BEGIN IMMEDIATE");
       try {
@@ -1222,11 +1223,14 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
         };
         const take = { run: (module: string, until: number, key: string) => q("UPDATE wakes SET state = 'claimed', claimed_by = ?, until = ?, claimed_at = ? WHERE key = ?").run(module, until, t, key) };
         const out: (Wake & { live_job?: string })[] = [];
-        const left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" }[] = [];
+        const left: { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }[] = [];
         const started = new Set<string>();
         for (const w of rows) {
+          // Every row is classified before the batch limit is applied, so a full pass names what it left and why, never reading
+          // as "nothing left" just because the batch filled, and never mislabelling a row another rule would skip.
+          const full = () => out.length >= limit;
+          const hold = () => left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "task-started" });
           if (!dispatches.may(module, w.agent)) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "undispatched" }); continue; }
-          if (out.length >= limit) break;
           if (grants()[w.agent]?.team) { set(w, { dropped: "a team record never runs: its tasks go to a member" }); continue; }
           const live = liveJob(w.task);
           const comment = w.cause === "comment";
@@ -1236,7 +1240,8 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
             // them as wake notices), whenever they fell due: a session's prompt carries only the wake that started it.
             // Only the task's own agent's wake: a timer set for another agent waits (admission's assignee check), never read as this job's.
             const session = live.profile === "session" && live.agent === w.agent;
-            if (!comment && !session) continue;
+            if (!comment && !session) { hold(); continue; }
+            if (full()) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "batch-full" }); continue; }
             if (comment && w.at < live.at) set(w, { done: `before the live job ${live.id} was claimed`, job: live.id });
             else { take.run(module, t + LEASE_MS, w.key); out.push({ ...w, state: "claimed", claimed_by: module, until: t + LEASE_MS, live_job: live.id }); }
             continue;
@@ -1249,7 +1254,9 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
           // One starter per task: a pending one (claimed, no job yet, still leased) or the first here.
           const pending = q("SELECT key FROM wakes WHERE task = ? AND state = 'claimed' AND job IS NULL AND until > ? AND key != ?").get(w.task, t, w.key) as { key: string } | undefined;
           // Others stay open: the job the starter brings consumes them (older than its claim); a starter dropped without a job doesn't.
-          if (started.has(w.task) || pending) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "task-started" }); continue; }
+          if (started.has(w.task) || pending) { hold(); continue; }
+          // Past the limit, this row is runnable work the next pass takes: the one reason a full batch leaves behind.
+          if (full()) { left.push({ key: w.key, task: w.task, agent: w.agent, cause: w.cause, reason: "batch-full" }); continue; }
           started.add(w.task);
           take.run(module, t + LEASE_MS, w.key);
           out.push({ ...w, state: "claimed", claimed_by: module, until: t + LEASE_MS });

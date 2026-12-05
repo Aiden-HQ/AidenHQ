@@ -763,8 +763,9 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const t = now();
       const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null; oldest_unheld_at?: string | null; reasons?: { reason: string | null; count: number; claimed?: boolean }[]; last_pass?: { at: string; duration_ms: number; claimed: number; startable_left: number } | null }; last_started_at?: string | null };
       // The kernel's `waiting` is already claim's own set (an agent a dispatcher runs, one starter per task): a wake no pass can
-      // take is not waiting work, so a stall is timed from the oldest wake no recorded hold explains. A queue that is all a
-      // recorded hold (max_parallel, spend cap, a paused provider) has no such age, and no last pass either.
+      // take is not waiting work, so a stall is timed from the oldest wake no recorded hold explains (count and oldest_at
+      // already exclude a task with a live job, a leased starter, and an agent no dispatcher runs). A queue that is all a
+      // recorded hold (capacity, max_parallel, spend cap, a paused provider) has no such age, and no last pass either.
       const stalled = Boolean(w.waiting?.count && w.waiting.oldest_unheld_at && age(w.waiting.oldest_unheld_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
       const paged = told().includes("dispatch-stalled");
       const since = Number(d.kv.get("dispatch_healthy_since") ?? "") || undefined;

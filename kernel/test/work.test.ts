@@ -170,14 +170,14 @@ test("activity: waiting counts the wakes a dispatch pass can take (open and due,
   records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, cause TEXT, at INTEGER, state TEXT, claimed_by TEXT, job TEXT, until INTEGER)");
   const now = Date.now();
   const add = (key, task, agent, at, state, until = null, job = null) => records.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state, until, job) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(key, task, agent, `cause-${key}`, at, state, until, job);
-  add("open-old", "t1", "a", now - 20 * 60_000, "open");
-  add("lease-expired", "t2", "a", now - 30 * 60_000, "claimed", now - 1_000);
+  add("open-old", "ta", "a", now - 20 * 60_000, "open");
+  add("lease-expired", "tb", "a", now - 30 * 60_000, "claimed", now - 1_000);
   add("leased", "t3", "a", now - 40 * 60_000, "claimed", now + 60_000); // a module holds it
   add("scheduled", "t4", "a", now - 50 * 60_000, "open", now + 60_000); // not due yet
   add("done", "t5", "a", now - 60 * 60_000, "done");
   add("busy-agent", "t6", "a1", now - 90 * 60_000, "open"); // a1 runs j-2: its queue is held, not stalled
   add("undispatched", "t7", "ghost", now - 95 * 60_000, "open"); // no joined dispatcher runs ghost
-  add("second-starter", "t1", "a", now - 19 * 60_000, "open", null, null); // t1's first wake is the starter; this waits for its job
+  add("second-starter", "ta", "a", now - 19 * 60_000, "open", null, null); // ta's first wake is the starter; this waits for its job
   add("max-parallel", "t8", "a", now - 25 * 60_000, "open");
   // Admission records why it held a wake (a `job.held` fact on the wake); `waiting.reasons` names those reasons, and a wake with no
   // such fact was never claimed and reads as `null`, not silence. An older episode's fact (before this hold) never attaches.
@@ -199,7 +199,7 @@ test("activity: waiting counts the wakes a dispatch pass can take (open and due,
       { reason: "max_parallel", count: 1, oldest_at: new Date(now - 25 * 60_000).toISOString() },
     ],
     last_pass: { at: new Date(now - 1_000).toISOString(), duration_ms: 1200, claimed: 2, startable_left: 3, left: { "task-started": 2, undispatched: 1 } },
-  }, "ghost's wake and t1's second starter are not waiting work; a max_parallel hold is");
+  }, "ghost's wake and the second starter are not waiting work; a max_parallel hold is");
   assert.equal(b.last_started_at, new Date(2_000_000).toISOString());
   // With only the earlier episode's fact left, it never attaches: a wake with no `job.held` since its hold reads `null`, not
   // the stale reason, because nothing recorded why this hold waits.
@@ -219,6 +219,33 @@ test("activity: waiting counts the wakes a dispatch pass can take (open and due,
     { reason: "max_parallel", count: 1, oldest_at: new Date(now - 25 * 60_000).toISOString() },
     { reason: null, count: 1, oldest_at: new Date(now - 20 * 60_000).toISOString() },
   ]);
+});
+
+test("activity: a wake held behind a live job on its task is not waiting work, and a launcher refusal is an unheld stall, not a recorded hold", () => {
+  const { records } = setup();
+  const work = createWork({ db: records.db, records });
+  records.db.exec("CREATE TABLE wakes (key TEXT PRIMARY KEY, task TEXT, agent TEXT, cause TEXT, at INTEGER, state TEXT, claimed_by TEXT, job TEXT, until INTEGER)");
+  const now = Date.now();
+  const add = (key, task, agent, at, state, until = null) => records.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state, until) VALUES (?, ?, ?, ?, ?, ?, ?)").run(key, task, agent, `cause-${key}`, at, state, until);
+  // t10 is reassigned to `a` while its old agent's job still runs: `a` has no live job, but the task cannot take a second starter.
+  records.db.prepare("INSERT INTO jobs (id, module, agent, task, engine, pid, log, dir, at, jobcaps, observing, live_input, state) VALUES ('j-10', 'dispatch', 'a9', 't10', 'codex', 1, '', '', ?, '[]', 0, 0, 'running')").run(now - 30 * 60_000);
+  add("reassigned", "t10", "a", now - 29 * 60_000, "open");
+  // A comment on the live task is still work a pass takes (it attaches the comment to the running job), so it counts.
+  records.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state) VALUES ('comment:c9', 't10', 'a', 'comment', ?, 'open')").run(now - 25 * 60_000);
+  // The launcher is unreachable: admission reopens the wake and records `launcher_unavailable`, which parks nothing.
+  add("launcher", "t11", "a", now - 40 * 60_000, "open");
+  records.db.prepare("INSERT INTO facts (id, type, subject, version, task, at, seen_at, actor, data) VALUES ('job.held:wake:launcher:1', 'job.held', 'wake:launcher', 'launcher:1', 't11', ?, ?, 'kernel', ?)").run(new Date(now - 39 * 60_000).toISOString(), new Date(now - 39 * 60_000).toISOString(), JSON.stringify({ reason: "launcher_unavailable" }));
+  // A max_parallel hold does park work: it is not unheld.
+  add("capped", "t12", "a", now - 50 * 60_000, "open");
+  records.db.prepare("INSERT INTO facts (id, type, subject, version, task, at, seen_at, actor, data) VALUES ('job.held:wake:capped:1', 'job.held', 'wake:capped', 'capped:1', 't12', ?, ?, 'kernel', ?)").run(new Date(now - 49 * 60_000).toISOString(), new Date(now - 49 * 60_000).toISOString(), JSON.stringify({ reason: "max_parallel" }));
+  const w = work.activity().waiting;
+  assert.deepEqual([w.count, w.oldest_cause, w.oldest_unheld_at], [3, "cause-capped", new Date(now - 40 * 60_000).toISOString()], "the reassigned wake is not work a pass can take; the comment on the live task is; the launcher refusal is unheld and times the stall");
+  assert.deepEqual(w.reasons.map((r) => r.reason).sort(), ["launcher_unavailable", "max_parallel", null]);
+  // Once the live job ends, the task's own wake is startable again and counts.
+  records.db.prepare("UPDATE jobs SET state = 'done', ended = ? WHERE id = 'j-10'").run(now);
+  const after = work.activity().waiting;
+  assert.equal(after.count, 3, "the task's starter is waiting work again, and its comment is behind it (one starter per task)");
+  assert.equal(after.oldest_unheld_at, new Date(now - 40 * 60_000).toISOString(), "the launcher refusal is still the oldest unheld");
 });
 
 test("an agent's timeline: each job's wake and who caused it, why it ended, its billed cost and the records it filed; a task's request chain for the board", async (t) => {

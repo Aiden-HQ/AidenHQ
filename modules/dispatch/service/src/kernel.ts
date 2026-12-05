@@ -7,8 +7,8 @@ import { requesterOfListed } from "@aidenhq/sdk/requested-parent";
 
 /** An inbox row the module claimed (kernel wakes.ts); `live_job`: a comment for that running job. */
 export interface Wake { key: string; task: string; agent: string; cause: string; at: number; live_job?: string }
-/** A startable row a pass did not take: another starter holds its task, or no joined dispatcher runs its agent. */
-export interface Left { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" }
+/** A startable row a pass did not take: another starter holds its task, no joined dispatcher runs its agent, or the batch filled. */
+export interface Left { key: string; task: string; agent: string; cause: string; reason: "undispatched" | "task-started" | "batch-full" }
 /** A job as the kernel shows it (jobs.ts JobView, the fields dispatch reads). */
 /** `refused`, and a coded refusal's rule code with the kind asked for and that kind's module (kernel/src/jobs.ts JobView. `refusedKind` is the kind, not the module: another of the module's kinds could return the same code). */
 export interface JobView { id: string; task: string; agent: string; state: string; exit: number | null; final: string; session: string | null; /** Its profile, frozen at admission (a `session` lives on). */ profile?: string | null; timedOut: boolean; cancelled: boolean; /** The account that stopped it (the owner's Stop); null when the machinery stopped it (or it wasn't stopped). */ stoppedBy: string | null; /** Its own `task_finish` closed its task `done` (jobs.ts): the run is left to end, not stopped. */ selfFinished?: boolean; at: number; ended: number | null; acked: boolean; refused?: string; refusedCode?: string; refusedKind?: string; refusedSource?: string; progress?: { steps?: Step[]; stepCount?: number; replies?: { id: string; text: string; start?: number; reads?: string[] }[]; finalTurn?: { start?: number; reads?: string[] } } }
