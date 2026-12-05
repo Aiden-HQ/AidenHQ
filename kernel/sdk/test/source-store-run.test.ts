@@ -290,6 +290,47 @@ test("run: a pass run inside an abandoned pass is fenced too, but still records 
   assert.equal(written.filter((q) => q.text.includes("INSERT INTO src_x.t")).length, 0);
 });
 
+test("run: an abandoned pass's open transaction is rolled back and its client destroyed, so a retry cannot commit it", async () => {
+  // `upsert` holds one client across BEGIN/statement/COMMIT. When the deadline fires between BEGIN and COMMIT, the statement is
+  // refused; the retry then checks out the pool's only client again. If the abandoned transaction were still open on it, the
+  // retry's COMMIT would land the abandoned pass's stale write (a `removed: true` over the retry's `removed: false`).
+  const statements: string[] = [];
+  let inTx = false, committedStale = false, destroyed = false;
+  const shared = {
+    query: async (q: unknown) => {
+      const text = String((q as { text?: string })?.text ?? q).trim();
+      statements.push(text.slice(0, 40));
+      const up = text.toUpperCase();
+      if (up === "BEGIN") inTx = true;
+      if (up === "ROLLBACK") inTx = false;
+      if (up === "COMMIT") {
+        if (inTx && statements.some((x) => x.startsWith("UPDATE src_x.t"))) committedStale = true;
+        inTx = false;
+      }
+      // The payload statement is where the deadline fires: it answers after the pass is already abandoned.
+      if (/SELECT true AS found/.test(text)) await new Promise((r) => setTimeout(r, 60));
+      return { rows: [] };
+    },
+    release: (err?: unknown) => {
+      if (err) destroyed = true;
+    },
+  };
+  const store = new SourceStore("src_x", {
+    query: async () => ({ rows: [] }),
+    connect: async () => shared,
+  } as unknown as pg.Pool);
+  await assert.rejects(
+    store.run("src_x", "board", () => store.upsert({ name: "t", key: ["item_id"], cols: { item_id: "text", removed: "boolean" }, tracked: [] }, { item_id: "1", removed: true }, { baseline: false }), { deadlineMs: 15 }),
+    /ran past its 0 s deadline/,
+  );
+  await new Promise((r) => setTimeout(r, 150)); // let the abandoned pass resume and reach its own error path
+  // The abandoned transaction was rolled back, so nothing of it stays open...
+  assert.ok(statements.includes("ROLLBACK"), `the abandoned transaction was rolled back (${statements.join(" | ")})`);
+  // ...and its client was destroyed on release, never handed back to the pool with the stale transaction pending.
+  assert.equal(destroyed, true, "the abandoned client was destroyed on release");
+  assert.equal(committedStale, false);
+});
+
 test("gap: writes one marker row with its why in detail, and a normal run after it writes the status-NULL recovery row", async () => {
   const { store, written } = rows();
   await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)");

@@ -46,13 +46,19 @@ function refused(): never {
 
 /** A pool client with the same fence: a client handed out before the deadline is still refused its next query after it, so a
  * pass that was waiting for a connection (or between statements on one) cannot write its stale result once abandoned. The
- * rest of the client (release, escape) is its own, bound to it as `pg` sets them on the client. */
+ * rest of the client (release, escape) is its own, bound to it as `pg` sets them on the client. `ROLLBACK` is let through: it
+ * only undoes the abandoned pass's open transaction, and refusing it would leave that transaction open on a client the pool
+ * hands to the retry, whose `COMMIT` would then land the abandoned pass's stale write. For the same reason an abandoned client
+ * is destroyed on release rather than returned to the pool, so no error path can leave its unfinished transaction reusable. */
+const undoOnly = (args: unknown[]) => String(args[0] ?? "").trim().toUpperCase() === "ROLLBACK";
 function fencedClient(c: pg.PoolClient): pg.PoolClient {
   return new Proxy(c, {
     get(target, prop) {
       const v = Reflect.get(target, prop) as unknown;
       if (typeof v !== "function") return v;
-      if (prop === "query") return (...args: unknown[]) => (abandonedRun() ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() && !undoOnly(args) ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      // `release(err)` destroys the client when `err` is set; an abandoned client may still hold an open transaction.
+      if (prop === "release") return (err?: Error | boolean) => (abandonedRun() ? target.release(err ?? true) : target.release(err));
       return (v as (...a: unknown[]) => unknown).bind(target);
     },
   });
@@ -68,7 +74,7 @@ function fencedPool(pool: pg.Pool): pg.Pool {
     get(target, prop) {
       const v = Reflect.get(target, prop) as unknown;
       if (typeof v !== "function") return v;
-      if (prop === "query") return (...args: unknown[]) => (abandonedRun() ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() && !undoOnly(args) ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
       if (prop === "connect")
         return (...args: unknown[]) => {
           if (abandonedRun()) return refused();
