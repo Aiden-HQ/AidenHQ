@@ -127,13 +127,14 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
   };
 
   // A form OAuth connection is saved before its sign-in, so its tools are empty until someone asks: signing in offers them
-  // here, once, with the same off-until-saved flow as Refresh. A connection with tools already has its owner's answer.
+  // here, once, with the same off-until-saved flow as Refresh. A connection with tools already has its owner's answer, and
+  // a draft mid-edit keeps its revision: its save must still be refused if another session wrote meanwhile.
   const asked = useRef(false);
   useEffect(() => {
-    if (asked.current || !mine || c.auth.mode !== "oauth" || signIn?.state !== "ok" || c.tools.length) return;
+    if (asked.current || dirty || !mine || c.auth.mode !== "oauth" || signIn?.state !== "ok" || c.tools.length) return;
     asked.current = true;
     refresh();
-  }, [c.name, signIn?.state, c.tools.length]);
+  }, [c.name, signIn?.state, c.tools.length, dirty]);
 
   const save = () => {
     setBusy("save");
