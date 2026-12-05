@@ -34,7 +34,6 @@ import { oldShape, validate as validateShip } from "../modules/ship/service/src/
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
 import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
-import { serviceBaseTag } from "./service-base.ts";
 import { takesSecurityPrs } from "../kernel/src/security-prs.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
 import { gatesAny, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
@@ -1144,7 +1143,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
     }
     for (const schema of Object.values(writers[name] ?? {})) secretOwner[sourceSecret(schema)] = name;
     const raw = all.get(name)!.def;
-    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: builderOf((k) => process.env[k]) } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: builderOf((k) => process.env[k]), inputs: all.get(name)!.inputs } } : {}), connector: join(productDir, "services/remote-mcp"), serviceBase: () => serviceBaseTag(productDir), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
+    const gen = generateCompose(name, { ...def, services: substitute(raw.services, settings, true), board_env: substitute(raw.board_env, settings, true) }, { root, ...(all.get(name)!.tier === "local" ? { instance: { dir: instanceDir, builder: builderOf((k) => process.env[k]) } } : {}), ...(all.get(name)!.at ? { remote: { ...all.get(name)!.at, builder: builderOf((k) => process.env[k]), inputs: all.get(name)!.inputs } } : {}), connector: join(productDir, "services/remote-mcp"), rootServices: Object.keys(base.services ?? {}), rootNetworks: Object.keys(base.networks ?? {}), rootSecrets: Object.keys(base.secrets ?? {}), legacy: product ? legacyOf(name) : {}, writes: writers[name], workDir, settings });
     serviceShares.push(...gen.shares);
     for (const [k, s] of Object.entries(gen.services) as [string, Obj][]) {
       if (k in (base.services ?? {})) fail(`module ${name}: its service ${k} has a root service's name`);

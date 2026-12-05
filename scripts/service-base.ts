@@ -5,7 +5,7 @@
 // and so does anyone building by hand (`node scripts/compile.ts && node scripts/service-base.ts && docker compose build`).
 import { spawnSync } from "node:child_process";
 import { readFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { dirHash } from "./dir-hash.ts";
 
@@ -15,8 +15,23 @@ const SERVICE_BASE_IMAGE = "aidenhq/service-base";
 /** The local tag of the base image a checkout builds: its content names it, so a changed base is a changed build argument and rebuilds the services on it. */
 export const serviceBaseTag = (productDir: string) => `${SERVICE_BASE_IMAGE}:${dirHash(join(productDir, SERVICE_BASE)).slice(0, 12)}`;
 
-/** Whether the Dockerfile in `dir` declares `ARG BASE=aidenhq/service-base`, that is builds on the base. */
-export const buildsOnServiceBase = (dir: string) => new RegExp(`^ARG BASE=${SERVICE_BASE_IMAGE}$`, "m").test(readFileSync(join(dir, "Dockerfile"), "utf8"));
+/** Whether the Dockerfile (`dockerfile`, relative to `dir`) declares `ARG BASE=aidenhq/service-base`, that is builds on the base. */
+export const buildsOnServiceBase = (dir: string, dockerfile = "Dockerfile") => new RegExp(`^ARG BASE=${SERVICE_BASE_IMAGE}$`, "m").test(readFileSync(join(dir, dockerfile), "utf8"));
+
+type Build = string | { context: string; dockerfile?: string; args?: Record<string, string> };
+/**
+ * compose.modules.yaml's services with the base's tag as the BASE build argument of every built service on it: its own services
+ * (modules, the connector, the gate) and, as an override entry, the root compose.yaml's (`root`). Relative contexts are the project's (`productDir`).
+ */
+export function withServiceBase(services: Record<string, { build?: Build }>, root: Record<string, { build?: Build }>, productDir: string) {
+  const out = { ...services };
+  const tag = serviceBaseTag(productDir);
+  const onBase = (b: Build) => { const c = typeof b === "string" ? b : b.context; return buildsOnServiceBase(resolve(productDir, c), typeof b === "string" ? undefined : b.dockerfile); };
+  const withArg = (b: Build) => (typeof b === "string" ? { context: b, args: { BASE: tag } } : { ...b, args: { ...b.args, BASE: tag } });
+  for (const [name, s] of Object.entries(services)) if (s.build != null && onBase(s.build)) out[name] = { ...s, build: withArg(s.build) };
+  for (const [name, s] of Object.entries(root)) if (s.build != null && services[name]?.build == null && onBase(s.build)) out[name] = { ...services[name], build: withArg(s.build) };
+  return out;
+}
 
 /** Builds the base this checkout names when the host lacks it, and prints its tag. */
 function ensureServiceBase(productDir: string) {
