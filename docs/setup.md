@@ -52,8 +52,8 @@ to that account. If your data policy needs zero-data-retention routing, turn it 
 
 ## 1. Create the VM
 
-You need Ubuntu 24.04 (recommended), 26.04 or 22.04, or Debian 12 or 13 (amd64 or arm64, such as an Ubuntu VM on an Apple-silicon Mac), 4 vCPUs, 8 GB RAM and a 100 GB disk (the container images alone take about 25 GB, the
-Paperclip image 17 GB of it; a 40 GB disk runs out during the first build), plus a non-root user with `sudo` and your SSH
+You need Ubuntu 24.04 (recommended), 26.04 or 22.04, or Debian 12 or 13 (amd64 or arm64, such as an Ubuntu VM on an Apple-silicon Mac), 4 vCPUs, 8 GB RAM and a 100 GB disk (the container images alone take about 14 GB, the
+Paperclip image 5 GB of it), plus a non-root user with `sudo` and your SSH
 key. A **virtual TPM** is strongly recommended: the secret vault (step 3) seals its password to the TPM. Without one
 the vault still works, but its password is sealed with a key stored on the same disk, which protects a copied vault
 folder but not a stolen disk.
