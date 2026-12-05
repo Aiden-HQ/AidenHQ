@@ -721,10 +721,10 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       return (running ??= (async () => { try { do { again = false; await pass(); } while (asked || again); } finally { running = null; } })());
     },
     /** A pass now when there is something to do: a release prepared outside this process (the host's own check) waits to be
-     * filed (again, once its retry is due, when it failed to file), or the flight's record has ended (in this kernel or the one it replaced). */
+     * filed (again, once its retry is due and no pass is running, when it failed to file), or the flight's record has ended (in this kernel or the one it replaced). */
     async poll(): Promise<void> {
       const s = readState(dir);
-      const fresh = !!s.ready && !s.flight && (s.ready.sha !== seen || (fileFails > 0 && now() >= fileRetry));
+      const fresh = !!s.ready && !s.flight && (s.ready.sha !== seen || (fileFails > 0 && !running && now() >= fileRetry));
       const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
       // A pass already running (an hourly check) may be past filing and following: it runs once more.
       if (fresh || ended) { again = true; await this.tick(); }
@@ -750,8 +750,8 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     requestNow(release: string, by: string): string {
       const s = readState(dir);
       if (!s.available || s.available.name !== release) throw new Error("that release isn't the one available any more; reload the page");
-      // Already prepared (the host's own check) or filed: the ask is met, so the pass files it now instead of running a check first.
-      if (s.ready?.release === release || s.flight?.release === release) again = true;
+      // Already prepared (the host's own check): the ask is met, so the pass files it now instead of running a check first.
+      if (s.ready?.release === release && !s.flight) again = true;
       else asked = { release, by };
       this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
       return `Filing ${release} now. ${s.auto ? "The AI reviewer checks it" : "It installs on your approval (its card)"}; the board and this page restart while it installs, and you'll get a message when it is done.`;
