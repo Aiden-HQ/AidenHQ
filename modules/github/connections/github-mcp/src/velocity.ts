@@ -1285,19 +1285,20 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           const since = rs.through ? iso(Math.max(Date.parse(windowStart), Date.parse(rs.through) - RUN_OVERLAP)) : windowStart;
           let top: string | null = null;
           let more = false;
+          let whole = true;
           for (let page = 1; ; page++) {
             const got = await take(page, since, null);
             if (got.top && (!top || got.top > top)) top = got.top;
             if (got.old || got.count < 100) break;
-            if (fresh) { more = true; break; } // the walk behind takes it from page 2
-            if (over()) { cut = true; break; }
+            if (fresh) { more = true; break; } // the walk behind re-reads from page 1
+            if (over()) { cut = true; whole = false; break; }
           }
-          // A pass cut part-way leaves the place where it was: the pages skipped are read again.
-          if (!cut) {
+          // A list cut part-way leaves the place where it was: the pages skipped are read again.
+          if (whole) {
             rs.through = top && (!rs.through || top > rs.through) ? top : rs.through ?? began;
             rs.checked = iso(now);
             delete rs.blocked;
-            if (fresh && more) rs.hist = { page: 2, began };
+            if (fresh && more) rs.hist = { page: 1, began }; // from page 1 again: a run listed late behind the newest 100 is covered by the walk
           }
         } else {
           for (let page = hist!.page; ; page++) {
