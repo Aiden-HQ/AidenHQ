@@ -995,15 +995,20 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // or the page is gone) is dropped at once; any other page refusal is counted against this page and, after its tries, dropped
           // the same way, so a page that never reads can't park a repo forever either. The window is then read from its start once, and
           // a restart that also fails ends the pass unfinished with the cursor cleared, never on the dead one.
-          const pageKey = walk.after ? `after:${walk.after}` : null;
-          const tries = pageKey && !replaying ? record(pageKey, String(err).slice(0, 200)) : 0;
-          // One restart per baseline, and only because rereading from the window's start can change a dead cursor's page boundary:
-          // the walk's own start is kept as its `prior` place, so a PR created while this restart runs lands as news, not baseline.
-          if (walk.after && !replaying && !walk.restarted && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+          // The page's position (a cursor, or the window's start) is its record key: it counts its tries and is what a replay reads from.
+          const key = `page:${walk.after ?? "start"}`;
+          const tries = !replaying ? record(key, String(err).slice(0, 200)) : 0;
+          // One restart per baseline, from the window's start, whether the failing page is the saved cursor's or the first one: rereading
+          // can change a dead cursor's page boundary, or let a page refused at its start be skipped like any other. The walk's own start is
+          // kept as its `prior` place, so a PR created while this restart runs lands as news, not baseline.
+          // A repo GitHub can't resolve is not cured by rereading: it is marked missing and retried a pass, never restarted within one. A
+          // replay that finds it missing keeps the baseline done (the page stays for later), so live reads don't stop.
+          if (goneRepo(err)) { gone.add(r.full); if (replaying) walk.done = true; break; }
+          if (!replaying && !walk.restarted && (!!walk.after || rejectedCursor(err) || tries >= UNREAD_TRIES)) {
             walk.restarted = true;
-            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a saved pull request page can't be read; reading the window from its start");
+            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read; reading the window from its start");
+            delete walk.unread?.[key]; // the refused cursor is never read again, so it must not drive a retry either
             walk.after = null;
-            if (pageKey) delete walk.unread?.[pageKey]; // the dead cursor is never read again, so it must not drive a retry either
             (s.prior ??= {}).prs ??= walk.began ?? walk.from;
             await save(r);
             continue;
@@ -1011,18 +1016,21 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A page that still fails after the restart is not made readable by rereading it: looping on it would park the repo for
           // good (the page's boundary never changes). It is recorded and kept for a later replay, and the walk finishes so the repo
           // can baseline; the replay reads it and everything after it once its wait has passed.
-          if (walk.after && !replaying && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+          if (!replaying && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
             log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read after its tries; recorded and replayed later");
-            (walk.replay ??= {})[pageKey!] = { after: walk.after, at: iso(now), history: true };
-            if (pageKey) delete walk.unread?.[pageKey];
+            (walk.replay ??= {})[key] = { after: walk.after ?? null, at: iso(now), history: true };
+            delete walk.unread?.[key];
             walk.done = true;
             walk.live ??= walk.began;
             await save(r);
             break;
           }
-          // A replay that fails again restarts its own wait, so the passes in between read the newest page instead of this one.
+          // A replay that fails again restarts its own wait, so the passes in between read the newest page instead of this one. A cursor
+          // GitHub rejects needs no waiting either: rereading from the baseline's start can change the page boundary, so it does now.
           if (replaying) {
-            if (replayKey && walk.replay?.[replayKey]) walk.replay[replayKey] = { ...walk.replay[replayKey]!, at: iso(now) };
+            const entry = replayKey ? walk.replay?.[replayKey] : undefined;
+            if (entry && rejectedCursor(err)) { walk.after = null; delete walk.replay![replayKey!]; await save(r); continue; }
+            if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
             // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
             // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
             walk.done = true;
@@ -1030,7 +1038,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // Not resolving now can't be cured by rereading this page: recorded for the caller, which keeps a baseline and marks the
           // repo missing (so it doesn't count as fetched) until a read succeeds. It must not leave the pass unfinished: a repo the
           // listing still shows would otherwise hold every pass open for as long as it stays unreadable.
-          if (goneRepo(err)) { gone.add(r.full); break; }
           cut = true; // the page is read again next pass, so this pass isn't finished
           break;
         }
@@ -1127,9 +1134,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         } catch (err) {
           if (limited(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a repo's recent pull requests couldn't be read");
+          if (goneRepo(err)) gone.add(r.full); // the caller marks it missing; it must not keep every pass unfinished as well
         }
         if (whole && !skippedAny) s.prs.live = started;
-        else cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
+        // A repo GitHub can't resolve is marked missing by the caller (retried a pass), not left holding every pass open.
+        else if (!gone.has(r.full)) cut = true; // a skipped null node or an unfinished page: the live window keeps reaching it
       }
     }
     // 6. The details walk: comments, threads, files and the later timeline kinds of PRs read before they were part of a PR read. Charged to the hourly allowance.

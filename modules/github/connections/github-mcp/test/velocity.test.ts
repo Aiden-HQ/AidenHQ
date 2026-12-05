@@ -1359,7 +1359,7 @@ it("velocity: a restart reads the baseline once, and a page refused after it is 
   for (const at of [0, 900_000, 1_800_000, 2_700_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.prs.done).toBe(true); // the walk finished instead of restarting on the same page forever
-  expect(s.prs.replay["after:cur2"]).toMatchObject({ after: "cur2" }); // the refused page is kept to replay later
+  expect(s.prs.replay["page:cur2"]).toMatchObject({ after: "cur2" }); // the refused page is kept to replay later
   // One try each pass while it is recorded (twice a pass for the restart page), then walked past: the passes go 2, 4, 6 then the
   // replay's own one; no pass after that pays for it again.
   expect(refused).toBe(7);
@@ -1436,4 +1436,61 @@ it("velocity: a repo found missing after it had baselined has its scope marker c
   };
   await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
   expect(scopes.get("velocity:o/a")!.baselined).toBe(false); // cleared along with the coverage row's baselined=false
+});
+
+it("velocity: a first PR page refused on every pass restarts once and is then replayed, instead of leaving the pass unfinished forever", async () => {
+  const { store, scopes } = fake();
+  // Nothing saved (`after` is null) and the very first page is refused every pass: without a failure count at the start position the
+  // walk could never take either branch and every pass would end unfinished.
+  const g = github({ walk: () => { throw new Error("a refused first page"); } });
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    refused++;
+    return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000, 2_700_000, 3_600_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // it finished by walking past the page instead of retrying it forever
+  expect(s.prs.replay["page:start"]).toMatchObject({ after: null }); // and keeps it to replay
+  expect(pass).toMatchObject({ fetched: 1 });
+  expect(refused).toBeLessThan(10); // bounded, not once per pass forever
+});
+
+it("velocity: a replay whose saved cursor GitHub rejects rereads from the baseline start instead of retrying the dead one", async () => {
+  const { store, scopes } = fake();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", replay: { "page:dead": { after: "dead", at: "2026-11-21T02:00:00Z", history: true } } },
+    commits: { through: "2026-11-21T09:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" }, checked: "2026-11-21T10:00:00Z",
+  }) });
+  let dead = 0;
+  const g = github({ walk: (after) => ({ pageInfo: { hasNextPage: false }, nodes: after ? [pr(2, "2026-11-10T00:00:00Z")] : [pr(1, "2026-11-21T00:00:00Z")] }) });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"dead"')) { dead++; return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "pullRequests", "pageInfo"], message: "`dead` does not appear to be a valid cursor." }] }; }
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(dead).toBe(1); // the dead replay cursor was tried once, not kept
+  expect(s.prs.replay).toBeUndefined(); // reread from the start read the rest, so the replay is done
+});
+
+it("velocity: a coverage-only owner's recent-PR walk that finds the repo missing marks it missing instead of leaving the pass open", async () => {
+  const { store, scopes } = fake();
+  const base = github({});
+  await syncVelocity(store, base.gh, "o", { now: NOW });
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) return { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'o/a'." }] };
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000, pass });
+  expect(pass.finished).toBe(true); // the missing repo doesn't keep every pass unfinished
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBe(1);
 });
