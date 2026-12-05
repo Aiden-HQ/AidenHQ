@@ -482,7 +482,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // until something else makes it due. A repo with nothing in the warehouse is reopened once too, then stamped and left alone.
   {
     // The two parts are judged separately: a PR baseline kept for replay must not stop the commits part from being checked (and stamped).
-    const maybePrs = (s: State) => !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length && !Object.keys(s.prs.unread ?? {}).length;
+    // Individual unread items are not a reason to skip the reopen: they clear on a later pass, after `save` has already stamped this place
+    // with `WALK_REV`, so the missing PRs would never be re-read. The retry runs first; the replay then lands the rest of the window.
+    const maybePrs = (s: State) => !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length;
     const maybeCommits = (s: State) => !!s.commits?.through && !s.commits.unread?.["page:start"];
     const stale = repos.filter((r) => {
       const s = states.get(r.full)!;
@@ -1307,7 +1309,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const entry = replayKey ? walk.replay?.[replayKey] : undefined;
             // A rejected cursor is replayed from the baseline's start: the entry moves with it, so a reread cut short (a deadline or a
             // transient error) still leaves the gap recorded for the next pass.
-            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; delete walk.replay![replayKey!]; await save(r); continue; }
+            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; if (replayKey !== "page:start") delete walk.replay![replayKey!]; await save(r); continue; }
             if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
             // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
             // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
@@ -1344,7 +1346,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
           if (unread && outcome === "ok") record(String(n.number), unread.text);
         }
-        if (replay) { await save(r); break; } // the same page is read again next pass
+        // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
+        // writing a PR updated since the original baseline as history instead of news.
+        if (replay) { if (replaying) walk.done = true; await save(r); break; }
         const last = `page:${walk.after ?? "start"}`;
         // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
         if (!skipped) {
