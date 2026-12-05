@@ -34,6 +34,7 @@ import { oldShape, validate as validateShip } from "../modules/ship/service/src/
 import { parseRepos } from "../kernel/sdk/src/maintained-repos.ts";
 import { KINDS as CHECK_KINDS } from "../kernel/src/checkjobs.ts";
 import { KERNEL_KINDS, KERNEL_ROLES, repoKey } from "../kernel/src/kinds.ts";
+import { takesSecurityPrs } from "../kernel/src/security-prs.ts";
 import { teamProblems, weightsOf } from "../kernel/src/team-routing.ts";
 import { gatesAny, readConfig as readCodeReview } from "../modules/code-review/service/src/config.ts";
 
@@ -1655,8 +1656,16 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   if (graders.length > 1) fail(`modules ${graders.join(", ")} all request kernel.grader: one grading module at a time`);
   for (const n of graders) if (!(enabledDefs[n]?.checks ?? []).some((c: Obj) => c.at === "task.rubric")) fail(`module ${n}: kernel.grader needs a rubric check (checks: at: task.rubric)`);
   paperclip.apps = appPrincipals(apps, paperclip, runtimeConnection);
+  // The security scan's scope (ops/security-sbom.sh): the product's own targets are scanned only where security work may open PRs on the product repo (the kernel's rule), since elsewhere their fixes arrive by upgrading.
+  // What the instance runs from its own or another publisher's source (a non-official module's services, any app but a product module's) stays scanned.
+  const ownModule = (m: unknown) => typeof m === "string" && all.get(m)?.tier !== "official";
+  const securityScope = {
+    scan_product: takesSecurityPrs(String(settings.product_repo ?? ""), securityPrs, [fleetOrg, ...(enabled.includes("codehost-local") ? ["local"] : [])].filter(Boolean)),
+    own_services: Object.keys(serviceModule).filter((k) => ownModule(serviceModule[k].module)).sort(),
+    product_apps: apps.filter((a) => a.module != null && !ownModule(a.module)).map((a) => String(a.name)).sort(),
+  };
   const secretPatterns = Object.fromEntries([...all.values()].flatMap((m) => [m.def.secrets?.provided ?? []].flat().filter((p: Obj) => p?.setup?.pattern).map((p: Obj) => [p.name, p.setup.pattern])));
-  return { secretPatterns, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
+  return { secretPatterns, securityScope, bundleState: { seen: bundle, adopted: [...adopted] }, paperclip, faces, computersMax: settings.computers_max, checkComputersMax: CHECK_COMPUTERS_MAX, apps: { apps }, points, compose, catalog, warnings, optionalSecrets, askedSecrets: setup.map((f) => f.secret), generatedSecrets, dataDirs, stateDirs, stateFiles, localBuilds: { builder: builderOf((k) => process.env[k]), builds: localBuilds }, dataModules, gateway, jobcaps, engines, providers, connections, writes, checks, kernelModules, exposure: settings.exposure, edge: edge && { gate: edge.gate, cloudflared: edge.cloudflared } };
 }
 
 /** settings.code_review through code review's own parser (config.ts readConfig): the repos it gates (a tier with a mandatory combo),

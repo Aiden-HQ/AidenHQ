@@ -18,7 +18,7 @@ const NOT_LINUX = process.platform !== "linux" && "ops/security-sbom.sh needs ba
 const here = dirname(fileURLToPath(import.meta.url));
 const script = join(here, "../../ops/security-sbom.sh");
 
-type Container = { id: string; image: string; config: string; label?: string; descriptor?: unknown };
+type Container = { id: string; image: string; config: string; label?: string; project?: string; service?: string; computer?: string; descriptor?: unknown };
 type Tag = { id: string; pin: string };
 
 // The fake daemon, driven by the files named in the environment: containers (id, .Image, .Config.Image, compose label,
@@ -38,7 +38,7 @@ case "$1" in
     for bad in @@{INSPECT_FAILS:-}; do [ "$bad" = "$4" ] && { echo "Error response from daemon: cannot inspect $4: EOF" >&2; exit 1; }; done
     row="$(awk -F '\t' -v id="$4" '$1 == id { print; exit }' "$CONTAINERS")"
     [ -n "$row" ] || { echo "Error: No such container: $4" >&2; exit 1; }
-    if [[ "$3" == *ImageManifestDescriptor* ]]; then printf '%s\n' "$row" | tr '\t' ' '; else printf '%s\n' "$row" | cut -f1-4 | tr '\t' ' '; fi ;;
+    if [[ "$3" == *ImageManifestDescriptor* ]]; then printf '%s\n' "$row" | tr '\t' ' '; else printf '%s\n' "$row" | cut -f1-7 | tr '\t' ' '; fi ;;
   image)
     if [ "$2" = ls ]; then cut -f1 "$TAGS"; exit 0; fi
     if [ "$2" = save ]; then
@@ -102,12 +102,13 @@ exit 0
  * The script against the given running containers, a throwaway data dir and a logging `docker`. \`tags\` maps a reference
  * to the top-level image id and the platform manifest it names now; \`held\` lists the image ids the daemon still holds
  * (default: every container's \`.Image\` and every tag's id); \`computers\` is config/computers.json's \`images\` (undefined: the
- * first container's tag, null: no file).
+ * first container's tag, null: no file); \`scope\` is config/security-scope.json (default: the product in scope).
  */
 async function run(env: Record<string, string> = {}, {
   containers = [{ id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }] as Container[],
   tags = { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" } } as Record<string, Tag>,
   computers = undefined as Record<string, string> | null | undefined,
+  scope = { scan_product: true, own_services: [], product_apps: [] } as { scan_product: boolean; own_services: string[]; product_apps: string[] },
   held = undefined as string[] | undefined,
   inspectErrors = {} as Record<string, string>,
   seed = undefined as ((data: string) => void) | undefined,
@@ -132,7 +133,7 @@ async function run(env: Record<string, string> = {}, {
   writeFileSync(join(dir, "bin/gzip"), "#!/usr/bin/env bash\n[ -n \"$FAKE_ARCHIVE_KB\" ] || exec /usr/bin/gzip \"$@\"\nlimit=\"$(ulimit -f 2>/dev/null || echo unlimited)\"\nprintf 'x'\nif [ \"$limit\" != unlimited ] && [ $((limit * 512)) -lt $((FAKE_ARCHIVE_KB * 1024)) ]; then echo 'gzip: stdout: No space left on device' >&2; exit 1; fi\n");
   for (const f of ["stat", "df", "du", "docker", "gzip"]) chmodSync(join(dir, "bin", f), 0o755);
   const files = { containers: join(dir, "containers"), tags: join(dir, "tags"), held: join(dir, "held"), errs: join(dir, "inspect-errors") };
-  writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
+  writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", c.project ?? "aidenhq", c.service ?? "board", c.computer ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
   writeFileSync(files.tags, Object.entries(tags).map(([ref, t]) => `${ref}\t${t.id}\t${t.pin}`).join("\n") + "\n");
   writeFileSync(files.held, (held ?? [...containers.map((c) => c.image), ...Object.values(tags).map((t) => t.id)]).join("\n") + "\n");
   writeFileSync(files.errs, Object.entries(inspectErrors).map(([ref, e]) => `${ref}\t${e}`).join("\n") + "\n");
@@ -142,6 +143,7 @@ async function run(env: Record<string, string> = {}, {
   const computersFile = join(checkout, "config/computers.json");
   if (computers === null) rmSync(computersFile, { force: true });
   else writeFileSync(computersFile, JSON.stringify(computers === undefined ? { images: containers.length ? { image: containers[0]!.config } : {} } : { images: computers }));
+  writeFileSync(join(checkout, "config/security-scope.json"), JSON.stringify(scope));
   const calls = join(dir, "calls");
   const data = join(dir, "data");
   mkdirSync(data, { recursive: true });
@@ -220,6 +222,41 @@ test("security-sbom: each image is scanned by its id on the platform it runs, ke
   assert.match(syft(calls, "image:aidenhq/board:local").line, / scan docker-archive:\/image\.tar /);
   assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes("docker.sock")), "the Docker socket is never handed to syft");
   assert.ok(complete, "every running and configured image has a row, so the batch says its inventory is complete");
+});
+
+test("security-sbom: with the product out of scope its targets are lines with the reason; the install's own are scanned", { skip: NOT_LINUX }, async () => {
+  const amd64 = { architecture: "amd64", os: "linux" };
+  const { status, out, targets, calls, complete } = await run({}, {
+    containers: [
+      { id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: amd64 } },
+      { id: "c2", image: "sha256:idx2", config: "aidenhq/mine-svc:local", service: "mine-svc", descriptor: { digest: "sha256:man2", platform: amd64 } },
+      { id: "c3", image: "sha256:idx3", config: "app-velocity/app", project: "app-velocity", service: "app", descriptor: { digest: "sha256:man3", platform: amd64 } },
+      { id: "c6", image: "sha256:idx6", config: "app-warehouse/postgres", project: "app-warehouse", service: "postgres", descriptor: { digest: "sha256:man6", platform: amd64 } },
+      // An agent computer (the launcher's label) runs the product's image; a container started by hand is the host's own.
+      { id: "c4", image: "sha256:idxe", config: "aidenhq/computer-engineer:h2", project: "-", service: "-", computer: "1", descriptor: { digest: "sha256:mane", platform: amd64 } },
+      { id: "c5", image: "sha256:idx5", config: "acme/tool:1", project: "-", service: "-", descriptor: { digest: "sha256:man5", platform: amd64 } },
+    ],
+    tags: {
+      "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" },
+      "aidenhq/mine-svc:local": { id: "sha256:idx2", pin: "sha256:man2" },
+      "app-velocity/app": { id: "sha256:idx3", pin: "sha256:man3" },
+      "app-warehouse/postgres": { id: "sha256:idx6", pin: "sha256:man6" },
+      "aidenhq/computer-engineer:h2": { id: "sha256:idxe", pin: "sha256:mane" },
+      "acme/tool:1": { id: "sha256:idx5", pin: "sha256:man5" },
+      "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" },
+    },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    scope: { scan_product: false, own_services: ["mine-svc"], product_apps: ["warehouse"] },
+  });
+  assert.equal(status, 0, out);
+  const row = (t: string) => targets.find((r) => r[0] === t);
+  for (const t of ["image:aidenhq/board:local", "image:aidenhq/computer-browser:h1", "image:aidenhq/computer-engineer:h2", "image:app-warehouse/postgres", "repo:product"]) {
+    assert.match(row(t)?.[4] ?? "", /^product: /, `${t} is out of scope:\n${rows(targets)}`);
+    assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes(`--source-name ${t} `)), `${t} was scanned`);
+  }
+  for (const t of ["image:aidenhq/mine-svc:local", "image:app-velocity/app", "image:acme/tool:1", "host"]) assert.ok(row(t) && row(t)![1] !== "-", `${t} has a scan:\n${rows(targets)}`);
+  assert.ok(syft(calls, "host").excludes.includes("./opt/aidenhq/kernel/**"), "the kernel exports are the product's");
+  assert.ok(complete, "an out-of-scope image still counts as listed");
 });
 
 test("security-sbom: a pruned image record is scanned from the container's own filesystem; an inspect that never answered is a line", { skip: NOT_LINUX }, async () => {

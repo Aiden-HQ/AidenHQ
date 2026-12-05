@@ -27,9 +27,13 @@
 #   repo:instance   the instance checkout
 #   app:<name>      each app's deployed source (data/apps/.platform/<name>/src, what apps-mcp checked out); a checkout
 #                   that resolves anywhere else is a line saying so, never a scan of another tree under the app's name
+# The product's own targets (repo:product, the kernel exports under /opt/aidenhq/kernel, the images and apps of the product's
+# modules and the agent computers) are scanned only when config/security-scope.json's scan_product is true (compile: security
+# work may open PRs on the product repo). Otherwise each is a line with the reason in a fifth column, never a scan: only the
+# product repo's owner can fix them, and this instance gets those fixes by upgrading.
 # It runs here, not in the scanner, because these need the Docker socket and the host's root filesystem, which the
-# long-running scanner never gets. Output: <data>/modules/security/sbom/current/targets.tsv (target, file, error, commit)
-# and one syft-json per target; the scanner (read-only mount) matches a new batch within the hour. commit is the checkout's
+# long-running scanner never gets. Output: <data>/modules/security/sbom/current/targets.tsv (target, file, error, commit,
+# out-of-scope reason) and one syft-json per target; the scanner (read-only mount) matches a new batch within the hour. commit is the checkout's
 # git HEAD for repo:product, repo:instance and an app: checkout that is a repo of its own (empty otherwise, because an app
 # checkout sits inside this one and git would answer with the product's HEAD). One target failing is a line with its error,
 # never the batch.
@@ -225,12 +229,34 @@ fail() { # <target> <error>: a target that never reached syft is a line with its
 }
 
 inst="${AIDENHQ_INSTANCE_DIR:-}"
+scope="${AIDENHQ_CONFIG_DIR:-config}/security-scope.json"
+jq -e '(.scan_product | type) == "boolean" and (.own_services | type) == "array" and (.product_apps | type) == "array"' "$scope" >/dev/null 2>&1 \
+  || keep_previous "config/security-scope.json is missing or unreadable"
+scan_product="$(jq -r .scan_product "$scope")"
+declare -A own_service=() product_app=()
+while IFS= read -r x; do [ -n "$x" ] && own_service[$x]=1; done < <(jq -r '.own_services[]' "$scope")
+while IFS= read -r x; do [ -n "$x" ] && product_app[$x]=1; done < <(jq -r '.product_apps[]' "$scope")
+stack="${COMPOSE_PROJECT_NAME:-aidenhq}" # as ops/compose-recreate.sh names the stack
+out_of_scope() { # <target>: a product target this instance does not scan
+  printf '%s\t-\t\t\t%s\n' "$1" "product: shipped by the product, whose fixes this instance gets by upgrading (it opens no security PRs on the product repo)" >> "$next/targets.tsv"
+}
+# Whether a container runs the product's own code: an agent computer (the launcher's label: the product's computer images), a
+# product module's service in the stack, or a product module's app. Anything else is the host's own.
+product_container() { # <compose project> <compose service> <aidenhq.computer label>
+  [ "$3" = 1 ] && return 0
+  case "$1" in
+    "$stack") [ -z "${own_service[$2]:-}" ] ;;
+    app-*) [ -n "${product_app[${1#app-}]:-}" ] ;;
+    *) return 1 ;;
+  esac
+}
 # What the host target leaves out. The scan root is /, and syft resolves a directory scan's patterns against it: a
 # pattern is relative (`./home/**`), never `/home/**`. The homes hold checkouts, task worktrees and tool caches, whose
 # lockfiles and binaries belong to other projects' dependency trees rather than to this host, and no apt upgrade or
 # ops/vm/pins.json clears one: the host target is what the operator remediates. /usr, /opt, /etc and /var/lib/dpkg stay
 # in it. A checkout that should be watched later gets its own target, not a place back in here. The kernel exports under
-# /opt/aidenhq/kernel are the product's own copies: the writers prune them, they are not excluded here.
+# /opt/aidenhq/kernel are the product's own copies: the writers prune them, and they are excluded only with the product out of
+# scope.
 HOST_EXCLUDES=(
   './home/**' './root/**'
   './proc/**' './sys/**' './dev/**' './run/**' './tmp/**'
@@ -242,6 +268,7 @@ HOST_EXCLUDES=(
 host_excludes=("${HOST_EXCLUDES[@]}" "./${PWD#/}/**" "./${out#/}/**" '**/node_modules/**')
 case "$exportdir" in "$PWD"/*) : ;; /*) host_excludes+=("./${exportdir#/}/**") ;; esac
 [ -n "$inst" ] && host_excludes+=("./${inst#/}/**")
+[ "$scan_product" = true ] || host_excludes+=('./opt/aidenhq/kernel/**')
 host_args=()
 for p in "${host_excludes[@]}"; do host_args+=(--exclude "$p"); done
 # --- The image survey, under the apply lock ---
@@ -291,8 +318,8 @@ listing="$(dk ps -q 2>&1)" || keep_previous "could not enumerate containers (${l
 # index, and the descriptor names the platform manifest (os/arch[/variant] and digest) this container was created from.
 # It is the last field, because a label is optional (`-` when absent) and a compact JSON value holds no space. A daemon
 # that predates the field fails the template, and its containers are read without one (the server platform then).
-fmt_full='{{.Id}} {{.Image}} {{.Config.Image}} {{with index .Config.Labels "com.docker.compose.image"}}{{.}}{{else}}-{{end}} {{json .ImageManifestDescriptor}}'
-fmt_old='{{.Id}} {{.Image}} {{.Config.Image}} {{with index .Config.Labels "com.docker.compose.image"}}{{.}}{{else}}-{{end}}'
+fmt_old='{{.Id}} {{.Image}} {{.Config.Image}} {{with index .Config.Labels "com.docker.compose.image"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.project"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "com.docker.compose.service"}}{{.}}{{else}}-{{end}} {{with index .Config.Labels "aidenhq.computer"}}{{.}}{{else}}-{{end}}'
+fmt_full="$fmt_old {{json .ImageManifestDescriptor}}"
 rows=""; missing=()
 for cid in $listing; do
   if row="$(dk inspect -f "$fmt_full" "$cid" 2>/dev/null)"; then rows+="$row"$'\n'
@@ -309,8 +336,8 @@ fi
 # One unit per image *variant*: two containers can run one multi-platform index on different platforms (an amd64 service and
 # an emulated arm64 one), and they are different packages. A unit is its image plus the platform manifest it runs.
 units=(); nodesc=0
-declare -A u_image=() u_plat=() u_label=() u_tag=() u_pin=() u_cid=() u_scan=() u_conf=() unit_seen=()
-while read -r cid image config label desc; do
+declare -A u_image=() u_plat=() u_label=() u_tag=() u_pin=() u_cid=() u_scan=() u_conf=() u_product=() unit_seen=()
+while read -r cid image config label project service computer desc; do
   [ -n "$cid" ] || continue
   [ "$label" = - ] && label=""
   case "$config" in *anchore/syft*) continue ;; esac
@@ -321,11 +348,13 @@ while read -r cid image config label desc; do
   if [ -z "${unit_seen[$unit]:-}" ]; then
     unit_seen[$unit]=1; units+=("$unit")
     u_image[$unit]="$image"; u_plat[$unit]="$plat"; u_label[$unit]="$label"; u_tag[$unit]=""; u_pin[$unit]="$man"
-    u_cid[$unit]="$cid"; u_scan[$unit]="$image"
+    u_cid[$unit]="$cid"; u_scan[$unit]="$image"; u_product[$unit]=1
   else
     # Two replicas of one image variant: if the image is gone, both filesystems are in production and each is scanned.
     [[ " ${u_cid[$unit]} " == *" $cid "* ]] || u_cid[$unit]+=" $cid"
   fi
+  # A variant is the product's only while every container running it is.
+  product_container "$project" "$service" "$computer" || u_product[$unit]=0
   # The configured tag counts as this variant's name only while it names what runs, read once on the variant's platform. The
   # container's descriptor is the authority; the compose label and then the container's own id answer for a daemon that
   # reports none. A tag that matches none must not take the running variant's findings under the tag's target.
@@ -348,7 +377,7 @@ while IFS= read -r tag; do
   tag_seen[$tag]=1
   unit="$tag|$platform|-"
   units+=("$unit")
-  u_image[$unit]=""; u_plat[$unit]="$platform"; u_label[$unit]=""; u_tag[$unit]="$tag"; u_conf[$unit]=1
+  u_image[$unit]=""; u_plat[$unit]="$platform"; u_label[$unit]=""; u_tag[$unit]="$tag"; u_conf[$unit]=1; u_product[$unit]=1
   u_cid[$unit]=""
   # Resolved once: the id is what is scanned, and the pin that dedupes is read from that same id, so a pull retagging the
   # image in between cannot leave the pin and the scan naming different images.
@@ -373,6 +402,9 @@ done
 # The plan: one row per image variant (the same image on the same platform is inventoried once, container units first so a
 # configured tag naming what a container runs is that container's row), each either scanned by id or recorded as a line.
 planned_keys=(); q_key=(); q_mode=(); q_ref=(); q_plat=()
+# A platform manifest any in-scope unit runs stays scanned, whichever unit the dedupe below keeps.
+declare -A in_scope=()
+for unit in "${units[@]}"; do [ -z "${u_pin[$unit]}" ] || [ "${u_product[$unit]}" = 1 ] || in_scope["${u_plat[$unit]}|${u_pin[$unit]}"]=1; done
 declare -A unit_done=()
 for unit in "${units[@]}"; do
   plat="${u_plat[$unit]}"; pin="${u_pin[$unit]}"; image="${u_image[$unit]}"
@@ -393,6 +425,7 @@ for unit in "${units[@]}"; do
   if [ "$plat" = "$platform" ]; then key="${alias:-${u_tag[$unit]:-$image}}"
   else key="${alias:-${u_tag[$unit]:-${pin:-$image}}}@$plat"; fi
   planned_keys+=("image:$key")
+  if [ "$scan_product" != true ] && [ "${u_product[$unit]}" = 1 ] && [ -z "${in_scope["$plat|$pin"]:-}" ]; then out_of_scope "image:$key"; continue; fi
   if [ -n "${u_conf[$unit]:-}" ] && { [ -z "$pin" ] || [ -z "${u_scan[$unit]}" ]; }; then
     fail "image:$key" "no local image is tagged ${u_tag[$unit]}"; continue
   fi
@@ -539,7 +572,11 @@ for i in "${!q_key[@]}"; do
   want_plat=""
 done
 discard_tree "$exportdir"
-scan repo:product "$(git -C "$PWD" rev-parse HEAD 2>/dev/null || true)" -v "$PWD:/src:ro" -- dir:/src --exclude './data/**' --exclude './.git/**' --exclude '**/node_modules/**'
+if [ "$scan_product" = true ]; then
+  scan repo:product "$(git -C "$PWD" rev-parse HEAD 2>/dev/null || true)" -v "$PWD:/src:ro" -- dir:/src --exclude './data/**' --exclude './.git/**' --exclude '**/node_modules/**'
+else
+  out_of_scope repo:product
+fi
 if [ -n "$inst" ]; then scan repo:instance "$(git -C "$inst" rev-parse HEAD 2>/dev/null || true)" -v "$inst:/src:ro" -- dir:/src --exclude './.git/**' --exclude '**/node_modules/**'; fi
 apps="$PWD/data/apps/.platform"
 # The expected checkout is anchored above data/apps, at this checkout: resolving data/apps too would make a redirected
@@ -551,6 +588,7 @@ for src in "$apps"/*/src; do
   # realpath below is what says so.
   [ -e "$src" ] || [ -L "$src" ] || continue
   app="$(basename "$(dirname "$src")")"
+  if [ "$scan_product" != true ] && [ -n "${product_app[$app]:-}" ]; then out_of_scope "app:$app"; continue; fi
   # Docker resolves symlinks in a bind source, so a checkout that is (or holds) a link into another tree would scan that
   # tree while its rows still name this app, and the findings would read as the app's. The scan root has to be the app's
   # own checkout: one that resolves anywhere else is a line naming both paths, and no syft run that could misread it.
@@ -604,4 +642,4 @@ fi
 [ "$images_complete" = 1 ] && : > "$next/images.complete"
 mv "$next" "$out/current"
 discard_tree "$out/prev" "$held"; discard_tree "$work" "$exportdir"
-echo "security-sbom: $(wc -l < "$out/current/targets.tsv") targets, $(grep -c $'\t-\t' "$out/current/targets.tsv" || true) failed"
+echo "security-sbom: $(wc -l < "$out/current/targets.tsv") targets, $(awk -F '\t' '$2 == "-" && $5 == ""' "$out/current/targets.tsv" | wc -l) failed"

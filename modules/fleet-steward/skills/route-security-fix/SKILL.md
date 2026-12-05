@@ -6,7 +6,9 @@ description: "Routes a `security`-labelled task from the security agent (`securi
 # Routing a security fix
 
 - **"Nothing to do"** (brief names a fallback): a `report`, never a `pr`. Check the brief holds the parked answer (floors and
-  scan rows, upstream's state with sources and date, the reopening signal); missing: comment for the security agent (`security-watch`); else close with one line.
+  scan rows, upstream's state with sources and date, the reopening signal); missing: comment for the security agent (`security-watch`).
+  Else the security agent holds the re-check (its handbook, step 5): `task_create` with `assignee: security-watch`, marker
+  `security:parked:<target>` (an `@` in the target written as `/`), the parked answer as its description, then close with one line naming it.
 - **Product or instance change** (product repo, `modules/`, an image or version bump in compose or the registry):
   `task_delegate` to the Engineer, `deliverable` `pr` with the repo, exact change and done condition. An image's rubric:
   "`image-scan` ran to completion (not skipped) on the PR's head and reports no fixable high or critical CVE" (advisory, always
