@@ -1792,16 +1792,25 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
+    // The first look is the feed pass's (the watch list and every repo's whole read): a tick before it, or while it is in flight,
+    // reconciles nothing, exactly as when the feed was this tick's first statement. A failed first pass is asked again next tick.
+    if (after === undefined) {
+      if (!feeding) await feedTick();
+      if (after === undefined) return;
+    }
     // The feed may have admitted a fleet repo or queued a bootstrap since the last tick.
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
+    // Take the entry out before reading the repo, so a resync the feed adds while the read runs survives and is done next tick.
     for (const r of [...boot]) {
       const cfg = repos.get(r);
       if (!cfg) { boot.delete(r); continue; }
-      try { await bootstrap(cfg); boot.delete(r); errors.delete(r); } catch (e) { said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
+      boot.delete(r);
+      try { await bootstrap(cfg); errors.delete(r); } catch (e) { boot.add(r); said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
     }
     // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
     for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
-      const cfg = repos.get(x.repo), c = JSON.parse(x.json) as PrComment;
+      // The feed may have admitted the repo since the map was built: its live entry, never "unwatched", decides a command's fate.
+      const cfg = repos.get(x.repo) ?? d.config().repos.find((e) => e.repo === x.repo), c = JSON.parse(x.json) as PrComment;
       if (cfg && boot.has(cfg.repo)) continue;
       // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
       // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
