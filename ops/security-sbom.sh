@@ -12,8 +12,17 @@
 #                   filesystem instead: `docker export`, extracted privately, scanned as a directory under the same
 #                   target; its commit column names the container (a scan of the container, not proof about the image).
 #                   A target starts only with 30 GB free (AIDENHQ_SBOM_MIN_FREE_GB can raise that, never lower it); below it
-#                   it is a skipped line. An image nothing can read is a line saying so, never a silent gap. Without a readable
-#                   config/computers.json the pass publishes no batch: a missing configured image must not read as complete
+#                   it is a skipped line. The floor counts what this pass reclaims: the batch in current/ becomes prev/ at the
+#                   end of the pass, so its size is room this pass will have, and it is reclaimed lazily, only when a target
+#                   needs it, so a full disk's next pass scans instead of skipping every target and then deleting the good batch.
+#                   Reclaiming really frees the room (the batch is archived at held and its current/ tree removed), not a rename
+#                   on the same filesystem, which would free no blocks, and the archive write is bounded by the free space left
+#                   above a 1 GB reserve, so a reclaim never fills the disk it is trying to make room on. A pass where no target
+#                   scanned keeps the previous batch
+#                   rather than swapping an error-only one in, even when it had to reclaim that batch's room first (it is
+#                   archived, not deleted, until a target scans). An image
+#                   nothing can read is a line saying so, never a silent gap. Without a readable config/computers.json the pass
+#                   publishes no batch: a missing configured image must not read as complete
 #   repo:product    this checkout (lockfiles; not data/, node_modules or .git)
 #   repo:instance   the instance checkout
 #   app:<name>      each app's deployed source (data/apps/.platform/<name>/src, what apps-mcp checked out); a checkout
@@ -51,11 +60,15 @@ flock -n 9 || { echo "security-sbom: another pass holds $out/.lock; skipping thi
 pass="$(printf '%s' "$out" | sha256sum | cut -c1-12)-$$"
 next="$out/next"
 work="$out/.work"
+# The batch this pass replaces, when a target needed its room: archived here (its current/ tree is removed, so the blocks
+# are freed) until a target scans or the pass ends without a scan, so a pass that reclaims and then fails every scan keeps it
+# as the previous batch instead of deleting it.
+held="$out/held.tar.gz"
 # A container export can hold runtime data (a credential a process wrote into its own filesystem, say), so it is kept
 # outside the directory the long-running security-scanner mounts at /sbom (modules/security/module.yaml), private to this
 # user (mode 700) and removed with the pass: that service reads the finished batch only.
 exportdir="$(dirname "$out")/sbom-exports"
-discard_tree "$next" "$work" "$exportdir"
+discard_tree "$next" "$work" "$exportdir" "$held"
 mkdir -p "$next" "$work"
 mkdir -p -m 700 "$exportdir"
 chmod 700 "$exportdir"
@@ -66,6 +79,19 @@ keep_previous() { # <why>: the enumeration is not trustworthy, so the batch the 
   exec 8>&-
   discard_tree "$next" "$work" "$exportdir"
   exit 0
+}
+# A pass that reclaimed the batch it replaces and then scanned nothing keeps it: it was archived at held, and unpacking it
+# back into current/ is the previous batch, exactly as keep_previous leaves it. An archive that cannot be unpacked stays on
+# disk (the only inventory there is) with a line saying so, rather than being deleted for a batch that isn't there.
+restore_held() {
+  [ -f "$held" ] || return 0
+  discard_tree "$out/current"
+  if tar -C "$out" -xzf "$held" 2>/dev/null && [ -d "$out/current" ]; then
+    discard_tree "$held"
+  else
+    discard_tree "$out/current"
+    echo "security-sbom: could not restore the batch set aside in $held; it is kept there" >&2
+  fi
 }
 # The apply lock comes before any Docker probe: while an apply holds it, Docker may be mid-recreate and a probe that
 # fails must not abort the pass instead of reporting the normal mid-apply skip. fd 9 is this pass's own .lock above.
@@ -84,9 +110,74 @@ fi
 # The setting may raise the floor on a roomier disk, never lower it: a typo, an empty value or a 0 can't switch the guard off.
 min_free_gb=30
 if [[ "${AIDENHQ_SBOM_MIN_FREE_GB:-}" =~ ^[0-9]+$ ]] && [ "$AIDENHQ_SBOM_MIN_FREE_GB" -gt "$min_free_gb" ]; then
-  min_free_gb="$AIDENHQ_SBOM_MIN_FREE_GB"
+  # Read as decimal: a leading 0 would otherwise be octal (`040` is 32 GB, `048` not a number at all).
+  min_free_gb=$(( 10#$AIDENHQ_SBOM_MIN_FREE_GB ))
 fi
-free_gb() { df -Pk "$out" | awk 'NR == 2 { printf "%d", $4 / 1048576 }'; }
+min_free_kib=$(( min_free_gb * 1048576 ))
+# Room a target may count on: what the filesystem has free now, plus the batch this pass replaces. Only current/ is counted:
+# at a decision prev/ does not exist yet (it is removed and recreated at the end of the pass), and next/ is this pass's own
+# output, not room to spend. The size is measured at a decision, so a target that has already used room is seen against what
+# is left then.
+reclaim_kib=0; reclaim_measured=0
+free_kib() { df -Pk "$out" | awk 'NR == 2 { printf "%s", $4 }'; }
+batch_will_reclaim() {
+  [ "$reclaim_measured" = 1 ] && return 0
+  reclaim_measured=1
+  [ -d "$out/current" ] || return 0
+  local k
+  k="$(du -sk "$out/current" 2>/dev/null | awk 'NR == 1 { print $1 }')" || return 0
+  [[ "$k" =~ ^[0-9]+$ ]] && reclaim_kib="$k"
+  return 0
+}
+available_kib() { batch_will_reclaim; printf '%d' $(( $(free_kib) + reclaim_kib )); }
+# Whether this pass still has the batch it replaces to reclaim (its room not used yet).
+batch_was_reclaimable() { batch_will_reclaim; [ "$reclaim_kib" -gt 0 ]; }
+# Reclaim the room of the batch this pass replaces, and only when a target needs it: a pass that never needs it leaves the last
+# good batch in place until the end-of-pass swap. The swap copes with current/ already gone (nothing to move to prev/).
+# Reclaiming has to free the blocks, not just rename the tree (a rename on the same filesystem frees nothing, so `df` would not
+# grow and the target would still skip): the batch is archived at held and its current/ tree removed. The archive is a
+# compressed tar written straight from current/, so it needs no scratch copy; the batch's JSON shrinks several times over, so
+# the room freed is most of the batch. An archive that cannot be written leaves the batch as it was and the target a skipped
+# line (the next pass can retry).
+# The archive is not deleted: until some target scans it is the only inventory the scanner has, and a pass that then fails
+# every scan unpacks it back rather than leaving the scanner with nothing. The swap discards it once a good batch lands.
+# Writing the archive spends free space on the same filesystem before it frees any, and a reclaim runs exactly when free
+# space is below the floor, so the write is bounded: `ulimit -f` in 512-byte blocks stops it at the free space above a 1 GB
+# reserve the rest of the host keeps (Docker, the kernel DB). An archive that hits the bound is a failed reclaim: current/
+# is left exactly as it was, no partial archive is kept, and the target is a skipped line. With free space already at or
+# below the reserve, nothing is written at all.
+reclaim_batch() {
+  batch_will_reclaim
+  [ "$reclaim_kib" -gt 0 ] || return 0
+  local reserve_kib=1048576 free spare_kib
+  free="$(free_kib)"
+  [[ "$free" =~ ^[0-9]+$ ]] || return 1
+  spare_kib=$(( free - reserve_kib ))
+  [ "$spare_kib" -gt 0 ] || return 1
+  discard_tree "$held"
+  # `ulimit -f` counts 512-byte blocks, hence the spare KiB doubled.
+  if ! ( ulimit -f $(( spare_kib * 2 )) 2>/dev/null || exit 1; tar -C "$out" -cf - current 2>/dev/null | gzip -c > "$held" ); then
+    discard_tree "$held"; return 1
+  fi
+  [ -s "$held" ] || { discard_tree "$held"; return 1; }
+  discard_tree "$out/current"
+  if [ -d "$out/current" ]; then
+    # The source could not be removed: current/ is still the inventory, and the archive would only take room.
+    discard_tree "$held"
+    return 1
+  fi
+  reclaim_kib=0; reclaim_measured=1
+}
+# Whether this target has the floor plus <extra> KiB. If only the batch this pass replaces supplies it, that batch is
+# reclaimed now and the free space is read again, so the write this decision allows really has the room (reclaiming removes
+# the tree, so `df` grows; a file still open elsewhere keeps its blocks for as long as its reader does, which `du` counted
+# but `df` then can't, and a reclaim that could not free the room is the same: no room).
+has_room() { # <extra_kib>
+  local need=$(( min_free_kib + ${1:-0} ))
+  [ "$(available_kib)" -ge "$need" ] || return 1
+  [ "$(free_kib)" -ge "$need" ] || reclaim_batch || return 1
+  [ "$(free_kib)" -ge "$need" ]
+}
 # A container is this scanner's own only by its label: a name is not proof of ownership, so nothing else's is ever removed.
 scanner_container() { [ "$(docker inspect -f '{{index .Config.Labels "aidenhq.oneoff"}}' "$1" 2>/dev/null || true)" = 1 ]; }
 n=0
@@ -99,11 +190,10 @@ scan() {
   while [ "$1" != "--" ]; do mounts+=("$1"); shift; done
   shift
   n=$((n + 1))
-  local f err name avail got
+  local f err name got
   f="$(printf '%03d.json' "$n")"
-  avail="$(free_gb)"
-  if [ "$avail" -lt "$min_free_gb" ]; then
-    printf '%s\t-\t%s\t%s\n' "$target" "skipped: ${avail} GB free on $out, under the ${min_free_gb} GB floor" "$commit" >> "$next/targets.tsv"
+  if ! has_room 0; then
+    printf '%s\t-\t%s\t%s\n' "$target" "skipped: $(( $(available_kib) / 1048576 )) GB free on $out (counting the batch this pass replaces), under the ${min_free_gb} GB floor" "$commit" >> "$next/targets.tsv"
     return 0
   fi
   # syft's image has no writable /tmp for a non-root user: image layers unpack into $work (on disk, not RAM).
@@ -353,7 +443,7 @@ scan_container() { # <key> <container id>
   tolerated='Cannot mknod|Cannot create socket|Cannot create fifo|Cannot utime|Cannot change ownership|Operation not permitted|Exiting with failure status|Error exit delayed'
   # The export and the tree it unpacks to are each about the container's size, so both must fit above the floor.
   size="$(timeout 30 docker inspect --size -f '{{.SizeRootFs}}' "$cid" 2>/dev/null | tail -1 || true)"
-  if [[ "$size" =~ ^[0-9]+$ ]] && [ "$(free_gb)" -lt $(( min_free_gb + 2 * size / 1073741824 + 1 )) ]; then
+  if [[ "$size" =~ ^[0-9]+$ ]] && ! has_room $(( 2 * size / 1024 + 1048576 )); then
     fail "image:$key" "skipped: the container's $(( (size + 1073741823) / 1073741824 )) GB root filesystem does not fit above the ${min_free_gb} GB floor"; return 0
   fi
   if ! timeout 900 docker export -o "$exportdir/$cid.tar" "$cid" 2>"$errf"; then
@@ -403,13 +493,34 @@ for i in "${!q_key[@]}"; do
   # (the scan unpacks about as much again beside it), and the unpack must fit again once the archive's size is known.
   # What syft read is checked against the running platform after the scan.
   archive="$exportdir/image-$i.tar"
-  free="$(free_gb)"
-  if [ "$free" -lt "$min_free_gb" ]; then
-    fail "image:${q_key[$i]}" "skipped: ${free} GB free on $out, under the ${min_free_gb} GB floor"; continue
+  if ! has_room 0; then
+    fail "image:${q_key[$i]}" "skipped: $(( $(available_kib) / 1048576 )) GB free on $out (counting the batch this pass replaces), under the ${min_free_gb} GB floor"; continue
   fi
   save_args=(); [ "$save_plat" = 0 ] || save_args=(--platform "${q_plat[$i]}")
-  cap_kib=$(( (free - min_free_gb) * 1048576 / 2 ))
-  if ! err="$( ( ulimit -f "$cap_kib" 2>/dev/null || exit 1; exec timeout 900 docker image save "${save_args[@]}" -o "$archive" "${q_ref[$i]}" ) 2>&1 )"; then
+  # The cap is against free space, not the batch this pass replaces: the save writes now, and counting the reclaimable batch
+  # would let a save of up to half that batch take the disk below the floor. A save that the cap stops is tried once more
+  # after the batch this pass replaces is reclaimed, so an archive that only didn't fit before the reclaim still lands.
+  # The retry is keyed on the cap itself, not on an error message: `ulimit -f` stops the write at cap_kib by whichever text
+  # the writer prints (docker's Go CLI gets EFBIG and says "file too large", the shell says "File size limit exceeded"), so
+  # an archive that reached the cap and still got stopped is the one more room can help. A save that failed for another
+  # reason (the image vanished after an apply released the lock, say) is far below the cap and is not retried.
+  saved=0
+  for attempt in 1 2; do
+    cap_kib=$(( ($(free_kib) - min_free_kib) / 2 ))
+    capped=0
+    err="$( ( ulimit -f "$cap_kib" 2>/dev/null || exit 1; exec timeout 900 docker image save "${save_args[@]}" -o "$archive" "${q_ref[$i]}" ) 2>&1 )" || capped=1
+    if [ "$capped" = 0 ]; then saved=1; break; fi
+    # Only a save the cap stopped is retried, once, with the batch this pass replaces reclaimed. The cap is `ulimit -f`
+    # blocks of 512 bytes, and the writer's text differs by writer: the shell's SIGXFSZ says "File size limit exceeded",
+    # docker's Go CLI gets EFBIG and says "file too large". An archive that reached the cap and still stopped, or whose error
+    # says so, is the one more room can help; one that stopped short failed for another reason.
+    if [ "$attempt" != 1 ] || ! batch_was_reclaimable \
+        || { [ "$(stat -c %s "$archive" 2>/dev/null || echo 0)" -lt "$(( cap_kib * 512 ))" ] \
+             && ! grep -qE 'File size limit exceeded|file too large' <<< "$err"; }; then break; fi
+    discard_tree "$archive"
+    reclaim_batch || break
+  done
+  if [ "$saved" != 1 ]; then
     fail "image:${q_key[$i]}" "docker image save: ${err:-failed, or the archive outgrew the room above the ${min_free_gb} GB floor}"
     discard_tree "$archive"; continue
   fi
@@ -417,7 +528,7 @@ for i in "${!q_key[@]}"; do
   size="$(timeout 30 docker image inspect "${save_args[@]}" -f '{{.Size}}' "${q_ref[$i]}" 2>/dev/null | tail -1 || true)"
   [[ "$size" =~ ^[0-9]+$ ]] || size=$(( 4 * $(stat -c %s "$archive" 2>/dev/null || echo 0) ))
   size_gb=$(( (size + 1073741823) / 1073741824 ))
-  if [ "$(free_gb)" -lt $(( min_free_gb + size_gb )) ]; then
+  if ! has_room $(( size_gb * 1048576 )); then
     fail "image:${q_key[$i]}" "skipped: the ${size_gb} GB image does not leave room to unpack above the ${min_free_gb} GB floor"
     discard_tree "$archive"; continue
   fi
@@ -462,7 +573,14 @@ for src in "$apps"/*/src; do
   scan "app:$app" "$commit" -v "$real:/src:ro" -- dir:/src --exclude '**/node_modules/**'
 done
 
-# Swap the finished batch in (the scanner reads current/; a scan mid-swap skips a target until next time).
+# Swap the finished batch in (the scanner reads current/; a scan mid-swap skips a target until next time). A pass where no
+# target scanned is not an inventory: swapping it would retire the last good batch for an error-only one, so it keeps the
+# previous batch (as keep_previous does). A target that needed room may already have moved current/ aside; that batch is put
+# back first, so the pass that scanned nothing still leaves the last good batch the scanner read in place.
+if ! awk -F '\t' '$2 != "-" { found = 1 } END { exit !found }' "$next/targets.tsv"; then
+  restore_held
+  keep_previous "no target scanned"
+fi
 rm -rf "$out/prev"
 [ -d "$out/current" ] && mv "$out/current" "$out/prev"
 # The marker the scanner needs before it may retire an image target absent from this batch: every image the survey made a
@@ -485,5 +603,5 @@ else
 fi
 [ "$images_complete" = 1 ] && : > "$next/images.complete"
 mv "$next" "$out/current"
-discard_tree "$out/prev"; discard_tree "$work" "$exportdir"
+discard_tree "$out/prev" "$held"; discard_tree "$work" "$exportdir"
 echo "security-sbom: $(wc -l < "$out/current/targets.tsv") targets, $(grep -c $'\t-\t' "$out/current/targets.tsv" || true) failed"

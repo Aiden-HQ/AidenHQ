@@ -26,6 +26,8 @@ type Tag = { id: string; pin: string };
 // inspect errors. Every `run` and `export` is logged, and a syft run writes the syft-json a real one would (its platform).
 const FAKE_DOCKER = String.raw`#!/usr/bin/env bash
 case "$1" in run|export) printf '%s\n' "$*" >> "$CALLS" ;; esac
+# With FAKE_UP, a scan is recorded as having seen that path still there.
+[ "$1" = run ] && [ -n "$FAKE_UP" ] && [ -e "$FAKE_UP" ] && echo up >> "$CALLS"
 case "$1" in
   version) printf 'linux/amd64\n' ;;
   ps) [ "$PS_FAILS" = 1 ] && { echo "Error response from daemon: cannot list containers" >&2; exit 1; }; cut -f1 "$CONTAINERS" ;;
@@ -44,6 +46,20 @@ case "$1" in
       shift 2; plat=""; file=""
       while [ "$#" -gt 1 ]; do case "$1" in --platform) plat="$2"; shift 2 ;; -o) file="$2"; shift 2 ;; *) shift ;; esac; done
       [ -n "$FAKE_SAVE_ERR" ] && { echo "$FAKE_SAVE_ERR" >&2; exit 1; }
+      # FAKE_SAVE_ERR_ONCE: the first save fails for a reason more room cannot fix (the image vanished), later ones succeed.
+      if [ -n "$FAKE_SAVE_ERR_ONCE" ] && [ ! -e "$SAVE_COUNT.once" ]; then
+        : > "$SAVE_COUNT.once"; echo "$FAKE_SAVE_ERR_ONCE" >&2; exit 1
+      fi
+      # FAKE_SAVE_FAILS: how many saves fail as if the cap stopped them, for a save retried after the batch is reclaimed.
+      # The archive reaches ulimit -f (sparse, so it costs nothing to build) and the message is docker's Go CLI's EFBIG
+      # text, not the shell's SIGXFSZ one: the retry must key on the cap, not on an error string.
+      if [ -n "$FAKE_SAVE_FAILS" ]; then
+        n="$(cat "$SAVE_COUNT" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$SAVE_COUNT"
+        if [ "$n" -le "$FAKE_SAVE_FAILS" ]; then
+          truncate -s $(( $(ulimit -f) * 512 )) "$file" 2>/dev/null || : > "$file"
+          echo "write $file: file too large" >&2; exit 1
+        fi
+      fi
       printf '%s\n' "$plat" > "$file"; exit 0
     fi
     shift 2; plat=""
@@ -70,6 +86,7 @@ case "$1" in
     fi
     rm -rf "$d"; exit 0 ;;
   run)
+    [ "$FAKE_RUN_FAILS" = 1 ] && { echo "Error response from daemon: cannot start syft" >&2; exit 1; }
     outm=""; plat=""; prev=""
     for a in "$@"; do
       case "$a" in *:/out) outm="@@{a%:/out}" ;; *:/image.tar:ro) plat="$(cat "@@{a%:/image.tar:ro}")" ;; esac
@@ -95,15 +112,25 @@ async function run(env: Record<string, string> = {}, {
   inspectErrors = {} as Record<string, string>,
   seed = undefined as ((data: string) => void) | undefined,
   scriptPath = undefined as string | undefined,
+  scriptEnv = {} as Record<string, string> | ((data: string) => Record<string, string>),
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "security-sbom-"));
   mkdirSync(join(dir, "bin"), { recursive: true });
   // The Docker socket's group for `stat -c %g /var/run/docker.sock`; everything else is the real stat.
   writeFileSync(join(dir, "bin/stat"), "#!/usr/bin/env bash\nif [ \"$1\" = -c ] && [ \"$2\" = %g ]; then echo 0; exit 0; fi\nexec /usr/bin/stat \"$@\"\n");
-  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass under the floor.
-  writeFileSync(join(dir, "bin/df"), "#!/usr/bin/env bash\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' \"${FAKE_FREE_KB:-400000000}\"\n");
+  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass under the floor. With
+  // FAKE_RECLAIM_CHECK it also grows by FAKE_RECLAIM_KB once that path is gone (and FAKE_RECLAIM_ALSO is not present, when a
+  // test names the path a rename would move the batch to), as a real disk does when the pass removes the batch it replaces.
+  writeFileSync(join(dir, "bin/df"), "#!/usr/bin/env bash\nfree=${FAKE_FREE_KB:-400000000}\nif [ -n \"$FAKE_RECLAIM_CHECK\" ] && [ ! -e \"$FAKE_RECLAIM_CHECK\" ] && { [ -z \"$FAKE_RECLAIM_ALSO\" ] || [ ! -e \"$FAKE_RECLAIM_ALSO\" ]; }; then free=$((free + ${FAKE_RECLAIM_KB:-0})); fi\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' \"$free\"\n");
+  // `du -sk <dir>` for the batch the pass replaces: FAKE_DU_KB is the size of a data/modules/security/sbom/current in a
+  // test, so the reclaim that keeps a pass above the floor is exact without writing gigabytes; every other read is real.
+  writeFileSync(join(dir, "bin/du"), "#!/usr/bin/env bash\nif [ -n \"$FAKE_DU_KB\" ] && [ \"${2%/}\" = \"$AIDENHQ_DATA_DIR/modules/security/sbom/current\" ]; then printf '%s\\t%s\\n' \"$FAKE_DU_KB\" \"$2\"; exit 0; fi\nexec /usr/bin/du \"$@\"\n");
   writeFileSync(join(dir, "bin/docker"), FAKE_DOCKER);
-  for (const f of ["stat", "df", "docker"]) chmodSync(join(dir, "bin", f), 0o755);
+  // `gzip` for the reclaim's batch archive: FAKE_ARCHIVE_KB is the archive's size (as if incompressible), and the write is
+  // stopped by `ulimit -f` (512-byte blocks) when it does not fit, as a real gzip is at end of space. It says so and exits,
+  // without writing the size it claims. Unset, every other read is the real gzip.
+  writeFileSync(join(dir, "bin/gzip"), "#!/usr/bin/env bash\n[ -n \"$FAKE_ARCHIVE_KB\" ] || exec /usr/bin/gzip \"$@\"\nlimit=\"$(ulimit -f 2>/dev/null || echo unlimited)\"\nprintf 'x'\nif [ \"$limit\" != unlimited ] && [ $((limit * 512)) -lt $((FAKE_ARCHIVE_KB * 1024)) ]; then echo 'gzip: stdout: No space left on device' >&2; exit 1; fi\n");
+  for (const f of ["stat", "df", "du", "docker", "gzip"]) chmodSync(join(dir, "bin", f), 0o755);
   const files = { containers: join(dir, "containers"), tags: join(dir, "tags"), held: join(dir, "held"), errs: join(dir, "inspect-errors") };
   writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
   writeFileSync(files.tags, Object.entries(tags).map(([ref, t]) => `${ref}\t${t.id}\t${t.pin}`).join("\n") + "\n");
@@ -124,7 +151,8 @@ async function run(env: Record<string, string> = {}, {
       cwd: dirname(scriptPath_),
       env: {
         ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data, AIDENHQ_INSTANCE_DIR: "",
-        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", ...env,
+        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", FAKE_SAVE_ERR_ONCE: "", FAKE_RUN_FAILS: "", SAVE_COUNT: join(dir, "save-count"),
+        ...(typeof scriptEnv === "function" ? scriptEnv(data) : scriptEnv), ...env,
       },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
@@ -149,6 +177,13 @@ const seedPrevious = (data: string) => {
   const dir = join(data, "modules/security/sbom/current");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "targets.tsv"), sentinel);
+};
+
+// A previous batch holding a scanned target and the file whose removal is watched: `du` reports it at FAKE_DU_KB, the room
+// a disk just under the floor does not have without it.
+const seedPreviousWithTree = (data: string) => {
+  seedPrevious(data);
+  writeFileSync(join(data, "modules/security/sbom/current/previous.json"), "{}\n");
 };
 
 test("security-sbom: each image is scanned by its id on the platform it runs, keyed so findings keep their names", { skip: NOT_LINUX }, async () => {
@@ -232,12 +267,22 @@ test("security-sbom: a container export that writes beneath its own symlink is a
 });
 
 test("security-sbom: under the free-space floor an image is a skipped line, and an image of another platform than the running one is a line", { skip: NOT_LINUX }, async () => {
-  const low = await run({ FAKE_FREE_KB: "25000000" });
+  // A container export that cannot fit above the floor is a skipped line, while a target that does fit still scans.
+  const low = await run({ CONTAINER_SIZE: String(200 * 1073741824) }, {
+    containers: [{ id: "c1", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }],
+    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    held: [],
+  });
   assert.equal(low.status, 0, low.out);
-  const line = low.targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(line && line[1] === "-" && /under the 30 GB floor/.test(line[2]!), rows(low.targets));
+  const line = low.targets.find((t) => t[0] === "image:sha256:gone");
+  assert.ok(line && line[1] === "-" && /does not fit above the 30 GB floor/.test(line[2]!), rows(low.targets));
   assert.ok(low.complete, "an error line is still a row");
-  assert.ok(!low.calls.some((c) => c.startsWith("run ")), "nothing was scanned");
+  // The oversized container is what the floor refuses: the configured image has room and is scanned, so the assertion
+  // names the container's export and the oversized image, not every image target.
+  assert.ok(!low.calls.some((c) => c.startsWith("export ")), `the oversized container was not exported:\n${low.calls.join("\n")}`);
+  assert.ok(!low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:sha256:gone")), "the oversized image was not scanned");
+  assert.ok(low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), "the target that fits still scans");
 
   // A save that fails (the image vanished, or it outgrew the capped write) is a line and leaves no archive behind.
   const gone = await run({ FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1" });
@@ -248,6 +293,131 @@ test("security-sbom: under the free-space floor an image is a skipped line, and 
   const wrong = await run({ FAKE_SYFT_ARCH: "arm64" });
   const mismatch = wrong.targets.find((t) => t[0] === "image:aidenhq/board:local");
   assert.ok(mismatch && mismatch[1] === "-" && /not the running linux\/amd64/.test(mismatch[2]!), rows(wrong.targets));
+});
+
+test("security-sbom: the floor counts the batch the pass replaces, which is deleted only when a target needs its room", { skip: NOT_LINUX }, async () => {
+  // 29.7 GiB free (30,844,160 KiB) is under the 30 GB floor, but the 2 GiB batch in current/ becomes prev/ this pass
+  // removes: with it, the pass has room and scans rather than skipping every target and then deleting that batch. That
+  // batch is deleted only at the first target that needs the room, which is the scan the fake docker reports on.
+  let data = "";
+  const big = await run({ FAKE_FREE_KB: String(30 * 1048576 - 300 * 1024), FAKE_DU_KB: String(2048 * 1024) }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+      FAKE_UP: join(d, "modules/security/sbom/current/previous.json"),
+    }),
+  });
+  assert.equal(big.status, 0, big.out);
+  assert.ok(!/under the 30 GB floor/.test(rows(big.targets)), `no target was skipped for room:\n${rows(big.targets)}`);
+  assert.ok(big.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:aidenhq/board:local")), `the image was scanned:\n${big.calls.join("\n")}`);
+  assert.ok(!big.calls.includes("up"), `the batch it replaced was gone before the scan that needed its room:\n${big.calls.join("\n")}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/current/previous.json")) && !existsSync(join(data, "modules/security/sbom/prev/previous.json")), "the batch it replaced was reclaimed");
+  assert.ok(big.targets.every((t) => t[1] !== "-" || /not the running/.test(t[2]!)), `every target scanned:\n${rows(big.targets)}`);
+});
+
+test("security-sbom: a reclaim only frees room by removing the batch, not renaming it on the same filesystem", { skip: NOT_LINUX }, async () => {
+  // Free space is below the floor and the batch in current/ is what the pass can reclaim, but nothing is freed until the
+  // batch's blocks are actually gone: the fake df grows only once current/ itself is gone and nothing sits at held/, where a
+  // rename would put the tree (a rename frees no blocks), so the scan must start only after the tree is really gone.
+  let data = "";
+  const big = await run({ FAKE_FREE_KB: String(28.5 * 1048576), FAKE_DU_KB: String(2048 * 1024) }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"),
+      FAKE_RECLAIM_ALSO: join(d, "modules/security/sbom/held"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+      FAKE_UP: join(d, "modules/security/sbom/current/previous.json"),
+    }),
+  });
+  assert.equal(big.status, 0, big.out);
+  assert.ok(!/under the 30 GB floor/.test(rows(big.targets)), `no target was skipped for room:\n${rows(big.targets)}`);
+  assert.ok(big.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), `the host was scanned after the reclaim:\n${big.calls.join("\n")}`);
+  assert.ok(!big.calls.includes("up"), `a target started while the batch it needed the room of was still in current/:\n${big.calls.join("\n")}`);
+});
+
+test("security-sbom: an image save the cap stops is retried once the batch it replaces is reclaimed", { skip: NOT_LINUX }, async () => {
+  // 31 GiB free leaves a 512 MiB cap, so the first save of the image is stopped by the cap; with the 2 GiB batch in current/
+  // reclaimed the cap (and the room) is enough, and the image is scanned instead of being a failed row.
+  let data = "";
+  const saved = await run({ FAKE_FREE_KB: String(31 * 1048576), FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_FAILS: "1" }, {
+    tags: { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" }, "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+    }),
+  });
+  assert.equal(saved.status, 0, saved.out);
+  const saves = (id: string) => saved.calls.filter((c) => c.startsWith("image save ") && c.endsWith(` ${id}`));
+  assert.equal(saves("sha256:idx1").length, 2, `the board image's save was tried again:\n${saved.calls.join("\n")}`);
+  assert.equal(saves("sha256:idxb").length, 1, `a save that fits is not retried:\n${saved.calls.join("\n")}`);
+  const row = saved.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(row && row[1] !== "-", `the image has a scan:\n${rows(saved.targets)}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/current/previous.json")), "the batch it replaced was reclaimed for the retry");
+});
+
+test("security-sbom: a save that fails after the batch is reclaimed keeps that batch when nothing else scans", { skip: NOT_LINUX }, async () => {
+  // 28.5 GiB free is under the floor, so the image's save needs the 2 GiB batch in current/ moved aside to run; it then fails
+  // as a vanished image does, and every syft run fails too, so nothing scans: the pass must leave the last good batch exactly
+  // where the scanner reads it (current/ and its marker rows), not delete it for the room it took.
+  let data = "";
+  const failed = await run({ FAKE_FREE_KB: String(28.5 * 1048576), FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1", FAKE_RUN_FAILS: "1" }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+    }),
+  });
+  assert.equal(failed.status, 0, failed.out);
+  assert.match(failed.out, /no target scanned; keeping the previous batch/);
+  assert.equal(failed.batchRaw, sentinel, `the previous batch is left exactly as it was:\n${failed.out}`);
+  assert.ok(existsSync(join(data, "modules/security/sbom/current/previous.json")), "the torn batch's files are back in current/");
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held.tar.gz")) && !existsSync(join(data, "modules/security/sbom/prev")), "nothing is left set aside");
+  assert.ok(!failed.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "no image scan started");
+});
+
+test("security-sbom: a reclaim whose archive would not fit the free space leaves the batch in place", { skip: NOT_LINUX }, async () => {
+  // 28.5 GiB free is under the floor and the 30 GiB batch in current/ is what the pass can reclaim, so has_room passes on free
+  // plus the batch. The batch archives to 28 GiB, more than the 27.5 GiB free above the 1 GB reserve: writing it straight to
+  // the same filesystem would fill the host to zero. The reclaim's write is bounded by that free space, so it stops, leaves
+  // current/ exactly as it was and keeps no partial archive, and the target is a skipped line.
+  let data = "";
+  const full = await run({ FAKE_FREE_KB: String(28.5 * 1048576), FAKE_DU_KB: String(30 * 1048576), FAKE_ARCHIVE_KB: String(28 * 1048576) }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({ FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"), FAKE_RECLAIM_KB: String(30 * 1048576) }),
+  });
+  assert.equal(full.status, 0, full.out);
+  assert.equal(full.batchRaw, sentinel, `the batch the reclaim could not archive is left as it was:\n${full.out}`);
+  assert.ok(existsSync(join(data, "modules/security/sbom/current/previous.json")), "current/ keeps its tree");
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held.tar.gz")), "a partial archive is not left on disk");
+  assert.ok(!full.calls.some((c) => c.startsWith("run ")), `nothing could start without the room, and no write filled the disk:\n${full.calls.join("\n")}`);
+});
+
+test("security-sbom: a save that fails for a reason more room cannot fix does not reclaim the batch it replaces", { skip: NOT_LINUX }, async () => {
+  // Ample room, but the image vanished between the survey and the save (a normal apply): the save fails and is not retried,
+  // and the batch in current/ is not moved aside for a retry only more space could help.
+  let data = "";
+  const vanished = await run({ FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_ERR_ONCE: "Error response from daemon: No such image: sha256:idx1" }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+  });
+  assert.equal(vanished.status, 0, vanished.out);
+  const firstArchive = vanished.calls.filter((c) => c.startsWith("image save ") && /-o \S*image-0\.tar /.test(c));
+  assert.equal(firstArchive.length, 1, `the failed save was not retried:\n${vanished.calls.join("\n")}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held.tar.gz")), "the batch it replaces was never set aside");
+  assert.ok(vanished.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), "the other targets still scan");
+});
+
+test("security-sbom: a pass where every target is skipped keeps the previous batch instead of swapping an error-only one in", { skip: NOT_LINUX }, async () => {
+  // No reclaimable batch, so every target is a skipped row: that is not an inventory, and swapping it would retire the
+  // last good batch for one that only says the disk was full.
+  const skipped = await run({ FAKE_FREE_KB: "25000000" }, { seed: seedPrevious });
+  assert.equal(skipped.status, 0, skipped.out);
+  assert.match(skipped.out, /no target scanned; keeping the previous batch/);
+  assert.equal(skipped.batchRaw, sentinel, "the previous batch is left exactly as it was");
+  assert.ok(!skipped.complete, "no complete marker is written for a pass that scanned nothing");
+  assert.ok(!skipped.calls.some((c) => c.startsWith("run ")), `nothing was scanned:\n${skipped.calls.join("\n")}`);
 });
 
 test("security-sbom: an enumeration the pass cannot trust, a held apply lock or a missing computers.json keeps the previous batch", { skip: NOT_LINUX }, async () => {
