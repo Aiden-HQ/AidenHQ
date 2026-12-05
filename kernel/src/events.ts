@@ -611,7 +611,15 @@ export function createEvents(o: {
     async ack(job: { task: string; agent: string; routine?: string | null; tools?: Record<string, string[]> }, through: number): Promise<{ acked: number }> {
       if (!active) throw inactive();
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
-      if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
+      if (!g || g.state !== "fired") {
+        // Name the range the routine is serving and the cursor offered, so a mismatched ack (a released range, another task's
+        // run) says what is wrong instead of only that there is nothing to acknowledge.
+        const served = job.routine ? await store.call<RangeRow | undefined>("range.live", { reader: `routine:${job.routine}` }) : undefined;
+        const why = g ? `this task's range is ${g.state} (events ${g.from_seq}-${g.to_seq}, served through ${g.served})`
+          : served ? `the served range is events ${served.from_seq}-${served.to_seq} through ${served.served}${served.task && served.task !== job.task ? ", held by another task" : ""}`
+            : "no range is served for this reader";
+        throw new EventsError(409, `this run holds no events to acknowledge: ${why}; it offered through ${through}`);
+      }
       // The range must be this run's routine's: a later job on the task (its routine since changed, or a non-routine job whose
       // routine is null) acknowledges nothing that isn't its own.
       if (g.reader !== `routine:${job.routine ?? ""}`) throw new EventsError(403, "this run isn't the event routine's");
@@ -653,7 +661,9 @@ export function createEvents(o: {
      * for the task (a task left open after its run's job ended must not hold the range). A job the dispatcher hasn't acknowledged
      * yet may still be retried, and a wake it still holds for the task (queued behind the computer pool, or an armed retry it
      * scheduled before acknowledging the job) keeps the range whichever branch; a task with no job row and no wake keeps its
-     * range until JOB_GRACE_MS, so releasing can't double-dispatch.
+     * range until JOB_GRACE_MS, so releasing can't double-dispatch. The grace never releases a range whose task Paperclip shows
+     * open: a manual "run now" starts a task with no job row and keeps it open for the whole run, and releasing under it would
+     * strand the run's later ack.
      * Then done when acknowledged through its tail; else its remainder is the reader's next range, a try counted only when the
      * run acknowledged nothing, and skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
@@ -666,19 +676,23 @@ export function createEvents(o: {
           try { st = await o.issue(g.task!); } catch { read = false; }
           const taskEnded = read && (!st || ["done", "cancelled"].includes(st.status));
           const job = jobState(g.task!);
-          // Ended only once the run's job is gone and the dispatcher has settled it (or, with no job row at all, once the grace
-          // has passed), and no wake for the task is still queued: an unacknowledged job or an armed retry would compete for
-          // these events, and a retry the dispatcher scheduled before acknowledging the job is exactly such a pending wake.
-          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : now() - g.at >= JOB_GRACE_MS);
+          // An open task holds its range whatever the job row says: a manual "run now" never gets a job row, so its range must
+          // not be called ended under it. Ended only once the run's job is gone and the dispatcher has settled it (or, with no
+          // job row at all, once the grace has passed and the task is not open: the pre-admission window where Paperclip may not
+          // show the task yet, so a task nothing will close still can't hold the routine's events forever), and no wake for the
+          // task is still queued: an unacknowledged job or an armed retry would compete for these events, and a retry the
+          // dispatcher scheduled before acknowledging the job is exactly such a pending wake.
+          const taskOpen = read && st !== undefined && !taskEnded;
+          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : !taskOpen && now() - g.at >= JOB_GRACE_MS);
           if (!taskEnded && !runEnded) continue;
           // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
           // and only while it is still this task's fired range.
           const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
           if (!fresh || fresh.state !== "fired" || fresh.task !== g.task) continue;
           g.acked = fresh.acked; g.tries = fresh.tries;
-          // The run's job ended but its task stayed open: the range is released on the job, not the task (a task nothing will close
-          // must not hold the routine's events forever).
-          if (!taskEnded) log("events: a fired range's job ended while its task is open; released", { reader: g.reader, task: g.task, seen: job.seen, pending: job.pending });
+          // The run ended but its task didn't: released on the job (or, with no job row, on the grace and a task Paperclip doesn't
+          // show as open), not on the task, so a task nothing will close can't hold the routine's events forever.
+          if (!taskEnded) log("events: a fired range is released while its task is not known to have ended", { reader: g.reader, task: g.task, seen: job.seen, open: taskOpen, pending: job.pending });
           spent.delete(g.task!);
           if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
           const progress = g.acked >= g.from_seq;

@@ -4,9 +4,8 @@ image:
   repository: ""
   tag: ""
 # The release's digests for every other image: `<name>: <repository>@sha256:…` (scripts/release-images.ts names: board,
-# <module>-<service>, remote-mcp (the connections module's connector), computer), plus `paperclip`.
-images:
-  paperclip: ghcr.io/paperclipai/paperclip:2026.1117.0@sha256:bdf38d10544dc6c831e16dc027f23ad586353ef3be1a1b2c6979e63b956aceb1
+# <module>-<service>, remote-mcp (the connections module's connector), computer, paperclip (services/paperclip)).
+images: {}
 # The platform's build broker, which builds instance-built images (the kernel holds no cloud credential; it shows its
 # projected token, audience aidenhq-builds). brokerUrl e.g. `http://<service>.<namespace>.svc:<port>`, empty: no image builds on
 # this cluster (a build fails saying so). brokerNamespace: the broker's namespace, for the kernel's egress policy, which admits
