@@ -78,6 +78,11 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
   the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
   its pass runs. Neither leaves a gap row in `last_ok` either.
+  `SourceStore.run` ends a pass that runs past its deadline (100 minutes by default; `deadlineMs` for a writer whose longest pass
+  is longer) as a failed pass naming the source, scope and elapsed time, so the writer's timer re-arms instead of stopping on a
+  wedged outbound call. Work the timed-out pass still has running is fenced: its later warehouse queries and connections are
+  refused, so it cannot write a stale result over the retry that replaced it. The start and finish rows are bounded client-side
+  too, so a warehouse that stops answering them does not keep the writer stopped.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
   inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two

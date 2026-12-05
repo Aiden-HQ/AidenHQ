@@ -175,6 +175,83 @@ test("run: a pass that rejects after its deadline has already fired cannot crash
   }
 });
 
+test("run: a start row whose warehouse call never answers is abandoned at a client-side bound, so the pass still runs and finishes", async () => {
+  const written: Query[] = [];
+  const store = fake(async (text, values) => {
+    if (/status/.test(String(text))) return new Promise(() => undefined); // the connection stopped answering
+    written.push({ text: String(text), values });
+    return { rows: [] };
+  });
+  const warnings = console.warn; const said: string[] = [];
+  console.warn = (...a: unknown[]) => void said.push(a.join(" "));
+  try {
+    assert.equal(await store.run("src_x", "all", async (p: Pass) => (p.finished = true, 2), { deadlineMs: 40 }), 2);
+  } finally {
+    console.warn = warnings;
+  }
+  assert.equal(written.length, 1, "the pass ran and its finish row was written");
+  assert.deepEqual(pass(written[0]!), { total: null, fetched: null, finished: true, error: null, status: null });
+  assert.match(said.join("\n"), /start row not written for src_x\/all: ingest_run start row for src_x\/all had no answer within/);
+});
+
+test("run: a timed-out pass cannot write a stale result after its retry, because its warehouse use is fenced out", async () => {
+  const written: Query[] = [];
+  const store = fake(async (text, values) => {
+    written.push({ text: String(text), values });
+    return { rows: [] };
+  });
+  const stale = async () => {
+    await new Promise((r) => setTimeout(r, 60));
+    // What an abandoned pass's walk does next: write after the retry has already replaced its result.
+    await store.pool.query("INSERT INTO src_x.t VALUES ($1)", ["stale"]);
+    return 1;
+  };
+  await assert.rejects(store.run("src_x", "board", stale, { deadlineMs: 20 }), /ran past its 0 s deadline/);
+  await new Promise((r) => setTimeout(r, 100));
+  assert.equal(written.filter((q) => q.text.includes("INSERT INTO src_x.t")).length, 0, "the abandoned pass's write never reached the warehouse");
+  // Its own finish row still landed: the fence covers the pass's work, not the store's record of the pass.
+  assert.ok(written.some((q) => /INSERT INTO src_meta.ingest_run/.test(q.text) && q.values[4] !== null));
+});
+
+test("run: the abandoned pass stopping at a fenced call does not escape as an unhandled rejection", async () => {
+  // ignore: the assertion is that nothing reaches `process`'s unhandledRejection, which node:test would fail the run on
+  const store = fake(async () => ({ rows: [] }));
+  await assert.rejects(
+    store.run("src_x", "board", async () => {
+      await new Promise((r) => setTimeout(r, 50));
+      // The pass's walk resumes straight into a warehouse write; at this point it is abandoned and the write throws.
+      return (await store.pool.query("INSERT INTO src_x.t VALUES ($1)", ["stale"])).rowCount ?? 0;
+    }, { deadlineMs: 15 }),
+    /ran past its 0 s deadline/,
+  );
+  await new Promise((r) => setTimeout(r, 100));
+});
+
+test("run: a pass run inside an abandoned pass is fenced too, but still records its own outcome", async () => {
+  const written: Query[] = [];
+  const store = fake(async (text, values) => {
+    written.push({ text: String(text), values });
+    return { rows: [] };
+  });
+  let innerDone = false;
+  await assert.rejects(
+    store.run("src_x", "outer", async () => {
+      await new Promise((r) => setTimeout(r, 40));
+      // The nested pass's own work is abandoned with its parent, so its data write is refused, and it fails.
+      await assert.rejects(store.run("src_x", "inner", async () => (await store.pool.query("INSERT INTO src_x.t VALUES ($1)", ["stale"])).rowCount ?? 0), /abandoned at its deadline/);
+      innerDone = true;
+      return 0;
+    }, { deadlineMs: 15 }),
+    /ran past its 0 s deadline/,
+  );
+  await new Promise((r) => setTimeout(r, 60));
+  // The nested pass's own start and failed-finish rows still landed; the stale data write never did.
+  assert.ok(innerDone);
+  assert.ok(written.some((q) => q.text.includes("status") && q.values[1] === "inner"), "the nested pass's start row landed");
+  assert.ok(written.some((q) => /INSERT INTO src_meta.ingest_run/.test(q.text) && q.values[1] === "inner" && q.values[4] !== null), "the nested pass's failure row landed");
+  assert.equal(written.filter((q) => q.text.includes("INSERT INTO src_x.t")).length, 0);
+});
+
 test("gap: writes one marker row with its why in detail, and a normal run after it writes the status-NULL recovery row", async () => {
   const { store, written } = rows();
   await store.gap("google_workspace", "account:acme@example.com", "Drive rejected the changes page token (400)");

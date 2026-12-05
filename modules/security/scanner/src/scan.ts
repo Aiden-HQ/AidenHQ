@@ -255,7 +255,8 @@ function existsAt(fd: number, name: string): boolean {
 export interface PassDeps {
   dbUpdate: () => Promise<void>;
   readBatch: () => Promise<Batch>;
-  grype: (file: string) => Promise<unknown>;
+  /** `timeoutMs`: the pass's remaining budget, so one call cannot carry the pass past it (the scan's own total). */
+  grype: (file: string, timeoutMs?: number) => Promise<unknown>;
   now?: () => number;
   deadlineMs?: number; // the pass stops starting targets after this long (the rest go first next time)
   staleMs?: number; // a batch older than this is reported and resolves nothing
@@ -265,6 +266,11 @@ export interface PassDeps {
 export class Skip extends Error {}
 
 const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
+
+/** The scan's own total budget, measured from the pass's start. It keeps every pass under the store's 100-minute default even
+ * when a batch groups many SBOMs under one target: the 20-minute DB update plus 70 minutes of scanning, where the target loop
+ * stops starting groups after 50 minutes and a grype call only ever gets the time left to 70. */
+const SCAN_DEADLINE_MS = 70 * 60_000;
 
 /** The repository an `image:` target names: the reference with its platform suffix (`@linux/arm64/v8`), digest and tag removed. Null for a bare image id, which names no repository and can never be a replacement. */
 function imageRepository(target: string): string | null {
@@ -369,8 +375,12 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   const groups = new Map<string, Batch["targets"]>();
   for (const t of order) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
   let written = 0;
+  // The budget bounds starting work; a group is started as one unit, and a member that would start past it is left unverified
+  // for the next pass. Every grype call is given only the time left, so a batch that groups many SBOMs under one target still
+  // ends the scan by SCAN_DEADLINE_MS and cannot be cut off by the store's deadline.
+  const cutoff = Math.min(d.deadlineMs ?? 50 * 60_000, 50 * 60_000);
   for (const [target, members] of groups) {
-    if (now() - start > (d.deadlineMs ?? 50 * 60_000)) break;
+    if (now() - start > cutoff) break;
     // A target the writer left out of scope on purpose: its present findings retire with that reason, and nothing is scanned.
     const outOfScope = members.find((t) => t.outOfScope)?.outOfScope;
     if (outOfScope) {
@@ -380,14 +390,17 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
     try {
       written += await store.run("security", target, async () => {
         const byKey = new Map<string, Row>();
+        let scannedMembers = 0;
         for (const t of members) {
+          if (scannedMembers && now() - start >= SCAN_DEADLINE_MS) throw new Skip(`SBOM group for ${target} ran past its ${Math.round(SCAN_DEADLINE_MS / 60_000)}-minute budget; the rest of it is scanned next pass`);
           if (t.error || !t.file) throw new Skip(`host could not inventory ${target}: ${t.error ?? "no SBOM"}`);
           let rows: Row[];
           try {
-            rows = parseGrype(target, await d.grype(t.file));
+            rows = parseGrype(target, await d.grype(t.file, Math.max(1_000, SCAN_DEADLINE_MS - (now() - start))));
           } catch (err) {
             throw new Skip(`grype on ${target}: ${String((err as Error).message ?? err).slice(0, 300)}`);
           }
+          scannedMembers++;
           for (const r of rows) {
             const k = `${r.package}|${r.version}|${r.vuln_id}`;
             const prev = byKey.get(k);
