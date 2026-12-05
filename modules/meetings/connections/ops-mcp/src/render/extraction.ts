@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { actionKey } from "../util/ids.js";
 
 const line = (max: number) => z.string().trim().min(1).max(max);
 
@@ -18,6 +19,7 @@ export const ExtractionSchema = z.object({
       z.object({
         owner: z.string().trim().max(120).nullable().describe("Person responsible; null if unclear. Never guess."),
         action: line(600),
+        key: z.string().trim().regex(/^[A-Za-z0-9._-]{3,64}$/).optional().describe("Set by AidenHQ at first publish; never send one"),
         deadline: z.string().trim().max(120).nullable().describe("Only if explicitly stated in the source; else null"),
         source_quote: z.string().trim().max(400).optional().describe("Short supporting quote from the source"),
       }),
@@ -60,4 +62,51 @@ export function stubExtraction(summary = NO_CONTENT_SUMMARY): Extraction {
 
 export function hasUsableText(text: string | undefined): boolean {
   return (text ?? "").trim().length > 0;
+}
+
+type Action = Extraction["actions"][number];
+
+const owner = (a: Action): string => (a.owner ?? "").trim().toLowerCase();
+const normalized = (a: Action): string => `${owner(a)}|${a.action.toLowerCase().replace(/\s+/g, " ").trim()}`;
+
+const STOP = new Set(["the", "and", "for", "with", "from", "that", "this", "into", "out", "onto", "over", "about", "a", "an", "of", "to", "in", "on", "by", "at", "as", "be", "is"]);
+const NEGATION = /\b(not|never|no|without|cancel|instead|stop|avoid)\b|n't\b/;
+const tokens = (text: string): string[] => text.toLowerCase().replace(/'/g, "").split(/[^a-z0-9]+/).filter((w) => w && !STOP.has(w));
+
+/** A reworded action is the same one only when its owner is unchanged, no number or negation moved, and most of its wording survives. */
+function reworded(a: Action, s: Action): boolean {
+  if (owner(a) !== owner(s)) return false;
+  if (NEGATION.test(a.action) !== NEGATION.test(s.action)) return false;
+  const [x, y] = [new Set(tokens(a.action)), new Set(tokens(s.action))];
+  if (!x.size || !y.size) return false;
+  // A number (quarter, version, count) is a distinct ask: all of one side's numbers must be in the other.
+  if ([...x].some((t) => /^[0-9]+$/.test(t) && !y.has(t)) || [...y].some((t) => /^[0-9]+$/.test(t) && !x.has(t))) return false;
+  let shared = 0;
+  for (const t of x) if (y.has(t)) shared++;
+  return shared / (x.size + y.size - shared) >= 0.6;
+}
+
+/** The extraction as the extractor wrote it: keys are ours and never part of its content or hash. */
+export const withoutKeys = (x: Extraction): Extraction => ({ ...x, actions: x.actions.map(({ key: _drop, ...a }) => a) });
+
+/**
+ * Each action keeps one key for the life of the meeting. A stored action's wording that survived a
+ * re-extraction keeps its key wherever it moved, and a reworded one keeps it when its owner and most
+ * of its wording are unchanged. Only an action with no such stored predecessor is new and gets
+ * `actionKey(owner, action)`, so a completed action is never re-filed under a new marker. Only
+ * stored keys are honoured: an extractor's own text never supplies one.
+ */
+export function keyedActions(actions: Action[], stored: Action[]): Action[] {
+  const claimed = new Set<number>();
+  const keys = actions.map(() => undefined as string | undefined);
+  const claim = (i: number, match: (s: Action, j: number) => boolean): void => {
+    if (keys[i] !== undefined) return;
+    const at = stored.findIndex((s, j) => !claimed.has(j) && match(s, j));
+    if (at < 0) return;
+    claimed.add(at);
+    keys[i] = stored[at]!.key ?? actionKey(stored[at]!.owner, stored[at]!.action);
+  };
+  actions.forEach((a, i) => claim(i, (s) => normalized(s) === normalized(a)));
+  actions.forEach((a, i) => claim(i, (s) => reworded(a, s)));
+  return actions.map((a, i) => ({ ...a, key: keys[i] ?? actionKey(a.owner, a.action) }));
 }

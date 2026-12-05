@@ -9,7 +9,7 @@ import { escapeRegExp } from "../matching/text.js";
 import type { CalendarEvent, MatchDecision, MatchHints, ScoredCandidate, SourceEvidence } from "../matching/types.js";
 import { renderTaskBody, type TaskOutcome, type TaskService } from "../paperclip/tasks.js";
 import type { Extraction } from "../render/extraction.js";
-import { ExtractionSchema, hasUsableText, inline, stubExtraction } from "../render/extraction.js";
+import { ExtractionSchema, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "../render/extraction.js";
 import { canonicalNotePath, meetingMarker, type MeetingInfo, renderCanonicalNote, renderMeetingLogEntry, type SourceRef, wikiTarget } from "../render/notes.js";
 import type { Router } from "../routing/routing.js";
 import type { SourceMetadata, SourceRow, SourceStore } from "../sources/store.js";
@@ -1372,7 +1372,13 @@ export class MeetingService {
     } else {
       throw new UserFacingError("An extraction is required for the first publish", "bad_request");
     }
-    const extractionHash = sha256(JSON.stringify(extraction));
+    // Keys are assigned once, at the meeting's first extraction, and carried forward: the warehouse
+    // and the meeting-actions skill file a task under this key, so a re-extraction that rewords an
+    // action must not mint a new one (a completed action would be filed again).
+    const storedExtraction = meeting.extraction_json ? (JSON.parse(meeting.extraction_json) as Extraction) : undefined;
+    extraction = { ...extraction, actions: keyedActions(withoutKeys(extraction).actions, storedExtraction?.actions ?? []) };
+    // The hash is the extractor's content alone: adding the keys this change persists is not an edit.
+    const extractionHash = sha256(JSON.stringify(withoutKeys(extraction)));
     const firstExtraction = meeting.extraction_hash === null;
     const extractionChanged = meeting.extraction_hash !== null && meeting.extraction_hash !== extractionHash;
     // A summary is only applied once a canonical note of ours holds it. After a vault outage (or a
