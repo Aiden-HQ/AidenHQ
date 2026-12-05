@@ -82,6 +82,9 @@
     "pino": { "optional": true },
     "zod": { "optional": true }
   },
+  "overrides": {
+    "cross-spawn": "7.1.0"
+  },
   "devDependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
     "@types/node": "24.19.2",
