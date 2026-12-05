@@ -1,4 +1,4 @@
-import { expect, it } from "bun:test";
+import { expect, it, setSystemTime } from "bun:test";
 import { pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
 import { GitHubSignInChanged } from "../src/client.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
@@ -1968,6 +1968,31 @@ it("velocity: a commits page GitHub refuses as too heavy is read in smaller page
   expect(c.through).toBeDefined();
   expect(c.unread).toBeUndefined(); // not recorded as a hole
   expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a commit page refused at the pass deadline saves the smaller size and stops instead of starting another read", async () => {
+  const { store, scopes } = fake();
+  // The heavy read can be refused just as the pass runs out of budget. Re-reading it smaller right away would give that read its own
+  // attempt window and overrun into the next org's pass; the smaller size is kept and the next pass starts from it.
+  setSystemTime(NOW);
+  try {
+    const g = github({});
+    const request = g.gh.request;
+    let reads = 0;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+      reads++;
+      setSystemTime(NOW + 5_000); // this read was what the remaining budget went on
+      throw new Error("GitHub GraphQL answered 504");
+    };
+    const pass: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + 1_000, pass });
+    expect(reads).toBe(1); // no 50- or 25-commit retry once the deadline has gone
+    expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.pageSize).toBe(50); // the next pass starts smaller
+    expect(pass).toMatchObject({ finished: false });
+  } finally {
+    setSystemTime();
+  }
 });
 
 it("velocity: a live PR read refused as too heavy is re-read smaller, and the repo keeps that size", async () => {

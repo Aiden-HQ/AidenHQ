@@ -827,6 +827,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             pageSize = next;
             c.pageSize = next;
             await save(r);
+            // The smaller size is saved, but the pass's deadline may already have gone: a retry now would let each remaining split attempt
+            // its own 30-second read and overrun the budget into the next org's pass. The next pass starts at the saved size.
+            if (over()) { cut = true; break; }
             continue;
           }
           // A cursor GitHub rejects would fail identically every pass, so `commits_through` would never be set: drop it and read the
