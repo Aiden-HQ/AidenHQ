@@ -606,7 +606,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS update_notices (id TEXT PRIMARY KEY, at TEXT NOT NULL)");
   const d = { dir, board, generations };
-  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0, seen = "";
+  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0, seen = "", again = false;
 
   async function follow(s: State) {
     const f = s.flight!;
@@ -713,7 +713,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
   return {
     /** One pass (every few minutes, and after Update now): follow, check when due, file, tell. A tick during a pass is that pass. */
     tick(): Promise<void> {
-      return (running ??= (async () => { try { do await pass(); while (asked); } finally { running = null; } })());
+      return (running ??= (async () => { try { do { again = false; await pass(); } while (asked || again); } finally { running = null; } })());
     },
     /** A pass now when there is something to do: a release prepared outside this process (the host's own check) waits to be
      * filed, or the flight's record has ended (in this kernel or the one it replaced). A ready release that failed to file
@@ -722,7 +722,8 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       const s = readState(dir);
       const fresh = !!s.ready && !s.flight && s.ready.sha !== seen;
       const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
-      if (fresh || ended) await this.tick();
+      // A pass already running (an hourly check) may be past filing and following: it runs once more.
+      if (fresh || ended) { again = true; await this.tick(); }
     },
     view: (): State => {
       const s = readState(dir);
