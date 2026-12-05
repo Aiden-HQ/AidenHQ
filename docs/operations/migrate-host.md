@@ -256,7 +256,7 @@ Rules for the pre-seed:
 
   ```sh
   cd ~/aidenhq && bash scripts/bootstrap.sh   # data dirs, the apps_warehouse network, host node deps; secrets exist
-  node scripts/compile.ts && docker compose pull --ignore-buildable && docker compose build && ops/computer-images.sh
+  node scripts/compile.ts && docker compose pull --ignore-buildable && node scripts/service-base.ts && docker compose build && ops/computer-images.sh
   docker pull <each image in modules/*/apps/*/compose.yaml and each FROM in modules/**/Dockerfile, by its pinned digest>
   ```
 
