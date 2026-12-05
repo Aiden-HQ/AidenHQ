@@ -16,7 +16,9 @@
 #                   end of the pass, so its size is room this pass will have, and it is reclaimed lazily, only when a target
 #                   needs it, so a full disk's next pass scans instead of skipping every target and then deleting the good batch.
 #                   Reclaiming really frees the room (the batch is archived at held and its current/ tree removed), not a rename
-#                   on the same filesystem, which would free no blocks. A pass where no target scanned keeps the previous batch
+#                   on the same filesystem, which would free no blocks, and the archive write is bounded by the free space left
+#                   above a 1 GB reserve, so a reclaim never fills the disk it is trying to make room on. A pass where no target
+#                   scanned keeps the previous batch
 #                   rather than swapping an error-only one in, even when it had to reclaim that batch's room first (it is
 #                   archived, not deleted, until a target scans). An image
 #                   nothing can read is a line saying so, never a silent gap. Without a readable config/computers.json the pass
@@ -139,11 +141,22 @@ batch_was_reclaimable() { batch_will_reclaim; [ "$reclaim_kib" -gt 0 ]; }
 # line (the next pass can retry).
 # The archive is not deleted: until some target scans it is the only inventory the scanner has, and a pass that then fails
 # every scan unpacks it back rather than leaving the scanner with nothing. The swap discards it once a good batch lands.
+# Writing the archive spends free space on the same filesystem before it frees any, and a reclaim runs exactly when free
+# space is below the floor, so the write is bounded: `ulimit -f` in 512-byte blocks stops it at the free space above a 1 GB
+# reserve the rest of the host keeps (Docker, the kernel DB). An archive that hits the bound is a failed reclaim: current/
+# is left exactly as it was, no partial archive is kept, and the target is a skipped line. With free space already at or
+# below the reserve, nothing is written at all.
 reclaim_batch() {
   batch_will_reclaim
   [ "$reclaim_kib" -gt 0 ] || return 0
+  local reserve_kib=1048576 free spare_kib
+  free="$(free_kib)"
+  [[ "$free" =~ ^[0-9]+$ ]] || return 1
+  spare_kib=$(( free - reserve_kib ))
+  [ "$spare_kib" -gt 0 ] || return 1
   discard_tree "$held"
-  if ! tar -C "$out" -cf - current 2>/dev/null | gzip -c > "$held"; then
+  # `ulimit -f` counts 512-byte blocks, hence the spare KiB doubled.
+  if ! ( ulimit -f $(( spare_kib * 2 )) 2>/dev/null || exit 1; tar -C "$out" -cf - current 2>/dev/null | gzip -c > "$held" ); then
     discard_tree "$held"; return 1
   fi
   [ -s "$held" ] || { discard_tree "$held"; return 1; }

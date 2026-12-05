@@ -126,7 +126,11 @@ async function run(env: Record<string, string> = {}, {
   // test, so the reclaim that keeps a pass above the floor is exact without writing gigabytes; every other read is real.
   writeFileSync(join(dir, "bin/du"), "#!/usr/bin/env bash\nif [ -n \"$FAKE_DU_KB\" ] && [ \"${2%/}\" = \"$AIDENHQ_DATA_DIR/modules/security/sbom/current\" ]; then printf '%s\\t%s\\n' \"$FAKE_DU_KB\" \"$2\"; exit 0; fi\nexec /usr/bin/du \"$@\"\n");
   writeFileSync(join(dir, "bin/docker"), FAKE_DOCKER);
-  for (const f of ["stat", "df", "du", "docker"]) chmodSync(join(dir, "bin", f), 0o755);
+  // `gzip` for the reclaim's batch archive: FAKE_ARCHIVE_KB is the archive's size (as if incompressible), and the write is
+  // stopped by `ulimit -f` (512-byte blocks) when it does not fit, as a real gzip is at end of space. It says so and exits,
+  // without writing the size it claims. Unset, every other read is the real gzip.
+  writeFileSync(join(dir, "bin/gzip"), "#!/usr/bin/env bash\n[ -n \"$FAKE_ARCHIVE_KB\" ] || exec /usr/bin/gzip \"$@\"\nlimit=\"$(ulimit -f 2>/dev/null || echo unlimited)\"\nprintf 'x'\nif [ \"$limit\" != unlimited ] && [ $((limit * 512)) -lt $((FAKE_ARCHIVE_KB * 1024)) ]; then echo 'gzip: stdout: No space left on device' >&2; exit 1; fi\n");
+  for (const f of ["stat", "df", "du", "docker", "gzip"]) chmodSync(join(dir, "bin", f), 0o755);
   const files = { containers: join(dir, "containers"), tags: join(dir, "tags"), held: join(dir, "held"), errs: join(dir, "inspect-errors") };
   writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
   writeFileSync(files.tags, Object.entries(tags).map(([ref, t]) => `${ref}\t${t.id}\t${t.pin}`).join("\n") + "\n");
@@ -372,6 +376,23 @@ test("security-sbom: a save that fails after the batch is reclaimed keeps that b
   assert.ok(existsSync(join(data, "modules/security/sbom/current/previous.json")), "the torn batch's files are back in current/");
   assert.ok(!existsSync(join(data, "modules/security/sbom/held.tar.gz")) && !existsSync(join(data, "modules/security/sbom/prev")), "nothing is left set aside");
   assert.ok(!failed.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "no image scan started");
+});
+
+test("security-sbom: a reclaim whose archive would not fit the free space leaves the batch in place", { skip: NOT_LINUX }, async () => {
+  // 28.5 GiB free is under the floor and the 30 GiB batch in current/ is what the pass can reclaim, so has_room passes on free
+  // plus the batch. The batch archives to 28 GiB, more than the 27.5 GiB free above the 1 GB reserve: writing it straight to
+  // the same filesystem would fill the host to zero. The reclaim's write is bounded by that free space, so it stops, leaves
+  // current/ exactly as it was and keeps no partial archive, and the target is a skipped line.
+  let data = "";
+  const full = await run({ FAKE_FREE_KB: String(28.5 * 1048576), FAKE_DU_KB: String(30 * 1048576), FAKE_ARCHIVE_KB: String(28 * 1048576) }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({ FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"), FAKE_RECLAIM_KB: String(30 * 1048576) }),
+  });
+  assert.equal(full.status, 0, full.out);
+  assert.equal(full.batchRaw, sentinel, `the batch the reclaim could not archive is left as it was:\n${full.out}`);
+  assert.ok(existsSync(join(data, "modules/security/sbom/current/previous.json")), "current/ keeps its tree");
+  assert.ok(!existsSync(join(data, "modules/security/sbom/held.tar.gz")), "a partial archive is not left on disk");
+  assert.ok(!full.calls.some((c) => c.startsWith("run ")), `nothing could start without the room, and no write filled the disk:\n${full.calls.join("\n")}`);
 });
 
 test("security-sbom: a save that fails for a reason more room cannot fix does not reclaim the batch it replaces", { skip: NOT_LINUX }, async () => {
