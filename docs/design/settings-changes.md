@@ -35,7 +35,9 @@ number setting that declares none is any finite number (and, as before, not belo
 
 1. The owner (a signed-in admin) presses Save or Change. `POST /api/settings/change` takes a typed change: `setting`
    (`{ key, value }`), `agent` (`model`, `reasoning_effort`, `heartbeat`, `max_parallel`), `module` (on or off),
-   `routine`, `rules`, `handbook`, `unfork`, `pin`, `marketplace` or `grants`. The board checks it against the compiled config
+   `routine`, `rules`, `handbook`, `unfork`, `pin`, `marketplace` or `grants`. (An agent's `connection_tools` is the one kind
+   that is not the owner's Save: it is filed from `change_settings` and writes the kernel's listed-connection row, below.) The
+   board checks it against the compiled config
    and module catalog (the setting exists, a value is one of its `values`, a URL passes the check, the agent exists, the
    heartbeat is one of the compiler's hours, and an Engineer or team member has no heartbeat of its own;
    `services/board/src/settings-change.ts`). On a team (docs/configuration.md, Teams) the kernel writes the same typed change
@@ -118,7 +120,8 @@ skill (`agent <k> enables skill <id>`, from the planner's two compiles).
 
 The agent holding `kernel.fleet-admin` (Aiden) holds `change_settings` (tasks module, `named`, granted by chief-of-staff's
 module.yaml): every kind the owner's Save takes (`setting`, `agent`, `module`, `routine`, `rules` for any agent, `handbook`,
-`unfork`, `pin`, `marketplace`, `grants`, `all_skills`), forwarded like `self_change` to `POST /v1/settings/agent`. The kernel
+`unfork`, `pin`, `marketplace`, `grants`, `all_skills`), and `connection_tools` (below), forwarded like `self_change` to
+`POST /v1/settings/agent`. The kernel
 refuses it from any other agent, from an untrusted agent and from a run fired by events, then takes the owner's own path
 (`write()`: `checkTyped` against the live compiled config, `planFiles`, the code host's commit) on Aiden's own task with Aiden
 as requester, never the owner's account, so the planner tiers it like any agent's change. A `setting` whose module names other
@@ -127,6 +130,29 @@ module's own rules (ship refuses a loosening). Not open to it: a Library install
 plan the owner saw); it turns a module on with `module`. A setting's module `validate:` hook is asked as on the board's save
 (its errors are the refusal); the board's form checks (an engine's efforts, heartbeat hours) are the owner's feedback, and for
 Aiden's change the planner's head compile is the check.
+
+### Switching a listed connection's tools (`connection_tools`)
+
+A listed connection (a form connection, `kernel/src/listed-connections.ts`) keeps its tools' on/off state in the kernel's
+`listed_connections` row (`def.tools[].on`), not in `instance.yaml`; the owner switches them in Settings → Connections. An
+agent may switch them too, through one typed change: `{ kind: "connection_tools", name, tools_on?, tools_off?, all_read?, base? }`.
+`name` is a listed connection (a compiled module's connection is refused: its tools are the module's), `tools_on`/`tools_off`
+name tools, and `all_read: true` means every read-class tool the connection discovered (leave `tools_on` out). The kernel flips
+the row's `def.tools[].on` flags (adding a discovered tool the row doesn't hold yet with the class its annotations propose, never
+assuming read) and keeps `def.seen` intact, so a later Refresh still catches a changed schema. It writes no `instance.yaml`
+and no commit: the record is the kernel kind `connection.tools` on the filing agent's task.
+
+What it refuses: a name that isn't a listed connection, a tool absent from the connection's discovered schema
+(`connection_schemas`/`seen`), a tool that is already on (or off), and a change that flips nothing. `base` is the row's
+revision the agent read its tools at (or the revision now when left out): a save (the owner's, or a sign-in) since then bumps
+the revision, and the record refuses at execution instead of overwriting it. `switchCard` names each tool, its class and whether
+it goes on or off, so the card is the audit.
+
+Tiering follows the tool's class, as the owner decided: read-class tools are the usual settings review (Tier 1, the AI
+reviewer); write and destructive tools take the tier their call has on that connection. A listed connection is
+connector-served, and every call on a connector-served connection is Tier 1, so a write or destructive switch is Tier 1 too
+(rule `connection-write`/`connection-destructive`): no switch is owner-only. The owner's Connections dialog is the other path
+and is unchanged; it does not take `connection_tools`.
 
 ## Routing tuning
 

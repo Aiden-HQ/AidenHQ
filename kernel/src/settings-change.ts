@@ -63,6 +63,12 @@ type Sources = {
    * retry carries the values its dialog asked for), or another change beside it. Then a listed-but-off module is repaired by the
    * write that follows, not refused as already on. */
   writes?: boolean;
+  /** A listed connection's switch (`connection_tools`): the check against the kernel's row, its card and its tier (listed-connections.ts). */
+  switchConn?: {
+    check(b: unknown): Record<string, unknown>;
+    card(a: unknown): Record<string, string>;
+    tier(a: unknown): { tier: 0 | 1 | 2; rule: string; reason: string };
+  };
 };
 const SELF_KINDS = ["rules", "skill", "skills", "routine_def", "profile"];
 const LIBRARY = "modules/library/module.yaml";
@@ -148,7 +154,7 @@ function boundedValue(key: string, v: unknown): void {
 const RULES_MAX = 20_000;
 
 /** One typed change, checked against the compiled config and the module catalog: the shape, the values, and that what it names exists. Throws Refused. */
-export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes }: Sources): void {
+export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, listed, writes, switchConn }: Sources): void {
   if (!isMap(ch) || typeof ch.kind !== "string") refuse("a change is { kind, ... }");
   const c = ch as Change;
   const me = (key: unknown) => self && key !== self.key && refuse(`${self.key} changes only itself`);
@@ -345,6 +351,15 @@ export function checkTyped(ch: unknown, { compiled, catalog, self, skillModule, 
       if (c.tools !== null && (!Array.isArray(c.tools) || c.tools.length > 200 || c.tools.some((t: unknown) => !all.includes(t)) || new Set(c.tools).size !== c.tools.length)) refuse(`${c.connection}: tools it declares, each once`);
       return;
     }
+    case "connection_tools": {
+      // An agent's switch of a listed connection's tools: checked against the kernel's row and its discovered schemas, never
+      // instance.yaml. The card and tier are the switch's own (listed-connections.ts), and the tier is in the plan below.
+      only(c, ["kind", "name", "base", "tools_on", "tools_off", "all_read"]);
+      const check = switchConn?.check ?? refuse("connection_tools is unavailable: no connection list on this kernel");
+      const a = check(c);
+      if (c.base !== undefined && a.base !== c.base) refuse(`${c.name} changed since you read it: read its tools again and switch them`);
+      return;
+    }
     default:
       refuse(`${c.kind} isn't a change the board may make`);
   }
@@ -378,6 +393,8 @@ const PATHS: Record<string, (ch: Change, localOf: LocalOf) => string[]> = {
   profile: () => ["owner/profile.md"],
   handbook: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
   unfork: (ch) => [`agents/${ch.agent}/AGENTS.md`, "instance.yaml"],
+  // A listed connection's switch writes the kernel's row (listed-connections.ts), no file of the instance repo.
+  connection_tools: () => [],
 };
 const allowedPaths = (changes: Change[], localOf: LocalOf) => [...new Set(changes.flatMap((ch) => ((Object.hasOwn(PATHS, ch.kind) && PATHS[ch.kind]) || refuse(`${ch.kind} writes nothing`))(ch, localOf)))].sort();
 
@@ -583,6 +600,10 @@ type SettingsDeps = {
   filed: (task: string) => boolean;
   write: (w: Write) => Promise<{ sha: string }>;
   file: (args: { repo: string; branch: string; sha: string }, task: string, requester?: Requester, owner?: { account: string; via: string }) => Promise<{ id: string; tier: number; state: string }>;
+  /** A connection_tools change's record (kernel `connection.tools`, listed-connections.ts): it writes the kernel's row, not the instance repo. */
+  fileTools?: (args: unknown, task: string, requester: Requester) => Promise<{ id: string; tier: number; state: string }>;
+  /** The check, card and tier of a connection_tools change (listed-connections.ts). */
+  switchConn?: Sources["switchConn"];
   /** An agent's open kernel.apply on this task with this change's own content key (the in-flight guard): its card and the main it was written on, never a second one. */
   open?: (task: string, content: string) => { record: string; tier: number; state: string; sha: string; base?: string } | undefined;
   /** Closes an open card the same change supersedes (its base moved on): it can no longer land, so the change is filed on the new main. */
@@ -694,7 +715,7 @@ export const compileTree = (product: string, dir: string, startStamp?: string, r
  * through any other tool, a `setting` whose module lets one of the agent's roles write it (settings.<key>.writers). */
 export function createSettingsChanges(d: SettingsDeps) {
   const startStamp = d.startStamp;
-  const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")) });
+  const sources = (): Sources => ({ compiled: YAML.parse(readFileSync(join(d.configDir, "paperclip.yaml"), "utf8")) ?? {}, catalog: JSON.parse(readFileSync(join(d.configDir, "modules.json"), "utf8")), switchConn: d.switchConn });
   const count = (changes: unknown) => ((Array.isArray(changes) && changes.length && changes.length <= 10) || refuse("changes: one to ten typed changes"));
   const bundle = (): string[] => JSON.parse(readFileSync(join(d.product, "modules", "marketplace.json"), "utf8")).bundle ?? [];
   const localOfIn = (compiled: Dict) => (key: string) => (has(compiled.agents, key) && compiled.agents[key].tier === "local" ? String(compiled.agents[key].module) : undefined);
@@ -713,6 +734,7 @@ export function createSettingsChanges(d: SettingsDeps) {
     if (["done", "cancelled"].includes(String(issue.status))) refuse("that task is closed");
     return { issue, account };
   }
+  /** The plan/card a connection_tools change files with (listed-connections.ts): the kernel kind `connection.tools` plans from it. */
   async function apply(taskId: unknown, changes: unknown, credential?: unknown): Promise<{ record: string; tier: number; state: string; sha: string }> {
     count(changes);
     const { issue, account } = await ownerTask(taskId, credential);
@@ -788,7 +810,27 @@ export function createSettingsChanges(d: SettingsDeps) {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  /** A batch that is a listed connection's tool switch (connection_tools): one per batch, filed as the kernel's row write, never an apply. */
+  const switchOf = (changes: unknown[]): Dict | undefined => (changes.find((ch) => isMap(ch) && ch.kind === "connection_tools") as Dict | undefined);
   async function write(taskId: string, issue: Dict, changes: unknown[], src: Sources, requester?: Requester, owner?: { account: string; via: string }, why?: string) {
+    const switched = switchOf(changes);
+    if (switched) {
+      // A tools switch is its own record, on the kernel's listed-connection row: it writes no instance file, so it is never
+      // mixed into an apply (the two would have different subjects, and a row write has no commit to land). The owner's save
+      // path does not take it: a listed connection's tools are switched by the owner's Connections dialog.
+      if (owner) refuse("connection_tools is an agent's change: the owner switches a connection's tools in Connections");
+      if (changes.length !== 1) refuse("connection_tools is one change on its own, never with others");
+      const fileTools = d.fileTools ?? refuse("connection_tools is unavailable: this kernel can't file a connection tool switch");
+      count(changes);
+      if (!src.switchConn) refuse("connection_tools is unavailable: no connection list on this kernel");
+      // The same strict field check every kind gets: `add` (a tool's class) is the kernel's to compute, and a stray field is refused.
+      checkTyped(switched, src);
+      // The raw typed change: the kind's planner prepares it (listed-connections.ts prepareSwitch) and the record's args carry
+      // the prepared switch. Preparing here too would reject `all_read`'s expanded `tools_on`.
+      const r = await fileTools(switched, taskId, requester ?? APPS_MOVE);
+      d.log?.("connection tools switched", { task: issue.identifier ?? taskId, connection: switched.name, record: r.id, tier: r.tier, ...(requester ? { agent: requester.key } : {}) });
+      return { record: r.id, tier: r.tier, state: r.state, sha: "" };
+    }
     const repo = d.instanceRepo() ?? refuse("this kernel has no instance repo (AIDENHQ_INSTANCE_REPO)");
     const typed = changes as Change[];
     const localOf = localOfIn(src.compiled);
@@ -1059,7 +1101,15 @@ export function createSettingsChanges(d: SettingsDeps) {
     d.log?.("apps upgrade filed", { record: r.id, tier: r.tier, apps: names.length, files: moved.size });
     return r;
   }
-  return Object.assign(apply, { asAgent, ownerTask, moveApps, proposeModule, head: async () => (await d.main([])).base,
+  // The plan a connection_tools change files with: the raw typed change prepared against the row, carded and tiered by its class
+  // (listed-connections.ts). The kernel kind `connection.tools` plans from it, so the record's args are the prepared switch.
+  const switchPlan = (args: unknown) => {
+    const c = d.switchConn ?? refuse("connection_tools is unavailable: no connection list on this kernel");
+    const prepared = c.check(args);
+    const t = c.tier(prepared);
+    return { args: prepared, card: c.card(prepared), ...(t.tier > 0 ? { raise: { tier: t.tier as 1 | 2, rule: t.rule, reason: t.reason } } : {}) };
+  };
+  return Object.assign(apply, { asAgent, ownerTask, moveApps, proposeModule, switchPlan, head: async () => (await d.main([])).base,
     appStart: async (repo: unknown) => {
       if (repo !== undefined && (typeof repo !== "string" || !/^[\w.-]+\/[\w.-]+$/.test(repo))) refuse("repo is owner/name");
       return (d.appRepo ?? refuse("no GitHub code host here")).start(repo as string | undefined);

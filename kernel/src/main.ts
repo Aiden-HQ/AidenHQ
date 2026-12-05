@@ -101,7 +101,7 @@ import { createSummon, httpCall } from "./summon.ts";
 import { signer } from "./signature.ts";
 import { createRouting } from "./routing-tune.ts";
 import { createBoardApi, createSigninApi, forward, type SigninDecl } from "./board-api.ts";
-import { CONNECTION_CHANGE, CONNECTOR_MODULE, createListedConnections, LISTED_KIND, type ListedConnections } from "./listed-connections.ts";
+import { CONNECTION_CHANGE, CONNECTOR_MODULE, createListedConnections, LISTED_KIND, SWITCH_TOOLS, type ListedConnections } from "./listed-connections.ts";
 import { createViews } from "./views.ts";
 import { hostPlanner, providerRemovalRefusal } from "./apply-tier.ts";
 import type { Verdict } from "./tier.ts";
@@ -348,8 +348,8 @@ const writes = createWrites({
   checks: checksRegistry, filedChecks: { "platform.product-gate": productGate, "code-review.instance-details": instanceDetailsCheck },
   autonomy: () => (["off", "tier0", "full"].includes(grantsTable().autonomy as string) ? grantsTable().autonomy : "off") as never,
   // kernel.fleet_op (fleet-ops.ts): its planner and executor are bound once fleetOps exists below (called only after start).
-  native: { [LISTED_KIND]: (r) => listed!.execute(r), "kernel.apply": applies.execute, [FLEET_OP]: (r) => fleetOps.execute(r), [SUMMON_REPLY]: (r) => summon.execute(r) },
-  planners: { [LISTED_KIND]: async (b) => ({ args: b.args, card: listed!.card(b.args as never) }), "kernel.apply": applyPlanner, [FLEET_OP]: (b) => fleetOps.plan(b), [SUMMON_REPLY]: (b) => summon.plan(b) },
+  native: { [LISTED_KIND]: (r) => listed!.execute(r), [SWITCH_TOOLS]: (r) => listed!.executeSwitch(r), "kernel.apply": applies.execute, [FLEET_OP]: (r) => fleetOps.execute(r), [SUMMON_REPLY]: (r) => summon.execute(r) },
+  planners: { [LISTED_KIND]: async (b) => ({ args: b.args, card: listed!.card(b.args as never) }), [SWITCH_TOOLS]: async (b) => settingsChange.switchPlan!(b.args), "kernel.apply": applyPlanner, [FLEET_OP]: (b) => fleetOps.plan(b), [SUMMON_REPLY]: (b) => summon.plan(b) },
   executors: (): Record<string, Executor> => (localHost() ? { "codehost-local": localCode.executor } : {}),
   // A reply carries on idempotently (the record id is the source's key): one claimed when the kernel stopped is posted once.
   resume: ["kernel.apply", SUMMON_REPLY],
@@ -555,6 +555,12 @@ const settingsChange = createSettingsChanges({
   // An app's own repo through the code host's read ops, under apps-platform's `codehost:` grant (codehost is built below).
   appRepo: { head: (r) => appRepoOf().head(r), start: (r) => appRepoOf().start(r), changes: (r, b, f) => appRepoOf().changes(r, b, f) },
   listed: () => listedTools(),
+  // A listed connection's tool switch (change_settings `connection_tools`): the kernel's row write, checked, carded and tiered
+  // by listed-connections.ts, filed as its own record (never an apply).
+  switchConn: { check: (b) => listed!.prepareSwitch(b as Record<string, unknown>), card: (a) => listed!.switchCard(a as never), tier: (a) => listed!.switchTier(a as never) },
+  // The raw typed change, never prepared here: the kind's planner (`switchPlan`) prepares and cards it, and its args schema is
+  // strict, so a field the agent invented (`add`) is refused before the record is filed.
+  fileTools: (args, task, requester) => writes.fileKernel(SWITCH_TOOLS, { args, task, requester }),
   publishApp: async (args, task) => { const r = await writes.fileKernel("github.publish_app", { args, task, requester: SETTINGS }); return { id: r.id, tier: r.tier, state: r.state }; },
   // propose_module: the instance's own settings-filed applies, to find a retry's card and close a superseded one.
   proposals: {

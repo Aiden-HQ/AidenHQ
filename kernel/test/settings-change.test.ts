@@ -400,3 +400,42 @@ test("a stranded module in a batch with another real change is written, not refu
   assert.deepEqual(after.modules, ["chief-of-staff", "slack", "glean"]);
   assert.equal(after.settings.timezone, "Asia/Dubai");
 });
+
+test("a connection_tools change files the kernel's row write as its own record, at the tool class's tier; the owner's dialog path refuses it", async () => {
+  const { apply, filed, bare } = setup();
+  const aiden = { agent: "a0", key: "chief-of-staff", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: OTHER };
+  // What listed-connections.ts's prepareSwitch/card/tier answer for a read switch and for a destructive one: the settings-change
+  // file path passes them straight through, and the record is on the kernel's row, never an instance apply.
+  const switchConn = {
+    check: (b) => { const t = b.tools_on?.[0] ?? "search", read = t === "search"; return { kind: "connection.tools", name: "acme", base: 1, tools_on: [t], tools_off: [], add: [{ name: t, class: read ? "read" : "destructive" }] }; },
+    card: (a) => ({ sentence: `Switch ${a.name}'s tools.`, changes: "...", reads: "Nothing.", cost: "No model cost.", details: `${a.tools_on[0]} (${a.add[0].class}): on` }),
+    tier: (a) => (a.add[0].class === "read" ? { tier: 1, rule: "settings", reason: "read tools: the usual settings review" } : { tier: 1, rule: "connection-destructive", reason: "destructive tools: the tier their call has on this connection, here the AI reviewer's" }),
+  };
+  const host = localApply({ bare, instanceRepo: "local/acme-instance" });
+  const fileTools = [];
+  const mine = createSettingsChanges({
+    product: join(bare, ".."), configDir: join(bare, "..", "config"), instanceRepo: () => "local/acme-instance", main: checkoutMain(join(bare, "..", "checkout")),
+    task: async () => ({ identifier: "WOR-5", status: "todo", createdByUserId: "owner-user", labels: [{ name: "settings-change" }] }),
+    owner: async () => "owner-user", filed: () => false, write: (w) => host.write(w),
+    file: async () => ({ id: "k-unused", tier: 1, state: "review" }),
+    // As writes.fileKernel does: the kind's planner prepares the raw typed change (listed-connections.ts prepareSwitch), then the
+    // card and tier read the prepared switch.
+    switchConn, fileTools: async (args, task, requester) => (fileTools.push({ args, task, by: requester.key }), { id: "k-row", tier: switchConn.tier(switchConn.check(args)).tier, state: "review" }),
+    credentialAccount: async () => "acct-1",
+  });
+  const main = git(bare, "rev-parse", "main");
+  const read = await mine.asAgent(aiden, OTHER, [{ kind: "connection_tools", name: "acme", tools_on: ["search"] }], "tasks", { tool: "change_settings" });
+  assert.deepEqual([read.record, read.tier, read.state, read.sha], ["k-row", 1, "review", ""]);
+  assert.deepEqual(fileTools.at(-1), { args: { kind: "connection_tools", name: "acme", tools_on: ["search"] }, task: OTHER, by: "chief-of-staff" }, "the typed change is filed raw; the kind's planner prepares it");
+  assert.equal(git(bare, "rev-parse", "main"), main, "the switch writes no instance commit");
+  assert.equal(filed.length, 0, "and files no kernel.apply");
+  const wipe = await mine.asAgent(aiden, OTHER, [{ kind: "connection_tools", name: "acme", tools_on: ["wipe"] }], "tasks", { tool: "change_settings" });
+  assert.deepEqual([wipe.tier, fileTools.at(-1).args.tools_on], [1, ["wipe"]], "a destructive tool takes its class's tier on the connection, here the reviewer's");
+  assert.equal(fileTools.at(-1).args.kind, "connection_tools", "and it is still the raw typed change");
+  // One switch per batch.
+  await assert.rejects(mine.asAgent(aiden, OTHER, [{ kind: "connection_tools", name: "acme", all_read: true }, { kind: "setting", key: "timezone", value: "UTC" }], "tasks", { tool: "change_settings" }), /one change on its own/);
+  // A stray field is refused: `add` (a tool's class) is the kernel's to compute, never the agent's.
+  await assert.rejects(mine.asAgent(aiden, OTHER, [{ kind: "connection_tools", name: "acme", tools_on: ["search"], add: [{ name: "search", class: "read" }] }], "tasks", { tool: "change_settings" }), /isn't a change|only|field/);
+  // The owner's Connections dialog is the other path: it never takes this kind.
+  await assert.rejects(mine(OTHER, [{ kind: "connection_tools", name: "acme", all_read: true }], { board: "ahqu_owner" }), /owner switches a connection's tools in Connections/);
+});

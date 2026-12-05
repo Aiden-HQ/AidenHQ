@@ -2173,12 +2173,12 @@ const SELF_CHANGE = {
 const SETTINGS_CHANGE = {
   type: "object",
   properties: {
-    kind: { type: "string", enum: ["setting", "agent", "module", "routine", "rules", "handbook", "unfork", "pin", "marketplace", "grants", "all_skills"], description: "setting { key, value }: an instance setting; agent { agent, field: model | reasoning_effort | heartbeat | max_parallel | name, value }; module { name (name or name@marketplace), on }; routine { routine, field: schedules | model, value }; rules { agent, text }: that agent's instance rules (a local agent's whole handbook); handbook { agent, text }: a module agent's own copy of its handbook; unfork { agent }; pin { name, sha (40 characters, or null to follow its marketplace) }; marketplace { op: add | update | remove, name, source { source: github, repo } (add), sha (add, update) }; grants { agent, connection, tools (a list of that connection's tools, or null for the module's grant) }; all_skills { add, remove }: the skills every agent gets (<module>.<name> ids)" },
+    kind: { type: "string", enum: ["setting", "agent", "module", "routine", "rules", "handbook", "unfork", "pin", "marketplace", "grants", "all_skills", "connection_tools"], description: "setting { key, value }: an instance setting; agent { agent, field: model | reasoning_effort | heartbeat | max_parallel | name, value }; module { name (name or name@marketplace), on }; routine { routine, field: schedules | model, value }; rules { agent, text }: that agent's instance rules (a local agent's whole handbook); handbook { agent, text }: a module agent's own copy of its handbook; unfork { agent }; pin { name, sha (40 characters, or null to follow its marketplace) }; marketplace { op: add | update | remove, name, source { source: github, repo } (add), sha (add, update) }; grants { agent, connection, tools (a list of that connection's tools, or null for the module's grant) }; all_skills { add, remove }: the skills every agent gets (<module>.<name> ids); connection_tools { name, tools_on, tools_off, all_read (true: every read tool the connection discovered), base? }: switch a listed (form) connection's tools on or off" },
     key: { type: "string", description: "setting: its key, as Settings lists it" },
     value: { description: "setting: its value (a text, number, true/false, list or map, as the setting declares); agent: the field's value (heartbeat: hours or false); routine: schedules [{ schedule, timezone?, label? }] or a model id (null: the routine's own)" },
     agent: { type: "string", description: "agent, rules, handbook, unfork, grants: the agent's key" },
     field: { type: "string", description: "agent, routine: which field" },
-    name: { type: "string", description: "module, pin: the module; marketplace: its name" },
+    name: { type: "string", description: "module, pin: the module; marketplace: its name; connection_tools: the listed connection (a form connection, never a compiled module's)" },
     on: { type: "boolean", description: "module: true turns it on, false off" },
     routine: { type: "string", description: "routine: its key" },
     text: { type: "string", description: "rules, handbook: the whole text (plain Markdown)" },
@@ -2188,6 +2188,10 @@ const SETTINGS_CHANGE = {
     connection: { type: "string", description: "grants: the connection id" },
     tools: { description: "grants: a list of the connection's tools, or null to reset to the module's grant" },
     add: { type: "array", items: { type: "string" }, description: "all_skills: skill ids to give every agent" },
+    tools_on: { type: "array", items: { type: "string" }, description: "connection_tools: tool names to switch on (each must be in the connection's discovered schema)" },
+    tools_off: { type: "array", items: { type: "string" }, description: "connection_tools: tool names to switch off (each must be one the connection lists)" },
+    all_read: { type: "boolean", description: "connection_tools: true switches on every read tool the connection discovered (leave tools_on out)" },
+    base: { type: "integer", minimum: 0, description: "connection_tools: the connection's revision you read its tools at; a save since then is refused rather than overwritten" },
     remove: { type: "array", items: { type: "string" }, description: "all_skills: skill ids to take off the list" },
   },
   required: ["kind"],
@@ -2196,7 +2200,7 @@ const SETTINGS_CHANGE = {
 Object.assign(TOOLS, {
   change_settings: tool({
     description:
-      "Change the instance's settings as the owner's Settings pages do, when the owner asks for it in their own words: `changes` is a list of typed changes (see its schema), `why` one line naming the owner's request. The kernel checks and writes it on your task and files one change record, tiered like any agent's: the AI reviewer decides it, and the owner decides what only they hold (autonomy, spend limits, sign-in and exposure, an agent's wider grants). The result is { record, tier, state }. Keep your task open with task_wait (an `until`) until the record has applied: a change on a closed task isn't applied. A library skill of your own is self_change's `skill`; a setting a module lets only its own role change goes through that module's tool.",
+      "Change the instance's settings as the owner's Settings pages do, when the owner asks for it in their own words: `changes` is a list of typed changes (see its schema), `why` one line naming the owner's request. The kernel checks and writes it on your task and files one change record, tiered like any agent's: the AI reviewer decides it, and the owner decides what only they hold (autonomy, spend limits, sign-in and exposure, an agent's wider grants). The result is { record, tier, state }. Keep your task open with task_wait (an `until`) until the record has applied: a change on a closed task isn't applied. A library skill of your own is self_change's `skill`; a setting a module lets only its own role change goes through that module's tool. `connection_tools` switches a listed (form) connection's tools: it flips the ones you name (or every read tool with `all_read`), is checked against the tool's discovered schema, and is tiered by tool class: read tools are the usual settings review, write and destructive tools the tier their call has on that connection. A compiled module's connection is the module's, never this kind.",
     props: { changes: { type: "array", items: SETTINGS_CHANGE, minItems: 1, maxItems: 10 }, why: { type: "string" } }, required: ["changes", "why"],
     hint: ADD,
     run: ({ changes, why }: Args) => settingsChange(changes, why),

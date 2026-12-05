@@ -7,7 +7,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { jobServers } from "../../services/computer/lib.ts";
-import { createListedConnections, LISTED_KIND_DECL } from "../src/listed-connections.ts";
+import { createListedConnections, LISTED_KIND_DECL, SWITCH_KIND_DECL } from "../src/listed-connections.ts";
 import { openRecords } from "../src/records.ts";
 import { validate } from "../src/writes.ts";
 import { kernel, moduleServer } from "./helpers.ts";
@@ -215,4 +215,110 @@ test("a test path without its leading / is refused, and a save keeps no tools co
   // The same address saves as tested.
   const ok = listed.prepare(mcp, false);
   assert.deepEqual((await listed.execute({ id: "k-2", args: ok } as never)).ok, true);
+});
+
+test("an agent's tools-only switch flips a zero-tool connection's row and its read tools are discoverable after", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const tools = [
+    { name: "search", description: "Find things", inputSchema: { type: "object", properties: { q: { type: "string" } } }, annotations: { readOnlyHint: true } },
+    { name: "create", description: "Create one", inputSchema: { type: "object" } },
+    { name: "wipe", description: "Delete one", inputSchema: { type: "object" }, annotations: { destructiveHint: true } },
+  ];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  // A form OAuth connection is saved before its sign-in: no tools at all. Its sign-in's discovery is what an agent may name.
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" } });
+  await listed.execute({ id: "k-20", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  assert.deepEqual(listed.def("acme")!.def.tools, [], "the owner saved nothing on");
+  assert.deepEqual(listed.schemas("acme")?.map((t) => t.name), ["search", "create", "wipe"], "the sign-in's discovery is kept though nothing is on");
+  assert.deepEqual(listed.asConnections().acme.tools, { read: [], write: [], destructive: [] });
+
+  const switchArgs = listed.prepareSwitch({ name: "acme", base: 1, all_read: true });
+  assert.deepEqual(switchArgs.tools_on, ["search"], "all_read names only the discovered read tools");
+  assert.deepEqual(switchArgs.add, [{ name: "search", class: "read" }]);
+  assert.deepEqual(switchArgs.tools_off, []);
+  assert.deepEqual(listed.switchTier(switchArgs), { tier: 1, rule: "settings", reason: "read tools: the usual settings review" });
+  const card = listed.switchCard(switchArgs);
+  assert.match(card.details, /search \(read\): on/);
+  assert.equal((await listed.executeSwitch({ id: "k-21", args: switchArgs } as never)).ok, true);
+  assert.deepEqual(listed.def("acme")!.def.tools, [{ name: "search", class: "read", on: true }]);
+  assert.deepEqual(listed.def("acme")!.def.seen, { search: { type: "object", properties: { q: { type: "string" } } } });
+  assert.deepEqual(listed.asConnections().acme.tools, { read: ["search"], write: [], destructive: [] });
+  assert.equal(listed.def("acme")!.revision, 2, "the switch bumps the revision like any change");
+
+  // Switching a write tool on is its class's tier, and the card names it with its class.
+  const write = listed.prepareSwitch({ name: "acme", tools_on: ["create"] });
+  assert.deepEqual(write.add, [{ name: "create", class: "write" }]);
+  assert.deepEqual(listed.switchTier(write), { tier: 1, rule: "connection-write", reason: "write tools: the tier their call has on this connection, here the AI reviewer's" });
+  assert.match(listed.switchCard(write).details, /create \(write\): on/);
+  await listed.executeSwitch({ id: "k-22", args: write } as never);
+  // Off flips it back without dropping it or its schema.
+  const off = listed.prepareSwitch({ name: "acme", tools_off: ["create"] });
+  assert.deepEqual(listed.switchTier(off), { tier: 1, rule: "connection-write", reason: "write tools: the tier their call has on this connection, here the AI reviewer's" });
+  await listed.executeSwitch({ id: "k-23", args: off } as never);
+  assert.deepEqual(listed.def("acme")!.def.tools.find((t) => t.name === "create"), { name: "create", class: "write", on: false });
+  assert.ok(listed.def("acme")!.def.seen?.create, "a switched-off tool keeps its schema");
+});
+
+test("the switch refuses an unknown tool, a compiled module's connection, a stale base and a no-op", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "create", inputSchema: { type: "object" } }];
+  let compiledNames: Record<string, unknown> = {};
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => compiledNames as never, reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" } });
+  await listed.execute({ id: "k-30", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read" }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  // A tool the connection never discovered is refused, whether it is switched on or off.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["drop_everything"] }), /isn't in its discovered schema/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_off: ["drop_everything"] }), /isn't in its discovered schema/);
+  // A compiled module's connection is the module's, even if a stale row sits under its name.
+  compiledNames = { acme: { remote: { kind: "mcp" } } };
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["create"] }), /compiled module's connection/);
+  compiledNames = {};
+  // The revision an agent read is the one it files against: a save in between is refused, never overwritten.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", base: 9, tools_on: ["create"] }), /changed since you read it/);
+  // Nothing to do is refused: the tool is already on, everything a switch would turn on is on, or no tool is named.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["search"] }), /already on/);
+  // A tool the row never switched on can't be switched off: only a listed tool is off, a discovered one is simply not on yet.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_off: ["create"] }), /isn't a tool of this connection/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /already has every tool that way/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme" }), /switch at least one tool/);
+  assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["create"], tools_off: ["create"] }), /both on and off/);
+  assert.throws(() => listed.prepareSwitch({ name: "nope", tools_on: ["create"] }), /no listed connection/);
+  // An add the schema would refuse is never carried into the record.
+  validate(SWITCH_KIND_DECL.args, listed.prepareSwitch({ name: "acme", tools_on: ["create"] }));
+  // The owner's own save path still works unchanged (only the owner files it, and it writes the row).
+  const owner = listed.prepare({ name: "acme", revision: 1, kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read" }, { name: "create", class: "write" }], grants: {} }, false);
+  assert.equal((await listed.execute({ id: "k-31", args: owner } as never)).ok, true);
+  assert.deepEqual(listed.asConnections().acme.tools, { read: ["search"], write: ["create"], destructive: [] });
+});
+
+test("the kernel computes a switch's tier itself: a read tool is Tier 1 settings review, a destructive tool its class's tier", async (t) => {
+  const tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "wipe", inputSchema: { type: "object" }, annotations: { destructiveHint: true } }];
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" } });
+  await listed.execute({ id: "k-40", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  const k = await kernel(t, {
+    agents: { aiden: { id: "ag-aiden" }, rw: { id: "ag-res" } },
+    grants: { "ag-aiden": { key: "aiden", roles: ["kernel.fleet-admin"] }, "ag-res": { key: "researcher", roles: ["kernel.researcher"] } },
+    planners: { "connection.tools": async (b) => { const a = listed.prepareSwitch(b.args as never); const tier = listed.switchTier(a); return { args: a, card: listed.switchCard(a), ...(tier.tier ? { raise: { tier: tier.tier, rule: tier.rule, reason: tier.reason } } : {}) }; } },
+    native: { "connection.tools": (r) => listed.executeSwitch(r) },
+  });
+  const read = await k.writes.fileKernel("connection.tools", { args: listed.prepareSwitch({ name: "acme", tools_on: ["search"] }), task: "task-a", requester: { agent: "ag-aiden", key: "aiden", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: "task-a" } as never });
+  assert.deepEqual([read.tier, read.state, read.rule], [1, "review", "settings"], "a read-class switch is the usual settings review, and names it");
+  assert.match(read.card.details, /search \(read\): on/);
+  // Approve it: the row is flipped by the kernel's own executor.
+  await k.writes.review(read.id, { verdict: { decision: "approve", code: "clean", reason: "fine", model: "~acme/model-a" }, request: {} });
+  for (let i = 0; i < 50 && !k.records.get(read.id).outcome; i++) await new Promise((s) => setTimeout(s, 50));
+  assert.equal(k.records.get(read.id).outcome.ok, true);
+  assert.equal(listed.def("acme")!.def.tools.find((x) => x.name === "search")?.on, true);
+  // A destructive tool takes its class's tier on this connector-served connection (Tier 1), with its class's rule.
+  const wipe = await k.writes.fileKernel("connection.tools", { args: listed.prepareSwitch({ name: "acme", tools_on: ["wipe"] }), task: "task-a", requester: { agent: "ag-aiden", key: "aiden", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: "task-a" } as never });
+  assert.deepEqual([wipe.tier, wipe.state, wipe.rule], [1, "review", "connection-destructive"]);
+  assert.match(wipe.card.details, /wipe \(destructive\): on/);
 });

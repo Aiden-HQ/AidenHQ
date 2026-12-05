@@ -37,7 +37,7 @@ export type Def = {
   /** Each on tool's schema as Test or Refresh last saw it, when the owner confirmed it: what a later change is measured against. */
   seen?: Record<string, unknown>;
 };
-type Schema_ = { name: string; description?: string; inputSchema?: unknown };
+type Schema_ = { name: string; description?: string; inputSchema?: unknown; annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } };
 type Row = { name: string; def: string; revision: number; updated_at: string };
 
 const ARGS: Schema = { type: "object", additionalProperties: false, required: ["op", "name", "base"], properties: {
@@ -46,6 +46,21 @@ const ARGS: Schema = { type: "object", additionalProperties: false, required: ["
 } };
 /** Filed only by the owner's own save on the board; no job, module or agent files it. */
 export const LISTED_KIND_DECL: Kind = { module: "kernel", floor: 0, filer: "owner", tools: [], args: ARGS };
+/** An agent's switch of a listed connection's tools (see `prepareSwitch`/`executeSwitch`): its card names each tool and class. */
+export const SWITCH_TOOLS = "connection.tools";
+const SWITCH_ARGS: Schema = { type: "object", additionalProperties: false, required: ["kind", "name"], properties: {
+  kind: { type: "string", enum: [SWITCH_TOOLS] },
+  name: { type: "string", pattern: NAME.source },
+  base: { type: "integer", minimum: 0 },
+  tools_on: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" } },
+  tools_off: { type: "array", minItems: 0, maxItems: 200, items: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" } },
+  all_read: { type: "boolean" },
+  add: { type: "array", minItems: 0, maxItems: 200, items: { type: "object", additionalProperties: false, required: ["name", "class"], properties: {
+    name: { type: "string", pattern: "^[A-Za-z0-9_.-]{1,128}$" }, class: { type: "string", enum: ["read", "write", "destructive"] },
+  } } },
+} };
+/** Read, write and destructive tools as they are switched: an agent files this like any settings change, so the tier is its class's. */
+export const SWITCH_KIND_DECL: Kind = { module: "kernel", floor: 0, tools: [], args: SWITCH_ARGS };
 
 const refuse = (status: number, message: string): never => { throw Object.assign(new Error(message), { status }); };
 const str = (v: unknown, max: number) => typeof v === "string" && v.trim().length > 0 && v.length <= max;
@@ -213,7 +228,9 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const r = db.prepare("SELECT tools FROM connection_schemas WHERE name = ?").get(name) as { tools: string } | undefined;
     return r ? JSON.parse(r.tools) : undefined;
   };
-  const setSchemas = (name: string, tools: Schema_[]) => db.prepare("INSERT INTO connection_schemas (name, tools, at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET tools = excluded.tools, at = excluded.at").run(name, JSON.stringify(tools.map((t) => ({ name: t.name, ...(t.description ? { description: String(t.description).slice(0, 4000) } : {}), inputSchema: t.inputSchema ?? { type: "object" } }))), new Date().toISOString());
+  // The vendor's annotations ride with the schema: a tool's proposed class (read, write or destructive) is read from them when
+  // an agent switches a tool on that the row doesn't hold yet (a connection saved before its sign-in).
+  const setSchemas = (name: string, tools: Schema_[]) => db.prepare("INSERT INTO connection_schemas (name, tools, at) VALUES (?, ?, ?) ON CONFLICT(name) DO UPDATE SET tools = excluded.tools, at = excluded.at").run(name, JSON.stringify(tools.map((t) => ({ name: t.name, ...(t.description ? { description: String(t.description).slice(0, 4000) } : {}), inputSchema: t.inputSchema ?? { type: "object" }, ...(t.annotations !== undefined ? { annotations: t.annotations } : {}) }))), new Date().toISOString());
 
   /** A save or removal as the owner's record will carry it, checked against the current revision before filing. */
   function prepare(b: Record<string, any>, remove: boolean): Record<string, unknown> {
@@ -376,6 +393,11 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const known = (t: Schema_) => def.tools.some((x) => x.name === t.name && x.on) && (def.seen ? Object.hasOwn(def.seen, t.name) && JSON.stringify(def.seen[t.name]) === JSON.stringify(t.inputSchema) : stored.get(t.name) === JSON.stringify(t.inputSchema));
     // What the vendor offers now, for the caller's changed-schema pass (main.ts bumps the revision only once that landed).
     onList?.(tools);
+    // The vendor's discovered schema is the connection's, whether or not the owner confirmed a tool yet: an agent may switch a
+    // listed tool on by name only against it, and a zero-tool connection (saved before its sign-in) has no other record of it.
+    // What a tool's class and on/off are stay the row's (def.tools); this is only the name, description and input schema. Stored
+    // after the known check so a changed schema is still compared against what was confirmed, never silently re-baselined.
+    setSchemas(name, tools);
     const out = tools.map((t) => ({ name: t.name, description: t.description.slice(0, 600), proposed: def.kind === "http" ? (t.name === "get" ? "read" : "write") : propose(t), known: known(t) }));
     // The revision after switching changed tools off: the page saves against it, so the owner's confirmation is no 409.
     return { ok: true, tools: out, new_tools: out.filter((t) => !t.known).length, revision: rows().get(name)?.revision };
@@ -406,8 +428,10 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     if (!d || !t || d.kind === "http") return;
     // A Test of another address (or kind) confirms nothing here: its tool classes are not this endpoint's.
     if (t.url !== where({ kind: d.kind, url: d.url })) return;
+    // Every discovered tool's schema is kept, not only the ones the save switched on: a connection saved with no tools (an
+    // OAuth one before its sign-in) must still remember what it discovered, or an agent's switch has nothing to name by.
     const kept = t.tools.filter((x) => d.tools.some((y) => y.name === x.name));
-    setSchemas(name, kept);
+    setSchemas(name, t.tools);
     // Recorded so a later Refresh tells a schema changed under the same name, and the save that confirms it switches it on again.
     const def: Def = { ...d, seen: Object.fromEntries(kept.map((x) => [x.name, x.inputSchema ?? { type: "object" }])) };
     db.prepare("UPDATE listed_connections SET def = ? WHERE name = ?").run(JSON.stringify(def), name);
@@ -417,6 +441,113 @@ export function createListedConnections({ db, connector, compiled, reserved, age
   /** The connector-served connections: listed ones, and compiled ones with a shipped definition. */
   const served_ = (name: string, c: Connection | undefined) => Boolean(c && (c.remote || (c.module === CONNECTOR_MODULE && rows().has(name))));
 
-  return { signedIn, asConnections, live, withGrants, served, schemas, setSchemas, prepare, card, execute, test, refresh, confirmed, changed, list, defaults, isServed: served_, has: (name: string) => rows().has(name), def: (name: string) => rows().get(name), forget: () => { cache = undefined; } };
+  /** The schema a connection discovered for a tool: its stored schemas, what a Test or Refresh saw in this process, or a key in `seen`. */
+  const discovered = (name: string, def: Def): Map<string, { description?: string; inputSchema?: unknown; annotations?: any }> => {
+    const out = new Map<string, { description?: string; inputSchema?: unknown; annotations?: any }>();
+    for (const t of schemas(name) ?? []) out.set(t.name, t as never);
+    for (const t of seen.get(name)?.tools ?? []) if (!out.has(t.name)) out.set(t.name, t as never);
+    for (const [tool, inputSchema] of Object.entries(def.seen ?? {})) if (!out.has(tool)) out.set(tool, { inputSchema });
+    return out;
+  };
+
+  /**
+   * An agent's tool switch, checked against the row as it is and the schemas it discovered: it names a listed connection and tools
+   * that connection discovered (a compiled module's connection is never the agent's), and at least one flag that changes. The
+   * revision it names is the row's now, so a concurrent owner save is refused at execution instead of overwritten.
+   */
+  function prepareSwitch(b: Record<string, any>): { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add: { name: string; class: Klass }[] } {
+    const name = NAME.test(String(b?.name)) ? String(b.name) : refuse(400, "the name is 2 to 31 lowercase letters, digits and underscores, starting with a letter");
+    const cur = rows().get(name) ?? refuse(404, `no listed connection ${name}`);
+    // A compiled definition holds the name (a stale row may sit under it): the module's connection is never the agent's switch.
+    if (Object.hasOwn(compiled(), name)) refuse(409, `${name} is a compiled module's connection: its tools are the module's`);
+    // The caller may read the revision and name it, or leave it out: the one it files with is the row's now, so a save that
+    // lands before this runs changes the revision and the record refuses instead of overwriting it.
+    const base = b.base === undefined ? (cur.revision ?? 0) : Number.isInteger(b.base) ? Number(b.base) : refuse(400, "base is the revision the connection had when you read its tools");
+    if ((cur.revision ?? 0) !== base) refuse(409, `${name} changed since you read it: read its tools again and switch them`);
+    const names = (v: unknown, key: string) => v === undefined ? [] : Array.isArray(v) && v.length <= 200 && v.every((t) => typeof t === "string" && /^[A-Za-z0-9_.-]{1,128}$/.test(t)) ? [...new Set(v as string[])] : refuse(400, `${key} is a list of at most 200 tool names`);
+    if (b.all_read !== undefined && b.all_read !== true) refuse(400, "all_read is true, or leave it out");
+    const on = names(b.tools_on, "tools_on");
+    const off = names(b.tools_off, "tools_off");
+    if (b.all_read === true && b.tools_on !== undefined) refuse(400, "all_read names the read tools itself: leave `tools_on` out");
+    if (![...on, ...off].length && b.all_read !== true) refuse(400, "switch at least one tool: name it on or off, or all_read");
+    for (const t of on) if (off.includes(t)) refuse(400, `${name}.${t} is both on and off`);
+    const found = discovered(name, cur.def);
+    const declared = new Map(cur.def.tools.map((t) => [t.name, t]));
+    for (const t of [...on, ...off]) if (!declared.has(t) && !found.has(t)) refuse(409, `${name}.${t} isn't in its discovered schema: Refresh it before switching tools`);
+    for (const t of off) if (!declared.has(t)) refuse(409, `${name}.${t} isn't a tool of this connection: only a tool it lists can be switched off`);
+    // A tool the row doesn't hold yet (saved before its sign-in, or found by a later Refresh) takes its class from the discovered
+    // schema by the same proposal the dialog shows; it is never assumed read.
+    const klass = (t: string): Klass => declared.get(t)?.class ?? (cur.def.kind === "http" ? (t === "get" ? "read" : "write") : propose({ name: t, annotations: found.get(t)?.annotations }));
+    const add: { name: string; class: Klass }[] = [];
+    for (const t of on) {
+      if (declared.get(t)?.on) refuse(409, `${name}.${t} is already on`);
+      if (!declared.has(t)) add.push({ name: t, class: klass(t) });
+    }
+    for (const t of off) if (!declared.get(t)!.on) refuse(409, `${name}.${t} is already off`);
+    const read = cur.def.tools.filter((t) => classOf(cur.def, t) === "read").map((t) => t.name);
+    const moreRead = [...found.keys()].filter((t) => !declared.has(t) && klass(t) === "read");
+    const all = [...new Set([...read, ...moreRead])];
+    if (b.all_read === true && !all.length) refuse(409, `${name} discovered no read tools: name the tools to switch on`);
+    const chosen = b.all_read === true ? all : on;
+    const changing = [...chosen.filter((t) => !declared.get(t)?.on), ...off];
+    if (!changing.length) refuse(400, `${name} already has every tool that way: the switch changes nothing`);
+    const adding = [...new Set(chosen.filter((t) => !declared.has(t)))].map((t) => ({ name: t, class: klass(t) }));
+    return { kind: SWITCH_TOOLS, name, base, tools_on: chosen, tools_off: off, add: adding };
+  }
+
+  /** The switch's card: every tool and its class, and whether it goes on or off (the record is the connection's audit). */
+  function switchCard(a: { name: string; tools_on: string[]; tools_off: string[]; add?: { name: string; class: Klass }[] }): Record<string, string> {
+    const cur = rows().get(a.name);
+    const def = cur?.def;
+    if (!def) return { sentence: `Switch tools on ${a.name}.`, changes: "The connection is gone: the switch does not run.", reads: "Nothing.", cost: "No model cost.", details: `connection: ${a.name}` };
+    const klass = new Map([...def.tools.map((t) => [t.name, classOf(def, t)] as const), ...(a.add ?? []).map((t) => [t.name, t.class] as const)]);
+    const line = (t: string, dir: "on" | "off") => `${t} (${klass.get(t)}): ${dir}`;
+    const details = `connection: ${a.name}\naddress: ${def.url}\ntools:\n${[...a.tools_on.map((t) => line(t, "on")), ...a.tools_off.map((t) => line(t, "off"))].map((l) => `  ${l}`).join("\n")}`;
+    return {
+      sentence: `Switch ${a.name}'s tools: ${a.tools_on.length} on, ${a.tools_off.length} off.`,
+      changes: "Agents reach a tool switched on at their next job; a write waiting on a tool switched off doesn't run. Read tools are the settings review's; write and destructive tools are the tier their call has on this connection (Tier 1 on a connector-served one).",
+      reads: "Nothing.", cost: "No model cost.", details,
+    };
+  }
+
+  /**
+   * The switch's tier: read tools are the usual settings review (Tier 1); a write or destructive tool takes the tier its class
+   * has on this connection, which is its call's (`writes.ts` fileTool). A listed row is connector-served (its `revision`), so
+   * every tool call on it is Tier 1: the switch is too, and nothing here is owner-only.
+   */
+  function switchTier(a: { name: string; tools_on: string[]; tools_off: string[]; add?: { name: string; class: Klass }[] }): { tier: 1; rule: string; reason: string } {
+    const def = rows().get(a.name)?.def;
+    if (!def) return { tier: 1, rule: "settings", reason: "the connection changed: the usual settings review" };
+    const classes = new Map([...def.tools.map((t) => [t.name, classOf(def, t)] as const), ...(a.add ?? []).map((t) => [t.name, t.class] as const)]);
+    const strongest = [...a.tools_on, ...a.tools_off].map((t) => classes.get(t) ?? "write").reduce<Klass>((k, c) => (c === "destructive" ? "destructive" : c === "write" ? (k === "destructive" ? k : "write") : k), "read");
+    return strongest === "read"
+      ? { tier: 1, rule: "settings", reason: "read tools: the usual settings review" }
+      : { tier: 1, rule: `connection-${strongest}`, reason: `${strongest} tools: the tier their call has on this connection, here the AI reviewer's` };
+  }
+
+  /** Run the switch: the revision it was filed at is the row's still, and each tool is one it had (or discovered). */
+  async function executeSwitch(r: Rec): Promise<{ ok: boolean; text: string }> {
+    const a = r.args as { kind: typeof SWITCH_TOOLS; name: string; base: number; tools_on: string[]; tools_off: string[]; add?: { name: string; class: Klass }[] };
+    const cur = rows().get(a.name);
+    if (!cur) return { ok: false, text: `Not run: ${a.name} is no longer a listed connection.` };
+    if (Object.hasOwn(compiled(), a.name)) return { ok: false, text: `Not run: ${a.name} is now a compiled module's connection.` };
+    if ((cur.revision ?? 0) !== a.base) return { ok: false, text: `Not run: ${a.name} changed since this was filed.` };
+    const flip = new Set([...a.tools_on, ...a.tools_off]);
+    const missing = [...flip].find((t) => !cur.def.tools.some((x) => x.name === t) && !(a.add ?? []).some((x) => x.name === t));
+    if (missing) return { ok: false, text: `Not run: ${a.name} no longer has ${missing}.` };
+    const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name) } : t));
+    for (const t of a.add ?? []) if (!tools.some((x) => x.name === t.name)) tools.push({ ...t, on: a.tools_on.includes(t.name) });
+    // A switched-on tool from a discovered schema keeps its schema in `seen`, so a later Refresh compares against the one it was
+    // switched on with (a changed schema switches it off again). An existing `seen` is kept whole.
+    const kept = a.tools_on.filter((t) => (a.add ?? []).some((x) => x.name === t)).map((t) => [t, discovered(a.name, cur.def).get(t)?.inputSchema ?? { type: "object" }] as const);
+    const def: Def = { ...cur.def, tools, ...(kept.length ? { seen: { ...(cur.def.seen ?? {}), ...Object.fromEntries(kept) } } : {}) };
+    const revision = nextRevision(a.name);
+    db.prepare("UPDATE listed_connections SET def = ?, revision = ?, updated_at = ? WHERE name = ?").run(JSON.stringify(def), revision, new Date().toISOString(), a.name);
+    cache = undefined;
+    log("connection tools switched", { connection: a.name, on: a.tools_on, off: a.tools_off, revision, record: r.id });
+    return { ok: true, text: `Switched ${a.name}: ${a.tools_on.length} on, ${a.tools_off.length} off (revision ${revision}).` };
+  }
+
+  return { signedIn, asConnections, live, withGrants, served, schemas, setSchemas, prepare, card, execute, prepareSwitch, switchCard, switchTier, executeSwitch, test, refresh, confirmed, changed, list, defaults, isServed: served_, has: (name: string) => rows().has(name), def: (name: string) => rows().get(name), forget: () => { cache = undefined; } };
 }
 export type ListedConnections = ReturnType<typeof createListedConnections>;
