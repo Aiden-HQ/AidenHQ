@@ -1359,6 +1359,17 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
         return true;
       });
     },
+    /** A task's queued wakes with no job yet (open, or claimed and unbound) are dropped with their facts: `why` names who does what they don't. */
+    parked(task: string, why: string) {
+      return inTx(db, "wakes_parked", () => {
+        const rows = q("SELECT key, task FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL").all(task) as { key: string; task: string }[];
+        for (const w of rows) {
+          q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ? AND job IS NULL").run(w.key);
+          dropped(w, why);
+        }
+        return rows.map((w) => w.key);
+      });
+    },
     /** The owner is waiting on this task (a summons, summon.ts): its wakes are claimed ahead of background work for a day. */
     first(task: string) {
       q("INSERT INTO wake_first (task, at) VALUES (?, ?) ON CONFLICT (task) DO UPDATE SET at = excluded.at").run(task, now());

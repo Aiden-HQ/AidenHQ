@@ -60,7 +60,7 @@ const reviewParkable = (i: ParkedIssue) => String(i.status) === "in_review" && i
 export function createIdle({ db, facts, state, wakes, owner, team = () => false, escalate, product = "", now = Date.now, log = () => {} }: {
   /** kernel.db: a wait's fact, its wake and its park row are one transaction. */
   db: DatabaseSync;
-  facts?: Facts; state: Pick<TaskStateRead, "read">; wakes: Pick<Wakes, "open" | "polls" | "settleOn" | "settleEach" | "mirror">;
+  facts?: Facts; state: Pick<TaskStateRead, "read">; wakes: Pick<Wakes, "open" | "parked" | "polls" | "settleOn" | "settleEach" | "mirror">;
   owner: Api;
   escalate?: Pick<Escalate, "ask" | "record" | "delegator">;
   team?: (agent: string) => boolean;
@@ -463,7 +463,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           // A wait the kernel didn't ask leaves no ask for the gate: an earlier marker would pair with this wait's question and hold the task.
           else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
           // A hold on another agent's task parks it: its queued wakes would otherwise start a job that ends the hold before the release it names.
-          if (caller.task !== job.task) db.prepare("UPDATE wakes SET state = 'dropped', until = NULL WHERE task = ? AND job IS NULL AND state IN ('open', 'claimed')").run(caller.task);
+          if (caller.task !== job.task) wakes.parked(caller.task, "the Fleet Steward holds the task until its release");
           // A replacement can arrive in the same millisecond: give its fact and wake their own id (the suffix also makes the wake replace the old one) or both drop as duplicates.
           let n = 0;
           while (facts && !facts.record({ type: "work.waiting", subject: `wait:${caller.task}`, version: `wait@${t}${n ? `:${n}` : ""}`, at: iso(t), actor: `agent:${caller.key}`, task: caller.task, data: { reason: who ? (to === "owner" ? "owner_wait" : "delegator_wait") : "agent_wait", note: reason, until: iso(until), ...(r?.agent && to !== "owner" ? { agent: r.agent } : {}), ...(on ? { on } : {}), ...(question ? { question } : {}), ...(detail ? { detail } : {}), ...(b.handoff === true ? { handoff: true } : {}) } })) n++;
