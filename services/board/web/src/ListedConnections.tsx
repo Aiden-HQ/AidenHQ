@@ -1,7 +1,7 @@
 // Connections added from a form (Add connection), on Settings > Connections: a tile each, and a dialog with its tools, who
 // uses it, Refresh, Reconnect and Remove. A connection a module ships (Glean, Lightdash) shows the same dialog read-only,
 // with Refresh. The kernel keeps the list; every change here is the owner's own save (docs/design/connections-simple.md).
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { SignInRequired, api } from "./api";
 import { ConnectButton, connectWord } from "./Connect";
 import { canWriteGrants, cleanGrants, authOf, guideOf } from "./AddConnection";
@@ -24,19 +24,21 @@ export function useListed(): [ListedView | null, () => void] {
   return [data, load];
 }
 
-const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: StatusTone; word: string } => {
+/** A signed-in form connection with no tool on grants agents nothing: it is not merely "Connected". */
+const noTools = (c: ListedConnection) => c.origin === "form" && c.kind === "mcp" && c.tools.every((t) => !t.on);
+export const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone: StatusTone; word: string } => {
   if (c.auth.mode !== "oauth") return { tone: "ok", word: "Ready" };
   if (!s || s.state === "missing") return { tone: "needs", word: "Needs sign-in" };
-  if (s.state === "ok") return { tone: "ok", word: "Connected" };
+  if (s.state === "ok") return noTools(c) ? { tone: "needs", word: "Connected, no tools on" } : { tone: "ok", word: "Connected" };
   if (s.state === "expired") return { tone: "needs", word: "Signed out" };
   return { tone: "idle", word: "Checking" };
 };
 export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
 /** The connections added from a form whose sign-in is owed (never done, or stopped, as the kernel reports it): the board's banner asks to connect them. */
 export const unconnectedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && ["missing", "expired"].includes(d.signIns[c.name]?.state ?? ""));
-const toolWords = (c: ListedConnection) => {
+export const toolWords = (c: ListedConnection) => {
   const on = c.tools.filter((t) => t.on).length;
-  return c.kind === "http" ? "Web API" : `${on} tool${on === 1 ? "" : "s"} on`;
+  return c.kind === "http" ? "Web API" : on ? `${on} tool${on === 1 ? "" : "s"} on` : "No tools on";
 };
 
 export function ListedSection({ data, can, open, onOpen, onChanged }: { data: ListedView; can: { signIn: boolean }; open: string | null; onOpen: (name: string | null) => void; onChanged: () => void }) {
@@ -49,7 +51,9 @@ export function ListedSection({ data, can, open, onOpen, onChanged }: { data: Li
         {mine.map((c) => {
           const s = data.signIns[c.name];
           const w = wordOf(c, s);
-          const needs = c.auth.mode === "oauth" && w.tone !== "ok" && can.signIn;
+          // A signed-in connection with no tool on has nothing to Connect: its action opens the dialog, which offers them.
+          const empty = s?.state === "ok" && noTools(c);
+          const needs = c.auth.mode === "oauth" && w.tone !== "ok" && can.signIn && !empty;
           const used = Object.keys(c.grants).length;
           return (
             <Tile
@@ -61,7 +65,7 @@ export function ListedSection({ data, can, open, onOpen, onChanged }: { data: Li
               tone={w.tone === "needs" ? "needs" : undefined}
               facts={<><span>{used ? `${used} agent${used === 1 ? "" : "s"}` : "No agents yet"}</span><span>{toolWords(c)}</span></>}
               foot={c.kind === "http" ? "Web API" : "MCP server"}
-              action={needs ? <ConnectButton c={connectable(c, s)} variant="primary" size="sm" word={connectWord(connectable(c, s).signIn)} /> : undefined}
+              action={needs ? <ConnectButton c={connectable(c, s)} variant="primary" size="sm" word={connectWord(connectable(c, s).signIn)} /> : empty ? <Button variant="primary" size="sm" onClick={() => onOpen(c.name)}>Add its tools</Button> : undefined}
             >
               {new URL(c.url).host}
             </Tile>
@@ -99,7 +103,9 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
   const fail = (e: unknown) => (e instanceof SignInRequired ? setProblem("Your session ended. Sign in again, then try again.") : setProblem((e as Error).message));
   const edit = <T,>(set: (v: T) => void) => (v: T) => (setDirty(true), set(v));
 
-  const refresh = () => {
+  // `auto`: the Refresh this dialog started itself when its sign-in landed. It never switches a confirmed tool off, so a
+  // revision it answers with that is not the draft's came from another session's save.
+  const refresh = (auto = false) => {
     setBusy("refresh");
     setProblem("");
     api.refreshConnection(c.name).then((r) => {
@@ -116,11 +122,23 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         setTools([...tools.map((t) => (changed.has(t.name) ? { name: t.name, description: changed.get(t.name)!.description, class: changed.get(t.name)!.proposed, on: false, isNew: true } : t)),
           ...fresh.map((t) => ({ name: t.name, description: t.description, class: t.proposed, on: false, isNew: true }))]);
       }
-      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one.
-      if (typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
+      // Refresh switched changed tools off, which bumped the revision it answers with: Save is filed against that one. The
+      // automatic one switched nothing off, so it keeps the draft's revision even if another session saved meanwhile: that
+      // save is then refused as a conflict instead of overwriting the other session's grants.
+      if (!auto && typeof r.revision === "number" && r.revision !== base) setBase(r.revision);
       if ((fresh.length || changed.size) && mine) setDirty(true);
     }, fail).finally(() => setBusy(""));
   };
+
+  // A form OAuth connection is saved before its sign-in, so its tools are empty until someone asks: signing in offers them
+  // here, once, with the same off-until-saved flow as Refresh. A connection with tools already has its owner's answer, and
+  // a draft mid-edit keeps its revision: its save must still be refused if another session wrote meanwhile.
+  const asked = useRef(false);
+  useEffect(() => {
+    if (asked.current || dirty || !mine || c.auth.mode !== "oauth" || signIn?.state !== "ok" || c.tools.length) return;
+    asked.current = true;
+    refresh(true);
+  }, [c.name, signIn?.state, c.tools.length, dirty]);
 
   const save = () => {
     setBusy("save");
@@ -149,7 +167,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
       actions={
         <>
           {mine && <Button variant="quiet" onClick={() => setAsking(true)} disabled={Boolean(busy)}>Remove</Button>}
-          <Button onClick={refresh} disabled={Boolean(busy)}>{busy === "refresh" ? "Checking…" : "Refresh tools"}</Button>
+          <Button onClick={() => refresh()} disabled={Boolean(busy)}>{busy === "refresh" ? "Checking…" : "Refresh tools"}</Button>
           {mine && <Button variant="primary" onClick={save} disabled={!dirty || Boolean(busy)}>{busy === "save" ? "Saving…" : "Save changes"}</Button>}
         </>
       }
@@ -158,7 +176,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         <p className="lc-state">
           <StatusDot tone={w.tone}>{w.word}</StatusDot>
           <span className="lc-muted">{c.kind === "http" ? "Web API" : "MCP server"} at <code>{c.url}</code></span>
-          {oauth && <ConnectButton c={connectable(c, signIn)} size="sm" variant={w.tone === "ok" ? undefined : "primary"} word={w.tone === "ok" ? "Reconnect" : connectWord(connectable(c, signIn).signIn)} />}
+          {oauth && <ConnectButton c={connectable(c, signIn)} size="sm" variant={signIn?.state === "ok" ? undefined : "primary"} word={connectWord(connectable(c, signIn).signIn)} />}
         </p>
         {!mine && <Banner>Shipped with {c.module ? `the ${c.module} module` : "a module"}. Its tools and grants change in git; Refresh checks what the server offers now.</Banner>}
         {problem && <Banner tone="danger">{problem}</Banner>}
@@ -168,7 +186,7 @@ export function ListedDialog({ c, agents, signIn, can, onClose, onChanged }: { c
         {c.kind === "mcp" ? (
           <section className="lc-step">
             <h3>Tools</h3>
-            {tools.length ? <ToolsEditor tools={tools} onChange={edit(setTools)} disabled={!mine} /> : <p className="lc-muted">{c.auth.mode === "oauth" && w.tone !== "ok" ? "Connect first; its tools appear here for you to confirm." : "No tools yet. Refresh asks the server for them."}</p>}
+            {tools.length ? <ToolsEditor tools={tools} onChange={edit(setTools)} disabled={!mine} /> : <p className="lc-muted">{c.auth.mode === "oauth" && signIn?.state !== "ok" ? "Connect first; its tools appear here for you to confirm." : busy === "refresh" ? "Asking the server for its tools…" : "No tools yet. Any it finds stay off until you switch them on and save."}</p>}
           </section>
         ) : (
           <section className="lc-step">
