@@ -29,6 +29,8 @@ function fake() {
           return { rows: issues.filter((i) => i.kind === "pr" && (params[0] as string[]).includes(i.repo.toLowerCase()) && i.source_updated_at >= params[1]
             && !((stat.get(`${i.repo}/${i.number}`)?.source_updated_at ?? "") >= i.source_updated_at)).sort((a, b) => b.source_updated_at.localeCompare(a.source_updated_at)) };
         }
+        if (sql.startsWith("DELETE FROM src_github.scope")) { scopes.delete(params[0] as string); return { rows: [] }; }
+        if (sql.startsWith("DELETE FROM src_github.coverage_repo")) { return { rows: [] }; }
         if (sql.includes("FROM src_github.pr_stat s")) {
           const checks = [...(tables.get("ci_check")?.values() ?? [])];
           return { rows: [...(tables.get("pr_stat")?.values() ?? [])].filter((s) => (params[0] as string[]).includes(s.repo.toLowerCase()) && s.source_updated_at >= params[1]
@@ -626,6 +628,114 @@ it("velocity: page errors are scoped to their repository alias, so another repo'
   expect(byRepo.get("0")!.get(42)).toMatchObject({ rowSafe: true, fields: ["reviews"] });
   expect(byRepo.get("1")?.get(42)).toBeUndefined(); // the healthy repo's PR 42 carries no error
   expect(items.size).toBe(0);
+});
+
+it("velocity: a saved PR cursor GitHub rejects is dropped and the window read again, so the walk reaches done", async () => {
+  const { store, tables, scopes } = fake();
+  // A pass parked its walk on page `cur1`; the PR that cursor pointed at moved, so GitHub answers INVALID_CURSOR_ARGUMENTS — a page-level
+  // error that names no item. Retrying that cursor would park the walk forever, so it is dropped and the window read from its start.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", after: "cur1" } }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T00:00:00Z"), pr(2, "2026-11-10T00:00:00Z")] }) });
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"cur1"')) { refused++; throw new Error('GitHub GraphQL failed: [{"type":"INVALID_CURSOR_ARGUMENTS","path":["repository","pullRequests","pageInfo"],"message":"`cur1` does not appear to be a valid cursor."}]'); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  expect(refused).toBe(1);
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(s.done).toBe(true); // read from the start, so the baseline completes
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/1", "o/a/2"]);
+});
+
+it("velocity: a restart reads one page only, and a PR created during it stays news", async () => {
+  const { store, tables, scopes, issues } = fake();
+  // The saved cursor is rejected; the restarted walk reads a page holding a PR created after the walk began (so not yet in `source_new`).
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2026-01-01T00:00:00Z", after: "cur1" } }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T00:00:00Z")] }) });
+  const request = g.gh.request;
+  let rejected = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"cur1"')) { rejected++; throw new Error('GitHub GraphQL failed: [{"type":"INVALID_CURSOR_ARGUMENTS","path":["repository","pullRequests","pageInfo"],"message":"`cur1` does not appear to be a valid cursor."}]'); }
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass: {} });
+  expect(rejected).toBe(1); // the dead cursor is tried once, not reread every pass
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+});
+
+it("velocity: a PR page that keeps failing is walked past after its tries instead of parking the repo", async () => {
+  const { store, scopes } = fake();
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", after: "cur1" } }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T00:00:00Z")] }) });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"cur1"')) throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository"],"message":"Resource not accessible by integration"}]');
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  // Three passes at the same refused page: the cursor is dropped and the window read from its start, so the repo still baselines.
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.done).toBe(true);
+  expect(pass).toMatchObject({ fetched: 1 });
+});
+
+it("velocity: a saved commits cursor GitHub rejects is dropped and the commits read again, so commits_through is set", async () => {
+  const { store, scopes } = fake();
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: { after: "stale", top: "2026-11-21T09:30:00Z", stats: true } }) });
+  let calls = 0;
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes('after:"stale"')) { calls++; return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "defaultBranchRef", "target", "history", "pageInfo"], message: "`stale` does not appear to be a valid cursor." }] }; }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(calls).toBe(1); // tried once, not kept for every pass
+  expect(c.after).toBeUndefined();
+  expect(c.through).toBeDefined(); // the history was read from its start and the read completed
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a repo GitHub won't resolve is recorded and retried, keeps its row, and doesn't block the pass", async () => {
+  const { store, scopes } = fake();
+  const g = github({});
+  const request = g.gh.request;
+  let walked = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) { walked++; return { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'o/a'." }] }; }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW, pass });
+  expect(pass).toMatchObject({ fetched: 0, total: 1, finished: true }); // it doesn't hold everyone else's pass back
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(false); // never written as baselined from an unreadable repo
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000, pass });
+  expect(scopes.get("velocity:o/a")).toBeDefined(); // kept: a 404 also means "private and not visible to GraphQL"
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(false);
+  expect(walked).toBe(2); // one cheap failure a pass, not a loop within one
+});
+
+it("velocity: a repo GitHub answers one error for keeps its baseline and is read again", async () => {
+  const { store, scopes } = fake();
+  const g = github({});
+  const request = g.gh.request;
+  let gone = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (gone && body?.query?.includes("pullRequests(first:")) return { data: { repository: null }, errors: [{ type: "NOT_FOUND", path: ["repository"], message: "Could not resolve to a Repository with the name 'o/a'." }] };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  gone = false;
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000, pass });
+  expect(scopes.get("velocity:o/a")).toBeDefined();
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
 });
 
 it("velocity: a caught baseline page failure leaves the pass unfinished so the next pass resumes it", async () => {

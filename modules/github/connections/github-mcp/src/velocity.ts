@@ -108,6 +108,12 @@ const realEmail = (e: unknown): string | null => (typeof e === "string" && /^[^@
 const lower = (s: unknown) => (typeof s === "string" ? s.toLowerCase() : null);
 /** A rate limit the pass can't wait out (its deadline): the pass ends here and resumes next time, it isn't a failure. */
 const limited = (e: unknown) => (e as { need?: { cause?: string } })?.need?.cause === "rate_limited";
+/** A page cursor GitHub no longer accepts (the item it pointed at moved, or the page is gone): retrying the saved place forever never reads past it. */
+const rejectedCursor = (e: unknown) => /INVALID_CURSOR_ARGUMENTS|does not appear to be a valid cursor/i.test(String((e as { message?: string })?.message ?? e));
+/** GitHub no longer resolves the repository itself (deleted, renamed, or no longer visible to the sign-in): no page of its can ever be read. */
+const goneRepo = (e: unknown) => { const m = String((e as { message?: string })?.message ?? e); return /NOT_FOUND/.test(m) && /Could not resolve to a Repository/.test(m); };
+/** How many consecutive passes GitHub may say a listed repo doesn't exist before its place and coverage row go (a transient refusal must not erase a baseline). */
+const GONE_TRIES = 2;
 
 // Node ids, not databaseId: GraphQL's Int is 32-bit and GitHub's check run, review and deployment ids no longer fit it.
 const REVIEW = `id state submittedAt author{login __typename ... on User{databaseId}} commit{oid}`;
@@ -275,11 +281,13 @@ type Repo = { full: string; owner: string; name: string; pushed: string | null; 
 type Unread = { at: string; error: string; tries?: number; /** the page it was on, so the walk replays it (a null node hides which item it was) */ after?: string | null; /** a retried PR's rows are history only if its first read was a baseline one */ history?: boolean };
 type State = {
   rev?: number;
+  /** Consecutive passes GitHub answered that this repository doesn't exist: past GONE_TRIES its place and coverage row go, so it stops counting in `total`. */
+  goneTries?: number;
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
   // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
-  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean };
+  commits?: { through?: string; since?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** consecutive failures at the saved page: past UNREAD_TRIES the cursor is dropped and the window read again */ afterTries?: number };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
   // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
   releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
@@ -478,6 +486,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   };
   const over = () => Date.now() >= deadline;
   let cut = false;
+  /** Repos a read this pass got GitHub's "no such repository" for: dropped after GONE_TRIES consecutive passes. */
+  const gone = new Set<string>();
   /** A GraphQL read where an error on one repo or item leaves the rest of the answer usable (that item's data is null: skipped). */
   // `strict`: a read of one repo whose error would look like an empty answer (a null history or page) fails instead, so its place isn't saved past it.
   // `items`: a page whose errors name single nodes (`nodes[i]`, a field the sign-in can't read on one PR) is still usable: the page's other items land and the caller records each errored node.
@@ -681,36 +691,49 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const since = c.since ?? (c.through ? iso(Date.parse(c.through) - COMMIT_OVERLAP) : iso(now - BASELINE_DAYS * DAY));
       let after: string | null = c.after ?? null;
       let top: string | null = c.top ?? null;
-      try {
-        for (;;) {
-          const res = await gql(historyQuery(r, since, after), true);
-          const hist = res.data?.repository?.defaultBranchRef?.target?.history;
-          for (const node of hist?.nodes ?? []) {
-            let row;
-            try { row = commitRow(r.full, node); } catch (err) {
-              log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit was skipped");
+      for (let attempt = 0; ; attempt++) {
+        try {
+          for (;;) {
+            const res = await gql(historyQuery(r, since, after), true);
+            const hist = res.data?.repository?.defaultBranchRef?.target?.history;
+            for (const node of hist?.nodes ?? []) {
+              let row;
+              try { row = commitRow(r.full, node); } catch (err) {
+                log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit was skipped");
+                continue;
+              }
+              await put(COMMIT, row, history(r, "commits", node.committedDate, first)); // a failed write ends this repo's read before its place is saved
+              if (!top || node.committedDate > top) top = node.committedDate;
+            }
+            if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
+              after = hist.pageInfo.endCursor;
+              delete c.afterTries;
+              Object.assign(c, { since, after, top, stats: withStats });
+              await save(r);
+              if (over()) { cut = true; break; }
               continue;
             }
-            await put(COMMIT, row, history(r, "commits", node.committedDate, first)); // a failed write ends this repo's read before its place is saved
-            if (!top || node.committedDate > top) top = node.committedDate;
-          }
-          if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
-            after = hist.pageInfo.endCursor;
-            Object.assign(c, { since, after, top, stats: withStats });
+            const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
+            s.commits = { through: end, pushed: r.pushed };
+            if (withStats) s.cstats = { done: true };
             await save(r);
-            if (over()) { cut = true; break; }
+            break;
+          }
+        } catch (err) {
+          if (limited(err)) throw err;
+          log?.warn({ repo: r.full, after, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
+          // A cursor GitHub rejects would fail identically every pass, so `commits_through` would never be set: drop it and read the
+          // window from its start again once. A page that keeps failing for another reason is treated the same after UNREAD_TRIES.
+          if (after && attempt === 0 && (rejectedCursor(err) || (c.afterTries = (c.afterTries ?? 0) + 1) >= UNREAD_TRIES)) {
+            after = null;
+            delete c.after; // the reread is the same baseline window (commit dates carry no walk start to mark news against)
+            await save(r);
             continue;
           }
-          const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
-          s.commits = { through: end, pushed: r.pushed };
-          if (withStats) s.cstats = { done: true };
-          await save(r);
-          break;
+          if (goneRepo(err)) { gone.add(r.full); break; } // no page of it can ever be read; the caller drops it after GONE_TRIES
+          cut = true; // its place is short of where the read failed: next pass resumes it, so this one isn't finished
         }
-      } catch (err) {
-        if (limited(err)) throw err;
-        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
-        cut = true; // its place is short of where the read failed: next pass resumes it, so this one isn't finished
+        break;
       }
     }
 
@@ -794,6 +817,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             };
             const record = (key: string, text: string) => remember(((s[kind] ??= {}).unread ??= {}), key, text, { at: iso(now) });
             if (error || conn === null) {
+              // A repo GitHub no longer resolves answers this way too: count it as gone (the caller drops it after GONE_TRIES).
+              if (error && goneRepo(error)) { gone.add(r.full); pending.delete(r.full); continue; }
               // A connection GitHub refused or won't resolve isn't an empty one: recorded, and stepped past rather than retried forever.
               record("connection", error ?? "NOT_FOUND: the repository's connection is null");
               // A repo still walking its first window keeps the place it reached (after) when it has read a page, so a later pass resumes
@@ -942,6 +967,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       // The page whose replay this is: it is the entry cleared when the replay reads through to the end, wherever that ends.
       const replayKey = replaying ? due[0]![0] : undefined;
       if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
+      let restarted = false;
       while (!walk.done) {
         if (over()) { cut = true; replayFailed = replaying; break; }
         let res;
@@ -949,7 +975,25 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           res = await gql(prPage(r, walk.after), true, true);
         } catch (err) {
           if (limited(err)) throw err;
-          log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
+          log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
+          // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every
+          // pass — the walk never advances or finishes. A cursor GitHub rejects (`INVALID_CURSOR_ARGUMENTS`: the PR it pointed at moved,
+          // or the page is gone) is dropped at once; any other page refusal is counted against this page and, after its tries, dropped
+          // the same way, so a page that never reads can't park a repo forever either. The window is then read from its start once, and
+          // a restart that also fails ends the pass unfinished with the cursor cleared, never on the dead one.
+          const pageKey = walk.after ? `after:${walk.after}` : null;
+          const tries = pageKey && !replaying ? record(pageKey, String(err).slice(0, 200)) : 0;
+          // One restart a pass: the first page is where a fresh walk begins, so a cursor it hands back that is itself rejected must not
+          // loop. The walk's own start is kept as its `prior` place, so a PR created while this restart runs lands as news, not baseline.
+          if (walk.after && !replaying && !restarted && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+            restarted = true;
+            log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a saved pull request page can't be read; reading the window from its start");
+            walk.after = null;
+            (s.prior ??= {}).prs ??= walk.began ?? walk.from;
+            await save(r);
+            continue;
+          }
+          if (goneRepo(err)) { gone.add(r.full); break; } // one cheap failure a pass; the caller drops it after GONE_TRIES
           cut = true; // the page is read again next pass, so this pass isn't finished
           if (replaying) { replayFailed = true; walk.done = true; } // the baseline is still done: live reads must not stop for a replay
           break;
@@ -993,6 +1037,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (old || !conn?.pageInfo?.hasNextPage) {
           walk.done = true;
           walk.live ??= walk.began;
+          // Its unreadable-page attempts are done with: a page read from the start landed whole.
+          for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("after:")) delete walk.unread![k];
         } else walk.after = conn.pageInfo.endCursor;
         await save(r);
       }
@@ -1238,8 +1284,27 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     log?.info({ org }, "src_github velocity: the rate reserve ended this pass; it resumes next time");
   }
 
-  for (const r of repos) await save(r);
-  if (o.pass) Object.assign(o.pass, { total: repos.length, fetched: repos.filter((r) => baselined(states.get(r.full)!)).length, finished: !cut });
-  log?.info({ org, repos: repos.length, rows: written, baselined: repos.filter((r) => baselined(states.get(r.full)!)).length }, "src_github velocity pass done");
+  for (const r of repos) {
+    const s = states.get(r.full)!;
+    // A listed repo GitHub says doesn't exist stops counting only after consecutive passes, and only if no read of it answered this pass:
+    // a transient refusal must never erase a baseline, and a repo that is back is simply read as usual.
+    if (gone.has(r.full)) s.goneTries = (s.goneTries ?? 0) + 1;
+    else delete s.goneTries;
+    if ((s.goneTries ?? 0) === GONE_TRIES) log?.warn({ org, repo: r.full }, "src_github velocity: a covered repo still doesn't resolve; its place is kept and it is retried");
+    // A repo it couldn't resolve is kept, never written as baselined, and never dropped: a 404 to the sign-in also means "private and not
+    // visible to GraphQL" (a repo the listing still returns), so deleting on it would lose a live repo. It is recorded and retried; the
+    // pass still finishes, so one unreadable repo doesn't hold every other repo's baseline back.
+    if (gone.has(r.full)) {
+      await store.saveScope(scopeOf(r), JSON.stringify(s), false);
+      await put(COVERAGE, { repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
+        releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: false }, false);
+    } else await save(r);
+  }
+  // A repo dropped after this pass no longer counts in its total/fetched.
+  const live = repos.filter((r) => states.has(r.full));
+  // A repo this pass answered "no such repository" for is not fetched, whatever its kept cursors say: monitoring must see the gap.
+  const fetched = (r: Repo) => !gone.has(r.full) && !!baselined(states.get(r.full)!);
+  if (o.pass) Object.assign(o.pass, { total: live.length, fetched: live.filter(fetched).length, finished: !cut });
+  log?.info({ org, repos: live.length, rows: written, baselined: live.filter(fetched).length }, "src_github velocity pass done");
   return written;
 }
