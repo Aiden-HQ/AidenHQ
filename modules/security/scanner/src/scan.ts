@@ -411,15 +411,10 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
     for (const { target } of r.rows as { target: string }[]) {
       if (listed.has(target)) continue;
       const mapped = RETIRED_TARGETS[target];
-      // Renamed into a deliberately unscanned target: it retires with that target's reason, not as gone or unverified.
-      const scoped = batch.targets.find((t) => t.outOfScope && (t.target === mapped || (imageRepository(t.target) != null && imageRepository(t.target) === imageRepository(target))))?.outOfScope;
-      if (scoped && target.startsWith("image:")) {
-        // ignore: a failed retirement rolls back and the next pass retries it
-        written += await retireTarget(store, target, null, [], new Date(now()), scoped).catch(() => 0);
-        continue;
-      }
+      // An image renamed (or mapped) into a deliberately unscanned target retires with that target's reason, under the same guards as any image retirement.
+      const scoped = target.startsWith("image:") ? batch.targets.find((t) => t.outOfScope && (t.target === mapped || (imageRepository(t.target) != null && imageRepository(t.target) === imageRepository(target))))?.outOfScope : undefined;
       // A mapped cross-repository rename this batch lists but did not scan cleanly is not a replacement yet: retiring against it would close findings nothing verified.
-      if (mapped && !clean.has(mapped)) {
+      if (mapped && !clean.has(mapped) && !scoped) {
         const attempted = batch.targets.some((t) => t.target === mapped);
         if (attempted || !target.startsWith("image:")) {
           // ignore: run() records the failure it is given; its rethrow is the expected signal
@@ -441,6 +436,11 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         if (failedAt(batch, clean)) {
           // ignore: run() records the failure it is given; its rethrow is the expected signal
           await store.run("security", target, async () => { throw new Skip("absent from this pass's SBOM inventory: findings unverified"); }).catch(() => undefined);
+          continue;
+        }
+        if (scoped) {
+          // ignore: a failed retirement rolls back and the next pass retries it
+          written += await retireTarget(store, target, null, [], new Date(now()), scoped).catch(() => 0);
           continue;
         }
         // One cleanly-scanned target of the repository is the replacement; with none (or several), the target retires claiming no replacement. Proof only because the batch listed every planned image (marker above) and no row that could be this image failed (`failedAt`).
