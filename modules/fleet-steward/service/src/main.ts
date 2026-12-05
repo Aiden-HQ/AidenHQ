@@ -9,7 +9,7 @@ import { kernelClient } from "@aidenhq/sdk/kernel-client";
 import { kernelJwks, verifyCaller } from "@aidenhq/sdk/caller";
 import { alertIncidents, firing, parseAlerts, receiveAlerts } from "./alerts.ts";
 import { coachReads } from "./coach.ts";
-import { checks, detectorState, gateActivity, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
+import { checks, detectorState, gateActivity, goneTasks, ownerRecheck, QUIET_MS, snoozeFollowup, staleFollowups, tick, type Kv } from "./detector.ts";
 import { fleetMcp } from "./mcp.ts";
 import { ownerDay, ownerZone } from "@aidenhq/sdk/owner-day";
 import { isModule } from "./module-caller.ts";
@@ -76,7 +76,9 @@ async function fileCheck(body: { incidents: { key: string; critical?: boolean }[
 const fileJam = (keys: string[]) => toSteward(`Gates jammed: these have been jammed for over two hours and the Fleet Steward has not cleared them (a pull request waiting on code review, an approval card with the AI reviewer, or a task that never resumed after its answer): ${keys.map((k) => `\`${k}\``).join(", ")}. Each key names its task or card.`, `jammed:${hashOf([...keys].sort().join(","))}`);
 
 const coach = coachReads({ kernel, kv, apps });
-const all = checks({ kernel, kv, apps, alerts: () => alertIncidents(kv, toSteward), openKeys: () => Object.keys(detectorState(kv).open), notify: toSteward, owner: ownerNotice, log });
+// One gone-task reader for the checks and the pass: a task the control plane answers 404 for retires its key on either path.
+const gone = goneTasks(kernel);
+const all = checks({ kernel, kv, apps, alerts: () => alertIncidents(kv, toSteward), openKeys: () => Object.keys(detectorState(kv).open), notify: toSteward, owner: ownerNotice, log, gone });
 let busy = false;
 const run = async () => {
   if (busy) return;
@@ -86,7 +88,7 @@ const run = async () => {
       const ok = await fileCheck(b).then(() => true, (e) => (log("check task not filed", { err: String(e.message ?? e) }), false));
       log("fleet check", { ok, incidents: b.incidents.map((i) => i.key), recovered: b.recovered.map((r) => r.key) });
       return ok;
-    }, ownerNotice, new Date(), QUIET_MS, gateActivity({ kernel }), (keys) => fileJam(keys));
+    }, ownerNotice, new Date(), QUIET_MS, gateActivity({ kernel }), (keys) => fileJam(keys), { log, gone });
   } catch (err) {
     log("detector failed", { err: String(err) });
   } finally {

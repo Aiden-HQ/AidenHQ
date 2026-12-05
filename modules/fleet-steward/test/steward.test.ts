@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { alertIncidents, parseAlerts, receiveAlerts } from "../service/src/alerts.ts";
 import { coachReads, dueList } from "../service/src/coach.ts";
-import { checks, detectorState, dispatchDecision, failingScopes, gateActivity, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unheardFlags, unresumedWaits, feedLag } from "../service/src/detector.ts";
+import { checks, detectorState, dispatchDecision, failingScopes, gateActivity, goneTasks, ownerRecheck, reviewStalls, shortScopes, spendSpike, staleSources, tick, unheardFlags, unresumedWaits, feedLag } from "../service/src/detector.ts";
 import { fleetMcp } from "../service/src/mcp.ts";
 import { scorecard } from "../service/src/scorecard.ts";
 
@@ -402,6 +402,104 @@ test("an open stuck: or judgement: key whose task is gone recovers; a live task,
   out = await run(["dead", "live"], () => { const e = new Error("kernel 503"); e.status = 503; throw e; });
   assert.deepEqual(out.open, open.sort());
   assert.deepEqual(out.recovered, []);
+});
+
+test("an open stuck:/judgement: key whose task reads 404 retires even when the check does not list it (the cannot-be-evaluated path); a live task and a 503 keep theirs", async () => {
+  const at = new Date(NOW);
+  const seed = JSON.stringify({ open: {
+    "stuck:dead": { reason: "r", at: ago(1), fired: true },
+    "judgement:dead": { reason: "r", at: ago(1), fired: true },
+    "stuck:live": { reason: "r", at: ago(1), fired: true },
+    "judgement:live": { reason: "r", at: ago(1), fired: true },
+  }, recovered: [] });
+  const notFound = (id) => { const e = new Error(`kernel GET /api/issues/${id} → 404: Issue not found`); e.status = 404; throw e; };
+  const kernelOf = (answer) => ({
+    read: async (p) => { const id = decodeURIComponent(p.split("/")[3]); return answer(id); },
+    call: async () => ({}),
+  });
+  // Both checks now throw or hang: the pass must still retire the gone keys from their own reads.
+  const run = async (answer, mode) => {
+    const kv = kvFrom(seed);
+    const stuck = async () => { if (mode === "throw") throw new Error("state read failed"); return new Promise(() => {}); };
+    await tick(kv, { stuck, judgement: stuck }, async () => true, async () => {}, at, 0, undefined, undefined, { deadlineMs: 20, gone: goneTasks(kernelOf(answer)) });
+    const s = detectorState(kv);
+    return { open: Object.keys(s.open).sort(), recovered: s.recovered.map((r) => r.key).sort() };
+  };
+  const answer = (id) => (id === "live" ? { id } : notFound(id));
+  // `stuck` throws (evaluated to nothing): dead retires, live stays.
+  let out = await run(answer, "throw");
+  assert.deepEqual(out.open, ["judgement:live", "stuck:live"], "each unevaluated group still lets its gone key go");
+  assert.deepEqual(out.recovered, ["judgement:dead", "stuck:dead"]);
+  // A 503 is unknown: nothing retires.
+  out = await run(() => { const e = new Error("kernel 503"); e.status = 503; throw e; }, "throw");
+  assert.deepEqual(out.open, ["judgement:dead", "judgement:live", "stuck:dead", "stuck:live"]);
+  assert.deepEqual(out.recovered, []);
+  // A hang past the deadline: same retirement from the key's own 404.
+  out = await run(answer, "hang");
+  assert.deepEqual(out.open, ["judgement:live", "stuck:live"]);
+  assert.deepEqual(out.recovered, ["judgement:dead", "stuck:dead"]);
+});
+
+test("a throwing check and one that hangs past the deadline still let the pass finish and write state; their keys stay open while another group's key recovers", async () => {
+  const at = new Date(NOW);
+  const seed = { open: {
+    "stuck:dead": { reason: "r", at: ago(1), fired: true },
+    "judgement:dead": { reason: "r", at: ago(1), fired: true },
+    "source:acme-api": { reason: "r", at: ago(1), fired: true },
+  }, recovered: [] };
+  // The control plane answers the open keys' own 404s, so the frozen groups still let those keys go (a gone task never stays open).
+  const kernel = {
+    read: async (p) => { const id = decodeURIComponent(p.split("/")[3]); if (id === "dead") { const e = new Error("404"); e.status = 404; throw e; } return { id }; },
+    call: async (_m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: [] } : {}),
+  };
+  const run = async (mode) => {
+    const kv = kvFrom(JSON.stringify(seed));
+    const lines = [];
+    const hang = new Promise(() => {});
+    const threw = async () => { throw new Error("state read failed"); };
+    const order = [];
+    const check = (name, fn) => async () => { order.push(name); return fn(); };
+    await tick(kv, {
+      stuck: check("stuck", mode === "throw" ? threw : async () => hang),
+      judgement: check("judgement", mode === "throw" ? threw : async () => hang),
+      source: check("source", async () => []),
+    }, async () => true, async () => {}, at, 0, undefined, undefined, { log: (m, f) => lines.push([m, f]), deadlineMs: 20, gone: goneTasks(kernel) });
+    return { kv, lines, order };
+  };
+  for (const mode of ["throw", "hang"]) {
+    const { kv, lines, order } = await run(mode);
+    const state = detectorState(kv);
+    assert.deepEqual(Object.keys(state.open), [], `${mode}: the gone keys retire, the clean group's key recovers`);
+    assert.deepEqual(state.recovered.map((r) => r.key).sort(), ["judgement:dead", "source:acme-api", "stuck:dead"].sort(), `${mode}: recoveries recorded`);
+    assert.equal(lines.length, 1, `${mode}: the pass says which groups did not complete`);
+    assert.match(lines[0][0], /did not complete/);
+    assert.deepEqual(lines[0][1].groups.sort(), ["judgement", "stuck"], `${mode}: both stuck groups named, the clean one not`);
+    assert.deepEqual(order, ["stuck", "judgement", "source"], `${mode}: the other groups still ran`);
+  }
+});
+
+test("a check that runs cleanly still deletes open keys it no longer finds and records their recovery", async () => {
+  const kv = kvFrom(JSON.stringify({ open: { "stuck:gone": { reason: "r", at: ago(1), fired: true }, "stuck:live": { reason: "r", at: ago(1), fired: false } }, recovered: [] }));
+  await tick(kv, { stuck: async () => [] }, async () => true, async () => {}, new Date(NOW));
+  const state = detectorState(kv);
+  assert.deepEqual(Object.keys(state.open), []);
+  assert.deepEqual(state.recovered.map((r) => r.key), ["stuck:gone"], "only the key that had been filed recovers");
+});
+
+test("a state row missing attention (or any other optional field) does not throw judgement() or stuck()", async () => {
+  const rows = [
+    { task: "t1", identifier: "WOR-T1", since: ago(2), reason: "delegator_wait", holder: "eng", idle_wakes: 0, origin: null, wait_since: ago(2) },
+    { task: "t2", identifier: "WOR-T2", since: ago(5), origin: null },
+    { identifier: "WOR-T3", since: ago(5), reason: "orphaned", attention: {}, origin: null },
+  ];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : p.includes("/issues/") ? { id: "t1" } : []),
+    call: async (_m, p) => (p.startsWith("/v1/tasks/state") ? { tasks: rows } : {}),
+  };
+  const c = checks({ kernel, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW });
+  await assert.doesNotReject(() => c.judgement());
+  await assert.doesNotReject(() => c.stuck());
+  assert.deepEqual(await c.judgement(), [], "a row with no attention raises nothing");
 });
 
 test("a gone task's verdict is kept across ticks, so a lingering state row does not re-open the key the read just retired, and the read budget rotates through a backlog", async () => {

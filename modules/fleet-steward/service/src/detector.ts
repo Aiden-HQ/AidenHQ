@@ -229,21 +229,68 @@ export function unheardFlags(open: Record<string, { at: string; fired: boolean; 
   return Object.entries(open).filter(([, o]) => !o.fired && !o.told && t - Date.parse(o.at) > max).map(([key]) => key);
 }
 
-type Check = () => Promise<Incident[] | undefined>;
+/** `live` is false once the pass has stopped waiting on this check: work it does after that is discarded, never committed. */
+type Check = (live?: () => boolean) => Promise<Incident[] | undefined>;
 /** The last filing, and the gap before a filing with nothing critical in it (60 check runs a day, most one line). */
 export const QUIET_MS = 30 * MIN;
 
-/** One tick: run the checks, open what tripped, close what recovered, file once for whatever is new. Marked filed only when the kernel took it. Within `quietMs` of the last filing only a new critical incident files. `jam`: a task for the Steward naming the jammed gates' keys, never the owner. */
-export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>): Promise<void> {
+/** How long a pass waits for one check, and for the one 404 read it may still make: a check that never settles must not
+ * freeze the next pass (`main.ts` keeps one running) or keep the pass from writing state. */
+export const CHECK_DEADLINE_MS = 4 * MIN;
+
+/** The task an open `stuck:`/`judgement:` key names. Today's key is the task id (`i.task`, with an `:unpolled`/`:idle-capped`
+ * suffix on `stuck`); an older build keyed a task by an 8-hex hash that names nothing. Other groups' keys name no task. */
+const taskKeyed = (group: string, key: string, open?: Open): string | undefined => {
+  if (group !== "stuck" && group !== "judgement") return undefined;
+  if (open?.task) return open.task;
+  const id = key.slice(group.length + 1).split(":")[0]!;
+  return id && !/^[0-9a-f]{8}$/i.test(id) ? id : undefined;
+};
+
+/** One tick: run the checks, open what tripped, close what recovered, file once for whatever is new. Marked filed only when the kernel took it. Within `quietMs` of the last filing only a new critical incident files. `jam`: a task for the Steward naming the jammed gates' keys, never the owner.
+ * Each check is bounded: one that throws or does not settle before its deadline is "not completed", so its group keeps its
+ * incidents open, the other groups still run, and `log` names what did not finish. An open `stuck:`/`judgement:` key whose own
+ * task the control plane answers 404 for retires even then, so a group that cannot be evaluated cannot hold a gone task's key. */
+export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: { incidents: { key: string }[]; recovered: { key: string }[] }) => Promise<boolean>, notify: (text: string) => Promise<void>, now = new Date(), quietMs = 0, acting?: (task: string) => Promise<string | undefined>, jam?: (keys: string[]) => Promise<void>, opts: { log?: (msg: string, f?: Record<string, unknown>) => void; deadlineMs?: number; gone?: GoneTasks } = {}): Promise<void> {
   const s = detectorState(kv);
   const at = now.toISOString();
+  const deadlineMs = opts.deadlineMs ?? CHECK_DEADLINE_MS;
+  // Each check gets its own bound: one that hangs spends no more than this, and the rest still run. `live` tells the check
+  // whether the pass still wants its result, so a check abandoned at the deadline cannot commit state a later check reads.
+  const within = async (start: (live: () => boolean) => Promise<Incident[] | undefined>): Promise<Incident[] | undefined> => {
+    let timedOut = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    // ignore: a check that throws is a group that did not complete
+    const ran = start(() => !timedOut).catch(() => undefined);
+    const value = await Promise.race([ran, new Promise<undefined>((r) => { timer = setTimeout(() => { timedOut = true; r(undefined); }, deadlineMs); timer.unref?.(); })]);
+    clearTimeout(timer);
+    return timedOut ? undefined : value;
+  };
+  const incomplete: string[] = [];
   // A retired check group (one this detector no longer runs, e.g. the old Tier 2 `card` reminders) leaves nothing open behind it.
   const groups = Object.keys(checks);
   for (const key of Object.keys(s.open)) if (!groups.some((g) => key.startsWith(`${g}:`))) delete s.open[key];
   for (const [group, check] of Object.entries(checks)) {
     // ignore: a failed read reads as none
-    const found = await check().catch(() => undefined);
-    if (!found) continue;
+    const found = await within((live) => check(live));
+    if (!found) {
+      incomplete.push(group);
+      // A group that couldn't be evaluated to completion still retires an open key whose own task is definitely gone. Other keys
+      // stay open, and a failed or live read changes nothing.
+      if (!opts.gone) continue;
+      const ids = Object.entries(s.open).filter(([key]) => key.startsWith(`${group}:`)).map(([key, o]) => taskKeyed(group, key, o)).filter((id): id is string => Boolean(id));
+      const goneIds = await within(() => opts.gone!.read(group, ids));
+      if (!goneIds) continue;
+      for (const [key, o] of Object.entries(s.open)) {
+        if (!key.startsWith(`${group}:`)) continue;
+        const id = taskKeyed(group, key, o);
+        if (!id || !goneIds.has(id)) continue;
+        delete s.open[key];
+        // Never told anyone it was down: nothing to say about it coming back.
+        if (o.fired) s.recovered.push({ key, reason: o.reason, at, fired: false });
+      }
+      continue;
+    }
     const tripped = new Map(found.map((i) => [`${group}:${i.key}`, i]));
     for (const [key, i] of tripped) {
       const open = s.open[key];
@@ -260,6 +307,7 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
       if (o.fired) s.recovered.push({ key, reason: o.reason, at, fired: false });
     }
   }
+  if (incomplete.length) opts.log?.("detector groups did not complete", { groups: incomplete });
   // The owner hears only that the Steward itself can't be reached: a flag no task has carried for a day (one fixed line, never
   // a flag's own text), since that is the case where nobody else would act. The line states that fact only: this path files no
   // check task, so it can't promise one is running, and it asks the owner to do nothing.
@@ -447,16 +495,17 @@ function reviewGateStalls(rows: StateRow[], t: number): { key: string; reason: s
 /** Tasks whose open owner or delegator wait has a comment that ends it by the kernel's own rule (task-state.ts: the owner's typed words, or anyone but the holder and the kernel) newer than the wait and over UNRESUMED_MS old: the answer came and nothing resumed the task. An unreadable task counts as not answered. At most MAX_LOOKUPS tasks are read, from `start` around the list; `unscanned` names the rest. */
 export async function unresumedWaits(rows: StateRow[], t: number, comments: (task: string) => Promise<CommentRow[]>, holder: (task: string) => Promise<string | undefined>, start = 0): Promise<{ found: { key: string; reason: string }[]; unscanned: string[] }> {
   const found: { key: string; reason: string }[] = [];
-  const due = rows.filter((r) => (r.reason === "owner_wait" || r.reason === "delegator_wait") && r.attention.some((a) => a.why === r.reason && a.ref?.startsWith("wait:")) && !exempt({ identifier: r.identifier, originKind: r.origin }));
+  const due = rows.filter((r) => (r.reason === "owner_wait" || r.reason === "delegator_wait") && (r.attention ?? []).some((a) => a?.why === r.reason && a.ref?.startsWith("wait:")) && !exempt({ identifier: r.identifier, originKind: r.origin }));
   const scan = Math.min(due.length, MAX_LOOKUPS);
-  for (let n = 0; n < scan; n++) {
-    const r = due[(start + n) % due.length]!;
+  // One round of reads, not one task at a time: the slice stays within a bounded pass when each task's reads are slow.
+  const slice = Array.from({ length: scan }, (_, n) => due[(start + n) % due.length]!);
+  await Promise.all(slice.map(async (r) => {
     const since = r.wait_since ?? r.since;
     // ignore: a failed read reads as none
     const mine = r.reason === "delegator_wait" ? await holder(r.task).catch(() => undefined) : undefined;
     const answer = (await comments(r.task).catch(() => [])).find((c) => !c.deletedAt && Date.parse(c.createdAt) > Date.parse(since) && age(c.createdAt, t) > UNRESUMED_MS && (r.reason === "owner_wait" ? ownerWords(c) : !internalNote(c) && c.authorAgentId !== (mine ?? r.holder)));
     if (answer) found.push({ key: r.task, reason: `task ${r.identifier ?? r.task} has not resumed ${mins(age(answer.createdAt, t))} after its ${r.reason === "owner_wait" ? "owner's" : "delegator's"} answer arrived (the wait began ${mins(age(since, t))} ago)` });
-  }
+  }));
   return { found, unscanned: Array.from({ length: due.length - scan }, (_, n) => due[(start + scan + n) % due.length]!.task) };
 }
 
@@ -584,7 +633,36 @@ function slowerStages(now: FlowStage[], before: FlowStage[]): string[] {
   }).map((s) => s.name);
 }
 
-export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string, key?: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void }): Record<string, Check> {
+/** Task ids the control plane answered 404 for, and when. A deleted task's state row can outlive it until the kernel's
+ * reconcile confirms it gone, so remembering the verdict (for an hour) keeps the next tick from re-opening the key the read
+ * just retired. Shared by the checks (`stillFound`) and `tick`'s not-completed path, so one budget covers both. */
+interface GoneTasks { has(id: string): boolean; read(group: string, ids: string[]): Promise<Set<string>> }
+const GONE_MS = HOUR_MS;
+/**
+ * Reads tasks and keeps the ones the control plane answered 404 (or an empty body) for. Only that retires an incident: any
+ * other failure (5xx, timeout, network) is unknown, so the incident stays. At most MAX_LOOKUPS reads a pass, rotating through
+ * the tasks across passes so a backlog larger than one pass still reaches every one.
+ */
+export function goneTasks(kernel: Pick<KernelClient, "read">, now: () => number = Date.now): GoneTasks {
+  const taskGone = new Map<string, number>();
+  const readsAt = new Map<string, number>();
+  return {
+    has: (id) => taskGone.has(id),
+    async read(group, ids) {
+      const t = now();
+      for (const [id, when] of taskGone) if (t - when > GONE_MS) taskGone.delete(id);
+      const tasks = [...new Set(ids)].filter((id) => !taskGone.has(id));
+      const start = tasks.length ? (readsAt.get(group) ?? 0) % tasks.length : 0;
+      readsAt.set(group, start + MAX_LOOKUPS);
+      const checked = tasks.length ? Array.from({ length: Math.min(MAX_LOOKUPS, tasks.length) }, (_, n) => tasks[(start + n) % tasks.length]!) : [];
+      const verdicts = await Promise.all(checked.map(async (id) => [id, await kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404)] as const));
+      for (const [id, gone] of verdicts) if (gone) taskGone.set(id, t);
+      return new Set(taskGone.keys());
+    },
+  };
+}
+
+export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string) => Promise<T>; alerts: () => Promise<Incident[]>; openKeys: () => string[]; notify?: (text: string, key: string) => Promise<void>; owner?: (text: string, key?: string) => Promise<void>; now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void; gone?: GoneTasks }): Record<string, Check> {
   const now = d.now ?? (() => Date.now());
   let appsOkAt = now(); // apps-mcp's last answer: a restart (an apply) is not an outage
   const companies = async () => (await d.kernel.read("/api/companies")) as Company[];
@@ -607,25 +685,13 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       return i && exempt(i) ? undefined : i?.identifier ?? id;
     };
   };
-  /** Task ids the control plane answered 404 for, and when: a deleted task's state row can outlive it until the kernel's
-   * reconcile confirms it gone, so remembering the verdict (for an hour) keeps the next tick from re-opening the key the read
-   * just retired. */
-  const taskGone = new Map<string, number>();
-  const GONE_MS = HOUR_MS;
+  const gone = d.gone ?? goneTasks(d.kernel, now);
   /** The incidents a check still finds, minus an already-open one whose task is definitively gone: its own read answers 404 (or
-   * an empty body). Any other failure is unknown, so the incident stays. At most MAX_LOOKUPS reads a pass, rotating through the
-   * tasks across passes so a backlog larger than one pass still reaches every one. */
+   * an empty body). Any other failure is unknown, so the incident stays. */
   const stillFound = (group: string, taskOf: (key: string) => string) => async (found: Incident[]): Promise<Incident[]> => {
-    const t = now();
-    for (const [id, when] of taskGone) if (t - when > GONE_MS) taskGone.delete(id);
-    const kept = found.filter((i) => !taskGone.has(taskOf(i.key)));
-    const tasks = [...new Set(kept.map((i) => taskOf(i.key)))];
-    const start = tasks.length ? (taskReadsAt.get(group) ?? 0) % tasks.length : 0;
-    taskReadsAt.set(group, start + MAX_LOOKUPS);
-    const checked = tasks.length ? Array.from({ length: Math.min(MAX_LOOKUPS, tasks.length) }, (_, n) => tasks[(start + n) % tasks.length]!) : [];
-    const verdicts = await Promise.all(checked.map(async (id) => [id, await d.kernel.read(`/api/issues/${encodeURIComponent(id)}`).then((row) => row == null, (e) => (e as { status?: number } | null)?.status === 404)] as const));
-    for (const [id, g] of verdicts) if (g) taskGone.set(id, t);
-    return kept.filter((i) => !taskGone.has(taskOf(i.key)));
+    const kept = found.filter((i) => !gone.has(taskOf(i.key)));
+    await gone.read(group, [...new Set(kept.map((i) => taskOf(i.key)))]);
+    return kept.filter((i) => !gone.has(taskOf(i.key)));
   };
   const routines = async () => everyCompany<RoutineRow>(d.kernel, "routines");
   // Whether a task an agent made (its creator never changes): kept across passes, so each pass reads at most MAX_LOOKUPS new
@@ -634,7 +700,6 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
   /** Handbacks whose task couldn't be read, until when they are raised unread (a failed read backs off, so later ones get read). */
   const unreadUntil = new Map<string, number>();
   let unresumedAt = 0; // where the next `unresumed` pass starts in its list, so a bounded pass reaches every eligible wait
-  const taskReadsAt = new Map<string, number>(); // per check, where its next gone-task lookup starts: a backlog past a pass's budget still reaches every task
   let jobCache = new Map<string, JobRow[]>(); // one check run's job reads, shared by `component` and `run`
   const jobsOf = async (agent: string) => {
     let jobs = jobCache.get(agent);
@@ -642,6 +707,9 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     return jobs;
   };
   let explained = new Set<string>();
+  // Which `component` run owns the shared state: a pass the deadline abandoned completes after a newer one started, and its
+  // result is discarded (never mutating what a later check reads).
+  let componentRun = 0;
   // A notice per incident (a Steward check task, main.ts toSteward), recorded as told only once it went out: a failed send is tried again on the next check, and
   // forgotten when the incident is gone, so its next occurrence is told again.
   const told = (): string[] => JSON.parse(d.kv.get("owner_told") ?? "[]");
@@ -658,37 +726,46 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     const now = told(), left = now.filter((k) => !k.startsWith(prefix) || keep.includes(k));
     if (left.length !== now.length) d.kv.set("owner_told", JSON.stringify(left));
   };
-  const suppressed = (task: string, key: string) => explained.has(task) && !d.openKeys().includes(key);
+  const suppressed = (task: string, key: string) => explained.has(String(task ?? "")) && !d.openKeys().includes(key);
   return {
     // The same failure on several tasks is one component down (the job runner), whatever the per-task checks below see.
     // Runs first: it fills `explained` for them. A job's cause is read from its ledger line (written by code, never by an agent).
-    async component() {
+    async component(alive = () => true) {
+      ++componentRun;
       const t = now();
       jobCache = new Map();
       explained = new Set();
-      const hits: { component: string; error: string; id: string; name: string }[] = [];
-      let looked = 0;
-      for (const a of await agents()) {
-        for (const j of await jobsOf(a.id)) {
-          if (!j.task || j.state !== "failed" || age(j.ended_at, t) > SHARED_FAIL.windowMs || looked++ >= SHARED_FAIL.lookups) continue;
-          // ignore: a failed read reads as none
-          const final = ((await d.kernel.call("GET", `/v1/work?job=${encodeURIComponent(j.id)}`).catch(() => undefined)) as { final?: string | null } | undefined)?.final ?? "";
-          const error = /^The job failed: (.+)/s.exec(final)?.[1];
-          const name = error ? await lookup()(j.task) : undefined;
-          if (error && name) hits.push({ component: "job runner", error, id: j.task, name });
-        }
+      const explainedNow = new Set<string>();
+      const failed: JobRow[] = [];
+      for (const a of await agents()) for (const j of await jobsOf(a.id)) {
+        if (!j.task || j.state !== "failed" || age(j.ended_at, t) > SHARED_FAIL.windowMs || failed.length >= SHARED_FAIL.lookups) continue;
+        failed.push(j);
       }
-      const open = d.openKeys();
+      // One lookup, shared and bounded to one round of reads: the final line and the task name per failed job, never 30 in turn.
+      const live = lookup();
+      const hits = (await Promise.all(failed.map(async (j) => {
+        // ignore: a failed read reads as none
+        const final = ((await d.kernel.call("GET", `/v1/work?job=${encodeURIComponent(j.id!)}`).catch(() => undefined)) as { final?: string | null } | undefined)?.final ?? "";
+        const error = /^The job failed: (.+)/s.exec(final)?.[1];
+        const name = error ? await live(j.task!) : undefined;
+        return error && name ? { component: "job runner", error, id: j.task!, name } : undefined;
+      }))).filter((h): h is { component: string; error: string; id: string; name: string } => Boolean(h));
       const out: Incident[] = [];
       for (const g of groupFailures(hits)) {
         const key = `${g.component.replace(/\W+/g, "-")}:${createHash("sha256").update(g.error).digest("hex").slice(0, 8)}`;
-        const isOpen = open.includes(`component:${key}`);
+        const isOpen = d.openKeys().includes(`component:${key}`);
         if (g.tasks.size < (isOpen ? 1 : SHARED_FAIL.n)) continue; // once open, one fresh failure keeps it open
-        for (const id of g.tasks.keys()) explained.add(id);
+        for (const id of g.tasks.keys()) explainedNow.add(id);
         const names = [...g.tasks.values()].slice(0, 10).map(slug).join(", ");
         out.push({ key, critical: true, reason: `${g.component} is failing the same way on ${g.tasks.size} tasks within 30 minutes (${names}); the error as the component reported it:\n${fence(g.error, "component.error")}` });
-        await announce(`component:${key}`, `A component is down: the ${g.component} has failed the same way on ${SHARED_FAIL.n} or more tasks. The Fleet Steward is on it.`);
       }
+      // A pass the deadline abandoned is not committed: its records and notices wait for a pass that finishes, so it cannot
+      // explain away a later check's incident or tell the owner about one state never holds. The notice runs before the commit
+      // (and the commit re-checks liveness), so a slow send past the deadline still commits nothing.
+      if (!alive()) return [];
+      for (const i of out) await announce(`component:${i.key}`, `A component is down: the job runner has failed the same way on ${SHARED_FAIL.n} or more tasks. The Fleet Steward is on it.`);
+      if (!alive()) return [];
+      explained = explainedNow;
       forgetTold("component:", out.map((i) => `component:${i.key}`));
       return out;
     },
@@ -811,7 +888,7 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       // dispatcher outage makes every idle task unpolled at once and one fix covers them all.
       const stuck = (x: { reason: string; idle_wakes?: number; since: string }) => capped(x) || x.reason === "unpolled" || age(x.since, t) > (x.reason === "failed" ? FAILED_MS : IDLE_MS);
       const keyOf = (x: { task: string; reason: string; idle_wakes?: number }) => (x.reason === "unpolled" ? `${x.task}:unpolled` : capped(x) ? `${x.task}:idle-capped` : x.task);
-      for (const i of items.filter((x) => UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${keyOf(x)}`))) {
+      for (const i of items.filter((x) => x?.task && UNEXPLAINED.includes(x.reason) && stuck(x) && !exempt({ identifier: x.identifier, originKind: x.origin }) && !suppressed(x.task, `stuck:${keyOf(x)}`))) {
         // Owned by nobody, or by the owner (a person, not an agent's work): not someone's stuck work (the inbox, review-log and
         // issues tasks are idle by design; owner-assigned todos are the stale follow-up check's). A backlog task is `backlog`, never idle.
         if (!i.holder || i.holder === "owner") continue;
@@ -869,7 +946,8 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const live = new Set(states.map((i) => i.task));
       for (const m of [agentMade, unreadUntil]) for (const k of m.keys()) if (!live.has(k)) m.delete(k);
       for (const i of states) {
-        const why = i.attention.map((a) => a.why).find((w) => JUDGEMENTS[w] !== undefined);
+        if (!i?.task) continue;
+        const why = (i.attention ?? []).map((a) => a?.why).find((w) => w !== undefined && JUDGEMENTS[w] !== undefined);
         // Settled: this task already had this exact question answered and the agent re-armed it (the Steward settled it once), so
         // raising it again would file a run that can only repeat that answer. The kernel marks it on the wait's own question
         // (task-state.ts `ask_settled`); a genuinely new question on the task carries none and is still raised.
