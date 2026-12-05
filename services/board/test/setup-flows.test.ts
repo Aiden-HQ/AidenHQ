@@ -21,6 +21,8 @@ const flows = [
   { module: "secrets", order: 50, title: "Secrets", why: "Only secrets.", effort: "a minute", steps: "Nothing.", secrets: ["secrets_key"] },
   { module: "docs", order: 30, title: "Docs", why: "Your documents.", effort: "a minute", steps: "Add `{board_url}/google/callback`.", connect_url: "/google/connect" },
   { module: "hub", order: 60, title: "Hub", why: "A CRM.", effort: "a minute", steps: "Make a client.", secrets: ["hub_client_id"], signin: "hub" },
+  // Slack: its Client ID is checked with Slack before it is saved (setup-flows.ts); the other flows' secrets are not.
+  { module: "slack", order: 70, title: "Slack", why: "Read Slack.", effort: "a minute", steps: "Make the app.", secrets: ["slack_client_id"], signin: "plain", fields: [{ secret: "slack_client_id", label: "Slack app Client ID", pattern: "^[0-9]{6,20}\\.[0-9]{6,20}$" }] },
 ];
 // A sign-in's state through a real McpAuth cache: `plain`'s own call count shows whether a read asked the proxy or the cache.
 const plainStatus: { reads: number; state: "missing" | "ok" } = { reads: 0, state: "missing" };
@@ -89,6 +91,8 @@ describe("setup flows", () => {
   let app: ReturnType<typeof createApp>;
   let port = 0;
   let kernel: Awaited<ReturnType<typeof fakeKernel>>;
+  // Slack's own answer: an unknown client id is invalid_client_id, a real one fails on the dummy secret.
+  const slackCheck = vi.fn(async (id: string) => (id === "999999999999.999999999999" ? { ok: false as const, error: "invalid_client_id" } : { ok: true as const }));
   beforeAll(async () => {
     kernel = await fakeKernel();
     const accounts = createKernelAuth({ kernel: { url: kernel.url, token: BOARD_KEY }, adminUrl: "http://localhost:3120" });
@@ -100,7 +104,7 @@ describe("setup flows", () => {
         // A hand-made client that lists only the board's sign-in name (Slack's, on a public install): once it has landed there, a
         // page opened over the tunnel can't start it, but the client's list still holds the name.
         { id: "hub", label: "hub", connect: "/hub/connect", callback: "/hub/callback", redirect: "preregistered" as const, namedHost: true, missing: "m", stopped: "s", fields: [], auth: { status: async () => ({ state: "missing", configured: true }), scopes: async () => null, offers: async () => false, start: async () => ({ url: "https://hub.example.com/authorize" }), finish: async () => {} } as never },
-      ], setupFlows: { flows, fetchImpl: fakePair } });
+      ], setupFlows: { flows, fetchImpl: fakePair, checkClientId: slackCheck } });
     await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
     port = (app.address() as AddressInfo).port;
   });
@@ -141,7 +145,7 @@ describe("setup flows", () => {
 
   it("lists the flows in order and never the pair token", async () => {
     const r = await admin("GET", "/api/setup-flows");
-    expect(r.json.flows.map((f: { module: string }) => f.module)).toEqual(["phone", "plain", "vaultless", "secrets", "docs", "hub"]);
+    expect(r.json.flows.map((f: { module: string }) => f.module)).toEqual(["phone", "plain", "vaultless", "secrets", "docs", "hub", "slack"]);
     expect(JSON.stringify(r.json)).not.toMatch(/pair-secret|v1\/signin/);
   });
 
@@ -167,6 +171,19 @@ describe("setup flows", () => {
     expect(save.body).toMatchObject({ module: "phone", secret: "phone_bot_token", value: "123:abc", token: expect.stringMatching(/^ahqu_/) });
   });
 
+  it("refuses a Slack Client ID Slack doesn't have, with Slack's error, and never saves it", async () => {
+    slackCheck.mockClear();
+    const before = kernel.calls.filter((c) => c.path === "/v1/accounts/save_secret").length;
+    const refused = await admin("POST", "/api/setup-flows/slack/secret", { secret: "slack_client_id", value: "999999999999.999999999999" });
+    expect(refused).toMatchObject({ status: 400, json: { error: "invalid_client_id" } });
+    // The check ran before any write: the kernel saw no save_secret for it.
+    expect(slackCheck).toHaveBeenCalledWith("999999999999.999999999999", expect.any(Function));
+    expect(kernel.calls.filter((c) => c.path === "/v1/accounts/save_secret")).toHaveLength(before);
+    // A real app's ID is saved as usual.
+    expect((await admin("POST", "/api/setup-flows/slack/secret", { secret: "slack_client_id", value: "301802573169.12659948265169" })).json).toMatchObject({ ok: true });
+    expect(kernel.calls.filter((c) => c.path === "/v1/accounts/save_secret").at(-1)!.body).toMatchObject({ module: "slack", secret: "slack_client_id", value: "301802573169.12659948265169" });
+  });
+
   it("a sign-in's own value saves through the kernel as a ready admin, and only a value it declares", async () => {
     expect((await admin("POST", "/api/sign-ins/site/secret", { secret: "site_url", value: "https://site.example.com" })).json).toMatchObject({ ok: true });
     expect(kernel.calls.filter((c) => c.path === "/v1/accounts/save_secret").at(-1)!.body).toMatchObject({ module: "site", secret: "site_url", value: "https://site.example.com" });
@@ -176,11 +193,11 @@ describe("setup flows", () => {
 
   it("done needs the secrets, the sign-in and the pairing", async () => {
     const get = async (fresh?: string) => Object.fromEntries((await admin("GET", `/api/setup-flows${fresh ? `?fresh=${fresh}` : ""}`)).json.flows.map((f: { module: string; done: boolean }) => [f.module, f.done]));
-    expect(await get()).toEqual({ phone: false, plain: false, vaultless: true, secrets: false, docs: false, hub: false }); // phone: secret saved but not paired; plain: no sign-in; vaultless: signed in with empty vault; secrets: secret missing
+    expect(await get()).toEqual({ phone: false, plain: false, vaultless: true, secrets: false, docs: false, hub: false, slack: false }); // phone: secret saved but not paired; plain: no sign-in; vaultless: signed in with empty vault; secrets: secret missing
     paired = true;
     googleOk = true;
     // The Google state changed here without a `connections` event: the page's own read names the flow whose state it wants live.
-    expect(await get("docs")).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false });
+    expect(await get("docs")).toEqual({ phone: true, plain: false, vaultless: true, secrets: false, docs: true, hub: false, slack: false });
     expect((await admin("GET", "/api/setup-flows/phone/pair")).json).toEqual({ paired: true, paired_at: "2026-11-17T10:00:00.000Z" });
     paired = false;
     googleOk = false;
@@ -272,7 +289,7 @@ describe("setup flows", () => {
   it("dismissing is remembered", async () => {
     await admin("POST", "/api/setup-flows/plain/dismiss");
     const f = (await admin("GET", "/api/setup-flows")).json.flows;
-    expect(f.map((x: { dismissed: boolean }) => x.dismissed)).toEqual([false, true, false, false, false, false]);
+    expect(f.map((x: { dismissed: boolean }) => x.dismissed)).toEqual([false, true, false, false, false, false, false]);
   });
 
   it("a pairing read that fails is not broadcast as a revocation", async () => {

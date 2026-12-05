@@ -114,7 +114,8 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
   const [open, setOpen] = useState(false);
   const [seeTools, setSeeTools] = useState(false);
   // A module's optional second setup path (a bot, its own app) is the connection's "Advanced" link, not a choice at first connect.
-  const advanced = useFlows()?.find((f) => f.module === r.module)?.advanced;
+  const flow = useFlows()?.find((f) => f.module === r.module);
+  const advanced = flow?.advanced;
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
   // (a setup flow) says Set up.
@@ -175,9 +176,16 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
           <Facts r={r} />
           {shipped && <div><Button size="sm" onClick={() => setSeeTools(true)}>See its tools</Button></div>}
           {r.google && <GoogleAccounts g={r.google} />}
-          {advanced && (
+          {flow && (
             <p className="st-hint">
-              <a href={`#/setup/${r.module}?path=advanced`}>Advanced: {advanced.title}</a>
+              {/* Both of a module's setup pages, reachable from its own row: the sign-in page and, when it has one, the advanced one. */}
+              <a href={`#/setup/${r.module}`}>{flow.title} setup</a>
+              {advanced && (
+                <>
+                  {" · "}
+                  <a href={`#/setup/${r.module}?path=advanced`}>Advanced: {advanced.title}</a>
+                </>
+              )}
             </p>
           )}
         </div>

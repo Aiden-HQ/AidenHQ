@@ -4,7 +4,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import { AccountError, type AccountSession, type KernelAuth } from "./kernel-auth.js";
-import { appliedKey } from "./organisations.js";
+import { appliedKey, withSlackSaveLock } from "./organisations.js";
+import { checkSlackClientId } from "./slack-client.js";
 import type { Store } from "./store.js";
 
 /** A pair code's life when the channel doesn't say: the 15 minutes every pairing module keeps. */
@@ -153,6 +154,8 @@ interface SetupFlowDeps {
   /** A flow's state changed: the open boards refresh their setup state (the `setup` event). */
   onSetupChange?: () => void;
   fetchImpl?: typeof fetch;
+  /** Slack's Client ID check (slack-client.ts); a test stands in for Slack's HTTP. */
+  checkClientId?: typeof checkSlackClientId;
 }
 
 export type SetupRoute = { method: string; path: RegExp; /** The request body's cap (readJson's), for a route that takes a larger one than the default. */ maxBody?: number; handle: (m: RegExpMatchArray, body: unknown, who: AccountSession, host: string, url?: URL) => Promise<unknown> };
@@ -169,6 +172,7 @@ const stalledOf = (v: unknown): Stalled | undefined => {
 
 export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; states: (module?: string, fresh?: boolean) => Promise<{ module: string; title: string; done: boolean; dismissed: boolean }[]> } {
   const doFetch = d.fetchImpl ?? fetch;
+  const checkClient = d.checkClientId ?? checkSlackClientId;
   const changed = () => d.onSetupChange?.();
   /** A pairing read's answer: the module's `paired` and the time it reports, both from that one answer. */
   type Pairing = { paired: boolean; paired_at?: string | number; stalled?: Stalled };
@@ -417,9 +421,25 @@ export function setupFlowRoutes(d: SetupFlowDeps): { routes: SetupRoute[]; state
         if (!parsed.success) throw new AccountError(400, "secret and value are required");
         const { secret, value } = parsed.data;
         if (!f.secrets?.includes(secret) && !f.advanced?.secrets?.includes(secret)) throw new AccountError(400, "not one of this flow's secrets");
-        const saved = await d.accounts.call<{ ok: boolean; restarted?: string[] }>("save_secret", who, { module: f.module, secret, value });
+        // A Slack Client ID is checked with Slack before it is written: an invalid one is never saved, and no other module's
+        // secrets are checked (this runs only for the Slack flow's Client ID field). The check and the write hold the same lock
+        // an organisation apply takes, so the two can't interleave and leave an own app looking like the catalogue's.
+        const own =
+          f.module === "slack" && secret === "slack_client_id"
+            ? () =>
+                withSlackSaveLock(async () => {
+                  const check = await checkClient(value, doFetch);
+                  if (!check.ok) throw new AccountError(400, check.error);
+                  const r = await d.accounts.call<{ ok: boolean; restarted?: string[] }>("save_secret", who, { module: f.module, secret, value });
+                  // The pasted client is the owner's own, never the organisation's; the marker is cleared with the write, inside
+                  // the lock, so an apply running beside it can't leave the catalogue's marker over this app.
+                  if (!d.orgSecrets || d.orgSecrets(f.module).includes(secret)) d.store.delMeta(appliedKey(f.module));
+                  return r;
+                })
+            : undefined;
+        const saved = own ? await own() : await d.accounts.call<{ ok: boolean; restarted?: string[] }>("save_secret", who, { module: f.module, secret, value });
         // A pasted client is the owner's own, not an organisation's; a bot token beside the organisation's sign-in changes nothing.
-        if (!d.orgSecrets || d.orgSecrets(f.module).includes(secret)) d.store.delMeta(appliedKey(f.module));
+        if (!own && (!d.orgSecrets || d.orgSecrets(f.module).includes(secret))) d.store.delMeta(appliedKey(f.module));
         // The kernel recreates those services after answering; remember it briefly, so the page (and a reload) can wait for
         // them instead of treating the module's own "not ready" answer as a failure. Saves go out together (one POST per
         // field), so a save that restarts nothing must not clear a marker another save just set: only an expired one goes.

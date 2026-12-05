@@ -12,14 +12,17 @@ const list = (xs: string[]) => (xs.length < 2 ? xs.join("") : `${xs.slice(0, -1)
 /**
  * The organisation a picker starts on: only one the catalog still lists (a saved id may have left it). A setup page (`bare`, for
  * its `module`) starts on the one applied to that module, else the saved or suggested one if it has an app for the module (the
- * dropdown lists no other).
+ * dropdown lists no other). With the owner's own app already saved (`ownSaved`, Slack), it starts on none: choosing the
+ * organisation's app stays an explicit "Use … " click.
  */
-function initialPick(d: Organisations, module: string | undefined, bare: boolean | undefined): string | null {
+function initialPick(d: Organisations, module: string | undefined, bare: boolean | undefined, ownSaved?: boolean): string | null {
   const listed = (id: string | null | undefined) => {
     const o = d.organisations.find((x) => x.id === id);
     return o && (!bare || !module || o.connections.includes(module)) ? o.id : null;
   };
-  return (bare && module ? listed(d.applied?.[module]) : null) ?? listed(d.chosen) ?? listed(d.suggested);
+  const applied = bare && module ? listed(d.applied?.[module]) : null;
+  if (applied || (bare && module && ownSaved)) return applied;
+  return listed(d.chosen) ?? listed(d.suggested);
 }
 
 /**
@@ -27,15 +30,15 @@ function initialPick(d: Organisations, module: string | undefined, bare: boolean
  * the choice. Otherwise (Settings) a chosen organisation collapses to a line with Change. `bare` (inside a setup flow's way, for its
  * `module`): a dropdown of the organisations and its button, applying only that module's client, with no card or None.
  */
-export function OrganisationPicker({ onApplied, onContinue, compact, bare, module }: { onApplied?: () => void; onContinue?: () => void; compact?: boolean; bare?: boolean; module?: string }) {
+export function OrganisationPicker({ onApplied, onContinue, compact, bare, module, ownSaved }: { onApplied?: () => void; onContinue?: () => void; compact?: boolean; bare?: boolean; module?: string; /** The flow already has the owner's own client saved, not this organisation's: no default pick. */ ownSaved?: boolean }) {
   const [data, setData] = useState<Organisations | null | undefined>(undefined);
   const [pick, setPick] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState("");
   const [editing, setEditing] = useState(false);
   useEffect(() => {
-    api.organisations().then((d) => (setData(d), setPick(initialPick(d, module, bare))), () => setData(null));
-  }, [module, bare]);
+    api.organisations().then((d) => (setData(d), setPick(initialPick(d, module, bare, ownSaved))), () => setData(null));
+  }, [module, bare, ownSaved]);
   if (data === undefined) return null;
   if (!data?.organisations.length) {
     return onContinue ? (
@@ -52,7 +55,9 @@ export function OrganisationPicker({ onApplied, onContinue, compact, bare, modul
     setBusy(true);
     setProblem("");
     try {
-      const r = await api.organisationApply(pick, module);
+      // A setup page's button says which app it applies ("Use Polygon Labs's app"): that is the explicit choice. Onboarding's
+      // Continue and Settings' whole-organisation pick are not, and never replace a saved Slack app.
+      const r = await api.organisationApply(pick, module, Boolean(bare && module));
       const failed = r.results.filter((x) => !x.ok);
       if (failed.length) setProblem(`${list(failed.map((f) => displayName(f.module)))} didn't take it: ${failed[0]!.error}`);
       else {
@@ -83,6 +88,7 @@ export function OrganisationPicker({ onApplied, onContinue, compact, bare, modul
     );
   }
   if (bare) {
+    const picked = offered.find((o) => o.id === pick);
     return (
       <section className="org-bare" aria-label="Your organisation">
         <label className="setup-field">
@@ -96,10 +102,11 @@ export function OrganisationPicker({ onApplied, onContinue, compact, bare, modul
             ))}
           </select>
         </label>
+        {ownSaved && <p className="setup-help">Your own Slack app is saved. Choosing {picked?.name ?? "your organisation"} below replaces it; nothing changes until you press the button.</p>}
         {problem && <Banner tone="danger">{problem}</Banner>}
         <div className="setup-actions">
           <Button variant="primary" disabled={busy || !pick} onClick={() => void apply()}>
-            {busy ? "Saving…" : pick ? `Use ${offered.find((o) => o.id === pick)!.name}` : "Use this organisation"}
+            {busy ? "Saving…" : picked ? `Use ${picked.name}'s app` : "Use this organisation's app"}
           </Button>
         </div>
       </section>

@@ -57,6 +57,7 @@ import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWord
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
 import { isIP } from "node:net";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
+import type { checkSlackClientId } from "./slack-client.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
 import { getStartedRoutes } from "./get-started.js";
@@ -159,8 +160,8 @@ export interface AppOptions {
   connections?: KernelConnections;
   /** Organisations that run internal apps (organisations.ts): choosing one writes its public client values. */
   organisations?: OrganisationPoint[];
-  /** The modules' setup flows (board.setup_flows, setup-flows.ts), with each pair token read from the vault; fetchImpl stands in for fetch to the module's pairing endpoint. */
-  setupFlows?: { flows: (SetupFlowPoint & { token?: string })[]; fetchImpl?: typeof fetch };
+  /** The modules' setup flows (board.setup_flows, setup-flows.ts), with each pair token read from the vault; fetchImpl stands in for fetch to the module's pairing endpoint and checkClientId for Slack's Client ID check. */
+  setupFlows?: { flows: (SetupFlowPoint & { token?: string })[]; fetchImpl?: typeof fetch; checkClientId?: typeof checkSlackClientId };
   /** Onboarding's finished marker (data/board/welcome-sent): present means onboarding is done. */
   welcomeMarker?: string;
   /** The kernel's push test (POST /v1/notify/test): the fixed test card to one channel's transport, its answer back. */
@@ -3582,7 +3583,14 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     // "none": the connection needs no sign-in (Grafana with grafana_source: local), so its flow is done.
     onSetupChange: () => store.events.emit("setup"),
     // `fresh`, as the setup page's own read asks: not a cache that an earlier read may have written back after the sign-in landed.
-    signedIn: async (id, fresh) => ["ok", "none"].includes((await allSignIns().find((x) => x.id === id)?.auth.status(fresh ? 0 : undefined))?.state ?? ""),
+    // Slack's grant names the app it signed in with: when the saved client is another app (the organisation's just applied, or a
+    // new own one), the old grant does not sign in the saved app, so the flow must Connect again rather than read it as signed in.
+    signedIn: async (id, fresh) => {
+      const status = await allSignIns().find((x) => x.id === id)?.auth.status(fresh ? 0 : undefined);
+      if (!["ok", "none"].includes(status?.state ?? "")) return false;
+      const grant = id === "slack" ? (status?.accounts?.find((a) => a.primary) ?? status?.accounts?.[0])?.client_id : undefined;
+      return !(grant && status?.client_id && grant !== status.client_id);
+    },
     scopeChoice: async (id) => Boolean(await allSignIns().find((x) => x.id === id)?.auth.offers()),
     signInMode: (id) => allSignIns().find((x) => x.id === id)?.mode ?? "redirect",
     connected: connectionSignedIn,
@@ -3747,7 +3755,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         return opts.accounts!.call("save_secret", who, { module: page.module, secret: sm.secret, key: m[3]!, value });
       },
     },
-    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({ orgs: opts.organisations, accounts: opts.accounts, store, onApplied: () => store.events.emit("connections") }) : []),
+    ...(opts.accounts && opts.organisations?.length ? organisationRoutes({
+      orgs: opts.organisations,
+      accounts: opts.accounts,
+      store,
+      fetchImpl: opts.setupFlows?.fetchImpl ?? opts.fetch,
+      checkClientId: opts.setupFlows?.checkClientId,
+      // The configured app the sign-in will use, never a workspace's grant: a grant names whatever app that workspace signed in
+      // with, so an owner who saved their own app over an old organisation grant would be relabelled by the grant's value.
+      savedClientId: async (module) => (await allSignIns().find((x) => x.id === module)?.auth.status())?.client_id,
+      onApplied: () => store.events.emit("connections"),
+    }) : []),
     ...((opts.signIns ?? []).length ? deviceRoutes({ signIns: opts.signIns!, onSignedIn: connected }) : []),
     // App admins (docs/design/access.md, Per-app roles): every shared app, its admins and default; name or remove one.
     ...(setupFlows?.routes ?? []),

@@ -5,6 +5,7 @@
 // offered its update. Nothing here knows which module it is.
 import { useState, type ReactNode } from "react";
 import { api, type SetupAppView, type SetupFlowView } from "./api";
+import { OrganisationPicker } from "./Organisation";
 import { ConnectButton } from "./Connect";
 import { Pairing, SecretFields, Step, Steps } from "./SetupFlow";
 import { Button } from "./ui";
@@ -13,8 +14,21 @@ type Path = "basic" | "advanced";
 type Board = { url: string };
 type Stage = { key: string; title: string; state: "open" | "done" | "wait"; body: ReactNode };
 
+/**
+ * The organisation's app offered beside the owner's own, as a press that names it ("Use Acme's app"): never a default, so an
+ * owner's saved client is replaced only when they choose it. `reload` re-reads the flow and the applied organisation.
+ */
+function OrgChoice({ module, ownSaved, reload, onApplied }: { module: string; /** The flow has the owner's own client saved: the picker starts on none. */ ownSaved?: boolean; reload: () => Promise<void>; /** The organisation's app was applied: the owner's own-app choice is over. */ onApplied?: () => void }) {
+  return (
+    <details className="paths-more">
+      <summary>Use my organisation's app instead</summary>
+      <OrganisationPicker bare module={module} ownSaved={ownSaved} onApplied={() => (onApplied?.(), void reload())} />
+    </details>
+  );
+}
+
 /** `initial`: the path to open when the flow hasn't started one (a host that knows which it needs, e.g. onboarding's Slack DM). */
-export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor, onSaved, initial }: { flow: SetupFlowView; waiting?: boolean; board: Board; org: string | null; reload: () => Promise<void>; fail: (e: unknown) => void; restartFor?: number; onSaved: (ms: number) => void; initial?: Path }) {
+export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor, onSaved, initial, orgListed }: { flow: SetupFlowView; waiting?: boolean; board: Board; org: string | null; reload: () => Promise<void>; fail: (e: unknown) => void; restartFor?: number; onSaved: (ms: number) => void; initial?: Path; /** The catalog lists an organisation with an app for this module: offered beside the owner's own. */ orgListed?: boolean }) {
   const a = flow.advanced!;
   const app = flow.app;
   const status = app?.status ?? null;
@@ -31,6 +45,9 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
   // bot that can't be made.
   const botAppRan = status?.part === "advanced";
   const botStarted = botSaved || botAppRan;
+  // The owner's own Slack client is saved (never the organisation's): the organisation's app stays an explicit choice, never
+  // the picker's default over it.
+  const ownSaved = Boolean(flow.module === "slack" && flow.present.slack_client_id === true && !orgSigns);
   // An app updated here takes its new events only once reinstalled in Slack: the install step stays open until the owner says so
   // (remembered in this browser across reloads; a convenience, so a browser without storage just forgets it).
   const key = `setup-reinstall:${flow.module}`;
@@ -99,7 +116,9 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
           </button>
         </>
       ) : clientReady && !own ? (
-        <p className="setup-hint">Your app is ready{status?.app_id ? <> (<a href={status.url ?? appUrl} target="_blank" rel="noreferrer">open it in Slack ↗</a>)</> : null}.</p>
+        <>
+          <p className="setup-hint">Your app is ready{status?.app_id ? <> (<a href={status.url ?? appUrl} target="_blank" rel="noreferrer">open it in Slack ↗</a>)</> : null}.</p>
+        </>
       ) : app ? (
         <>
           <MakeApp module={flow.module} app={app} part="basic" action="Make my app" own={own} reload={reload} fail={fail} onSaved={onSaved} />
@@ -213,6 +232,7 @@ export function SetupPaths({ flow, waiting, board, org, reload, fail, restartFor
           </p>
         </>
       )}
+      {orgListed && !orgSigns && <OrgChoice module={flow.module} ownSaved={ownSaved} reload={reload} onApplied={() => setOwn(false)} />}
       <div className="paths-steps">
         {steps.map((s, i) => (
           <Step key={s.key} n={i + 1} title={s.title} state={s.state}>
