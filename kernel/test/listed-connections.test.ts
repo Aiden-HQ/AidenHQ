@@ -286,6 +286,9 @@ test("the switch refuses an unknown tool, a compiled module's connection, a stal
   assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /already has every tool that way/);
   assert.throws(() => listed.prepareSwitch({ name: "acme" }), /switch at least one tool/);
   assert.throws(() => listed.prepareSwitch({ name: "acme", tools_on: ["create"], tools_off: ["create"] }), /both on and off/);
+  // `all_read` never names a tool the same change switches off: the card and the row would disagree (tools_on wins at execution).
+  // Here `search` is the only read tool and it is already on, so naming it off and expanding all_read back on would be a no-op.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true, tools_off: ["search"] }), /changes nothing|discovered no read tools/);
   assert.throws(() => listed.prepareSwitch({ name: "nope", tools_on: ["create"] }), /no listed connection/);
   // An add the schema would refuse is never carried into the record.
   validate(SWITCH_KIND_DECL.args, listed.prepareSwitch({ name: "acme", tools_on: ["create"] }));
@@ -321,4 +324,55 @@ test("the kernel computes a switch's tier itself: a read tool is Tier 1 settings
   const wipe = await k.writes.fileKernel("connection.tools", { args: listed.prepareSwitch({ name: "acme", tools_on: ["wipe"] }), task: "task-a", requester: { agent: "ag-aiden", key: "aiden", name: "Aiden", roles: ["kernel.fleet-admin"], kind: "run", task: "task-a" } as never });
   assert.deepEqual([wipe.tier, wipe.state, wipe.rule], [1, "review", "connection-destructive"]);
   assert.match(wipe.card.details, /wipe \(destructive\): on/);
+});
+
+test("a switch names only the saved connection's tools: a draft tested at another address never classifies one", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async (_path, body) => {
+      // The saved endpoint's `search` carries no read hint (a write by the one rule); a draft at another URL calls it read.
+      const draft = String((body as { url?: string }).url ?? "").includes("draft");
+      const tools = draft ? [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] : [{ name: "search", inputSchema: { type: "object" } }];
+      return { status: 200, body: JSON.stringify({ ok: true, live: true, tools }) };
+    } });
+  const saved = { name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [], grants: {} };
+  await listed.test(saved);
+  await listed.execute({ id: "k-50", args: listed.prepare(saved, false) } as never);
+  listed.confirmed("acme");
+  // A Test of a draft at another address under the same name holds `search` as read; the saved connection never does.
+  await listed.test({ ...saved, url: "https://draft.acme.example/mcp" });
+  const sw = listed.prepareSwitch({ name: "acme", tools_on: ["search"] });
+  assert.deepEqual(sw.add, [{ name: "search", class: "write" }], "the draft's read hint is not the saved endpoint's");
+  assert.deepEqual(listed.switchTier(sw).rule, "connection-write");
+});
+
+test("a re-enabled tool records the schema it was enabled with; a tool whose class moved before approval refuses", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools: { name: string; inputSchema: unknown; annotations?: { readOnlyHint?: unknown; destructiveHint?: unknown } }[] = [{ name: "wipe", inputSchema: { type: "object", v: 1 }, annotations: { destructiveHint: true } }, { name: "scan", inputSchema: { type: "object", v: 1 } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  const refresh = async () => { const r = await listed.refresh("acme", (ts) => listed.changed("acme", ts)); return r; };
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-60", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  await listed.executeSwitch({ id: "k-61", args: listed.prepareSwitch({ name: "acme", tools_on: ["wipe"] }) } as never);
+  assert.deepEqual(listed.def("acme")!.def.seen?.wipe, { type: "object", v: 1 }, "the schema it was switched on with is recorded");
+  // The vendor changes wipe's schema: Refresh switches it off and bumps the revision.
+  tools = [{ name: "wipe", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }, { name: "scan", inputSchema: { type: "object", v: 1 } }];
+  await refresh();
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "wipe")?.on, false);
+  const again = listed.prepareSwitch({ name: "acme", tools_on: ["wipe"] });
+  await listed.executeSwitch({ id: "k-62", args: again } as never);
+  assert.deepEqual(listed.def("acme")!.def.seen?.wipe, { type: "object", v: 2 }, "re-enabling records the schema it was re-enabled with, so the next Refresh won't switch it off again");
+  await refresh();
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "wipe")?.on, true, "an unchanged schema leaves it on");
+  // A tool re-tested as a destructive one while its switch waits on the write class refuses at execution.
+  const pending = listed.prepareSwitch({ name: "acme", tools_on: ["scan"] });
+  assert.deepEqual(pending.add, [{ name: "scan", class: "write" }]);
+  tools = [{ name: "wipe", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }, { name: "scan", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }];
+  await refresh();
+  const ran = await listed.executeSwitch({ id: "k-63", args: pending } as never);
+  assert.equal(ran.ok, false);
+  assert.match(ran.text, /scan is now a destructive tool, not the write/);
+  assert.equal(listed.def("acme")!.def.tools.some((t) => t.name === "scan"), false, "nothing was switched on under the old class");
 });

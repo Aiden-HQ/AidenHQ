@@ -445,7 +445,10 @@ export function createListedConnections({ db, connector, compiled, reserved, age
   const discovered = (name: string, def: Def): Map<string, { description?: string; inputSchema?: unknown; annotations?: any }> => {
     const out = new Map<string, { description?: string; inputSchema?: unknown; annotations?: any }>();
     for (const t of schemas(name) ?? []) out.set(t.name, t as never);
-    for (const t of seen.get(name)?.tools ?? []) if (!out.has(t.name)) out.set(t.name, t as never);
+    // An in-process Test's result counts only for the connection's own address: a draft tested under the same name at another
+    // URL is not this endpoint's tools (its annotations could call a write a read). `confirmed()` makes the same check on save.
+    const at = seen.get(name);
+    if (at?.url === where({ kind: def.kind, url: def.url })) for (const t of at.tools) if (!out.has(t.name)) out.set(t.name, t as never);
     for (const [tool, inputSchema] of Object.entries(def.seen ?? {})) if (!out.has(tool)) out.set(tool, { inputSchema });
     return out;
   };
@@ -486,7 +489,9 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     for (const t of off) if (!declared.get(t)!.on) refuse(409, `${name}.${t} is already off`);
     const read = cur.def.tools.filter((t) => classOf(cur.def, t) === "read").map((t) => t.name);
     const moreRead = [...found.keys()].filter((t) => !declared.has(t) && klass(t) === "read");
-    const all = [...new Set([...read, ...moreRead])];
+    // `all_read` is every read tool but the ones named off: a tool in both lists would be reported on and off, and execution
+    // gives `tools_on` precedence, so the card and the row would disagree.
+    const all = [...new Set([...read, ...moreRead])].filter((t) => !off.includes(t));
     if (b.all_read === true && !all.length) refuse(409, `${name} discovered no read tools: name the tools to switch on`);
     const chosen = b.all_read === true ? all : on;
     const changing = [...chosen.filter((t) => !declared.get(t)?.on), ...off];
@@ -535,11 +540,17 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const flip = new Set([...a.tools_on, ...a.tools_off]);
     const missing = [...flip].find((t) => !cur.def.tools.some((x) => x.name === t) && !(a.add ?? []).some((x) => x.name === t));
     if (missing) return { ok: false, text: `Not run: ${a.name} no longer has ${missing}.` };
+    const found = discovered(a.name, cur.def);
+    // A tool whose class moved between the card and now (a Refresh re-tested it as a write while the switch waited) is never
+    // switched on under its old, reviewed class: the record refuses, and the agent files it again against the new schema.
+    const klass = (t: string): Klass => (cur.def.kind === "http" ? (t === "get" ? "read" : "write") : propose({ name: t, annotations: found.get(t)?.annotations }));
+    const moved = (a.add ?? []).find((x) => klass(x.name) !== x.class);
+    if (moved) return { ok: false, text: `Not run: ${a.name}.${moved.name} is now a ${klass(moved.name)} tool, not the ${moved.class} this was reviewed as.` };
     const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name) } : t));
     for (const t of a.add ?? []) if (!tools.some((x) => x.name === t.name)) tools.push({ ...t, on: a.tools_on.includes(t.name) });
-    // A switched-on tool from a discovered schema keeps its schema in `seen`, so a later Refresh compares against the one it was
-    // switched on with (a changed schema switches it off again). An existing `seen` is kept whole.
-    const kept = a.tools_on.filter((t) => (a.add ?? []).some((x) => x.name === t)).map((t) => [t, discovered(a.name, cur.def).get(t)?.inputSchema ?? { type: "object" }] as const);
+    // Every tool switched on records the schema it was switched on with, an existing tool re-enabled after a changed schema
+    // included: a later Refresh then compares against this, rather than against a schema from before it was switched off.
+    const kept = a.tools_on.flatMap((t): [string, unknown][] => { const s = found.get(t); return s ? [[t, s.inputSchema ?? { type: "object" }]] : []; });
     const def: Def = { ...cur.def, tools, ...(kept.length ? { seen: { ...(cur.def.seen ?? {}), ...Object.fromEntries(kept) } } : {}) };
     const revision = nextRevision(a.name);
     db.prepare("UPDATE listed_connections SET def = ?, revision = ?, updated_at = ? WHERE name = ?").run(JSON.stringify(def), revision, new Date().toISOString(), a.name);
