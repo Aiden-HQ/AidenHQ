@@ -435,21 +435,42 @@ test("a run whose job acknowledged events and then ended is done, not offered ag
   } finally { await r.done(); }
 });
 
-test("a task with no job row yet keeps its range (queued behind the pool) until the grace passes", async () => {
+test("a manual run's open task with no job row holds its range past the grace, and its later ack succeeds", async () => {
   const r = await rig();
   try {
     await r.events.sync();
-    await r.post("slack", ev("q1"));
+    await r.post("slack", ev("q1"), ev("q2"));
     await r.events.wake();
     const task = `task-${r.runs[0]!.key}`;
-    // No job row: the run's task is created but not yet admitted. Not released inside the grace.
-    r.tick(JOB_GRACE_MS - 1);
+    const job = { task, agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { next: number };
+    // A manual "run now" (Paperclip starts the task directly): the task is open and kernel.db has no job row for it. Reading pages
+    // past the grace must not release the range from under the still-working run.
+    r.tick(JOB_GRACE_MS * 2);
     await r.events.sweep();
-    assert.equal(r.runs.length, 1, "no double-dispatch while the job may still be admitted");
-    r.tick(2);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", task], "the open task holds the range");
+    assert.equal(r.runs.length, 1, "no second run competes for the range");
+    assert.deepEqual(await r.events.ack(job, p.next), { acked: p.next });
+  } finally { await r.done(); }
+});
+
+test("a task that is gone or closed with no job row still releases its range", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("g1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Gone from Paperclip: the range comes back and the next wake dispatches the open one.
+    r.issues.delete(task);
     await r.events.sweep();
-    assert.equal(r.runs.length, 2, "past the grace a task that never got a job row is released");
-    assert.equal(r.issues.get(task), "todo");
+    assert.equal(r.runs.length, 2, "a gone task releases its range");
+    // A closed task releases it too.
+    const task2 = `task-${r.runs[1]!.key}`;
+    r.issues.set(task2, "cancelled");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 3, "a closed task releases its range");
   } finally { await r.done(); }
 });
 
@@ -467,7 +488,28 @@ test("a task the dispatcher still holds a wake for keeps its range past the grac
     assert.equal(r.runs.length, 1, "the pending wake holds the range");
     r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
     await r.events.sweep();
-    assert.equal(r.runs.length, 2, "with no wake and no job, the range is released");
+    assert.equal(r.runs.length, 1, "with no wake and no job, an open task still holds the range");
+    r.issues.set(task, "done");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "once the task closes, the range is released");
+  } finally { await r.done(); }
+});
+
+test("an ack from a task with no fired range names the served range and the cursor it offered", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("r1"), ev("r2"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    const p = await r.events.range({ task, agent: "a1", routine: "slack-triage" }) as { next: number };
+    // A stale ack from another task: the routine's live range is held by `task`, and the message says so with its bounds.
+    let said = "";
+    try { await r.events.ack({ task: "task-stale", agent: "a1", routine: "slack-triage" }, p.next); } catch (e) { said = (e as Error).message; }
+    assert.match(said, /^this run holds no events to acknowledge/);
+    assert.match(said, /1-2 through 2/);
+    assert.match(said, /held by another task/);
+    assert.match(said, new RegExp(`through ${p.next}`));
   } finally { await r.done(); }
 });
 
