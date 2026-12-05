@@ -554,9 +554,11 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const failed = code !== 0 && code !== 143 && !timedOut && !cancelled;
       // An engine's own last words are never replaced by the box's diagnosis: the final is the run's reply.
       const logError = !lastMessage && failed ? firstError(logPath) : "";
-      // Exit 137 (128 + SIGKILL) is a kill however the box surfaced it: an engine killed inside its box writes no stderr line. Exit 128
-      // is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
-      const killed = code === 137 || (code === 128 && WAIT_EOF.test(logError));
+      // A hosted attempt whose Job went writes `.gone` and returns 137 as the marker's status: it is lost, not a kill, so its synthetic
+      // exit is never read as one. Exit 137 (128 + SIGKILL) else is a kill however the box surfaced it: an engine killed inside its box
+      // writes no stderr line. Exit 128 is the exec's bare wait EOF only; an engine that simply returned 128 keeps its log's error.
+      const attemptGone = existsSync(`${logPath}.gone`);
+      const killed = !attemptGone && (code === 137 || (code === 128 && WAIT_EOF.test(logError)));
       // Every failed run asks the box, whatever the engine last said: a kill leaves no signature in the engine's own line.
       const box = failed ? await boxState() : undefined;
       // A memory kill's record: the run's last steps, then the in-box sampler's top processes at the kill (the only record of a process that OOM-killed itself).
@@ -581,7 +583,7 @@ export function createJobs({ db, cfg, cp, mayDispatch, log, boxWrap, onEnd = () 
       const exit = code === null && !killed ? 1 : code;
       // A hosted run whose Job went, or a run whose exec lost the Docker daemon: lost, which dispatch retries, whatever the engine last said.
       // Read the same head and tail firstError does: a Docker client line at the head of a long log is as much a lost exec as one at its end.
-      const gone = existsSync(`${logPath}.gone`) || (failed && logEdges(logPath).some(daemonLost));
+      const gone = attemptGone || (failed && logEdges(logPath).some(daemonLost));
       const state = cancelled ? "cancelled" : timedOut ? "timeout" : gone ? "lost" : exit ? "failed" : "done";
       return { state, exit, lastMessage };
     };
