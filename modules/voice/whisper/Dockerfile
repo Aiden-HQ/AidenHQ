@@ -22,7 +22,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 
 ENV POETRY_VENV=/app/.venv
-RUN python3 -m venv "$POETRY_VENV" \
+# pip's and poetry's download caches live in build cache mounts, never in the image (1.1 GB of wheels); the import check below leaves matplotlib's font cache in /root/.cache, as before.
+RUN --mount=type=cache,target=/root/.cache/pip --mount=type=cache,target=/root/.cache/pypoetry python3 -m venv "$POETRY_VENV" \
  && "$POETRY_VENV/bin/pip" install pip==26.3 setuptools==84.0.0 \
  && "$POETRY_VENV/bin/pip" install poetry==2.1.3
 ENV PATH="${PATH}:${POETRY_VENV}/bin"
@@ -42,14 +43,15 @@ COPY --from=swagger-ui /usr/share/nginx/html/swagger-ui-bundle.js swagger-ui-ass
 
 # The whisperx/pyannote set goes in with --no-deps, so `pip check` proves no transitive dependency is missing. Tolerated lines:
 # torchcodec (omitted on purpose), whisperx 3.8.6's bounds on the vulnerable torch 2.8 line (no release declares 2.10) and poetry's own
-# dev extras. Anything else, or a pip check that cannot run (exit 2+), fails the build.
-RUN poetry config virtualenvs.in-project true \
- && poetry install --extras cpu \
+# dev extras. Anything else, or a pip check that cannot run (exit 2+), fails the build. Upstream's dev group (pytest, ruff, black,
+# mkdocs-material) is not installed: the service never runs it.
+RUN --mount=type=cache,target=/root/.cache/pip --mount=type=cache,target=/root/.cache/pypoetry poetry config virtualenvs.in-project true \
+ && poetry install --extras cpu --without dev \
  && "$POETRY_VENV/bin/pip" install pillow==13.0.0 certifi==2026.10.23 nltk==3.10.4 \
  && "$POETRY_VENV/bin/pip" install --no-deps av==19.0.2 \
  && "$POETRY_VENV/bin/pip" install --no-deps -U --index-url=https://download.pytorch.org/whl/cpu "torch==2.10.0" "torchaudio==2.10.0" "torchvision==0.25.0" \
  && "$POETRY_VENV/bin/pip" install --no-deps -U "whisperx==3.8.6" "pyannote-audio==4.0.7" "pyannote-core==6.1.0" "pyannote-database==6.1.1" "pyannote-metrics==4.2.0" "pyannote-pipeline==4.1.0" "pyannoteai-sdk==0.4.0" "optuna==5.0.0" "grpcio==1.85.1" "googleapis-common-protos==1.76.0" "opentelemetry-api==1.45.2" "opentelemetry-sdk==1.45.2" "opentelemetry-semantic-conventions==0.66b2" "opentelemetry-proto==1.45.2" "opentelemetry-exporter-otlp==1.45.2" "opentelemetry-exporter-otlp-common==0.66b2" "opentelemetry-exporter-otlp-proto-common==1.45.2" "opentelemetry-exporter-otlp-proto-http==1.45.2" "opentelemetry-exporter-otlp-proto-grpc==1.45.2" "opentelemetry-exporter-http-transport==0.66b2" \
- && "$POETRY_VENV/bin/pip" install --no-deps -U "aiohttp==3.14.5" "black==26.10.1" "urllib3==2.8.0" "lightning==2.6.6" "pytorch-lightning==2.6.6" "yarl==1.25.1" "dulwich==1.2.21" "poetry==2.5.1" "poetry-core==2.5.0" "virtualenv==21.15.5" "pymdown-extensions==12.3" "filelock==4.2.9" "python-discovery==1.9.4" "pbs-installer==2026.10.25" "distlib==0.4.4" \
+ && "$POETRY_VENV/bin/pip" install --no-deps -U "aiohttp==3.14.5" "urllib3==2.8.0" "lightning==2.6.6" "pytorch-lightning==2.6.6" "yarl==1.25.1" "dulwich==1.2.21" "poetry==2.5.1" "poetry-core==2.5.0" "virtualenv==21.15.5" "filelock==4.2.9" "python-discovery==1.9.4" "pbs-installer==2026.10.25" "distlib==0.4.4" \
  && { "$POETRY_VENV/bin/pip" check > /tmp/pip-check.txt 2>&1 || [ $? -le 1 ]; } \
  && ! grep -vE '^(poetry [0-9.]+ requires |No broken requirements found\.$|(pyannote-audio|whisperx) [0-9.]+ requires torchcodec, which is not installed\.$)' /tmp/pip-check.txt | grep -vE '^whisperx [0-9.]+ has requirement (huggingface-hub<1\.0\.0|torch~=2\.8\.0|torchaudio~=2\.8\.0|torchvision~=0\.23\.0), but you have ' | grep -q . \
  && "$POETRY_VENV/bin/python" -c "import app.factory.asr_model_factory, app.asr_models.mbain_whisperx_engine, app.asr_models.faster_whisper_engine"
