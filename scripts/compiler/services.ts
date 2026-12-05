@@ -4,6 +4,7 @@ import { existsSync, lstatSync, readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { scanFile } from "../../modules/ci/template/.github/supply-chain/pins.ts";
 import { CONNECTOR_MODULE } from "./upstream.ts";
+import { buildsOnServiceBase } from "../service-base.ts";
 import { sourceSecret } from "./warehouse.ts";
 
 type Dict = Record<string, unknown>;
@@ -150,7 +151,7 @@ export function ownSecrets(def: Dict): string[] {
  * Validates a module's `services:` (and `board_env`, `secrets.state`, `privileged`) and returns its compose contributions: services keyed `<module>-<svc>` (old name stays a network alias), networks, secret files, additions to root services (`roots`) and data dirs to create.
  * Builds: an official module's on the host; an instance module's (ctx.instance) and a marketplace module's (ctx.remote) in a build box, never on the host. ctx.rootServices/rootNetworks/rootSecrets are the root compose's, reached only through ctx.legacy. ctx.writes: source writers (compiler/warehouse.ts), service to schema: each gets its login as WAREHOUSE_PASSWORD_FILE and the warehouse's `sources` network.
  */
-export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; connector?: string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
+export function generateCompose(name: string, def: Dict, ctx: { root: string; instance?: { dir: string; builder: string }; remote?: { url: string; path: string; sha: string; builder: string; inputs: Record<string, string> }; connector?: string; serviceBase?: () => string; rootServices?: string[]; rootNetworks?: string[]; rootSecrets?: string[]; legacy?: Legacy; writes?: Record<string, string>; workDir?: string; settings?: Dict }): Generated {
   const out: Generated = { services: {}, networks: {}, secrets: {}, roots: {}, dataDirs: [], stateDirs: [], stateFiles: [], shares: [], localBuilds: [] };
   const svcs = def.services;
   const where = (f: string) => `${name}: ${f}`;
@@ -235,7 +236,9 @@ export function generateCompose(name: string, def: Dict, ctx: { root: string; in
         // `.`: the module's own folder (one image built from more than one of its trees).
         const b = typeof s.build === "string" && /^\.(\/[\w./-]+)?$/.test(s.build) && noDots(s.build.slice(1)) ? resolve(ctx.root, s.build) : fail(`${at("build")} must be the module's folder or a folder in it (. or ./…)`);
         if (!(b === ctx.root || b.startsWith(ctx.root + sep)) || !existsSync(join(b, "Dockerfile"))) fail(`${at("build")}: ${s.build} has no Dockerfile in the module`);
-        Object.assign(o, { build: b, image: `aidenhq/${key}:local` });
+        // A service on the shared runtime image builds with its tag as the BASE argument (scripts/service-base.ts).
+        if (buildsOnServiceBase(b) && !ctx.serviceBase) fail(`${at("build")}: its Dockerfile builds on the service base image, which this compile has no tag for`);
+        Object.assign(o, { build: buildsOnServiceBase(b) ? { context: b, args: { BASE: ctx.serviceBase!() } } : b, image: `aidenhq/${key}:local` });
       }
     } else if (typeof s.image === "string" && DIGEST.test(s.image)) o.image = s.image;
     else fail(`${at("image")} must be pinned by digest (name@sha256:…)`);

@@ -216,8 +216,50 @@ test("a reader whose grant or scope shrinks stops seeing those items on its next
     // The routine's agent loses its read tool: its run reads nothing, refused before it could reset the reader's cursor.
     (r.grants.agents as any).a1.tools.slack = [];
     assert.equal(await status(() => r.events.range({ task: "t1", agent: "a1", routine: "slack-triage" })), 403);
+    // The new reader would have read nothing in the gap the jump covers, so the re-anchor is quiet: no gap is stamped.
     const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
-    assert.equal(info.gap?.why, "selector or grants changed");
+    assert.equal(info.gap, undefined);
+  } finally { await r.done(); }
+});
+
+test("a re-scope that skips no matching event re-anchors quietly, with no gap", async () => {
+  const r = await rig();
+  try {
+    // The reader registers at the tail, then nothing arrives: the jump to the tail skips nothing.
+    await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", kind: ["message"] };
+    assert.equal((await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!.gap, undefined);
+    // An event past the cursor that the old selector took but the new one does not: it is skipped, but none the new reader would read.
+    await r.post("slack", ev("e1", { kind: "reaction" }));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["zzz"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap, undefined);
+    assert.equal(info.after, 1, "the cursor re-anchors at the tail");
+  } finally { await r.done(); }
+});
+
+test("a re-scope that skips matching events records the gap with the count", async () => {
+  const r = await rig();
+  try {
+    // The reader's last read is the tail at registration; three events that the new selector takes wait after it.
+    await r.events.log("watcher", "slack");
+    await r.post("slack", ev("n1", { kind: "reaction", text: "other" }), ev("h1"), ev("h2"), ev("h3"));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap?.why, "selector or grants changed: 3 skipped");
+    assert.equal(info.after, 4, "the cursor jumps to the tail");
+  } finally { await r.done(); }
+});
+
+test("a count the scan window cut short records a gap, never a quiet re-anchor", async () => {
+  const r = await rig();
+  try {
+    // More than 50 000 events sit between the cursor and the tail: the waiting scan (50 000 rows) cannot reach the end.
+    await r.events.log("watcher", "slack");
+    for (let i = 0; i < 101; i++) await r.post("slack", ...Array.from({ length: 499 }, (_, k) => ev(`r${i}-${k}`, { kind: "reaction" })));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", kind: ["message"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap?.why, "selector or grants changed: at least 0 skipped (the scan window stopped before the tail)");
   } finally { await r.done(); }
 });
 
@@ -393,21 +435,42 @@ test("a run whose job acknowledged events and then ended is done, not offered ag
   } finally { await r.done(); }
 });
 
-test("a task with no job row yet keeps its range (queued behind the pool) until the grace passes", async () => {
+test("a manual run's open task with no job row holds its range past the grace, and its later ack succeeds", async () => {
   const r = await rig();
   try {
     await r.events.sync();
-    await r.post("slack", ev("q1"));
+    await r.post("slack", ev("q1"), ev("q2"));
     await r.events.wake();
     const task = `task-${r.runs[0]!.key}`;
-    // No job row: the run's task is created but not yet admitted. Not released inside the grace.
-    r.tick(JOB_GRACE_MS - 1);
+    const job = { task, agent: "a1", routine: "slack-triage" };
+    const p = await r.events.range(job) as { next: number };
+    // A manual "run now" (Paperclip starts the task directly): the task is open and kernel.db has no job row for it. Reading pages
+    // past the grace must not release the range from under the still-working run.
+    r.tick(JOB_GRACE_MS * 2);
     await r.events.sweep();
-    assert.equal(r.runs.length, 1, "no double-dispatch while the job may still be admitted");
-    r.tick(2);
+    const live = await r.store.call<{ state: string; task: string | null }>("range.live", { reader: "routine:slack-triage" });
+    assert.deepEqual([live.state, live.task], ["fired", task], "the open task holds the range");
+    assert.equal(r.runs.length, 1, "no second run competes for the range");
+    assert.deepEqual(await r.events.ack(job, p.next), { acked: p.next });
+  } finally { await r.done(); }
+});
+
+test("a task that is gone or closed with no job row still releases its range", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("g1"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    // Gone from Paperclip: the range comes back and the next wake dispatches the open one.
+    r.issues.delete(task);
     await r.events.sweep();
-    assert.equal(r.runs.length, 2, "past the grace a task that never got a job row is released");
-    assert.equal(r.issues.get(task), "todo");
+    assert.equal(r.runs.length, 2, "a gone task releases its range");
+    // A closed task releases it too.
+    const task2 = `task-${r.runs[1]!.key}`;
+    r.issues.set(task2, "cancelled");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 3, "a closed task releases its range");
   } finally { await r.done(); }
 });
 
@@ -425,7 +488,28 @@ test("a task the dispatcher still holds a wake for keeps its range past the grac
     assert.equal(r.runs.length, 1, "the pending wake holds the range");
     r.kdb.prepare("UPDATE wakes SET state = 'done'").run();
     await r.events.sweep();
-    assert.equal(r.runs.length, 2, "with no wake and no job, the range is released");
+    assert.equal(r.runs.length, 1, "with no wake and no job, an open task still holds the range");
+    r.issues.set(task, "done");
+    await r.events.sweep();
+    assert.equal(r.runs.length, 2, "once the task closes, the range is released");
+  } finally { await r.done(); }
+});
+
+test("an ack from a task with no fired range names the served range and the cursor it offered", async () => {
+  const r = await rig();
+  try {
+    await r.events.sync();
+    await r.post("slack", ev("r1"), ev("r2"));
+    await r.events.wake();
+    const task = `task-${r.runs[0]!.key}`;
+    const p = await r.events.range({ task, agent: "a1", routine: "slack-triage" }) as { next: number };
+    // A stale ack from another task: the routine's live range is held by `task`, and the message says so with its bounds.
+    let said = "";
+    try { await r.events.ack({ task: "task-stale", agent: "a1", routine: "slack-triage" }, p.next); } catch (e) { said = (e as Error).message; }
+    assert.match(said, /^this run holds no events to acknowledge/);
+    assert.match(said, /1-2 through 2/);
+    assert.match(said, /held by another task/);
+    assert.match(said, new RegExp(`through ${p.next}`));
   } finally { await r.done(); }
 });
 

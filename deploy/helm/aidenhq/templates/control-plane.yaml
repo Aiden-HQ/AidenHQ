@@ -31,7 +31,7 @@ spec:
           securityContext: { allowPrivilegeEscalation: false, capabilities: { drop: [ALL] } }
       containers:
         - name: paperclip
-          image: {{ .Values.images.paperclip | quote }}
+          image: {{ required "images.paperclip" .Values.images.paperclip | quote }}
           command:
             - /bin/sh
             - -c

@@ -65,6 +65,12 @@ const READ_REV = 3;
  * repo is reopened once too, then left alone).
  */
 const WALK_REV = 1;
+/**
+ * The PR reopen-accounting generation: rev 1 counted a targeted reopen when it was queued, so a replay that was never read (the pass budget
+ * spent before the walk, or a replay merged onto one already waiting) still spent the bounded counter, and a place could reach `MAX_REOPENS`
+ * with no read of its window behind it. Rev 2 counts each reopen at the read that spends it, and a rev 1 counter is reset once (see `prsReopenRev`).
+ */
+const PR_REOPEN_REV = 2;
 /** How many targeted reopens a `done`+`empty` baseline may get before it is trusted as genuinely empty: an empty repo would otherwise be re-read forever. */
 const MAX_REOPENS = 3;
 /** How long a targeted reopen waits before another (a fixed walk's read failed, and a pass later is owed again, rather than every pass). */
@@ -307,9 +313,11 @@ type State = {
   goneTries?: number;
   /** The baseline walk generation that wrote this place: a place from an older walk may say a part is complete with none of its rows read, and is reopened once (see `WALK_REV`). */
   walkRev?: number;
+  /** The PR reopen-accounting generation this place was brought up to: a counter from an older one is reset once (see `PR_REOPEN_REV`). */
+  prsReopenRev?: number;
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
-  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean; /** the page size a replay reads with, once a heavy page was split */ size?: number }>; /** the page size the walk reads with: halved when GitHub refuses a page whole (a query too heavy for its edge, which names no item) */ size?: number; /** a completed read of the whole window with a real connection landed no PRs: the window is genuinely empty, so it is never reopened as a silent-done one */ empty?: string; /** targeted reopens of a done-with-no-rows window (bounded), and when the last one was added: a replay spent without landing rows gets another, then the window is left alone */ reopens?: number; auditAt?: string };
+  prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean; /** this entry is a targeted reopen of a silent-done window; it is counted when a read spends it */ reopen?: true; /** the page size a replay reads with, once a heavy page was split */ size?: number }>; /** the page size the walk reads with: halved when GitHub refuses a page whole (a query too heavy for its edge, which names no item) */ size?: number; /** a completed read of the whole window with a real connection landed no PRs: the window is genuinely empty, so it is never reopened as a silent-done one */ empty?: string; /** targeted reopens of a done-with-no-rows window (bounded), counted by the reads that spend them */ reopens?: number; auditAt?: string };
   // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
   // `unread`: a window whose own start page GitHub refused (no cursor to drop): recorded and marked through so the repo can baseline.
   commits?: { through?: string; since?: string; began?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** the window's start page was refused on every targeted reopen: the window is left through with the refusal kept, so a later overlap read can't claim it empty */ startRefused?: string; /** the page size the walk reads with: halved when GitHub refuses a page whole (an edge 5xx/timeout, which names no item) */ pageSize?: number; /** failed page reads in this window: past UNREAD_TRIES the cursor is dropped and the window read again (counted across the one restart, so a page that keeps refusing can't start over on every restart) */ afterTries?: number; /** the one restart at a refused cursor has been spent: a page that fails again is walked past instead of restarting a second time */ restarted?: boolean; /** a refused window's own start, read again when its hole reopens (kept apart from `since`, which a push retry narrows to the overlap) */ holeSince?: string; unread?: Record<string, Unread>; /** a completed read of the whole window with a real history connection landed no commits: genuinely empty, never reopened as a silent-done one */ empty?: string; /** targeted reopens of a through-at-the-window-start window with no rows (bounded) */ reopens?: number; auditAt?: string };
@@ -559,18 +567,33 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const s = states.get(r.full)!;
     if ((s.walkRev ?? 0) < WALK_REV) continue; // the one-time reopen above already owns this place
     const name = r.full.toLowerCase();
+    // A counter from before the reopen was counted at its read (see PR_REOPEN_REV) was incremented where it was queued, so it may count
+    // replays that were never read: the place can sit at MAX_REOPENS with no read behind it. It is reset once; from here on only a read spends one.
+    if ((s.prsReopenRev ?? 0) < PR_REOPEN_REV) {
+      if (s.prs) { delete s.prs.reopens; delete s.prs.auditAt; }
+      s.prsReopenRev = PR_REOPEN_REV; // on the place, so a pass that reads nothing still keeps the accounting correct
+    }
     // An `empty` proof needs a verdict that actually read the window behind it. The walk that stamped wallet-playground's predates `prs_read`
     // and wrote `empty` for a page GitHub answered with no connection; and a retry of one unread PR records `refused: ...` without reading the
     // window at all. Only "empty" (the window read whole, none in it) or "rows" (it landed some) proves it; anything else is reopened.
     const prProven = !!s.prs?.empty && /^(empty|rows):/.test(s.reads?.prs ?? "");
-    const prReset = !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length && !prProven && !prsHaveRows.has(name) && (s.prs.reopens ?? 0) < MAX_REOPENS;
-    if (prReset && now - Date.parse(s.prs!.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY) {
-      s.prs!.reopens = (s.prs!.reopens ?? 0) + 1;
+    // A `done` window with no rows and no verdict this version ever recorded has never been read from its start. Any replay entry it carries
+    // is then a reopen queued for a read that never happened, not a page a failed read kept (that one would have written `prs_read`): it must
+    // not sit out its own wait, or a place could block the reopen and return early on `done && !due.length` for as long as its `at` looked new.
+    const neverRead = !prsHaveRows.has(name) && !s.reads?.prs && !prProven;
+    const queued = Object.keys(s.prs?.replay ?? {}).length > 0;
+    const mayReopen = !!s.prs?.done && !prProven && !prsHaveRows.has(name) && (s.prs.reopens ?? 0) < MAX_REOPENS;
+    // A queued replay is a read already owed: it is due (or read) on its own, and the spacing below is only for a window with nothing queued.
+    // A never-read window's queued replay is not a page a failed read kept (that one writes `prs_read`), so it must not sit out a wait either.
+    const owedNow = queued ? neverRead && !!s.prs!.replay!["page:start"] : now - Date.parse(s.prs?.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY;
+    if (mayReopen && owedNow) {
       s.prs!.auditAt = iso(now);
       // An unproven `empty` goes with the reopen: the read that follows earns its own verdict, and a replay that stops mid-window can't leave
       // the old proof standing in place of one it never checked.
       if (!prProven) delete s.prs!.empty;
-      (s.prs!.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true };
+      // Counted when a read spends it, not here: a pass that ends before the walk (or a replay merged onto one already waiting) would
+      // otherwise spend the bounded counter on a read that never happened.
+      (s.prs!.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true, reopen: true };
     }
     // The commit window's `empty` needs the same proof behind it: an unrecorded or refused one came from the walk that read a missing history
     // connection as the end of the window (bor-ghsa), or from a retry that never read the window.
@@ -866,6 +889,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       // Whether this read covers the window from its own start: only then does landing nothing prove the window is empty (a part-read or a
       // mid-window replay says nothing about the pages before it).
       const fromStart = (walk.after ?? null) === null;
+      /** A replay cut short keeps the page this read reached, so a later pass resumes there instead of rereading from the window's start. */
+      const resumeReplay = () => {
+        if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+      };
       /** Why the walk stopped short of done, for the coverage verdict. "refused" is for a page or item this pass actually failed to read and
        *  kept (a replay, or a recorded retry with GitHub's own text); a walk that only stopped between clean pages is in progress. */
       const stopped = () => {
@@ -884,9 +911,25 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           cut = true;
           // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
           // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
-          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+          resumeReplay();
           if (replaying) walk.done = true;
           unfinished = true;
+          await save(r);
+          break;
+        }
+        // A targeted reopen is counted by the read that spends it, never when it was queued: a pass that ends before the walk (or a replay
+        // merged onto one already waiting) would otherwise spend one of MAX_REOPENS on a read that never happened, and a place could reach the
+        // limit with no read of its window behind it. Once the limit is truly spent (every one of them a read) the place is left with its verdict.
+        const opened = replaying && replayKey ? walk.replay?.[replayKey] : undefined;
+        if (opened?.reopen && (walk.reopens ?? 0) >= MAX_REOPENS) {
+          delete walk.replay![replayKey!];
+          if (!Object.keys(walk.replay!).length) delete walk.replay;
+          delete walk.empty;
+          // The place is left through: `done` keeps the baseline (a refused window is not a new baseline to re-count), and the verdict keeps
+          // the gap visible. Only the replay is dropped, so the next pass doesn't read it again.
+          walk.done = true;
+          delete walk.after;
+          note(r, "prs", "refused: the window is still unread after its reopens; left with that verdict");
           await save(r);
           break;
         }
@@ -902,8 +945,23 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // must not be taken as one (that marked a baseline done with no PR rows: wallet-playground's shape). Thrown here, it takes the
           // page-failure path below: counted against this page, recorded, replayed after its tries, and never reported as a read window.
           if (!res.data?.repository?.pullRequests) failPage(res.errors);
+          // The page actually read, so a targeted reopen it spends is counted now — after the read, never before it: a rate limit or a
+          // sign-in change throws above with the reopen still owed, and the replay keeps its `done` baseline for the next pass to resume as
+          // the replay it is (never as a first baseline, which would write a change since the walk's start as history).
+          if (opened?.reopen) {
+            walk.reopens = (walk.reopens ?? 0) + 1;
+            walk.auditAt = iso(now);
+            delete opened.reopen; // this read is the one it counted; a cut replay keeps its page and can't spend it again
+          }
         } catch (err) {
-          if (limited(err) || signInChanged(err)) throw err;
+          if (limited(err) || signInChanged(err)) {
+            // A replay stopped before its page read keeps its `done` baseline: the reopen is still owed, so the next pass must resume the
+            // replay (a row updated since the walk's start would land as news), not start a first walk and write it as history. Its saved
+            // place is the page this read reached: left at the start, a page that keeps being rate-limited would be preceded by its first
+            // page forever, and the rest of the window would never be read.
+            if (replaying) { resumeReplay(); walk.done = true; }
+            throw err;
+          }
           note(r, "prs", refusedText(err));
           log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
           // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every
@@ -978,28 +1036,35 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         let old = false;
         let replay = false;
         let skipped = false;
-        for (const [i, n] of (conn?.nodes ?? []).entries()) {
-          const unread = bad.get(i);
-          // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
-          if (!n) {
-            if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
-            skipped = true;
-            continue;
+        try {
+          for (const [i, n] of (conn?.nodes ?? []).entries()) {
+            const unread = bad.get(i);
+            // A null node hides which PR it was: the page is read again next pass, and after its tries it is recorded and walked past.
+            if (!n) {
+              if (record(`page:${walk.after ?? "start"}#${i}`, unread?.text ?? "no content") < UNREAD_TRIES) { replay = true; cut = true; break; }
+              skipped = true;
+              continue;
+            }
+            // A PR older than the window is outside it, not a row this read failed on: it neither counts as a PR the window holds nor as one
+            // refused (a window whose every PR is older is genuinely empty for this read).
+            if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
+            sawPr = true; // an in-window PR the window holds, whether or not this read wrote its row
+            // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
+            if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
+            // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
+            // news, while the page's original rows stay history.
+            const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
+            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
+            if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
+            if (outcome !== "skipped") landed = true;
+            // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
+            if (unread && outcome === "ok") record(String(n.number), unread.text);
           }
-          // A PR older than the window is outside it, not a row this read failed on: it neither counts as a PR the window holds nor as one
-          // refused (a window whose every PR is older is genuinely empty for this read).
-          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
-          sawPr = true; // an in-window PR the window holds, whether or not this read wrote its row
-          // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
-          if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
-          // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
-          // news, while the page's original rows stay history.
-          const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
-          const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: unread ? refusedTables(unread.fields) : undefined });
-          if (outcome === "ok" && n.number) delete walk.unread?.[String(n.number)];
-          if (outcome !== "skipped") landed = true;
-          // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
-          if (unread && outcome === "ok") record(String(n.number), unread.text);
+        } catch (err) {
+          // A detail read (reviews, files, checks) that the rate limit or a sign-in change stops: the page is unread. A replay must keep its
+          // `done` baseline and its page, or the next pass reads as a first baseline and buries a PR updated since as history.
+          if (limited(err) || signInChanged(err)) { if (replaying) { resumeReplay(); walk.done = true; } }
+          throw err;
         }
         // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
         // writing a PR updated since the original baseline as history instead of news.

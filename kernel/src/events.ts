@@ -191,7 +191,8 @@ export function createEvents(o: {
   /** A reader as it may read now: its selector, the connections it is granted, each limited to the source's scope. */
   function build(id: string, sel: Selector, conns: string[], extra: Pick<Reader, "module" | "routine">): Reader {
     const grants = conns.map((c) => ({ connection: c, resources: intersect(sel.resource, scopeOf(c)) }));
-    // A changed selector or connection grant starts the reader afresh; a source's scope only filters (it changes as channels come and go).
+    // A changed selector or connection grant moves the reader to the tail, recording a gap only when the jump skipped events it would
+    // have read; a source's scope only filters (it changes as channels come and go).
     const hash = sha256(JSON.stringify({ sel, conns: [...conns].sort() })).slice(0, 32);
     return { id, sel, code: Boolean(extra.module), grants, hash, ...extra };
   }
@@ -237,10 +238,21 @@ export function createEvents(o: {
       return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };
-    log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
+    // The jump to the tail is a loss only when it skipped events the new reader would have read: count them under the new selector and
+    // grants (the same `waiting` scan the readers listing uses), bounded by the tail the cursor jumps to. A re-scope that skipped
+    // nothing re-anchors quietly; a scan the window cut short says "at least" and still records a gap (it cannot prove nothing was
+    // skipped). An old cursor already past retention lost events that cannot be counted, so that jump always records a gap too:
+    // pruned events cannot be proven not to have matched.
+    const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, tail, WAITING_SCAN, 0, 0));
+    const cut = w.scanned_to < tail;
+    const count = cut ? `at least ${w.n} skipped (the scan window stopped before the tail)` : `${w.n} skipped`;
+    const skipped = cur.acked < pruned ? `selector or grants changed: ${count}; events past retention were also skipped` : `selector or grants changed: ${count}`;
+    // A scan that stopped before the tail cannot prove there was nothing to read, so only a complete zero-match scan is quiet.
+    const quiet = w.n === 0 && !cut && cur.acked >= pruned;
+    log(quiet ? "events: a reader's selector or grants changed; it skipped nothing, so it re-anchors at the tail" : "events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
-    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), at: now(), ...(quiet ? {} : { gap_at: now(), gap_why: skipped }) } });
     // The reset boundary is kept until the module advances past it, so a later call (a `sync()`'s reset, a retry) still fences the old cursor.
     await store.call("meta.set", { k: resetKey(r.id), v: moved.acked });
     return { row: moved, reset: true };
@@ -599,7 +611,15 @@ export function createEvents(o: {
     async ack(job: { task: string; agent: string; routine?: string | null; tools?: Record<string, string[]> }, through: number): Promise<{ acked: number }> {
       if (!active) throw inactive();
       const g = await store.call<RangeRow | undefined>("range.byTask", { task: job.task });
-      if (!g || g.state !== "fired") throw new EventsError(409, "this run holds no events to acknowledge");
+      if (!g || g.state !== "fired") {
+        // Name the range the routine is serving and the cursor offered, so a mismatched ack (a released range, another task's
+        // run) says what is wrong instead of only that there is nothing to acknowledge.
+        const served = job.routine ? await store.call<RangeRow | undefined>("range.live", { reader: `routine:${job.routine}` }) : undefined;
+        const why = g ? `this task's range is ${g.state} (events ${g.from_seq}-${g.to_seq}, served through ${g.served})`
+          : served ? `the served range is events ${served.from_seq}-${served.to_seq} through ${served.served}${served.task && served.task !== job.task ? ", held by another task" : ""}`
+            : "no range is served for this reader";
+        throw new EventsError(409, `this run holds no events to acknowledge: ${why}; it offered through ${through}`);
+      }
       // The range must be this run's routine's: a later job on the task (its routine since changed, or a non-routine job whose
       // routine is null) acknowledges nothing that isn't its own.
       if (g.reader !== `routine:${job.routine ?? ""}`) throw new EventsError(403, "this run isn't the event routine's");
@@ -641,7 +661,9 @@ export function createEvents(o: {
      * for the task (a task left open after its run's job ended must not hold the range). A job the dispatcher hasn't acknowledged
      * yet may still be retried, and a wake it still holds for the task (queued behind the computer pool, or an armed retry it
      * scheduled before acknowledging the job) keeps the range whichever branch; a task with no job row and no wake keeps its
-     * range until JOB_GRACE_MS, so releasing can't double-dispatch.
+     * range until JOB_GRACE_MS, so releasing can't double-dispatch. The grace never releases a range whose task Paperclip shows
+     * open: a manual "run now" starts a task with no job row and keeps it open for the whole run, and releasing under it would
+     * strand the run's later ack.
      * Then done when acknowledged through its tail; else its remainder is the reader's next range, a try counted only when the
      * run acknowledged nothing, and skipped at RANGE_TRIES. Then readers are synced and live ones woken.
      */
@@ -654,19 +676,23 @@ export function createEvents(o: {
           try { st = await o.issue(g.task!); } catch { read = false; }
           const taskEnded = read && (!st || ["done", "cancelled"].includes(st.status));
           const job = jobState(g.task!);
-          // Ended only once the run's job is gone and the dispatcher has settled it (or, with no job row at all, once the grace
-          // has passed), and no wake for the task is still queued: an unacknowledged job or an armed retry would compete for
-          // these events, and a retry the dispatcher scheduled before acknowledging the job is exactly such a pending wake.
-          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : now() - g.at >= JOB_GRACE_MS);
+          // An open task holds its range whatever the job row says: a manual "run now" never gets a job row, so its range must
+          // not be called ended under it. Ended only once the run's job is gone and the dispatcher has settled it (or, with no
+          // job row at all, once the grace has passed and the task is not open: the pre-admission window where Paperclip may not
+          // show the task yet, so a task nothing will close still can't hold the routine's events forever), and no wake for the
+          // task is still queued: an unacknowledged job or an armed retry would compete for these events, and a retry the
+          // dispatcher scheduled before acknowledging the job is exactly such a pending wake.
+          const taskOpen = read && st !== undefined && !taskEnded;
+          const runEnded = !job.pending && (job.seen ? !job.live && job.settled : !taskOpen && now() - g.at >= JOB_GRACE_MS);
           if (!taskEnded && !runEnded) continue;
           // The awaits above may have overlapped a cancel or a scheduled run rebinding the range: decide on the row as it is now,
           // and only while it is still this task's fired range.
           const fresh = await store.call<RangeRow | undefined>("range.get", { id: g.id });
           if (!fresh || fresh.state !== "fired" || fresh.task !== g.task) continue;
           g.acked = fresh.acked; g.tries = fresh.tries;
-          // The run's job ended but its task stayed open: the range is released on the job, not the task (a task nothing will close
-          // must not hold the routine's events forever).
-          if (!taskEnded) log("events: a fired range's job ended while its task is open; released", { reader: g.reader, task: g.task, seen: job.seen, pending: job.pending });
+          // The run ended but its task didn't: released on the job (or, with no job row, on the grace and a task Paperclip doesn't
+          // show as open), not on the task, so a task nothing will close can't hold the routine's events forever.
+          if (!taskEnded) log("events: a fired range is released while its task is not known to have ended", { reader: g.reader, task: g.task, seen: job.seen, open: taskOpen, pending: job.pending });
           spent.delete(g.task!);
           if (g.acked >= g.to_seq) { await store.call("range.set", { id: g.id, set: { state: "done", at: now() } }); continue; }
           const progress = g.acked >= g.from_seq;
