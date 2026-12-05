@@ -362,14 +362,33 @@ test("a re-enabled tool records the schema it was enabled with; a tool whose cla
   await refresh();
   assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "wipe")?.on, false);
   const again = listed.prepareSwitch({ name: "acme", tools_on: ["wipe"] });
+  // The same class: only its schema moved, and it is re-enabled under its own (destructive) class, with the new schema recorded.
+  assert.deepEqual(again.add, []);
   await listed.executeSwitch({ id: "k-62", args: again } as never);
   assert.deepEqual(listed.def("acme")!.def.seen?.wipe, { type: "object", v: 2 }, "re-enabling records the schema it was re-enabled with, so the next Refresh won't switch it off again");
   await refresh();
   assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "wipe")?.on, true, "an unchanged schema leaves it on");
-  // A tool re-tested as a destructive one while its switch waits on the write class refuses at execution.
+  // A read tool whose vendor schema now marks it a write is re-enabled as a write: no read grant can call it as an unreviewed read.
+  tools = [{ name: "readit", inputSchema: { type: "object", v: 1 }, annotations: { readOnlyHint: true } }, { name: "wipe", inputSchema: { type: "object", v: 1 }, annotations: { destructiveHint: true } }];
+  // A Test at the same address, so the save confirms this list (an older Refresh's in-process list is not what it saves).
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-64", args: listed.prepare({ name: "acme", revision: listed.def("acme")!.revision, kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "readit", class: "read" }, { name: "wipe", class: "destructive" }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  await listed.executeSwitch({ id: "k-65", args: listed.prepareSwitch({ name: "acme", tools_off: ["readit"] }) } as never);
+  tools = [{ name: "readit", inputSchema: { type: "object", v: 2 }, annotations: { readOnlyHint: false } }, { name: "wipe", inputSchema: { type: "object", v: 1 }, annotations: { destructiveHint: true } }];
+  await refresh();
+  const readNow = listed.prepareSwitch({ name: "acme", tools_on: ["readit"] });
+  assert.deepEqual(readNow.add, [{ name: "readit", class: "write" }], "the changed read tool is re-enabled on the class its schema now proposes");
+  assert.equal(listed.switchTier(readNow).rule, "connection-write");
+  await listed.executeSwitch({ id: "k-66", args: readNow } as never);
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "readit")?.class, "write", "the row's class moved with the schema it was re-enabled on");
+  // A tool discovered before approval as a write, then re-tested as a destructive one before the switch runs: refused, never on
+  // the reviewed class. (A Refresh of an off tool does not bump the revision, so the record reaches its class re-check.)
+  tools = [{ name: "wipe", inputSchema: { type: "object", v: 1 }, annotations: { destructiveHint: true } }, { name: "readit", inputSchema: { type: "object", v: 2 }, annotations: { readOnlyHint: false } }, { name: "scan", inputSchema: { type: "object", v: 1 } }];
+  await refresh();
   const pending = listed.prepareSwitch({ name: "acme", tools_on: ["scan"] });
   assert.deepEqual(pending.add, [{ name: "scan", class: "write" }]);
-  tools = [{ name: "wipe", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }, { name: "scan", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }];
+  tools = [{ name: "wipe", inputSchema: { type: "object", v: 1 }, annotations: { destructiveHint: true } }, { name: "readit", inputSchema: { type: "object", v: 2 }, annotations: { readOnlyHint: false } }, { name: "scan", inputSchema: { type: "object", v: 2 }, annotations: { destructiveHint: true } }];
   await refresh();
   const ran = await listed.executeSwitch({ id: "k-63", args: pending } as never);
   assert.equal(ran.ok, false);

@@ -479,15 +479,29 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     for (const t of [...on, ...off]) if (!declared.has(t) && !found.has(t)) refuse(409, `${name}.${t} isn't in its discovered schema: Refresh it before switching tools`);
     for (const t of off) if (!declared.has(t)) refuse(409, `${name}.${t} isn't a tool of this connection: only a tool it lists can be switched off`);
     // A tool the row doesn't hold yet (saved before its sign-in, or found by a later Refresh) takes its class from the discovered
-    // schema by the same proposal the dialog shows; it is never assumed read.
-    const klass = (t: string): Klass => declared.get(t)?.class ?? (cur.def.kind === "http" ? (t === "get" ? "read" : "write") : propose({ name: t, annotations: found.get(t)?.annotations }));
+    // schema by the same proposal the dialog shows; it is never assumed read. A tool Refresh switched off because its schema
+    // changed is re-tested the same way: the old class was for a different tool, so a read tool the vendor now marks as a write
+    // is re-enabled as a write (never on its stale read class). HTTP's get/request keep their own rule.
+    const changedSinceConfirmed = (t: string) => {
+      const dv = declared.get(t), before = cur.def.seen?.[t], now = found.get(t)?.inputSchema;
+      return Boolean(dv && !dv.on && before !== undefined && now !== undefined && JSON.stringify(before) !== JSON.stringify(now));
+    };
+    const klass = (t: string): Klass => {
+      const dv = declared.get(t);
+      if (cur.def.kind === "http") return dv?.class ?? (t === "get" ? "read" : "write");
+      if (changedSinceConfirmed(t)) return propose({ name: t, annotations: found.get(t)?.annotations });
+      return dv?.class ?? propose({ name: t, annotations: found.get(t)?.annotations });
+    };
     const add: { name: string; class: Klass }[] = [];
     for (const t of on) {
       if (declared.get(t)?.on) refuse(409, `${name}.${t} is already on`);
-      if (!declared.has(t)) add.push({ name: t, class: klass(t) });
+      // A new tool, or one whose class moved with its schema: the record carries the class it is switched on under.
+      if (!declared.has(t) || klass(t) !== declared.get(t)!.class) add.push({ name: t, class: klass(t) });
     }
     for (const t of off) if (!declared.get(t)!.on) refuse(409, `${name}.${t} is already off`);
-    const read = cur.def.tools.filter((t) => classOf(cur.def, t) === "read").map((t) => t.name);
+    // all_read is the read tools by their class now, not the row's old class: a changed read tool the vendor now marks a write
+    // is not switched on by the shorthand, and a write changed to read may be.
+    const read = cur.def.tools.filter((t) => klass(t.name) === "read").map((t) => t.name);
     const moreRead = [...found.keys()].filter((t) => !declared.has(t) && klass(t) === "read");
     // `all_read` is every read tool but the ones named off: a tool in both lists would be reported on and off, and execution
     // gives `tools_on` precedence, so the card and the row would disagree.
@@ -496,7 +510,7 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const chosen = b.all_read === true ? all : on;
     const changing = [...chosen.filter((t) => !declared.get(t)?.on), ...off];
     if (!changing.length) refuse(400, `${name} already has every tool that way: the switch changes nothing`);
-    const adding = [...new Set(chosen.filter((t) => !declared.has(t)))].map((t) => ({ name: t, class: klass(t) }));
+    const adding = [...new Set(chosen.filter((t) => !declared.has(t) || klass(t) !== declared.get(t)!.class))].map((t) => ({ name: t, class: klass(t) }));
     return { kind: SWITCH_TOOLS, name, base, tools_on: chosen, tools_off: off, add: adding };
   }
 
@@ -546,7 +560,9 @@ export function createListedConnections({ db, connector, compiled, reserved, age
     const klass = (t: string): Klass => (cur.def.kind === "http" ? (t === "get" ? "read" : "write") : propose({ name: t, annotations: found.get(t)?.annotations }));
     const moved = (a.add ?? []).find((x) => klass(x.name) !== x.class);
     if (moved) return { ok: false, text: `Not run: ${a.name}.${moved.name} is now a ${klass(moved.name)} tool, not the ${moved.class} this was reviewed as.` };
-    const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name) } : t));
+    // `add` carries a new tool and a tool whose class moved with its schema: the latter takes its new class (it was off).
+    const reclass = new Map((a.add ?? []).map((x) => [x.name, x.class] as const));
+    const tools = cur.def.tools.map((t) => (flip.has(t.name) ? { ...t, on: a.tools_on.includes(t.name), ...(reclass.has(t.name) ? { class: reclass.get(t.name)! } : {}) } : t));
     for (const t of a.add ?? []) if (!tools.some((x) => x.name === t.name)) tools.push({ ...t, on: a.tools_on.includes(t.name) });
     // Every tool switched on records the schema it was switched on with, an existing tool re-enabled after a changed schema
     // included: a later Refresh then compares against this, rather than against a schema from before it was switched off.
