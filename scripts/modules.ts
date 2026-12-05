@@ -4,7 +4,7 @@ import { existsSync, readdirSync, readFileSync, realpathSync, statSync, writeFil
 import { homedir, totalmem } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import YAML from "yaml";
-import { validateImages } from "./computers.ts";
+import { retireImages, validateImages } from "./computers.ts";
 import { validate } from "../kernel/src/writes.ts";
 import { AUTH_PORT, checkPorts, edgeConfig, GATE_PORT, TEST_LISTENER_PORT } from "./edge.ts";
 import { urlSettingProblem } from "../kernel/sdk/src/url-setting.ts";
@@ -42,7 +42,7 @@ export type Obj = Record<string, any>;
 const PROFILES = ["trusted", "untrusted", "code-exec"];
 // handbook_fork: a module agent's handbook is the instance's agents/<key>/AGENTS.md; `connections` merge over the module's before grants resolve.
 // `all`: one install-wide list beside the per-agent ones (overrides.all.skills.add: skills every agent gets).
-const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "image", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
+const OVERRIDABLE = { all: ["skills"], agents: ["model", "reasoning_effort", "engine", "timeout_sec", "computer", "graded", "heartbeat", "max_parallel", "handbook_fork", "connections", "skills", "name"], routines: ["schedules", "model"] };
 const kernelJson = (f: string): Obj => JSON.parse(readFileSync(new URL(`../kernel/${f}`, import.meta.url), "utf8"));
 const KERNEL_SETTINGS = kernelJson("settings.json");
 const KERNEL_DEFAULTS = kernelJson("defaults.json");
@@ -1388,6 +1388,8 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
       const target = paperclip[kind][key] ?? fail(`unknown ${kind.slice(0, -1)}: ${key}`);
       for (const [f, v] of Object.entries<any>(fields ?? {})) {
         if (kind === "routines" && f === "status") fail(`override not allowed: routines.${key}.status: a routine's pause and resume are live (its module's page, or Aiden's fleet_control), never a file; delete it`);
+        // An override's old `image:` is the owner's word: it replaces the module's `computer:` before the conversion.
+        if (kind === "agents" && f === "image") { delete target.computer; target.image = v; retireImages({ [key]: target }, (w) => warnings.push(w)); continue; }
         if (!OVERRIDABLE[kind as keyof typeof OVERRIDABLE].includes(f)) fail(`override not allowed: ${kind}.${key}.${f}`);
         if (kind === "agents" && (f === "connections" || f === "skills")) continue; // connections: merged before grants resolved, above; skills: effectiveSkills, below
         if (kind === "agents" && f === "handbook_fork") {
@@ -1598,6 +1600,7 @@ export function compile(productDir: string, instanceDir: string, { revision, ins
   const optionalSecrets = enabled.flatMap((name) => all.get(name)!.def.optional_secrets ?? []);
   // Host-only tokens a module needs: created random when missing (compile.ts).
   const generatedSecrets = [...KERNEL_DEFAULTS.generated_secrets, ...enabled.flatMap((name) => all.get(name)!.def.generated_secrets ?? []), ...Object.values(writers).flatMap((w) => Object.values(w).map(sourceSecret))];
+  retireImages(paperclip.agents, (w) => warnings.push(w));
   validateImages(paperclip.agents);
   // Every agent's jobs run on its own `engine:`, else the one enabled box engine (several: the one marked `default: true`), after overrides that may set it.
   const allBox = Object.keys(engines).filter((k) => engines[k].box === true).sort();

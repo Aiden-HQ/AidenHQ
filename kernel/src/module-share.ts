@@ -66,7 +66,6 @@ async function exportModule(name: string, d: ExportDeps): Promise<Export> {
   // module.yaml as written, but for what only makes sense on this instance.
   for (const k of agents) {
     if (def.agents[k]?.reports_to != null) (doc.deleteIn(["agents", k, "reports_to"]), notShared.push({ path: `module.yaml agents.${k}.reports_to`, why: "it names an agent on this instance; the importer sets the reporting line" }));
-    if (def.agents[k]?.image != null) (doc.deleteIn(["agents", k, "image"]), notShared.push({ path: `module.yaml agents.${k}.image`, why: "an agent computer is this instance's" }));
   }
   // A skill from another of this instance's local modules (library.<name>) isn't in the share: an importer couldn't compile it.
   const localModules = d.catalog.filter((m) => m.tier === "local" && m.name !== name).map((m) => String(m.name));

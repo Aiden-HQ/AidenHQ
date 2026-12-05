@@ -55,7 +55,7 @@ test("repo-checkout sends the job's own token to the gateway", () => {
   const bin = join(dir, "bin");
   mkdirSync(bin);
   writeFileSync(join(bin, "curl"), '#!/bin/sh\nfor a in "$@"; do case "$a" in X-Agent-Key:*) printf "%s" "${a#X-Agent-Key: }" > "$RECORD" ;; esac; done\nprintf \'{"ok":true}\\n\'\n', { mode: 0o755 });
-  const script = join(dirname(fileURLToPath(import.meta.url)), "../images/agent-base/repo-checkout");
+  const script = join(dirname(fileURLToPath(import.meta.url)), "../image/repo-checkout");
   const run = (token) => spawnSync("sh", [script, "acme-agents/roadmap-keeper", "a".repeat(40)], { encoding: "utf8", env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, RECORD: record, AIDENHQ_RUN_TOKEN: token } });
   const ok = run("ahqj_job.sig");
   assert.equal(ok.status, 0, ok.stderr);

@@ -18,7 +18,7 @@ import { scramVerifier, sourceSecret } from "./compiler/warehouse.ts";
 import { hostFetch } from "./compiler/sources.ts";
 import { readRelease } from "./compiler/release.ts";
 import { hostEnv, loadInputs } from "./compiler/inputs.ts";
-import { computerPulls, useReleaseImages } from "./release-images.ts";
+import { computerPull, useReleaseImages } from "./release-images.ts";
 import { withServiceBase } from "./service-base.ts";
 
 const repo = resolve(dirname(fileURLToPath(import.meta.url)), "..");
@@ -46,9 +46,9 @@ const instanceDir = env("AIDENHQ_INSTANCE_DIR");
 if (!instanceDir || !existsSync(join(instanceDir, "instance.yaml"))) die("set AIDENHQ_INSTANCE_DIR to your instance checkout (see docs/USAGE.md)");
 const bundleFile = join(repo, "data", "bundle-state.json");
 const inputs = loadInputs(repo, env);
-let out!: ReturnType<typeof compile>, computers!: ReturnType<typeof computersConfig> & { pull?: ReturnType<typeof computerPulls> };
+let out!: ReturnType<typeof compile>, computers!: ReturnType<typeof computersConfig> & { pull?: string };
 // The host apply alone reads every marketplace's listing (browse); every other compile (tests, the kernel's checks) skips the remote reads.
-try { out = compile(repo, instanceDir, { ...inputs, browse: true }); computers = computersConfig(out.paperclip, repo, out.computersMax, out.checkComputersMax, Object.keys(out.providers), Boolean(out.kernelModules.check_jobs)); } catch (e) { die((e as Error).message); }
+try { out = compile(repo, instanceDir, { ...inputs, browse: true }); computers = computersConfig(out.paperclip, repo, out.computersMax, out.checkComputersMax); } catch (e) { die((e as Error).message); }
 if (!stage) { mkdirSync(dirname(bundleFile), { recursive: true }); writeFileSync(bundleFile, JSON.stringify(out.bundleState)); }
 if (process.argv.includes("--sizes")) {
   try { console.log(sizesReport(out.paperclip, { repo, instanceDir, engines: out.engines })); } catch (e) { die((e as Error).message); }
@@ -144,7 +144,7 @@ let images = {};
 try { images = readRelease(YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8")) ?? {}, hostFetch(repo))?.images ?? {}; } catch (e) { die((e as Error).message); }
 if (Object.keys(images).length) {
   out.compose = useReleaseImages(out.compose, rootCompose, images);
-  computers.pull = computerPulls(computers.images, images);
+  computers.pull = computerPull(images);
 }
 // The apps' tailnet node is the door only in tailscale mode: only there may apps-mcp let token-less callers into an app as anonymous (AIDENHQ_ANONYMOUS); elsewhere every app requires a signed identity. It joins with tailscale_apps_authkey, else signs in once via the board's Apps page; apps-mcp treats it as a door once logged in.
 const appsKey = secretsDir && join(secretsDir, "tailscale_apps_authkey");

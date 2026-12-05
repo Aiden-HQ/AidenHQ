@@ -1,4 +1,4 @@
-// The box's `chromium` and `google-chrome` wrappers (images/agent-base/Dockerfile): each runs the pinned Chrome with the box's
+// The box's `chromium` and `google-chrome` wrappers (image/Dockerfile): each runs the pinned Chrome with the box's
 // launch flags, headless among them. A job box has no display server, so a wrapper without `--headless` starts Chrome, which
 // then exits before opening the debugging port an agent attaches a CDP client to. Chrome's own sandbox stays on: under gVisor it
 // gives each renderer its pid and user namespace and a seccomp filter, and the wrapper must not bypass it. The step that writes
@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-const dockerfile = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../images/agent-base/Dockerfile"), "utf8");
+const dockerfile = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "../image/Dockerfile"), "utf8");
 
 // The one RUN that writes both wrappers, its line continuations joined the way Docker joins them before `sh -c`.
 function wrappersStep() {
@@ -20,7 +20,7 @@ function wrappersStep() {
     .replace(/\\\n/g, " ")
     .split("\n")
     .filter((l) => l.startsWith("RUN ") && /for c in chromium google-chrome;/.test(l));
-  assert.equal(runs.length, 1, "the agent-base Dockerfile has one RUN writing both browser wrappers");
+  assert.equal(runs.length, 1, "the Dockerfile has one RUN writing both browser wrappers");
   return runs[0]!.slice(4);
 }
 

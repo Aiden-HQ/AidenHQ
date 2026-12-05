@@ -37,7 +37,7 @@ spec:
             - { name: AIDENHQ_APPS_GATEWAY, value: "{{ $.Values.apps.gateway.namespace | default $.Release.Namespace }}/{{ . }}" }
             {{- end }}
             # The page renderer's image (app_view, web_view, the render checks): each render is a one-shot Job of it.
-            - { name: AIDENHQ_BROWSER_IMAGE, value: {{ required "images.computer-browser" (index .Values.images "computer-browser") | quote }} }
+            - { name: AIDENHQ_BROWSER_IMAGE, value: {{ required "images.computer" (index .Values.images "computer") | quote }} }
             # Its own image: the identity gate reads an app pod's sockets from an ephemeral container of it.
             - { name: AIDENHQ_SCAN_IMAGE, value: {{ index .Values.images "apps-mcp" | quote }} }
             - { name: AIDENHQ_CILIUM_POLICIES, value: {{ ternary "true" "" .Values.networkPolicies.enabled | quote }} }

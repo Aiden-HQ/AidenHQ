@@ -13,7 +13,7 @@ import { CHECK_MINUTES } from "../recipe/review.ts";
 
 const catalog = loadCatalog(readFileSync(new URL("../service/src/catalog.json", import.meta.url), "utf8"));
 const skillOptions = catalog.filter((o) => o.kind === "skill");
-const dockerfile = readFileSync(new URL("../../../services/computer/images/engineer/Dockerfile", import.meta.url), "utf8");
+const dockerfile = readFileSync(new URL("../../../services/computer/image/Dockerfile", import.meta.url), "utf8");
 const pinned = new Map([...dockerfile.matchAll(/^\s*skills (\S+) ([0-9a-f]{40});/gm)].map((m) => [m[1], m[2]]));
 const plugins = new Set([...dockerfile.matchAll(/for p in ([\w -]+); do cp/g)].flatMap((m) => m[1]!.split(" ")).concat([...dockerfile.matchAll(/\/opt\/review\/plugins\/([\w-]+) /g)].map((m) => m[1]!)));
 

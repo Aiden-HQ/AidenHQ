@@ -35,9 +35,9 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
   const runsDir = join(cfg.boxDir, "runs");
   const api = inCluster() ? `https://${process.env.KUBERNETES_SERVICE_HOST}:${process.env.KUBERNETES_SERVICE_PORT || 443}` : process.env.AIDENHQ_KUBE_API;
   const filesToken = (name: string, deadlineS: number) => mintToken(secret("gateway_job_secret"), { kind: "files", component: name, ttlMs: (deadlineS + 3600) * 1000 });
-  const image = (name: unknown) => {
-    const ref = cluster.images[`computer-${String(name)}`];
-    if (!ref) throw fail(503, `the release names no image computer-${String(name)} (the chart's images)`);
+  const image = () => {
+    const ref = cluster.images.computer;
+    if (!ref) throw fail(503, "the release names no computer image (the chart's images.computer)");
     return ref;
   };
 
@@ -90,7 +90,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
       mkdirSync(outDir, { recursive: true, mode: 0o700 });
       writeFileSync(join(dir, "hooks", "commit-msg"), COMMIT_MSG_HOOK, { mode: 0o755 });
       writeFileSync(envFile, jobEnvFile({ token: b.token, mcp: b.mcp, gatewayUrl: cluster.boxUrl, identity: b.identity }), { mode: 0o600 });
-      writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(b.image), clones: [], ...(claudeLogin ? { claudeLogin: true as const } : {}) } satisfies BoxRecord), { mode: 0o600 });
+      writeFileSync(recordOf(outDir), JSON.stringify({ workspace: b.workspace, state: b.state, engineDir, image: image(), clones: [], ...(claudeLogin ? { claudeLogin: true as const } : {}) } satisfies BoxRecord), { mode: 0o600 });
       // `stateIn`: the engine home as the pod mounts it (a code-mode engine's tool files go there, boxes.ts).
       return { container, envFile, outDir, kube: true, stateIn: "/codex-home" };
     }
@@ -103,7 +103,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
     if (route === "/check") {
       if (typeof b.check !== "string" || !/^c-[0-9a-f]{16}$/.test(b.check)) throw fail(400, "check is the kernel's check id");
       if (b.claudeLogin !== undefined) throw fail(400, "a check box never gets the Claude login");
-      image(b.image);
+      image();
       return { container: jobName("check", `${b.check}-${randomBytes(3).toString("hex")}`, basename(String(b.out)).replace(/^out-?/, "") || "0") };
     }
     if (route === "/claude/start") {
@@ -111,7 +111,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
       mkdirSync(claudeLoginDir, { recursive: true, mode: 0o700 });
       const path = `/apis/apps/v1/namespaces/${cluster.namespace}/deployments/claude-box`;
       const up = await kube.request("PATCH", path, { spec: { replicas: 1 } }, "application/merge-patch+json");
-      if (up.status === 404) throw fail(501, "this release has no claude box (the chart's images.computer-agent-base)");
+      if (up.status === 404) throw fail(501, "this release has no claude box (the chart's images.computer)");
       if (up.status >= 300) throw fail(503, `starting the claude box: ${up.status}`);
       for (let n = 0; n < 60; n++) {
         const d = await kube.request<{ status?: { replicas?: number; readyReplicas?: number } }>("GET", path);
@@ -149,7 +149,7 @@ export function kubeComputers({ cluster, kube, cfg, secret, log = () => {}, prod
     /** checkbox.ts: the argv that runs a check's command in its own Job. */
     checkArgv(container: string, run: { workspace: string; out: string; cwd: string; argv: string[]; envFile: string; log: string; timeoutMs: number; readOnly?: boolean }) {
       return attempt({
-        name: container, kind: "check", box: container, image: image("engineer"), argv: run.argv, cwd: run.cwd, deadlineS: Math.ceil(run.timeoutMs / 1000), envFile: run.envFile, home: "/aidenhq-out/home", log: run.log,
+        name: container, kind: "check", box: container, image: image(), argv: run.argv, cwd: run.cwd, deadlineS: Math.ceil(run.timeoutMs / 1000), envFile: run.envFile, home: "/aidenhq-out/home", log: run.log,
         roots: [
           // A judged run's snapshot is read-only while it runs (the self-hosted check box's `:ro`).
           { name: "workspace", dir: run.workspace, at: "/workspace", out: false, ...(run.readOnly ? { ro: true } : {}) },

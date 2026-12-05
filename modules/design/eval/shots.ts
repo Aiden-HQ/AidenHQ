@@ -17,7 +17,7 @@ const children: ChildProcess[] = [];
 export async function launch() {
   if (browser) return browser;
   const exe = process.env.AGENT_BROWSER_EXECUTABLE_PATH;
-  if (!exe) throw new Error("AGENT_BROWSER_EXECUTABLE_PATH is not set: shots are taken in the agent-base image, or give --work a folder that already holds them");
+  if (!exe) throw new Error("AGENT_BROWSER_EXECUTABLE_PATH is not set: shots are taken in the computer image, or give --work a folder that already holds them");
   const { chromium } = createRequire(join(ENGINE, "package.json"))("playwright-core");
   browser = await chromium.launch({ executablePath: exe, headless: true, args: ["--headless=new"] });
   return browser;

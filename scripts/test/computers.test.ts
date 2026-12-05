@@ -1,4 +1,4 @@
-// Agent computers: what the launcher is told and which agents may name an image.
+// Agent computers: what the launcher is told about the one image, and the retired `image:`.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -7,7 +7,7 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { compile, defaultComputersMax, grantEntry } from "../modules.ts";
-import { CONTEXT_SKIP, computersConfig, imageTags, validateImages } from "../computers.ts";
+import { COMPUTER_CONTEXTS, COMPUTER_DIR, CONTEXT_SKIP, computersConfig, imageTag, retireImages, validateImages } from "../computers.ts";
 import { BUNDLE } from "./bundle.ts";
 
 const product = join(dirname(fileURLToPath(import.meta.url)), "../..");
@@ -18,22 +18,14 @@ function inst(overrides, extra = {}) {
   return dir;
 }
 
-test("the instance switches one agent on; the launcher learns the image tag and the connections it may reach", () => {
-  const r = compile(product, inst({ agents: { assistant: { image: "agent-base" } } }));
-  assert.equal(r.paperclip.agents.assistant.image, "agent-base");
+test("the launcher learns the one image's tag and the connections it may reach; computer: true is a crew agent's switch", () => {
+  const r = compile(product, inst({ agents: { assistant: { computer: true } } }));
+  assert.equal(r.paperclip.agents.assistant.computer, true);
   const c = computersConfig(r.paperclip, product);
-  assert.match(c.images["agent-base"], /^aidenhq\/computer-agent-base:[0-9a-f]{12}$/);
-  // The browser image is always built (apps-mcp renders in it), and agents can't name it.
-  assert.match(c.images.browser, /^aidenhq\/computer-browser:[0-9a-f]{12}$/);
-  assert.match(computersConfig(compile(product, inst({})).paperclip, product).images.browser, /^aidenhq\/computer-browser:/);
-  // The claude box runs the pinned `claude` from agent-base: a fresh install with models-claude enabled builds it though no agent
-  // names a computer image (otherwise "Sign in with Claude" fails with "no computer image agent-base").
-  const claude = compile(product, inst({}));
-  assert.match(computersConfig(claude.paperclip, product, claude.computersMax, claude.checkComputersMax, Object.keys(claude.providers)).images["agent-base"], /^aidenhq\/computer-agent-base:/);
-  // With no agent naming an image and Claude off, agent-base is not built: the provider is what pulls it in.
-  const bare = { agents: { assistant: {} }, mcp_servers: {} };
-  assert.equal(computersConfig(bare, product, 12, 32, ["openrouter"]).images["agent-base"], undefined);
-  assert.match(computersConfig(bare, product, 12, 32, ["claude"]).images["agent-base"], /^aidenhq\/computer-agent-base:/);
+  // One image, always named: every box runs it, the claude box too, and apps-mcp renders in it.
+  assert.match(c.image, /^aidenhq\/computer:[0-9a-f]{12}$/);
+  assert.equal(computersConfig(compile(product, inst({})).paperclip, product).image, c.image);
+  assert.deepEqual(Object.keys(c.contexts).sort(), ["app-starter", "code-review-recipe", "design-eval", "design-system"]);
   // Agent jobs' computers (`max`) and check jobs' own (`checks`, a constant 32): the kernel admits each kind against its own, the launcher keeps both.
   assert.equal(r.computersMax, defaultComputersMax());
   assert.deepEqual([computersConfig(r.paperclip, product, r.computersMax, r.checkComputersMax).max, r.checkComputersMax], [r.computersMax, 32]);
@@ -43,32 +35,47 @@ test("the instance switches one agent on; the launcher learns the image tag and 
   assert.equal(compile(product, inst({}, { computers_max: 7 })).computersMax, 7);
   // A profile is compiled into the grants entry the kernel freezes into each job (crew unless the agent says otherwise).
   assert.equal(grantEntry("assistant", r.paperclip.agents.assistant, r.paperclip.routines).profile, "crew");
-  const eng = compile(product, inst({ agents: { assistant: { image: "agent-base" } } }));
+  const eng = compile(product, inst({}));
   eng.paperclip.agents.assistant.profile = "engineer";
   assert.equal(grantEntry("assistant", eng.paperclip.agents.assistant, eng.paperclip.routines).profile, "engineer");
-  assert.throws(() => validateImages({ x: { image: "browser" } }), /image must be one of agent-base, engineer/);
+  // The retired `image:` upgrades in place with a warning naming the edit: a crew agent's is `computer: true`, an Engineer's goes.
+  const old = compile(product, inst({ agents: { assistant: { image: "agent-base" } } }));
+  assert.equal(old.paperclip.agents.assistant.computer, true);
+  assert.equal(old.paperclip.agents.assistant.image, undefined);
+  assert.ok(old.warnings.some((w: string) => /agents\.assistant\.image is retired.*computer: true/.test(w)), old.warnings.join("\n"));
+  const agents = { e: { image: "engineer", profile: "engineer" } as Record<string, unknown> }, warned: string[] = [];
+  retireImages(agents, (w) => warned.push(w));
+  assert.deepEqual([agents.e, warned.length], [{ profile: "engineer" }, 1]);
+  assert.match(warned[0]!, /delete the line/);
+  // An explicit `computer:` (an override's) wins over a module's old `image:`; an override's `image: null` (it switched the section
+  // off) turns off a module's `computer: true`.
+  const kept = { d: { image: "agent-base", computer: false } as Record<string, unknown> };
+  retireImages(kept, () => {});
+  assert.deepEqual(kept.d, { computer: false });
+  assert.equal(compile(product, inst({ agents: { "ui-designer": { image: null } } })).paperclip.agents["ui-designer"].computer, false);
+  // `computer:` is a crew agent's alone.
+  assert.throws(() => validateImages({ x: { computer: true, profile: "engineer" } }), /computer: true is for a crew agent/);
   // No URL or secret reaches the launcher: every connection goes through the kernel's proxy, tasks included.
   assert.deepEqual(c.connections.apps, { tool_timeout_sec: 600 });
   assert.deepEqual(c.connections.paperclip_tasks, { tool_timeout_sec: 300 });
 });
 
 test("an image tag hashes a context's pinned source, not a contributor's local install or build output", (t) => {
-  // A scratch product checkout holding agent-base and its three named contexts. The starter's `.dockerignore` lists exactly
+  // A scratch product checkout holding the image folder and its named contexts. The starter's `.dockerignore` lists exactly
   // `CONTEXT_SKIP`, so a tested checkout (`bun install`, `bun run build`, screenshots) builds the same image and tag as a
   // clean one: the image carries the pinned source, never the local artifacts.
   const dir = mkdtempSync(join(tmpdir(), "product-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const put = (p: string, text: string) => { const f = join(dir, p); mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, text); };
-  for (const ctx of ["modules/apps-platform/design-system", "modules/apps-platform/starter", "modules/design/eval"]) put(`${ctx}/source.ts`, `export const ctx = "${ctx}";\n`);
-  put("services/computer/images/browser/Dockerfile", "FROM scratch\n");
-  put("services/computer/images/agent-base/Dockerfile", "FROM scratch\n");
-  const clean = imageTags(dir, ["agent-base"])["agent-base"];
+  for (const ctx of Object.values(COMPUTER_CONTEXTS)) put(`${ctx}/source.ts`, `export const ctx = "${ctx}";\n`);
+  put(`${COMPUTER_DIR}/Dockerfile`, "FROM scratch\n");
+  const clean = imageTag(dir);
   // The starter's `.dockerignore` and `CONTEXT_SKIP` name the same files (at any depth), so the build and the tag agree on them.
   const ignore = readFileSync(join(product, "modules/apps-platform/starter/.dockerignore"), "utf8").split("\n").filter((l) => l && !l.startsWith("#")).sort();
   assert.deepEqual([...CONTEXT_SKIP].sort(), ignore);
   for (const n of CONTEXT_SKIP) put(`modules/apps-platform/starter/${n}/artifact`, "built here\n");
-  assert.equal(imageTags(dir, ["agent-base"])["agent-base"], clean);
+  assert.equal(imageTag(dir), clean);
   // A source change still moves the tag (the starter and the design system share the skip list).
   put("modules/apps-platform/starter/source.ts", 'export const changed = true;\n');
-  assert.notEqual(imageTags(dir, ["agent-base"])["agent-base"], clean);
+  assert.notEqual(imageTag(dir), clean);
 });

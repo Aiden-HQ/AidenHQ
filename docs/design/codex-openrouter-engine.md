@@ -24,7 +24,7 @@ the kernel builds the job in `kernel/src/sandbox.ts` (`buildJob`, `engineState`)
   A stop or timeout (SIGTERM) interrupts the turn and keeps the comments Codex never took in `pending.json` in the Codex
   home, which the task's next job sends first.
 - **Pinned protocol.** app-server is experimental and changed between Codex releases; the engine is built against the
-  version `services/computer/images/agent-base/Dockerfile` pins, and a bump checks it against the regenerated schema.
+  version `services/computer/image/Dockerfile` pins, and a bump checks it against the regenerated schema.
 
 ## Codex home, instructions, skills
 
@@ -50,6 +50,6 @@ granted applies to its jobs.
 
 ## Tools in the box
 
-The `aidenhq` command (`services/computer/images/agent-base/bin/aidenhq`) calls the kernel with the job's token. Git writes
+The `aidenhq` command (`services/computer/image/bin/aidenhq`) calls the kernel with the job's token. Git writes
 (`publish`, `merge`, `close`, `create-repo`, `apply`) are write records the kernel tiers; see
 [approvals.md](approvals.md).

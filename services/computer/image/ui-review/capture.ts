@@ -28,6 +28,8 @@ type CaptureOptions = {
   first?: boolean;           // with widest, the first theme: "One system", "Copy", vitals
   phone?: boolean;           // narrowest width under 600px: the 44px count
   motion?: boolean;         
+  /** The motion pass may click (a local throwaway build, mode `any`); elsewhere it only hovers, so a capture never writes to the app. */
+  motionClicks?: boolean;
   baseline?: string;         // baseline run folder to diff against
   diffPage?: () => Promise<PwPage>;
   blocked?: () => Blocked[];
@@ -139,7 +141,7 @@ export async function capture(ctx: BrowserContext, base: string, item: QueueItem
   const errors = refusedHere ? errs.filter((e) => !/Failed to fetch/.test(e)) : errs;
   const hits = await rules(page, { where, width, theme: item.theme, widest: !!o.widest && item.state === "default", first: !!o.first, phone: !!o.phone, errors });
   // ignore: motion is optional: no measures
-  const motion = o.motion && item.state === "default" ? await measureMotion(page, { click: new URL(base).origin }).catch(() => undefined) : undefined;
+  const motion = o.motion && item.state === "default" ? await measureMotion(page, o.motionClicks ? { click: new URL(base).origin } : {}).catch(() => undefined) : undefined;
   const c: Capture = { page: item.page, width, theme: item.theme, state: item.state, url, shots, settled, measures, ...(motion ? { motion } : {}), rules: [...notes, ...hits] };
   if (o.baseline && o.diffPage) c.diffs = await diffShots(await o.diffPage(), o.baseline, o.out, shots);
   return c;
@@ -270,6 +272,9 @@ export async function captureCommand(argv: string[]): Promise<number> {
   const widest = Math.max(...widths), narrowest = Math.min(...widths), motionWidth = widths.includes(1512) ? 1512 : widest;
   const b = await launch({ out, politeness: { origin: new URL(base).origin, rps: 4 }, mode, session: session?.state });
   const t0 = Date.now();
+  // This pass's own captures: a resumed queue's earlier ones count as coverage, never as this pass reaching the app.
+  const todo0 = q.items.filter((i) => i.status === "todo").length;
+  let capturedNow = 0;
   // A capture that lands on the sign-in page is redone after one re-login (workers share it: the first to notice signs in, the rest take the new session); still signed out ends the session.
   let generation = 0, relogins = 0, relogging: Promise<boolean> | undefined, ended = false;
   const reloginOnce = (seen: number) => {
@@ -289,7 +294,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
         let timer: NodeJS.Timeout | undefined;
         try {
           const once = () => Promise.race([
-            capture(ctx, base, it, { out, frozenAt, ...at, slug: slug.get(it.page) ?? "page", waitText: v["wait-text"], widest: it.width === widest, first: it.theme === themes[0], phone: it.width === narrowest && it.width < 600, motion: it.width === motionWidth && it.theme === themes[0], baseline, diffPage, blocked: b.blocked }),
+            capture(ctx, base, it, { out, frozenAt, ...at, slug: slug.get(it.page) ?? "page", waitText: v["wait-text"], widest: it.width === widest, first: it.theme === themes[0], phone: it.width === narrowest && it.width < 600, motion: it.width === motionWidth && it.theme === themes[0], motionClicks: mode === "any", baseline, diffPage, blocked: b.blocked }),
             new Promise<never>((_, no) => { timer = setTimeout(() => no(new Error(`timed out after ${CAPTURE_TIMEOUT / 1000} s`)), CAPTURE_TIMEOUT); }),
           ]);
           let c = await once();
@@ -301,6 +306,7 @@ export async function captureCommand(argv: string[]): Promise<number> {
             if (await signedOut(await pageOf(ctx), session.meta)) { ended = true; q.failed(it, "session ended", true); continue; }
           }
           q.done(it, c);
+          capturedNow++;
         } catch (e) {
           q.failed(it, String((e as Error).message).split("\n")[0].slice(0, 200));
           await fresh();
@@ -329,6 +335,6 @@ export async function captureCommand(argv: string[]): Promise<number> {
   if (relogins) notes.push(`the session ended during the run: re-signed in ${relogins} time${relogins > 1 ? "s" : ""} (${session!.meta.rung}) and redid those pages`);
   const r = writeReport(out, { version: 2, target: base, ...(at.commit ? { commit: at.commit } : {}), frozenAt, model: "", coverage: counts, captures: caps, improvements: [], motion: [], bugs: [], notes, cost_usd: 0, blocked: b.blocked(), ...(session ? { session: { rung: session.meta.rung, relogins } } : {}) });
   console.log(`${join(out, "report.md")}: ${counts.done}/${counts.total} captures in ${secs} s, ${r.blocking!.length} blocking, ${r.preexisting!.length} already on this base, ${caps.reduce((n, c) => n + c.shots.length, 0)} screenshots${counts.failed ? `, ${counts.failed} failed` : ""}${counts.deferred ? `, ${counts.deferred} deferred` : ""}`);
-  if (!counts.done) { console.error("ui-review: nothing was captured (is the app up?)"); return 2; }
+  if (!counts.done || (todo0 && !capturedNow)) { console.error("ui-review: nothing was captured (is the app up?)"); return 2; }
   return r.blocking!.length ? 1 : 0;
 }

@@ -7,17 +7,17 @@
 // imported from npm (a service's own package.json pins it exactly).
 // The board, the module MCP endpoint and its page kit, the schedule parser, the setting checks and requested-parent are imported from
 // npm too (the kernel and compile import kernel/sdk/src by path).
-//   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the agent-base image (lib/tools.ts: no install step beside the generated tool files)
+//   kernel/sdk/src/tools-client.ts   the box's one MCP client, in the computer image (lib/tools.ts: no install step beside the generated tool files)
 //   kernel/sdk/src/reviewer.ts       the reviewer side of reviewer@1, in the reviewer module's service
 //   kernel/sdk/src/instance-details.ts, pass-rule.ts  in the reviewer module's service (no install step: its eval runs from a bare snapshot)
-//   kernel/sdk/src/tools-client.ts   the box's one MCP client: also in code review's recipe (the engineer image builds from that folder)
+//   kernel/sdk/src/tools-client.ts   the box's one MCP client: also in code review's recipe (the computer image builds from that folder)
 //   kernel/sdk/src/tiers.ts          risk tiers, in code review's service (the compiler imports its config.ts), its recipe and the CI template (copied into app repos)
 //   kernel/sdk/src/checks.ts         how check results are read, in the code host's merge gate (the kernel imports it from the checkout, which has no service install)
 //   kernel/sdk/src/judge.ts          the judges' models and model call, in the reviewer's service
 //   kernel/sdk/src/{responses,provider}.ts  the Responses reader and the provider's words, in the reviewer's service and the code-review recipe
 //   services/shared/review-files.ts  the changed files as the reviewer reads them, in the reviewer module's service
 //   kernel/sdk/src/{types,engine-io,progress,model-text}.ts  the SDK's engine side, in every module with an sdk/ folder
-//   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the session image
+//   modules/engine-opencode/{plugins.json,package.json,bun.lock,bunfig.toml}  opencode's curated, locked plugin set, in the computer image
 //   modules/github/checks/{tests,history}.sh  a change's tests, in codehost-local's `change` check job
 //   node scripts/sync-shared.ts
 import { copyFileSync, existsSync, mkdirSync, readdirSync } from "node:fs";
@@ -35,10 +35,10 @@ function sharedCopies(root = repo) {
   // The reviewer's fence stays a copy: its eval runs as a check job from a bare read-only snapshot of the subject commit (no
   // node_modules, no registry), so its service can't import @aidenhq/sdk from npm.
   "kernel/sdk/src/fence.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/fence.ts"],
-  // The box's one MCP client (code mode): the agent-base image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
+  // The box's one MCP client (code mode): the computer image's /opt/aidenhq/lib/tools.ts, which the in-box `aidenhq` CLI and a
   // session's generated tool files import (the ui-review engine imports @aidenhq/sdk/tools-client). The Engineer's self-review (recipe/self-review.ts)
   // asks code review for the gate's combos through it.
-  "kernel/sdk/src/tools-client.ts": ["services/computer/images/agent-base/lib/tools.ts", "modules/code-review/recipe/tools-client.ts"],
+  "kernel/sdk/src/tools-client.ts": ["services/computer/image/lib/tools.ts", "modules/code-review/recipe/tools-client.ts"],
   // A change's tests (the secret scan, supply chain, lint, tests and build), run the same for a change request on this server.
   ...Object.fromEntries(["tests.sh", "history.sh"].map((f) => [`modules/github/checks/${f}`, [`modules/codehost-local/checks/${f}`]])),
   // How GitHub check results are read: the merge gate, which the kernel imports (through codehost-local) from the checkout with no service install.
@@ -50,7 +50,7 @@ function sharedCopies(root = repo) {
   // The eval's pass rule: the kernel's check job and the reviewer's own eval script apply this one copy.
   "kernel/sdk/src/pass-rule.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/pass-rule.ts"],
   // Risk tiers: code review's service (the compiler and the kernel import its config.ts from the checkout, which has no service install) and its
-  // recipe (no install step; the engineer image builds from that folder); the CI template classifies an app repo's PR itself.
+  // recipe (no install step; the computer image builds from that folder); the CI template classifies an app repo's PR itself.
   "kernel/sdk/src/tiers.ts": ["modules/code-review/service/src/aidenhq-sdk/tiers.ts", "modules/code-review/recipe/tiers.ts"],
   // The judges' shared library: the reviewer and the grader keep their own contracts and credentials.
   "kernel/sdk/src/judge.ts": ["modules/ai-reviewer/service/src/aidenhq-sdk/judge.ts"],
@@ -66,12 +66,12 @@ function sharedCopies(root = repo) {
   "services/shared/review-files.ts": ["modules/ai-reviewer/service/src/review-files.ts", "modules/github/service/src/review-files.ts"],
   // The version picker (canonical in the app CI template, with the supply-chain checks): the engineering skill and the code host run the same file.
   "modules/ci/template/.github/supply-chain/best-version.ts": ["modules/engineering/skills/supply-chain/best-version.ts", "modules/github/service/src/best-version.ts"],
-  // opencode's curated plugin set: the session image installs exactly this list (its build context is the image folder).
+  // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).
   // Its package.json and bun.lock pin the plugins' whole tree: the image runs `bun install --frozen-lockfile` on them.
-  "modules/engine-opencode/plugins.json": ["services/computer/images/session/plugins.json"],
-  "modules/engine-opencode/package.json": ["services/computer/images/session/package.json"],
-  "modules/engine-opencode/bun.lock": ["services/computer/images/session/bun.lock"],
-  "modules/engine-opencode/bunfig.toml": ["services/computer/images/session/bunfig.toml"],
+  "modules/engine-opencode/plugins.json": ["services/computer/image/opencode/plugins.json"],
+  "modules/engine-opencode/package.json": ["services/computer/image/opencode/package.json"],
+  "modules/engine-opencode/bun.lock": ["services/computer/image/opencode/bun.lock"],
+  "modules/engine-opencode/bunfig.toml": ["services/computer/image/opencode/bunfig.toml"],
   // The SDK's engine side (A9: no npm package yet): a copy in every module that has an sdk/ folder, so an engine runs from its
   // module folder alone (in a job's sandbox or a computer box). A new module adds the folder; nothing here changes.
   ...Object.fromEntries(

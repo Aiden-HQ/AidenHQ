@@ -9,7 +9,7 @@ import type { KubeObject } from "./client.ts";
 export type Cluster = {
   namespace: string; instance: string; runtimeClassName?: string;
   nodeSelector?: Record<string, string>; tolerations?: unknown[]; labels: Record<string, string>;
-  /** The release's image digests by name (`computer-engineer` …). */
+  /** The release's image digests by name (`computer` …). */
   images: Record<string, string>;
   /** The kernel's box listener as a job pod reaches it (http://kernel.<ns>.svc:8200). */
   boxUrl: string;

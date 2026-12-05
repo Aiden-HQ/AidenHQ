@@ -215,12 +215,14 @@ function park(name: string) {
   return p;
 }
 
-function imageTag(name: unknown): string {
-  const tag = typeof name === "string" ? readJson(CFG.computersFile).images?.[name] : undefined;
-  if (!tag) throw fail(400, `no computer image ${name} (computers.json)`);
+/** The one computer image's tag (computers.json `image`): every box runs it. */
+function imageTag(): string {
+  const tag = readJson(CFG.computersFile).image;
+  // 503, which the kernel retries: an apply writes the new computers.json just before it restarts this launcher.
+  if (typeof tag !== "string" || !tag) throw fail(503, "computers.json names no computer image yet (the apply writes it)");
   return tag;
 }
-const imageNamed = async (name: unknown) => (await builtImage(imageTag(name), docker, log)).id;
+const currentImage = async () => (await builtImage(imageTag(), docker, log)).id;
 /** A free slot for a new box: evict the least recently used idle box (never a leased job's); all busy: wait. 45 s total, inside the kernel's 120 s call. */
 async function makeRoom() {
   for (const end = Date.now() + 45_000; ;) {
@@ -264,14 +266,14 @@ async function progress({ agentId }: { agentId?: unknown }) {
 const JOB_USER = `${process.getuid!()}:${process.getgid!()}`;
 const IDENTIFIER = /^[A-Z][A-Z0-9]*-\d+$/;
 
-const claudeBox = new ClaudeBox({ docker, name: CLAUDE_BOX, log, runArgs: async () => claudeBoxArgs({ image: await imageNamed("agent-base"), network: CFG.network, limits: CFG.limits, resolvConf, loginDir: claudeLoginDir, user: JOB_USER }) });
+const claudeBox = new ClaudeBox({ docker, name: CLAUDE_BOX, log, runArgs: async () => claudeBoxArgs({ image: await currentImage(), network: CFG.network, limits: CFG.limits, resolvConf, loginDir: claudeLoginDir, user: JOB_USER }) });
 const activeProvider = (): string | undefined => {
   try { return String(JSON.parse(readFileSync(path.join(dataDir, "kernel", "provider.json"), "utf8")).provider ?? ""); }
   catch (e) { return (e as NodeJS.ErrnoException).code === "ENOENT" ? "" : undefined; }
 };
 
 const jobControl = {
-  async "/job"({ job, agentId, issueId, identifier, workspace, engine, state, identity, image: imageName, token, mcp, roles, standing: standingBox, claudeLogin }: { standing?: boolean; claudeLogin?: boolean; job?: string; agentId: string; issueId: string; identifier: string; workspace: string; engine: string; state: string; identity?: { name?: unknown; email?: unknown; agent?: unknown }; image: unknown; token: string; mcp: string; roles: string[] }, { kernel = false }: { kernel?: boolean } = {}) {
+  async "/job"({ job, agentId, issueId, identifier, workspace, engine, state, identity, token, mcp, roles, standing: standingBox, claudeLogin }: { standing?: boolean; claudeLogin?: boolean; job?: string; agentId: string; issueId: string; identifier: string; workspace: string; engine: string; state: string; identity?: { name?: unknown; email?: unknown; agent?: unknown }; token: string; mcp: string; roles: string[] }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!kernel) throw fail(403, "job boxes are the kernel's");
     if (job !== undefined && (typeof job !== "string" || !job)) throw fail(400, "a job id is a string");
     if (typeof agentId !== "string" || !agentId || typeof issueId !== "string" || !issueId) throw fail(400, "agentId and issueId required");
@@ -282,7 +284,7 @@ const jobControl = {
     if (typeof engine !== "string") throw fail(400, "engine is the job's engine kind");
     const entry = (() => { try { return readJson(path.join(configDir, "engines.json"))[engine]; } catch { return undefined; } })();
     const engineDir = engineFolder(engine, entry, { product: repo, instance: instanceDir, sources: sourcesDir }, claudeLogin === true);
-    const tag = imageTag(imageName);
+    const tag = imageTag();
     const login = claudeLogin === true ? [claudeLoginMount(claudeLoginDir)] : [];
     if (standingBox === true) {
       const sessions = path.join(CFG.runnerWork, "sessions");
@@ -363,7 +365,7 @@ const jobControl = {
     return { container, issueId: r.issueId, identifier: r.identifier, workspace: r.workspace, leaseUntil: r.leaseUntil };
   },
   /** The kernel's check box (kernel/src/checkbox.ts): one check run with only its snapshot, out folder and the product's supply-chain checks mounted (lib.ts checkMounts); no agent or task. Its lease is its time limit. The kernel runs the command itself and ends it with /job/release. */
-  async "/check"({ check, image: imageName, workspace, out, readOnly, token, timeoutMs, claudeLogin }: { check: string; image: unknown; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown; claudeLogin?: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
+  async "/check"({ check, workspace, out, readOnly, token, timeoutMs, claudeLogin }: { check: string; workspace: string; out: string; readOnly?: boolean; token?: string | null; timeoutMs: unknown; claudeLogin?: unknown }, { kernel = false }: { kernel?: boolean } = {}) {
     if (!kernel) throw fail(403, "check boxes are the kernel's");
     if (claudeLogin !== undefined) throw fail(400, "a check box never gets the Claude login (it runs on a change's snapshot): its Claude calls go through the gateway");
     if (typeof check !== "string" || !/^c-[0-9a-f]{16}$/.test(check)) throw fail(400, "check is the kernel's check id");
@@ -374,7 +376,7 @@ const jobControl = {
     if (!["ws", "tree"].includes(path.basename(String(workspace))) || !/^out(-\d)?$/.test(path.basename(String(out)))) throw fail(400, "not a check's folders");
     const ws = jobFolder(workspace, root, path.basename(workspace));
     const o = jobFolder(out, root, path.basename(out));
-    const image = await imageNamed(imageName);
+    const image = await currentImage();
     await makeRoom();
     const name = newName();
     boxes.set(name, { agentId: "check", lastUsed: Date.now(), busy: 1 });
@@ -627,7 +629,7 @@ const reaper = setInterval(() => {
   for (const l of lapsed) if (!l.lease) destroy(l.container, "lease lapsed");
   for (const n of stale(boxes, WARM_MS, Date.now(), held)) retire(n, "idle");
   for (const n of unremoved) destroy(n, "removal retried");
-  if (jobs.standingBox()) void imageNamed("session").then((id) => standing.refresh(id)).catch((e: Error) => log("standing image refresh:", e.message));
+  if (jobs.standingBox()) void currentImage().then((id) => standing.refresh(id)).catch((e: Error) => log("standing image refresh:", e.message));
 }, 60_000).unref();
 // A restart (ops/run-draining.sh): stop reaping and saving (the next launcher adopts jobs.json), close listeners so the next can bind, serve only held calls, exit when done or at DRAIN_MS.
 process.on("SIGUSR2", () => {

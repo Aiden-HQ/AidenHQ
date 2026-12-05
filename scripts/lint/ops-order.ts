@@ -68,7 +68,7 @@ test("the image prune skips the computer images, which the browser Dockerfile la
   const prunes = commands(read("ops/prune-docker.sh")).split("\n").filter((l) => /"\$docker" image prune/.test(l));
   assert.equal(prunes.length, 1);
   assert.ok(prunes[0].includes("--filter label!=aidenhq.keep=true"), prunes[0]);
-  assert.match(read("services/computer/images/browser/Dockerfile"), /^LABEL aidenhq\.keep=true$/m);
+  assert.match(read("services/computer/image/Dockerfile"), /^LABEL aidenhq\.keep=true$/m);
   // Labelled images are never pruned, so an apply removes the superseded ones itself, once its generation is good.
   assert.match(apply, /retireUnits\n(    [^\n]*\n)*?    timeout -k 30s 5m bash ops\/prune-computer-images\.sh "\$GEN_DIR\/local-builds" \|\| true/);
   // The computer-image sweep still runs on the good path, before the shared reclaim that replaced the switch's own prunes.

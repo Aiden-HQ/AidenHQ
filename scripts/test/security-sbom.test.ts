@@ -101,13 +101,13 @@ exit 0
 /**
  * The script against the given running containers, a throwaway data dir and a logging `docker`. \`tags\` maps a reference
  * to the top-level image id and the platform manifest it names now; \`held\` lists the image ids the daemon still holds
- * (default: every container's \`.Image\` and every tag's id); \`computers\` is config/computers.json's \`images\` (undefined: the
+ * (default: every container's \`.Image\` and every tag's id); \`computers\` is config/computers.json's \`image\` (undefined: the
  * first container's tag, null: no file); \`scope\` is config/security-scope.json (default: the product in scope).
  */
 async function run(env: Record<string, string> = {}, {
   containers = [{ id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }] as Container[],
   tags = { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" } } as Record<string, Tag>,
-  computers = undefined as Record<string, string> | null | undefined,
+  computers = undefined as string | null | undefined,
   scope = { scan_product: true, own_services: [], product_apps: [] } as { scan_product: boolean; own_services: string[]; product_apps: string[] },
   held = undefined as string[] | undefined,
   inspectErrors = {} as Record<string, string>,
@@ -142,7 +142,7 @@ async function run(env: Record<string, string> = {}, {
   mkdirSync(join(checkout, "config"), { recursive: true });
   const computersFile = join(checkout, "config/computers.json");
   if (computers === null) rmSync(computersFile, { force: true });
-  else writeFileSync(computersFile, JSON.stringify(computers === undefined ? { images: containers.length ? { image: containers[0]!.config } : {} } : { images: computers }));
+  else writeFileSync(computersFile, JSON.stringify(computers === undefined ? (containers.length ? { image: containers[0]!.config } : {}) : { image: computers }));
   writeFileSync(join(checkout, "config/security-scope.json"), JSON.stringify(scope));
   const calls = join(dir, "calls");
   const data = join(dir, "data");
@@ -204,13 +204,13 @@ test("security-sbom: each image is scanned by its id on the platform it runs, ke
     tags: {
       "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" },
       "aidenhq/slack:local": { id: "sha256:new4", pin: "sha256:man9" },
-      "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" },
+      "aidenhq/computer:h1": { id: "sha256:idxb", pin: "sha256:manb" },
     },
-    computers: { browser: "aidenhq/computer-browser:h1" },
+    computers: "aidenhq/computer:h1",
   });
   assert.equal(status, 0, out);
   const row = (t: string) => targets.find((r) => r[0] === t);
-  for (const t of ["image:aidenhq/board:local", "image:sha256:idx2", "image:sha256:man3@linux/arm64", "image:sha256:old4", "image:aidenhq/computer-browser:h1"]) {
+  for (const t of ["image:aidenhq/board:local", "image:sha256:idx2", "image:sha256:man3@linux/arm64", "image:sha256:old4", "image:aidenhq/computer:h1"]) {
     assert.ok(row(t) && row(t)![1] !== "-", `${t} has a scan:\n${rows(targets)}`);
   }
   // Saved by immutable id with the platform the container runs (a configured image no container runs by the id its tag
@@ -233,7 +233,7 @@ test("security-sbom: with the product out of scope its targets are lines with th
       { id: "c3", image: "sha256:idx3", config: "app-velocity/app", project: "app-velocity", service: "app", descriptor: { digest: "sha256:man3", platform: amd64 } },
       { id: "c6", image: "sha256:idx6", config: "app-warehouse/postgres", project: "app-warehouse", service: "postgres", descriptor: { digest: "sha256:man6", platform: amd64 } },
       // An agent computer (the launcher's label) runs the product's image; a container started by hand is the host's own.
-      { id: "c4", image: "sha256:idxe", config: "aidenhq/computer-engineer:h2", project: "-", service: "-", computer: "1", descriptor: { digest: "sha256:mane", platform: amd64 } },
+      { id: "c4", image: "sha256:idxe", config: "aidenhq/computer:h2", project: "-", service: "-", computer: "1", descriptor: { digest: "sha256:mane", platform: amd64 } },
       { id: "c5", image: "sha256:idx5", config: "acme/tool:1", project: "-", service: "-", descriptor: { digest: "sha256:man5", platform: amd64 } },
     ],
     tags: {
@@ -241,16 +241,16 @@ test("security-sbom: with the product out of scope its targets are lines with th
       "aidenhq/mine-svc:local": { id: "sha256:idx2", pin: "sha256:man2" },
       "app-velocity/app": { id: "sha256:idx3", pin: "sha256:man3" },
       "app-warehouse/postgres": { id: "sha256:idx6", pin: "sha256:man6" },
-      "aidenhq/computer-engineer:h2": { id: "sha256:idxe", pin: "sha256:mane" },
+      "aidenhq/computer:h2": { id: "sha256:idxe", pin: "sha256:mane" },
       "acme/tool:1": { id: "sha256:idx5", pin: "sha256:man5" },
-      "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" },
+      "aidenhq/computer:h1": { id: "sha256:idxb", pin: "sha256:manb" },
     },
-    computers: { browser: "aidenhq/computer-browser:h1" },
+    computers: "aidenhq/computer:h1",
     scope: { scan_product: false, own_services: ["mine-svc"], product_apps: ["warehouse"] },
   });
   assert.equal(status, 0, out);
   const row = (t: string) => targets.find((r) => r[0] === t);
-  for (const t of ["image:aidenhq/board:local", "image:aidenhq/computer-browser:h1", "image:aidenhq/computer-engineer:h2", "image:app-warehouse/postgres", "repo:product"]) {
+  for (const t of ["image:aidenhq/board:local", "image:aidenhq/computer:h1", "image:aidenhq/computer:h2", "image:app-warehouse/postgres", "repo:product"]) {
     assert.match(row(t)?.[4] ?? "", /^product: /, `${t} is out of scope:\n${rows(targets)}`);
     assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes(`--source-name ${t} `)), `${t} was scanned`);
   }
@@ -273,9 +273,9 @@ test("security-sbom: a pruned image record is scanned from the container's own f
       // Neither is a record, but a tagged index still holds the exact platform manifest: saved by that index's id.
       { id: "c8", image: "sha256:idx8gone", config: "aidenhq/idx:local", descriptor: { digest: "sha256:man8", platform: amd64 } },
     ],
-    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" }, "aidenhq/kept:local": { id: "sha256:idx5gone", pin: "sha256:man5" }, "aidenhq/idx:local": { id: "sha256:idx8", pin: "sha256:man8" } },
+    tags: { "aidenhq/computer:h1": { id: "sha256:idxb", pin: "sha256:manb" }, "aidenhq/kept:local": { id: "sha256:idx5gone", pin: "sha256:man5" }, "aidenhq/idx:local": { id: "sha256:idx8", pin: "sha256:man8" } },
     held: ["sha256:slow", "sha256:idxb", "sha256:man5"],
-    computers: { browser: "aidenhq/computer-browser:h1" },
+    computers: "aidenhq/computer:h1",
     inspectErrors: { "sha256:slow": "Error response from daemon: context deadline exceeded" },
   });
   assert.equal(status, 0, out);
@@ -307,8 +307,8 @@ test("security-sbom: under the free-space floor an image is a skipped line, and 
   // A container export that cannot fit above the floor is a skipped line, while a target that does fit still scans.
   const low = await run({ CONTAINER_SIZE: String(200 * 1073741824) }, {
     containers: [{ id: "c1", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }],
-    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
-    computers: { browser: "aidenhq/computer-browser:h1" },
+    tags: { "aidenhq/computer:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: "aidenhq/computer:h1",
     held: [],
   });
   assert.equal(low.status, 0, low.out);
@@ -378,8 +378,8 @@ test("security-sbom: an image save the cap stops is retried once the batch it re
   // reclaimed the cap (and the room) is enough, and the image is scanned instead of being a failed row.
   let data = "";
   const saved = await run({ FAKE_FREE_KB: String(31 * 1048576), FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_FAILS: "1" }, {
-    tags: { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" }, "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
-    computers: { browser: "aidenhq/computer-browser:h1" },
+    tags: { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" }, "aidenhq/computer:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: "aidenhq/computer:h1",
     seed: (d) => { data = d; seedPreviousWithTree(d); },
     scriptEnv: (d) => ({
       FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current"),
@@ -468,7 +468,7 @@ test("security-sbom: an enumeration the pass cannot trust, a held apply lock or 
   // refused rather than skipped, so the image it names can't look retired.
   const missing = await run({}, { computers: null, seed: seedPrevious });
   assert.match(missing.out, /config\/computers\.json is missing, unreadable or names an image that is not a tag/);
-  const invalid = await run({}, { computers: { bad: "a b; rm" }, seed: seedPrevious });
+  const invalid = await run({}, { computers: "a b; rm", seed: seedPrevious });
   assert.match(invalid.out, /names an image that is not a tag/);
   for (const r of [ps, inspect, missing, invalid]) {
     assert.equal(r.status, 0, r.out);

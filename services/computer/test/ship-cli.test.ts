@@ -10,7 +10,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-const CLI = join(dirname(fileURLToPath(import.meta.url)), "../images/agent-base/bin/aidenhq");
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "../image/bin/aidenhq");
 const run = promisify(execFile);
 
 test("ship checkout fetches the PR's head by its sha; ship push files the fix onto the adopted PR", async (t) => {

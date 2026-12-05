@@ -60,7 +60,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
     // ignore: the process group is already gone
     stop({ pid, log }) { if (runAlive(pid, log)) try { process.kill(-pid, "SIGKILL"); } catch {} },
   };
-  async function start({ check, image, workspace, cwd, argv, env: given, timeoutMs, readOnly, out, mint }: Parameters<CheckBox["launch"]>[0], boxed: (container: string) => void): Promise<BoxRun> {
+  async function start({ check, workspace, cwd, argv, env: given, timeoutMs, readOnly, out, mint }: Parameters<CheckBox["launch"]>[0], boxed: (container: string) => void): Promise<BoxRun> {
     {
       // The eval's model token is its only credential: the launcher's gateway passes calls on for this box's token alone. It is
       // minted here, once the slot is held (`mint`), so its lifetime never counts the wait in the pool or for a free computer.
@@ -70,7 +70,7 @@ export function checkBoxes({ call, spawnRun = spawnDetached, sleep = (ms: number
       for (let waited = 0; !box; waited += BUSY_RETRY_MS) {
         try {
           if (mint) env = { ...given, OPENROUTER_API_KEY: (token = mint()) };
-          box = (await call("/check", { check, image, workspace, out, readOnly: readOnly === true, timeoutMs, ...(token ? { token } : {}) })) as { container: string };
+          box = (await call("/check", { check, workspace, out, readOnly: readOnly === true, timeoutMs, ...(token ? { token } : {}) })) as { container: string };
         } catch (e) {
           if ((e as { status?: number }).status !== 503 || waited >= BUSY_WAIT_MS) throw e;
           await sleep(BUSY_RETRY_MS);

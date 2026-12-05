@@ -4,7 +4,7 @@
 # in it through the exec tool. The login folder (CLAUDE_CONFIG_DIR) is `login` inside state/claude on the instance volume: the
 # kernel swaps that folder when a job's refreshed login comes back, so the box mounts its parent, which stays put. An
 # engine-claude job gets a copy as a root and sends the refreshed login back with its commit.
-{{- with index .Values.images "computer-agent-base" }}
+{{- with index .Values.images "computer" }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

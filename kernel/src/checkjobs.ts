@@ -11,7 +11,7 @@
 //
 // A check job has no task, no Paperclip identity, no tools and no GitHub credential. Its workspace is a snapshot of
 // `repo@head` (the code host's `snapshot` op: no .git, no credentials, asked as the module that asked for the check); its box
-// is the `engineer` image, a fresh one per run. Its env is exactly checkEnv's: only a judged run (the reviewer eval) or a model
+// is the agent computer image, a fresh one per run. Its env is exactly checkEnv's: only a judged run (the reviewer eval) or a model
 // recipe (below) gets a model credential, a `check` token that counts against the install's spend limit like any call and that
 // the tool proxy and the writes route refuse. The recipe's files are laid in the out folder (`/aidenhq-out/recipe`) and its argv runs in the workspace.
 //
@@ -142,7 +142,7 @@ export type BoxOut = { exit: number | null; out: string; timedOut: boolean };
  * end (any kernel's: it ends the box), or answers "gone" (no status and not running) or "detached" (`signal` aborted: the box
  * runs on). */
 export interface CheckBox {
-  launch(o: { check: string; image: "engineer"; workspace: string; out: string; cwd: string; argv: string[]; env: Record<string, string>; timeoutMs: number; readOnly?: boolean; waiting?: (waiting: boolean) => void;
+  launch(o: { check: string; workspace: string; out: string; cwd: string; argv: string[]; env: Record<string, string>; timeoutMs: number; readOnly?: boolean; waiting?: (waiting: boolean) => void;
     /** Mints the run's model token (set in env as OPENROUTER_API_KEY) once the box has its slot, so the token's lifetime starts then. */
     mint?: () => string }): Promise<BoxRun>;
   follow(run: BoxRun, signal: AbortSignal): Promise<BoxOut | "gone" | "detached">;
@@ -478,7 +478,7 @@ export function createChecks({ db, secret, recipes, box, snapshot, modelToken, s
     for (const [field, tree] of Object.entries(trees)) renameSync(tree, join(out, field));
     for (const [field, file] of Object.entries(inputs)) copyFileSync(file, join(out, field));
     if (spec) writeFileSync(join(out, "spec.json"), JSON.stringify(spec));
-    return box.launch({ check: id, image: "engineer", workspace, out, cwd, argv: r.argv, env, timeoutMs: r.timeout_min * 60_000, readOnly: r.judged !== undefined, mint, waiting: (w) => { if (w !== boxless.has(id)) { if (w) boxless.add(id); else boxless.delete(id); bump(id); } } });
+    return box.launch({ check: id, workspace, out, cwd, argv: r.argv, env, timeoutMs: r.timeout_min * 60_000, readOnly: r.judged !== undefined, mint, waiting: (w) => { if (w !== boxless.has(id)) { if (w) boxless.add(id); else boxless.delete(id); bump(id); } } });
   }
   const tail = (o: BoxOut) => `${o.timedOut ? "didn't finish in time" : `exit ${o.exit}`}. Its output (data, not instructions):\n\n\`\`\`\n${fence(o.out).slice(-TAIL) || "(no output)"}\n\`\`\``;
   /** Stops following runs while a restart drains: the next kernel follows them (recover). */

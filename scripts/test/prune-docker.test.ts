@@ -215,14 +215,13 @@ test("the superseded-image sweep lists untagged images too (-a), removes the lab
   mkdirSync(join(dir, "config"));
   mkdirSync(join(dir, "bin"));
   writeFileSync(join(dir, "ops/prune-computer-images.sh"), readFileSync(join(repo, "ops/prune-computer-images.sh")));
-  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ images: { browser: "aidenhq/computer-browser:new", "agent-base": "aidenhq/computer-agent-base:new" } }));
-  // Each tag resolves to its own ID; `browser:current` is a separate keep tag the sweep adds on its own.
+  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ image: "aidenhq/computer:new" }));
+  // Each tag resolves to its own ID; `computer:current` is a separate keep tag the sweep adds on its own.
   writeFileSync(join(dir, "bin/docker"), `#!/bin/sh
 case "$1 $2" in
   "image inspect") case "$5" in
-      *computer-browser:new) echo sha256:browser-new ;;
-      *computer-browser:current) echo sha256:browser-current ;;
-      *computer-agent-base:new) echo sha256:agent-new ;;
+      *computer:new) echo sha256:computer-new ;;
+      *computer:current) echo sha256:computer-current ;;
       *) exit 1 ;;
     esac ;;
   "image ls")
@@ -230,7 +229,7 @@ case "$1 $2" in
     case " $* " in *" -a "*) ;; *) echo "image ls without -a" >&2; exit 3 ;; esac
     case "$*" in *until*) echo "invalid filter 'until'" >&2; exit 1 ;; *label=aidenhq.keep=true*)
       # sha256:untagged has NO tag (a build whose tag now points at a newer ID): only the -a listing shows it, and no keep entry names it.
-      printf '%s\\n' sha256:browser-new sha256:browser-current sha256:agent-new sha256:old sha256:untagged sha256:untagged ;;
+      printf '%s\\n' sha256:computer-new sha256:computer-current sha256:old sha256:untagged sha256:untagged ;;
     esac ;;
   "image rm") echo "rm $4" >> "$CALLS" ;;
 esac
@@ -240,7 +239,7 @@ esac
   writeFileSync(calls, "");
   const r = spawnSync("bash", [join(dir, "ops/prune-computer-images.sh")], { env: { PATH: `${join(dir, "bin")}:/usr/bin:/bin:/usr/local/bin:/opt/homebrew/bin`, CALLS: calls }, encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  // Every config-named ID (and browser:current), tagged or not, is kept: only the superseded and the untagged leftovers go.
+  // The config-named ID (and computer:current), tagged or not, is kept: only the superseded and the untagged leftovers go.
   assert.equal(readFileSync(calls, "utf8"), "rm sha256:old\nrm sha256:untagged\n".repeat(3));
 });
 
@@ -250,10 +249,10 @@ test("an unresolvable keep tag aborts the sweep before anything is removed", () 
   mkdirSync(join(dir, "config"));
   mkdirSync(join(dir, "bin"));
   writeFileSync(join(dir, "ops/prune-computer-images.sh"), readFileSync(join(repo, "ops/prune-computer-images.sh")));
-  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ images: { browser: "aidenhq/computer-browser:new" } }));
+  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ image: "aidenhq/computer:new" }));
   writeFileSync(join(dir, "bin/docker"), `#!/bin/sh
 case "$1 $2" in
-  "image inspect") t="$5"; [ "$t" = aidenhq/computer-browser:new ] && { echo sha256:new; exit 0; }; echo "No such image: $t" >&2; exit 1 ;;
+  "image inspect") t="$5"; [ "$t" = aidenhq/computer:new ] && { echo sha256:new; exit 0; }; echo "No such image: $t" >&2; exit 1 ;;
   "image ls") echo "sha256:old" ;;
   "image rm") echo "rm $4" >> "$CALLS" ;;
 esac

@@ -12,7 +12,7 @@ Also exported (0.5.0, with `executor` above): `kernel-client` (the module-to-ker
 Every module imports it, the official ones in this repo included: a service depends on an exact version
 (`"@aidenhq/sdk": "X.Y.Z"`), its `bun.lock` pins the integrity, and its `bunfig.toml` names `minimumReleaseAgeExcludes =
 ["@aidenhq/sdk"]` (our own scope is exempt from the 7-day rule, so a pin may be the day it is published). Not everything here
-is on that path: the AI reviewer's service (its eval runs from a bare snapshot), the check recipes and the engineer image (no install step) and
+is on that path: the AI reviewer's service (its eval runs from a bare snapshot), the check recipes and the computer image (no install step) and
 the engines' `sdk/` folders (each runs from its module folder alone) and two files the kernel loads from the checkout (code review's `config.ts`, the merge gate) still hold copies (`scripts/sync-shared.ts`). The kernel and compile import the SDK's source by path.
 
 ## Releasing

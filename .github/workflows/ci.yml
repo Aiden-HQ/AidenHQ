@@ -413,19 +413,15 @@ jobs:
           set -f # CONTEXTS is split on spaces below, never globbed
           for entry in $CONTEXTS; do contexts+=(--context "$entry"); done
           mkdir -p "$RUNNER_TEMP/grype-db"
-          # A service builds FROM the shared service base (ARG BASE=aidenhq/service-base), scanned through its own Dockerfile too.
-          # The computer images build FROM each other (an ARG default: session on engineer, engineer on agent-base, agent-base on the browser
-          # image): each scanned through its own Dockerfile, never pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f above); the
-          # find step refused any path with whitespace or a leading -, and -- ends the options.
+          # A service builds FROM the shared service base (ARG BASE=aidenhq/service-base), scanned through its own Dockerfile, never
+          # pulled from a registry image of the same name. DOCKERFILES is split on spaces, never globbed (set -f above); the find step
+          # refused any path with whitespace or a leading -, and -- ends the options.
           # SERVICES is a module's changed service images (services.run.<service>.image), each a digest-pinned ref the find step
           # already grammar-checked; split on spaces like DOCKERFILES and passed one --service-image each, so a ref is one argv word.
           service_args=()
           for ref in $SERVICES; do service_args+=(--service-image "$ref"); done
           GRYPE_DB_CACHE_DIR="$RUNNER_TEMP/grype-db" node "$RUNNER_TEMP/image-scan.ts" --advisory --exceptions "$RUNNER_TEMP/exceptions.yaml" --accepted "$RUNNER_TEMP/accepted.yaml" "${contexts[@]}" \
             "${service_args[@]}" \
-            --local aidenhq/computer-engineer=services/computer/images/engineer/Dockerfile \
-            --local aidenhq/computer-agent-base=services/computer/images/agent-base/Dockerfile \
-            --local aidenhq/computer-browser=services/computer/images/browser/Dockerfile \
             --local aidenhq/service-base=services/service-base/Dockerfile -- $DOCKERFILES
 
   # The AI reviewer's exit test, for a change to its code (checks' `eval` step). Only a push to main or a same-repo PR: a

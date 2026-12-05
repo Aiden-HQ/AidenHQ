@@ -3,7 +3,7 @@
 # Runs pinned syft in a throwaway container (no network, as this user) over:
 #   host            the VM's root filesystem, read-only: OS packages (kernel, Docker, Node...), not Docker's own storage,
 #                   the homes or this instance's own checkouts (see HOST_EXCLUDES)
-#   image:<ref>     every image a running container uses, plus every image config/computers.json names (a job box is
+#   image:<ref>     every image a running container uses, plus the image config/computers.json names (a job box is
 #                   ephemeral, so only the config says the fleet's current computer image is in scope). Each is saved from
 #                   Docker by its immutable image id with the platform the container runs and scanned as a docker archive,
 #                   so a tag another pull moves can't put a different build's packages under the target, and syft never
@@ -287,16 +287,15 @@ fi
 save_plat=1
 api="$(dk version -f '{{.Server.APIVersion}}' 2>/dev/null || true)"
 if [[ "$api" =~ ^1\.([0-9]+) ]] && [ "${BASH_REMATCH[1]}" -lt 48 ]; then save_plat=0; fi
-# The fleet's configured computer images (config/computers.json, written by compile): a job box is ephemeral, so a
-# configured image often runs in no container at snapshot time and only this file says it is in scope. Every entry must be a
+# The fleet's configured computer image (config/computers.json, written by compile): a job box is ephemeral, so the
+# configured image often runs in no container at snapshot time and only this file says it is in scope. It must be a
 # reference `docker image inspect` can resolve: an invalid one is refused rather than skipped, because the inventory would
 # then be missing an image it cannot show is out of scope, and an absent target would read as retired.
 computers="${AIDENHQ_CONFIG_DIR:-config}/computers.json"
-if ! jq -e '(.images | type) == "object" and ([.images[] | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")] | all)' "$computers" >/dev/null 2>"$work/configured.err" \
-   || ! jq -r '.images[]' "$computers" > "$work/configured" 2>>"$work/configured.err"; then
+if ! jq -e '.image | type == "string" and test("^[A-Za-z0-9][A-Za-z0-9._/:@-]*$")' "$computers" >/dev/null 2>"$work/configured.err" \
+   || ! jq -r '.image' "$computers" > "$work/configured" 2>>"$work/configured.err"; then
   keep_previous "config/computers.json is missing, unreadable or names an image that is not a tag ($(tr '\t\n' '  ' < "$work/configured.err" | tail -c 200))"
 fi
-grep -q . "$work/configured" || keep_previous "config/computers.json names no image"
 # A reference's platform manifest id on <platform> (its top-level id on a daemon without platform resolution): what the
 # container's own descriptor names, so it says whether a tag still names what runs.
 pin_of() { # <ref> [platform]

@@ -1,6 +1,7 @@
 # Universal design rules: failure and fix
 
-Failure modes a reviewer looks for and what the design does instead. Each rule keeps its reason. A reason marked
+Failure modes the UI comparison judge (pairwise.ts) looks for in before|after screenshots of an app, and what the design
+does instead. Each rule keeps its reason. A reason marked
 `(inferred)` is a plausible explanation the evidence did not confirm.
 
 1. NEVER flat unlayered surfaces, heavy shadows or mixed radii → INSTEAD hairline borders with a gentle shadow and one radius family, because layered depth separates content without noise and mixed radii read as unfinished (inferred).

@@ -1210,7 +1210,7 @@ switchOver() {
   # Shared access: the tunnel may only point at the gate (never the board, Paperclip or an app port directly).
   node scripts/edge.ts check config/cloudflared.yml || { echo "refusing: config/cloudflared.yml targets something other than the gate" >&2; switchExit 1 "node scripts/edge.ts check config/cloudflared.yml"; }
   lap compile
-  ops/computer-images.sh # the browser image (always: apps-mcp renders in it) and the computer images an agent names
+  ops/computer-images.sh # the one computer image (always: every box runs it and apps-mcp renders in it)
   lap computer-images
   # The kernel (every model and tool call passes it): installed and started if missing, restarted only when the code it
   # loads in process or its unit changed (a restart cuts the streams in flight; Codex and opencode retry). That code is the

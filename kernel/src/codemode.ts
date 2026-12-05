@@ -18,7 +18,7 @@ import { stagedPublish } from "./sandbox.ts";
 
 /** The folder in the engine home (not `tools/`: opencode loads <config dir>/tools/*.ts as native tools, and the home is its config dir). */
 export const TOOLS_DIR = "aidenhq-tools";
-/** The box's MCP client as the wrappers import it (the engineer image's copy of kernel/sdk/src/tools-client.ts). */
+/** The box's MCP client as the wrappers import it (the computer image's copy of kernel/sdk/src/tools-client.ts). */
 const CLIENT_IN_BOX = "/opt/aidenhq/lib/tools.ts";
 
 /** All connections are listed within this, together: a few down ones never add a timeout each to a session's start. */

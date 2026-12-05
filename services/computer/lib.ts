@@ -60,7 +60,7 @@ const CODEX_CONFIG_SCRUB = [
   'f="$CODEX_HOME/config.toml"',
   'mkdir -p "$CODEX_HOME"',
   '[ -n "$HOME" ] && mkdir -p "$HOME"', // a job's HOME (in its workspace) is made here, inside the box
-  // Image install defaults (images/agent-base/home), each copied once so a job's changes stay.
+  // Image install defaults (image/home), each copied once so a job's changes stay.
   '[ -n "$HOME" ] && [ -d /etc/aidenhq/home ] && cp -Rn /etc/aidenhq/home/. "$HOME/" 2>/dev/null',
   "if [ -f \"$f\" ]; then sed -e '/^# >>> aidenhq/,/^# <<< aidenhq/d' \"$f\" > \"$f.aidenhq\" && mv \"$f.aidenhq\" \"$f\" || exit 97; fi",
   `[ -n "$${MCP_BLOCK_ENV}" ] && printf '%s' "$${MCP_BLOCK_ENV}" | base64 -d >> "$f"`,
@@ -283,7 +283,7 @@ export function engineFolder(engine: string, entry: { box?: unknown; tree?: unkn
 export function jobMounts({ resolvConf, workspace, outDir, codexHome, runnerWork, repo, engineDir, roles = [] }: { resolvConf: string; workspace: string; outDir: string; codexHome: string; runnerWork: string; repo: string; /** engineFolder's */ engineDir: string; roles?: string[] }) {
   const hooks = guardHooks(runnerWork);
   // `repo-checkout` only for a job frozen with its role.
-  const checkout = mayCheckout({ roles }) ? [`${path.join(repo, "services/computer/images/agent-base/repo-checkout")}:/usr/local/bin/repo-checkout:ro`] : [];
+  const checkout = mayCheckout({ roles }) ? [`${path.join(repo, "services/computer/image/repo-checkout")}:/usr/local/bin/repo-checkout:ro`] : [];
   return [...checkout, `${resolvConf}:/etc/resolv.conf:ro`, `${workspace}:/workspace`, `${outDir}:/aidenhq-out`, `${codexHome}:/codex-home`, `${hooks}:/opt/aidenhq/hooks:ro`, `${engineDir}:/opt/aidenhq/engine:ro`, `${npmCacheDir(runnerWork)}:${NPM_CACHE}`];
 }
 

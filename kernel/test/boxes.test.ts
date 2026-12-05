@@ -105,7 +105,7 @@ test("admit → box → run: the kernel's key, the job token as the box's creden
   assert.equal(job.state, "running");
   const acquire = h.calls.find((c) => c.route === "/job");
   assert.equal(acquire.auth, "Bearer kernel-key");
-  assert.equal(acquire.body.image, "agent-base");
+  assert.equal(acquire.body.image, undefined, "every box runs the one image");
   assert.deepEqual(acquire.body.roles, ["notes"]); // the launcher's record: what /repo checks for this box
   assert.deepEqual(acquire.body.identity, { name: "Kai", email: "acme-crew@acme.aidenhq.ai" }); // commits as the agent, never the owner
   assert.equal(acquire.body.workspace, join(h.cfg.workDir, "tasks", "PEN-1"));

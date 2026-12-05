@@ -19,7 +19,7 @@
 // codex-native: OpenAI's built-in reviewer, `codex exec review` (its own prompt; the brief as developer instructions), in the box's checkout.
 //   Its review (the session's ExitedReviewMode, which the shell can't write) is mapped to ours. It doesn't use our repo tools, so which parts
 //   it read isn't tracked (a note, `untracked`; a failed or cut-off run is still incomplete). Recheck goes to codex.
-// skill:<option id>: an installed upstream skill or plugin (the engineer image's pinned /opt/review) run by its harness (claude-code or
+// skill:<option id>: an installed upstream skill or plugin (the computer image's pinned /opt/review) run by its harness (claude-code or
 //   codex, the catalog's `run.harness`) over the change or, in tree mode, the whole tree: each skill's slash command with its pinned file's
 //   arguments, then in the same session our "restate the findings as JSON" step, which also says whether each skill reviewed the code and all
 //   of it (one that didn't is never a clean review; one that reviewed part keeps its findings and leaves the review incomplete). The run is
@@ -137,7 +137,7 @@ const SKILL_TURNS = 3;
 const skillTurnMinutes = (until: number, minutes: string | number | undefined) => Math.max((until - Date.now()) / 60_000, Math.min(0.1, Number(minutes ?? 40) * SKILL_TURNS));
 /** The restate after a skill run and its one re-ask each get this long, so the whole skill run (120 + 2 x 20) stays inside the check's 180. */
 const RESTATE_MINUTES = 20;
-/** Where the engineer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
+/** Where the computer image keeps what it installs for these options: skills/<owner>__<repo>/ (a pinned checkout) and plugins/<name>/. */
 const SKILLS_ROOT = "/opt/review";
 
 /** One catalog skill spec read: `<owner>/<repo>:<name>` (that repo's skill), `/<plugin>:<command>` (a Claude Code plugin's) or `/<name>`. Throws on any other form. */

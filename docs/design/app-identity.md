@@ -52,7 +52,7 @@ versus write, per-user data and history, keyed by `req.user.sub` and `req.user.r
 
 ## The middleware
 
-`modules/apps-platform/starter/aidenhq-identity.mjs` (the starter, which the agent-base image takes as a build context,
+`modules/apps-platform/starter/aidenhq-identity.mjs` (the starter, which the computer image takes as a build context,
 carries it; every app copies it unchanged). No dependencies:
 
 - reads the public keys from `/run/secrets/AIDENHQ_IDENTITY_KEYS` (re-read when its mtime changes);

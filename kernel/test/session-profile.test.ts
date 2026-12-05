@@ -92,7 +92,7 @@ test("session authority: the code host's merge and close, the session role only 
   const arm = (task, agent) => k.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, state, until) VALUES (?, ?, ?, 'wait: x', ?, 'open', ?)").run(`wait:${task}:${agent}`, task, agent, Date.now() + 3600_000, Date.now() + 3600_000);
   arm("t-session-1", "ag-session"), arm("t-session-1", "ag-old"), arm("t-crew-1", "ag-crew");
   const s = (await k.admit("t-session-1")).authority;
-  assert.deepEqual([s.profile, s.image, s.writes, s.roles], ["session", "session", ["github.close", "github.merge", "slack.post"], ["kernel.session"]], "the code host's merge and close, and every kind its tools reach; never push, pr, create_repo or an apply");
+  assert.deepEqual([s.profile, s.writes, s.roles], ["session", ["github.close", "github.merge", "slack.post"], ["kernel.session"]], "the code host's merge and close, and every kind its tools reach; never push, pr, create_repo or an apply");
   const c = (await k.admit("t-crew-1")).authority;
   assert.deepEqual([c.writes, c.roles], [[], []], "a crew agent listing the role holds nothing of it");
   const waits = Object.fromEntries(k.db.prepare("SELECT key, state FROM wakes WHERE key LIKE 'wait:%'").all().map((w) => [w.key, w.state]));

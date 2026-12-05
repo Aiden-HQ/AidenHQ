@@ -8,7 +8,7 @@
 // identity keys come from the kernel's runtime Secret. Its CiliumNetworkPolicy (the chart denies everything else) admits the
 // app's own pods, the gate, apps-mcp and the pods sharing one of its networks, and lets it reach those and, with `internet`,
 // the public Internet (never a private address or another namespace). Its page renders (app_view, the render checks) run in a
-// one-shot render Job of the browser image (render), the one other pod its policy admits.
+// one-shot render Job of the computer image (render), the one other pod its policy admits.
 import { randomBytes } from "node:crypto";
 import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, chmodSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -44,7 +44,7 @@ interface KubeRuntimeOptions {
   tolerations?: unknown[];
   /** Where trusted apps run, with the core pods (the chart's `core`); untrusted apps use the job placement above. */
   core?: { nodeSelector?: Record<string, string>; tolerations?: unknown[] };
-  /** The browser image (computer-browser) render Jobs run. */
+  /** The agent computer image (images.computer) render Jobs run. */
   browserImage?: string;
   sleep?: (ms: number) => Promise<void>;
 }
@@ -384,12 +384,12 @@ export function kubeRuntime(o: KubeRuntimeOptions): Runtime & { address(app: App
     },
     address: async (app) => String((await podOf(app)).status?.podIP ?? ""),
     /**
-     * One renderer script (view.ts, checks.ts) in a fresh render Job of the browser image, as `docker run --rm` does on a host:
+     * One renderer script (view.ts, checks.ts) in a fresh render Job of the computer image, as `docker run --rm` does on a host:
      * its stdout. `web` reaches only the public Internet; `app` also that app's pod (its policy admits this app's renders
      * alone). `input` (it may carry a one-time code) is made once the pod runs and goes on stdin, never into the spec.
      */
     async render(at, script, input, timeoutMs) {
-      if (!o.browserImage) throw new Error("no browser image (AIDENHQ_BROWSER_IMAGE): the page renderer can't start");
+      if (!o.browserImage) throw new Error("no computer image (AIDENHQ_BROWSER_IMAGE): the page renderer can't start");
       const name = `render-${randomBytes(5).toString("hex")}`;
       const labels = { "app.kubernetes.io/name": "aidenhq", [RENDER.of]: o.instance, [RENDER.kind]: at.app ? "app" : "web", ...(at.app ? { [RENDER.app]: at.app } : {}), ...(at.internet === false ? { [RENDER.noInternet]: "1" } : {}) };
       const deadline = Math.ceil(timeoutMs / 1000) + 180; // the image pull and the start, then the script's own limit

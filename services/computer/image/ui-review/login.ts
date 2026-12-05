@@ -9,7 +9,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parseArgs } from "node:util";
-import type { Page as PwPage } from "playwright-core";
+import type { Locator, Page as PwPage } from "playwright-core";
 import { launch, ready, routeOf, TEST_LISTENER } from "./browser.ts";
 import type { Mode, StorageState } from "./guard.ts";
 import { totp } from "./totp.ts";
@@ -47,18 +47,31 @@ const CODE = "input[autocomplete=one-time-code], input[name*=otp i], input[name*
 const visible = async (page: PwPage, sel: string) => { const l = page.locator(sel).filter({ visible: true }); return (await l.count()) ? l.first() : null; };
 
 async function signIn(page: PwPage, url: string, user: string, password: string, code: (() => string) | undefined) {
+  // The stored login is filled only on the login URL's own origin: a redirect to another host (another IdP, a hijacked link) gets nothing.
+  const own = new URL(url).origin;
+  const left = (o: string) => fail(`the sign-in page left ${own} for ${o}: the login is filled only on its own address`);
+  const onOwn = () => { if (new URL(page.url()).origin !== own) left(new URL(page.url()).origin); };
+  // Each fill goes to the one element whose own document was checked: a page that navigates after the check detaches the
+  // handle, and the fill fails instead of typing into another origin.
+  const fillOwn = async (field: Locator, value: string) => {
+    const h = (await field.elementHandle()) ?? fail("the sign-in field went away");
+    const at = await h.evaluate(() => location.origin);
+    if (at !== own) left(at);
+    await h.fill(value);
+    return h;
+  };
   await page.goto(url, { waitUntil: "domcontentloaded", timeout: 20_000 });
   await ready(page);
+  onOwn();
   const login = { loginPath: pathOf(new URL(page.url())), loginTitle: await page.title(), origin: new URL(page.url()).origin };
   const u = (await visible(page, USER)) ?? (await visible(page, "input[type=text]")) ?? fail("no user field on the sign-in page");
-  await u.fill(user);
+  const uh = await fillOwn(u, user);
   let pw = await visible(page, "input[type=password]");
-  if (!pw) { await u.press("Enter"); await ready(page); pw = (await visible(page, "input[type=password]")) ?? fail("no password field on the sign-in page"); }
+  if (!pw) { await uh.press("Enter"); await ready(page); onOwn(); pw = (await visible(page, "input[type=password]")) ?? fail("no password field on the sign-in page"); }
   // An error page (401, 403, …) is a refused sign-in, whatever inputs it shows.
   let status = 0;
   page.on("response", (r) => { if (r.request().isNavigationRequest() && r.frame() === page.mainFrame()) status = r.status(); });
-  await pw.fill(password);
-  await pw.press("Enter");
+  await (await fillOwn(pw, password)).press("Enter");
   // ignore: a page with no load event is read as it is
   await page.waitForLoadState("domcontentloaded").catch(() => {});
   await ready(page);
@@ -66,8 +79,7 @@ async function signIn(page: PwPage, url: string, user: string, password: string,
   if (c && !(await visible(page, "input[type=password]"))) {
     if (!code) fail("the sign-in asks for a one-time code and no TOTP seed was given");
     const codeAt = page.url();
-    await c.fill(code!());
-    await c.press("Enter");
+    await (await fillOwn(c, code!())).press("Enter");
     // ignore: a page with no load event is read as it is
     await page.waitForLoadState("domcontentloaded").catch(() => {});
     await ready(page);

@@ -157,7 +157,7 @@ test("the claude box follows the provider, and the model step can start it", asy
   await box.ensure(200_000);
   await box.tick("openrouter", 200_000 + ON_DEMAND_MS - 1);
   assert.equal(state, "running", "the model step's start holds a while");
-  // A release rebuilds agent-base (a new image tag): the running box keeps the old pinned `claude` unless it is replaced.
+  // A release rebuilds the computer image (a new tag): the running box keeps the old pinned `claude` unless it is replaced.
   runningImage = "sha256:older";
   await box.ensure(200_000 + ON_DEMAND_MS);
   assert.equal(runs().length, 3, "the changed image replaced the box");

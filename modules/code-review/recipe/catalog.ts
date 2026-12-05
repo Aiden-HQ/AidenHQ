@@ -1,5 +1,5 @@
 // Every ready-made reviewer a run can tick (service/src/catalog.json), one entry per upstream tool, skill or engine. An option runs its
-// upstream command, skill or engine as shipped (pinned in the engineer image); its output is mapped to findings (sarif.ts). No reviewer prompts of ours.
+// upstream command, skill or engine as shipped (pinned in the computer image); its output is mapped to findings (sarif.ts). No reviewer prompts of ours.
 import { globRe } from "./review-checklist.ts";
 import type { SkillRef } from "./engines.ts";
 

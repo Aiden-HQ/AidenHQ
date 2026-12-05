@@ -36,7 +36,7 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   put("modules/ci/template/.github/supply-chain/best-version.ts", readFileSync(join(root, "modules/ci/template/.github/supply-chain/best-version.ts"), "utf8"));
   // The step reads the computer images' named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) from the checkout too.
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
-  put("services/computer/images/agent-base/Dockerfile", "FROM node:24\n");
+  put("services/computer/image/Dockerfile", "FROM node:24\n");
   put("modules/apps-platform/starter/bun.lock", "a\n");
   const d = (c: string) => `@sha256:${c.repeat(64)}`;
   const manifest = (ref: string, agent = "agent-base") => `name: primer\nagents:\n  ui-designer:\n    image: ${agent}\nservices:\n  run:\n    primer-db:\n      image: ${ref}\n    primer-server:\n      build: ./server\n`;
@@ -83,20 +83,17 @@ test("image-changes selects a module.yaml-only service image re-pin, and never a
   put("modules/apps-platform/starter/bun.lock", "b\n");
   git("commit", "-qam", "context lockfile");
   // The named contexts travel as one `--context <Dockerfile>:<name>=<dir>` argv word each, from the same mapping selection used.
-  assert.equal(select(), "dockerfiles=services/computer/images/agent-base/Dockerfile\nservices=\ncontexts=services/computer/images/agent-base/Dockerfile:design-system=modules/apps-platform/design-system services/computer/images/agent-base/Dockerfile:app-starter=modules/apps-platform/starter services/computer/images/agent-base/Dockerfile:design-eval=modules/design/eval");
+  assert.equal(select(), "dockerfiles=services/computer/image/Dockerfile\nservices=\ncontexts=services/computer/image/Dockerfile:design-system=modules/apps-platform/design-system services/computer/image/Dockerfile:app-starter=modules/apps-platform/starter services/computer/image/Dockerfile:design-eval=modules/design/eval services/computer/image/Dockerfile:code-review-recipe=modules/code-review/recipe");
 });
 
-test("a changed engineer or session computer Dockerfile emits its base chain's named contexts", (t) => {
+test("a changed computer Dockerfile emits the image's named contexts", (t) => {
   const { dir, git, put, env } = scratch(t);
   for (const f of ["pins.ts", "best-version.ts"]) put(`modules/ci/template/.github/supply-chain/${f}`, readFileSync(join(root, `modules/ci/template/.github/supply-chain/${f}`), "utf8"));
   for (const f of ["computers.ts", "dir-hash.ts"]) put(`scripts/${f}`, readFileSync(join(root, `scripts/${f}`), "utf8"));
-  // The chain as it is built: session FROM engineer, engineer FROM agent-base; agent-base carries the starter from a named context.
-  const img = (name: string) => `services/computer/images/${name}/Dockerfile`;
-  put(img("browser"), `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
-  put(img("agent-base"), "FROM aidenhq/computer-browser\nCOPY --from=app-starter /app /app\n");
-  put(img("engineer"), "FROM aidenhq/computer-agent-base\nCOPY --from=code-review-recipe . /r\n");
-  put(img("session"), "FROM aidenhq/computer-engineer\n");
-  for (const [name, d] of Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval", "code-review-recipe": "modules/code-review/recipe" })) {
+  const img = "services/computer/image/Dockerfile";
+  put(img, `FROM debian:trixie@sha256:${"a".repeat(64)}\nCOPY --from=app-starter /app /app\nCOPY --from=code-review-recipe . /r\n`);
+  const named = { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval", "code-review-recipe": "modules/code-review/recipe" };
+  for (const [name, d] of Object.entries(named)) {
     put(`${d}/package.json`, `{"name":"${name}"}\n`);
     put(`${d}/.dockerignore`, "node_modules\n");
   }
@@ -112,33 +109,22 @@ test("a changed engineer or session computer Dockerfile emits its base chain's n
     const contexts = (lines.find((l) => l.startsWith("contexts=")) ?? "").slice("contexts=".length).split(" ").filter(Boolean).sort();
     return { dockerfiles: (lines.find((l) => l.startsWith("dockerfiles=")) ?? "").slice("dockerfiles=".length), contexts };
   };
-  // Each image emits its own contexts and its FROM chain's: engineer adds the recipe, which session inherits from it.
-  const recipe = img("engineer") + ":code-review-recipe=modules/code-review/recipe";
-  const agentBase = [img("agent-base") + ":app-starter=modules/apps-platform/starter", img("agent-base") + ":design-eval=modules/design/eval", img("agent-base") + ":design-system=modules/apps-platform/design-system"].sort();
-  for (const name of ["agent-base", "engineer", "session"]) {
-    put(img(name), readFileSync(join(dir, img(name)), "utf8") + `# change ${name}\n`);
-    git("commit", "-qam", `change ${name}`);
-    assert.deepEqual(select(), { dockerfiles: img(name), contexts: (name === "agent-base" ? [...agentBase] : [...agentBase, recipe]).sort() }, `a changed ${name} Dockerfile carries its chain's contexts`);
-  }
-  // A Dockerfile outside the computer images' chain emits none.
+  const all = Object.entries(named).map(([n, d]) => `${img}:${n}=${d}`).sort();
+  put(img, readFileSync(join(dir, img), "utf8") + "# change\n");
+  git("commit", "-qam", "change");
+  assert.deepEqual(select(), { dockerfiles: img, contexts: all });
+  // A Dockerfile outside the computer image emits none.
   put("services/other/Dockerfile", `FROM debian:trixie@sha256:${"a".repeat(64)}\n`);
   git("add", "-A");
   git("commit", "-qm", "other");
   assert.deepEqual(select(), { dockerfiles: "services/other/Dockerfile", contexts: [] });
-  // A change to the context mapping itself (scripts/computers.ts) selects every computer image: it can repoint a context with no file under a root changing.
+  // A change to the context mapping itself (scripts/computers.ts) selects the computer image: it can repoint a context with no file under a root changing.
   put("scripts/computers.ts", readFileSync(join(dir, "scripts/computers.ts"), "utf8") + "// remap\n");
   git("commit", "-qam", "remap");
-  assert.deepEqual(select().dockerfiles.split(" ").sort(), ["agent-base", "browser", "engineer", "session"].map(img).sort());
-  // And the scan resolves the chain with exactly those contexts, as CI passes them: the base's COPY --from=app-starter finds it.
-  const contexts = new Map([["services/computer/images/agent-base/Dockerfile", new Map(Object.entries({ "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" }))], [img("engineer"), new Map([["code-review-recipe", "modules/code-review/recipe"]])]]);
-  const local = new Map(Object.entries({ "aidenhq/computer-browser": img("browser"), "aidenhq/computer-agent-base": img("agent-base"), "aidenhq/computer-engineer": img("engineer"), "aidenhq/computer-session": img("session") }));
-  for (const name of ["engineer", "session"]) {
-    const { dirs, notes } = plan([img(name)], { root: dir, local, contexts });
-    // The chain resolves to every Dockerfile it visits and to each agent-base context; the starter is where the base copies from.
-    const chain = name === "session" ? ["session", "engineer", "agent-base"] : ["engineer", "agent-base"];
-    assert.deepEqual([...dirs].sort(), ["modules/apps-platform/design-system", "modules/apps-platform/starter", "modules/design/eval", ...(name === "session" || name === "engineer" ? ["modules/code-review/recipe"] : []), dirname(img("browser")), ...chain.map((i) => dirname(img(i)))].sort());
-    assert.ok(notes.some((n) => n.includes(img("agent-base"))), "the chain reaches agent-base");
-  }
+  assert.deepEqual(select(), { dockerfiles: img, contexts: all });
+  // And the scan resolves the image with exactly those contexts, as CI passes them: its COPY --from finds each.
+  const { dirs } = plan([img], { root: dir, local: new Map(), contexts: new Map([[img, new Map(Object.entries(named))]]) });
+  assert.deepEqual([...dirs].sort(), [...Object.values(named), "services/computer/image"].sort());
 });
 
 test("neither selection step passes a Dockerfile-specific ignore file to the scanner as a Dockerfile", (t) => {

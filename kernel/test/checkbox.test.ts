@@ -124,7 +124,7 @@ test("check box: every computer busy is a wait for a free one, not a check that 
   };
   const box = checkBoxes({ call, spawnRun: () => 4242, sleep: async () => void slept++ });
   const out = join(mkdtempSync(join(tmpdir(), "attempt-")), "out");
-  const run = { check: "c-0000000000000000", image: "engineer", workspace: "/w", out, cwd: ".", argv: ["true"], env: {}, timeoutMs: 1000 };
+  const run = { check: "c-0000000000000000", workspace: "/w", out, cwd: ".", argv: ["true"], env: {}, timeoutMs: 1000 };
   const waits = [];
   const h = await box.launch({ ...run, waiting: (w) => waits.push(w) });
   assert.deepEqual([h.container, h.pid, h.log], ["box-1", 4242, `${out}.log`]);

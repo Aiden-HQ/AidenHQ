@@ -70,7 +70,7 @@ const startPath = (req: CanaryRequest) => (req.path && req.path.startsWith("/") 
 export const CANARY_DISCOVERY = script({}, "canary-discovery");
 
 /**
- * The renderer, run as `node -e` in the browser image on the canary network. Chrome maps every *.canary.localhost name to the
+ * The renderer, run as `node -e` in the computer image on the canary network. Chrome maps every *.canary.localhost name to the
  * listener's bridge address (the network has no DNS of its own), follows the handoff to set the host-only cookie, opens the
  * page, fills the feedback form and clicks its submit button, then reads what the page itself did: its same-origin
  * POST /.aidenhq/ask (status from the DevTools Network log), the app's own intake response body (where the reference id

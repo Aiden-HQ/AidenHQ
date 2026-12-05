@@ -445,12 +445,12 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
   };
   const auditApi = (o: object) => log.info(o, "app_api"); // who called which app path, and the status; never bodies or the token
 
-  // app_view / web_view: at most two renders at once, in the browser image the apply builds on this host (never pulled), or
-  // hosted in a render Job of the release's browser image (kube-runtime.ts render).
+  // app_view / web_view: at most two renders at once, in the computer image the apply builds on this host (never pulled), or
+  // hosted in a render Job of the release's computer image (kube-runtime.ts render).
   let renders = 0;
   const queue: (() => void)[] = [];
   const haveImage = () => (cfg.kube ? Promise.resolve(true) : exec(["image", "inspect", BROWSER_IMAGE]).then(() => true, () => false));
-  const NO_IMAGE = `the browser image (${BROWSER_IMAGE}) isn't built on this host yet: ops/computer-images.sh builds it on every apply`;
+  const NO_IMAGE = `the computer image (${BROWSER_IMAGE}) isn't built on this host yet: ops/computer-images.sh builds it on every apply`;
   /** One run of a renderer script (view.ts's image and hardening) on a docker network, or hosted its render pod: its stdout. */
   const renderWith = async (network: string, script: string, input: object, timeout: number, before?: () => Promise<object>): Promise<string> => {
     if (!(await haveImage())) throw new Error(NO_IMAGE);
@@ -502,7 +502,7 @@ export function createPlatform(cfg: PlatformConfig, log: { warn: (o: object, m: 
     const base = at("127.0.0.1");
     const out: ProbeResult[] = [];
     let shot: string | undefined;
-    // Without the browser image (built by the apply), the render probes are skipped with a warning, never failed.
+    // Without the computer image (built by the apply), the render probes are skipped with a warning, never failed.
     const browser = p.render.length ? await haveImage() : false;
     if (p.render.length && !browser) out.push(...p.render.map((x) => probeResult("render", x.path, [{ hard: false, what: `not checked: ${NO_IMAGE}` }])));
     if (p.render.length && browser) {

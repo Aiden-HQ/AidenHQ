@@ -1,4 +1,4 @@
-// The standing session box: one container holding many sessions' leases (a job box is one container per job). A session ends by stopping its own process group (images/session/session-stop), never by restarting the shared box. Free of launcher globals so it is testable with a fake Docker.
+// The standing session box: one container holding many sessions' leases (a job box is one container per job). A session ends by stopping its own process group (image/bin/session-stop), never by restarting the shared box. Free of launcher globals so it is testable with a fake Docker.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
@@ -217,7 +217,7 @@ export class ClaudeBox {
     return this.#serial(async () => {
       const state = await this.#state();
       if (state === "running") {
-        // A release that rebuilds agent-base tags a new image: replace the box when its image isn't the one now named (the login folder is a host mount, so it survives).
+        // A release that rebuilds the computer image tags a new one: replace the box when its image isn't the one now named (the login folder is a host mount, so it survives).
         const { cur, want } = await this.#imageIds();
         if (!want || !cur || cur === want) return { box: this.#name, state };
         this.#log("claude box image changed; replacing it", this.#name);

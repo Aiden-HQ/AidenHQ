@@ -11,7 +11,7 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 
-const CLI = join(dirname(fileURLToPath(import.meta.url)), "../images/agent-base/bin/aidenhq");
+const CLI = join(dirname(fileURLToPath(import.meta.url)), "../image/bin/aidenhq");
 const run = promisify(execFile);
 
 test("aidenhq: writes, task reads and next-turn requests go to the kernel with the job token", async (t) => {
