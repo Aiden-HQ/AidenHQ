@@ -1970,6 +1970,56 @@ it("velocity: a commits page GitHub refuses as too heavy is read in smaller page
   expect(pass).toMatchObject({ fetched: 1, finished: true });
 });
 
+it("velocity: a commits page with no history connection is recorded, not read as an empty window", async () => {
+  const { store, tables, scopes } = fake();
+  // bor-ghsa's shape: the repository and its default branch answer, but the `history` connection does not. That read wrote nothing yet moved
+  // `commits_through` to the window start, so the repo looked baselined with zero commits. It must be recorded as a refused page instead.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 3;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    if (refused-- > 0) return { data: { repository: { defaultBranchRef: { target: {} } } } };
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  // Recorded as a refused window (re-read after its wait), never a silently read one: `through` is the walked-past place, with the gap on
+  // record next to it, and no commit row was invented from the empty answer.
+  expect(c.unread?.["page:start"]).toMatchObject({ tries: 3, error: expect.stringContaining("history connection") });
+  expect(tables.get("repo_commit")).toBeUndefined();
+});
+
+it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground's shape: the page answers the repository but not its PR connection (no error naming an item), so the old code read it
+  // as `old` and marked the baseline done with zero pr_stat rows. It must instead be recorded as unread, keep the window open, and backfill
+  // when the read recovers.
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }) });
+  const request = g.gh.request;
+  let refused = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    if (refused) return { data: { repository: { pullRequests: null } } };
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  const gap = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(gap.done).toBe(true); // recorded, then walked past so the repo can baseline
+  expect(Object.keys(gap.replay)).toEqual(["page:start"]); // and the unread page is kept to read again, never silently dropped
+  expect(gap.unread?.["page:start"]).toBeUndefined(); // the try count moved to the replay entry
+  expect(tables.get("pr_stat")).toBeUndefined(); // no PR row was invented
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ baselined: true, details_done: false }); // visibly incomplete
+
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 }); // the replay is due
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged" }); // the PR landed on the replay
+  const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs;
+  expect(back.replay).toBeUndefined();
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ baselined: true, details_done: true });
+});
+
 it("velocity: a commit page refused at the pass deadline saves the smaller size and stops instead of starting another read", async () => {
   const { store, scopes } = fake();
   // The heavy read can be refused just as the pass runs out of budget. Re-reading it smaller right away would give that read its own
