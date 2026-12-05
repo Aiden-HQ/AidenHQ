@@ -143,6 +143,97 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
 const NOW = Date.parse("2026-11-22T00:00:00Z");
 const BUDGET = 10 * 60_000;
 
+it("velocity: a baseline read whole with no rows is marked empty and is not reopened on later passes", async () => {
+  const { store, scopes } = fake();
+  // A repo whose window genuinely holds no PRs and no commits. The read says so with a real connection, so it must not be mistaken for the
+  // silent-done shape and reopened every pass: its place keeps `empty` and the passes after it read nothing.
+  const empty = () => ({ pageInfo: { hasNextPage: false }, nodes: [] });
+  const g = github({ walk: empty, releases: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), deploys: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  const request = g.gh.request;
+  const base = request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) =>
+    body?.query?.includes("history(") ? { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: false }, nodes: [] } } } } } }
+      : base(org, method, path, body, o);
+  const request2 = g.gh.request;
+  let prReads = 0;
+  let commitReads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) prReads++;
+    if (body?.query?.includes("history(")) commitReads++;
+    return request2(org, method, path, body, o);
+  };
+  const first: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass: first });
+  let s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.empty).toBeTruthy();
+  expect(s.commits?.empty ?? "MISSING:" + JSON.stringify(s.commits)).toBeTruthy();
+  expect(s.reads.prs).toContain("empty");
+  expect(s.reads.commits).toContain("empty");
+  expect(first).toMatchObject({ fetched: 1, finished: true });
+  // Two passes later nothing is reopened: the proofs stand and no window is read again.
+  for (const at of [3_600_000, 2 * 3_600_000]) await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + at });
+  s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.replay).toBeUndefined();
+  expect(s.commits.unread?.["page:start"]).toBeUndefined();
+  expect(prReads).toBe(1);
+  expect(commitReads).toBe(1);
+});
+
+it("velocity: a done PR baseline with no rows is reopened again when its first replay was spent empty, and its PRs land", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground's live shape: an older walk stamped `prs.done` with no rows; a fixed walk reopened it once, but that replay was spent
+  // on a read that landed nothing, so the place is `done` with no `empty` proof and no rows still, a day later. The audit must give it another
+  // bounded reopen, and this time the read lands the in-window PRs.
+  const spent = new Date(NOW - 24 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", reopens: 1, auditAt: spent },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z"), pr(70, "2026-11-04T14:32:50Z")] }) });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true });
+  expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens).toBe(2); // the reopen was counted, not free to repeat forever
+  expect(s.reads.prs).toContain("rows");
+});
+
+it("velocity: a repo whose commits stop at the window start with no rows is an owed-first commit read, not left to section 2", async () => {
+  const { store, tables, scopes } = fake();
+  // bor-ghsa's shape: a completed window at the 365-day start with no commit rows, and a hole recorded a day ago. Section 0's workflow-run read
+  // is allowed to spend the whole pass, so at the old order section 2 is never reached and the hole stays empty forever. Owed-first reads the
+  // due hole before section 0, so its commits land whatever the pass later spends.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  const t1 = new Date(NOW - 24 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z", began: t1, holeSince: through, unread: { "page:start": { at: t1, error: "Resource not accessible by integration", tries: 4 } } },
+    releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("pr_stat", new Map([["o/a/69", { repo: "o/a", pr_number: 69 }]]));
+  const order: string[] = [];
+  setSystemTime(NOW);
+  try {
+    const g = github({});
+    const base = g.gh.request;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      if (body?.query?.includes("history(")) order.push("commits");
+      // The workflow-run read (section 0) takes the whole pass. Any commit read before it is the owed-first walk's.
+      if (path.includes("/actions/runs")) setSystemTime(NOW + BUDGET);
+      return base(org, method, path, body, o);
+    };
+    await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET });
+  } finally { setSystemTime(); }
+  expect(order).toContain("commits"); // the due hole was read before section 0 could spend the pass
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ sha: "c1" }); // and its commits landed
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.unread).toBeUndefined();
+  expect(s.commits.through).toBe("2026-11-21T09:30:00Z");
+});
+
 it("velocity: a repo's first read lands 365 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
   const { store, tables, scopes, issues } = fake();
   const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z", { body: "Does x.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)" }), pr(2, "2025-06-01T00:00:00Z")] }); // #2 is older than 365 days: not part of the baseline
@@ -1690,7 +1781,7 @@ it("velocity: commit stats refused at the window's start are recorded and bounde
     return request(org, method, path, body, o);
   };
   const pass: any = {};
-  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at, pass });
+  for (const at of [0, 900_000, 1_800_000]) { await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at, pass }); }
   expect(pass).toMatchObject({ fetched: 1, finished: true }); // the refused stats page never leaves the pass unfinished
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.cstats?.done).toBe(true);
@@ -2558,7 +2649,7 @@ it("velocity: a PR whose own read the early walk is refused leaves the pass fini
   // coverage. The owed walk now runs first, so its retry must behave the same instead of cutting every pass the refusal persists.
   const t1 = new Date(NOW - 7 * 3_600_000).toISOString();
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
-    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z",
       unread: { 300: { at: t1, error: "Resource not accessible by integration", tries: 4, history: false } } },
     commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
     x: { from: "2025-11-22T00:00:00Z", done: true },
