@@ -4,11 +4,11 @@
 // engine on the host with the box's paths mapped back; the real box is services/computer's.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { boxFailure, createJobs, firstError, stripSentinels, writeLastMessage } from "../src/jobs.ts";
+import { boxFailure, createJobs, firstError, logTail, stripSentinels, writeLastMessage } from "../src/jobs.ts";
 import { hasToolMarkup, sanitizeReply, sanitizeToolText } from "../sdk/src/model-text.ts";
 import { quietRun } from "../src/quiet.ts";
 import { until, sandbox, inProcess, finished } from "./jobs-rig.ts";
@@ -59,6 +59,41 @@ test("a run whose exec lost the Docker daemon ends lost, so dispatch resumes it;
   assert.equal((await finished(jobs, jobs.run(sb, "daemon").id)).state, "lost");
   assert.equal((await finished(jobs, jobs.run(sb, "dies").id)).state, "failed");
   assert.equal((await finished(jobs, jobs.run(sb, "near").id)).state, "failed", "an engine's own connection error is its failure");
+});
+
+// A Docker client line at the head of a long log is the same lost exec: the head is read as well as the 64 KB tail, so the run is
+// resumed rather than left failed with a line nothing quotes.
+test("a No such exec instance line in the log's head, outside the tail, still ends the run lost", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "running", Memory: 0 }));
+  const v = await finished(jobs, jobs.run(sb, "daemonHead").id);
+  assert.equal(v.state, "lost");
+  assert.ok(statSync(v.log).size > 256 * 1024, "the log is longer than the head window");
+  assert.match(readFileSync(v.log, "utf8"), /No such exec instance: 4a4766e2/, "the line is in the log's head");
+  assert.doesNotMatch(logTail(v.log), /No such exec instance/, "the line is outside the 64 KB tail");
+});
+
+// An engine SIGKILLed inside its box writes no stderr line: exit 137 (128 + SIGKILL) is a sandbox kill on its own, so the record names
+// the kill and the container's configured limit instead of dispatch's bare exit code.
+test("a run exiting 137 with no engine stderr ends naming the sandbox kill and the configured limit", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "sigkill").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 137);
+  assert.match(v.final, /^The job failed: the sandbox killed the run's process \(exit 137\) \(the container's configured memory limit is 12 GB\); the run's work is not a verdict on the task/);
+  assert.doesNotMatch(v.final, /^Failed \(exit code 137\)\.?$/, "never the bare exit");
+});
+
+// An engine that returns 128 itself keeps its own error: the kill rule needs the exec's wait EOF for 128, so it is not a sandbox kill.
+test("a plain exit 128 without the exec's WaitPID EOF still ends failed with the engine's own error", async () => {
+  const sb = sandbox();
+  const jobs = inProcess(sb.cfg, {}, undefined, async () => ({ OOMKilled: false, Error: "", Status: "exited", Memory: 12884901888 }));
+  const v = await finished(jobs, jobs.run(sb, "plain128").id);
+  assert.equal(v.state, "failed");
+  assert.equal(v.exit, 128);
+  assert.match(v.final, /The job failed: the engine failed with status 128/);
+  assert.doesNotMatch(v.final, /the sandbox killed the run's process|OOM-killed/);
 });
 
 // What the failure must carry: the run's own last steps (what it was doing when it allocated the burst) and the in-box
