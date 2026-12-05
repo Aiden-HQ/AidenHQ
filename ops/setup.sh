@@ -254,6 +254,14 @@ elif [ "$DRY" = 0 ]; then
   # One run at a time: two would race on the instance, the vault and (cloudflare) the tunnel they make.
   exec 9>/run/lock/aidenhq-setup.lock
   flock -n 9 || die "another ops/setup.sh is running on this host: let it finish, then run this again"
+  # An installed export was never removed, so every pin that changed a lockfile left another full checkout behind: prune
+  # under this run's lock, keeping this tree and root's applied record, so no tree another run executes is removed under it.
+  # The helper comes from the verified tree, never from the user's checkout; an older commit without it leaves its exports.
+  if [ -f "$SRC/ops/lib/kernel-exports.sh" ]; then
+    # shellcheck disable=SC1090,SC1091
+    . "$SRC/ops/lib/kernel-exports.sh"
+    AIDENHQ_SETUP_LOCKED=1 prune_kernel_exports "$SRC"
+  fi
 fi
 
 # The exposure mode (settings.exposure; see the header): how the owner reaches the board. Given (--exposure,

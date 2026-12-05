@@ -28,6 +28,16 @@ checkout="$(cd -P "${AIDENHQ_CHECKOUT:-$src/../..}" && pwd -P)"
 # It lands in root's unit files: checked before anything changes, so a symlinked checkout can't bring config syntax.
 [[ "$checkout" =~ ^/[A-Za-z0-9._/+-]+$ ]] || die "the checkout resolves to $checkout: use a path of letters, digits and . _ / + -"
 
+# The run that installs a version still executes the runner the generation before it installed, so the prune lives on the
+# provisioning path every runner invokes: superseded exports are full checkouts, and left alone they stay in the host
+# inventory forever. Keep the tree this script runs from and root's applied record; an older tree without the helper is left.
+tree="$(cd "$src/../.." && pwd)"
+if [ -f "$tree/ops/lib/kernel-exports.sh" ]; then
+  # shellcheck disable=SC1090,SC1091
+  . "$tree/ops/lib/kernel-exports.sh"
+  AIDENHQ_SETUP_LOCKED="${AIDENHQ_SETUP_LOCKED:-0}" prune_kernel_exports "$tree"
+fi
+
 # The release, read from the host (a derivative names its Ubuntu base in UBUNTU_CODENAME): each has its own pins. Only
 # apt hosts: a dnf, pacman, zypper or apk host is refused before anything changes.
 supported="Ubuntu 22.04 (jammy), 24.04 (noble) or 26.04 (resolute); Debian 12 (bookworm) or 13 (trixie)"

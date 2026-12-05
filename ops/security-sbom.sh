@@ -139,7 +139,8 @@ inst="${AIDENHQ_INSTANCE_DIR:-}"
 # pattern is relative (`./home/**`), never `/home/**`. The homes hold checkouts, task worktrees and tool caches, whose
 # lockfiles and binaries belong to other projects' dependency trees rather than to this host, and no apt upgrade or
 # ops/vm/pins.json clears one: the host target is what the operator remediates. /usr, /opt, /etc and /var/lib/dpkg stay
-# in it. A checkout that should be watched later gets its own target, not a place back in here.
+# in it. A checkout that should be watched later gets its own target, not a place back in here. The kernel exports under
+# /opt/aidenhq/kernel are the product's own copies: the writers prune them, they are not excluded here.
 HOST_EXCLUDES=(
   './home/**' './root/**'
   './proc/**' './sys/**' './dev/**' './run/**' './tmp/**'
