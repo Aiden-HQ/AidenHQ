@@ -8,12 +8,12 @@ const TEXT_CAP = 4096;
 
 /** How long one ingest pass may run before `run` ends it: above the longest legitimate pass (a velocity backfill), below the
  * 39–105 min stretches a hung writer was observed to take. The pool already bounds each SQL statement. */
-export const PASS_DEADLINE_MS = 45 * 60_000;
+const PASS_DEADLINE_MS = 45 * 60_000;
 
 /** A start marker's `status`: a pass is running, not a completed or failed one. Readers leave it out of `last_ok` and of the
  * latest-result check, as they do `gap`, so a pass that is still running neither counts as a good pass nor clears a failure;
  * the pass's own finish row (`status` NULL) is what they read. */
-export const RUNNING_STATUS = "running";
+const RUNNING_STATUS = "running";
 
 export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
   if (s == null) return { text: null, truncated: false };
@@ -224,9 +224,9 @@ export class SourceStore {
    *
    * A pass that runs past `deadlineMs` (45 minutes by default) is ended as failed, with a message naming the source, scope and
    * elapsed time, and the work it started is left to finish or not on its own: the writer's timer re-arms as after any pass, so
-   * one wedged outbound call no longer stops that writer. Before `fn` runs, a start row (`status` 'running',
-   * `error` NULL) is written so a reader can tell a running pass from one that was never scheduled; it is not a good pass or a
-   * failed one, and the finish row below is unchanged. A start row that cannot be written is logged and does not stop the pass.
+   * one wedged outbound call no longer stops that writer. Before `fn` runs, a start row (`status` 'running', `error` NULL) is
+   * written so a reader can tell a running pass from one that was never scheduled; it is not a good pass or a failed one, and
+   * the finish row below is unchanged. A start row that cannot be written is logged and does not stop the pass.
    */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null; deadlineMs?: number } = {}): Promise<number> {
     const started = new Date();

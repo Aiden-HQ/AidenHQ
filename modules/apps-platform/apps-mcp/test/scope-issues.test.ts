@@ -105,6 +105,38 @@ it("a real failure, then a gap: the gap neither clears it nor refreshes the last
   expect(lastOk).toBeLessThan(Date.now() - 9 * H);
 });
 
+it("a running start row is not a pass: a scope failing every pass then starting one still reads failing with its older last_ok", async () => {
+  const { run, deps } = await setup();
+  // Failed every pass for over a day, then a new pass started (its start row) and is still running: neither list may treat that
+  // start as a good pass, and both reads must keep the failure and the last good pass from before it.
+  await run("org:dead", 40, { total: 5, fetched: 5 });
+  await run("org:dead", 30, { error: "boom" });
+  await run("org:dead", 20, { error: "boom" });
+  await run("org:dead", 1, { status: "running" });
+  const [row] = await sourceHealth(deps);
+  expect(row).toEqual({ source: "github", last_ok: expect.any(Date), failing: true });
+  // `last_ok` is the good pass 40 hours ago, not the start row an hour ago.
+  expect(new Date(row!.last_ok as Date).getTime()).toBeLessThan(Date.now() - 39 * H);
+  expect((await scopeIssues(deps)).failing.map((r) => r.scope)).toEqual(["org:dead"]);
+
+  // A source whose newest row is a running start, after two failed passes: still failing, and no good pass at all.
+  await run("org:new", 30, { source: "docs", error: "boom" });
+  await run("org:new", 20, { source: "docs", error: "boom" });
+  await run("org:new", 1, { source: "docs", status: "running" });
+  expect(await sourceHealth(deps)).toContainEqual({ source: "docs", last_ok: null, failing: true });
+  expect((await scopeIssues(deps)).failing.map((r) => r.scope).sort()).toEqual(["org:dead", "org:new"]);
+
+  // A running start with no finished pass before it is not a pass: the scope is in neither list and the source drops out.
+  await run("org:only-running", 1, { source: "run_only", status: "running" });
+  expect(await sourceHealth(deps)).not.toContainEqual(expect.objectContaining({ source: "run_only" }));
+
+  // Two short finished passes, then a running start: still the same last two finished passes, so still short.
+  await run("org:short", 30, { total: 10, fetched: 8 });
+  await run("org:short", 20, { total: 10, fetched: 8 });
+  await run("org:short", 1, { status: "running" });
+  expect((await scopeIssues(deps)).short.map((r) => r.scope)).toEqual(["org:short"]);
+});
+
 it("a gap is never the scope's last good pass: failures after a good pass still count through a later gap", async () => {
   const { run, deps } = await setup();
   // Good pass, two failures, then a gap: the gap is not the last good pass, so the streak still counts from the good one.

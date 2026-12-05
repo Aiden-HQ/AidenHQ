@@ -75,6 +75,9 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   whose only rows are gap markers (a feed with no warehouse source of its own) is not reported at all. A scope left behind by a
   rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
   last good pass, so one failure with nothing after it is not "every pass has failed".
+  A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
+  the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
+  its pass runs. Neither leaves a gap row in `last_ok` either.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
   inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two
