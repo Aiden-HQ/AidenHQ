@@ -52,6 +52,9 @@ const MERGE_WINDOW = 30 * DAY;
 
 type Park = { task: string; agent: string; from_status: string };
 const PARK_DDL = `CREATE TABLE IF NOT EXISTS wait_parks (task TEXT PRIMARY KEY, agent TEXT NOT NULL, from_status TEXT NOT NULL, at INTEGER NOT NULL)`;
+// A Fleet Steward hold on another agent's task: its release, and a row that keeps the hold off every path that would end it early
+// (an unrelated dependency closing, its own queued comments and timers) until `until` or a person releases it.
+const HOLD_DDL = `CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)`;
 type AgentRow = { id: string; companyId?: string; status?: string; lifecycleHolds?: string[]; reportsTo?: string | null };
 type ParkedIssue = { id: string; status?: string; assigneeAgentId?: string | null; assigneeUserId?: string | null; companyId?: string; activeRecoveryAction?: { id: string; cause?: string; status?: string; ownerType?: string } | null; executionState?: { status?: string; currentParticipant?: { type?: string; agentId?: string } | null } | null; monitorNextCheckAt?: string | null };
 /** Whether an `in_review` issue is one the pinned sweep re-blocks (a pending agent execution-review participant). Only that shape is parked: the finish gate's own `in_review`, or one carrying its monitor, must stay. */
@@ -69,10 +72,15 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   now?: () => number; log?: Log;
 }) {
   db.exec(PARK_DDL);
+  db.exec(HOLD_DDL);
   const q = (sql: string) => db.prepare(sql);
   /** Whether a task's own wait is armed: an open `wait:` wake (the one definition of "settled wait" here). */
-  const armed = (task: string) => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%'").get(task));
+  const armed = (task: string) => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND state = 'open' AND (key LIKE 'wait:%' OR key LIKE 'hold:%')").get(task));
   const parkOf = (task: string) => q("SELECT task, agent, from_status FROM wait_parks WHERE task = ?").get(task) as Park | undefined;
+  /** The hold recorded on a task (another agent's, by the Fleet Steward): no path but its release (or a person) ends it. */
+  const holdOf = (task: string) => q("SELECT agent, until FROM wait_holds WHERE task = ?").get(task) as { agent: string; until: number } | undefined;
+  /** When the task's hold was placed: a status fact older than it is what happened before the hold, not a person releasing it. */
+  const heldFrom = (task: string) => (q("SELECT at FROM wait_holds WHERE task = ?").get(task) as { at: number } | undefined)?.at ?? now();
   const remember = (task: string, agent: string, from: string) => q("INSERT INTO wait_parks (task, agent, from_status, at) VALUES (?, ?, ?, ?) ON CONFLICT(task) DO UPDATE SET agent = excluded.agent, from_status = excluded.from_status, at = excluded.at").run(task, agent, from, now());
   const forget = (task: string) => q("DELETE FROM wait_parks WHERE task = ?").run(task);
   /** Where an adopted park goes back to: the newest status recorded before the park, skipping the park's own `to: backlog` fact. */
@@ -154,6 +162,30 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     // Who holds the task now, not when it was parked (the row's agent answers when the control plane reports no assignee).
     const agent = i.assigneeAgentId || p?.agent || "";
     const company = String(i.companyId ?? "");
+    // A hold (another agent's task, by the Fleet Steward) parks and, on a restore, re-parks: only its own release (its wake taken)
+    // or a person moving it out of backlog ends it, never a dependency, a comment or a status another path wrote.
+    const hold = holdOf(task);
+    if (hold) {
+      const w = q("SELECT state, until FROM wakes WHERE task = ? AND key LIKE 'hold:%' ORDER BY at DESC LIMIT 1").get(task) as { state: string; until: number | null } | undefined;
+      // Its own wake is the release (taken by a dispatcher, or due); so is a person moving it out of backlog after the hold went on
+      // (a status fact newer than the hold's row: a move that predates it, like the unblock that landed while the hold was placed,
+      // is not). A `todo`/`in_progress` with no row at all was never parked by the hold, so a later move is the board's own.
+      const moved = Date.parse(lastStatus(task)?.at ?? "");
+      const released = !w || w.state === "claimed" || (w.state === "open" && w.until !== null && w.until <= now())
+        || (status === "todo" || status === "in_progress") && Number.isFinite(moved) && moved > heldFrom(task);
+      // Over: its row goes and this pass settles the task as any wait's end does.
+      if (released) {
+        q("DELETE FROM wait_holds WHERE task = ?").run(task);
+        // A person's move (a `todo`/`in_progress` the board wrote under the hold) is the release: its park row goes with it and the
+        // task is left where they put it; the hold's own end resumes it through the wait's close.
+        if (p && (status === "todo" || status === "in_progress")) { forget(task); return undefined; }
+      }
+      else {
+        if (PARKABLE.has(status) || reviewParkable(i)) return (await park(task, agent, status === "todo" ? p?.from_status : undefined)) ? "parked" : undefined;
+        if (p && status === "backlog") return "parked";
+        return undefined;
+      }
+    }
     if (status === "blocked") {
       // A park row for a task Paperclip already blocked, or a task with no row whose wait is armed, is this loop's own work: release the hold once, then settle it. A hold on a task with neither is the board's.
       if (!p && !armed(task)) return undefined;
@@ -338,8 +370,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         if (wakes.mirror(task)?.status === "backlog" && armed(task) && parkOf(task)) continue;
         const did = await inLane(task, async () => {
           const i = await issue(task);
-          // Only a 404 or a closed task drops the row: an unread issue would strand a parked task with nothing to restore it.
-          if (i === null || (i && CLOSED.has(String(i.status)))) { forget(task); return undefined; }
+          // Only a 404 or a closed task drops the row: an unread issue would strand a parked task with nothing to restore it. A
+          // closed task's hold goes with it: reopened, it is the board's again, not the old hold's to keep out of a wake.
+          if (i === null || (i && CLOSED.has(String(i.status)))) { forget(task); q("DELETE FROM wait_holds WHERE task = ?").run(task); return undefined; }
           if (!i) return undefined;
           return reconcileOne(i, parkOf(task));
         });
@@ -397,6 +430,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       if (asked && (who !== "owner" || !question)) throw fail(400, "bad_request", "asked: true goes with for: owner and the question that was asked");
       // The task that waits: the job's own, a named open task its agent holds, or (the Fleet Steward) any named open agent task. A failed read is a 503 to retry, never a refusal.
       let task = job.task;
+      // A hold is the Steward's wait on another agent's task (a `hold: true` wait named with `task`); its own task waits as any other.
+      let hold = false;
       // Whose wake resumes it: the named task's own agent, so a hold on another agent's task ends by starting that agent's run, as an own-task hold does.
       let agent = job.agent;
       if (b.task !== undefined) {
@@ -410,6 +445,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         if (!own && !settlerHolds) throw fail(409, "refused", "a wait is recorded on this job's own task, another open task assigned to you, or any open agent task when you hold the fleet-settle role");
         task = String(named!.id);
         agent = String(named!.assigneeAgentId || job.agent);
+        hold = settlerHolds && task !== job.task;
       }
       const caller = { ...job, task, agent };
       const t = now();
@@ -449,9 +485,11 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           };
         }
         if (deadlineError) throw deadlineError;
-        // A hold on another agent's task is the one wait it has: a hold would replace its own wait and resume it before what that wait names.
-        if (caller.task !== job.task) {
-          const held = q("SELECT key FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL AND key LIKE 'wait:%' LIMIT 1").get(caller.task) as { key: string } | undefined;
+        // A hold is the wait it places: on another agent's task it would replace the task's own wait and resume it before what that
+        // wait names, so the task's own wait (or an earlier hold) stands. A named-task wait that is not a hold (a decision asked
+        // about another task) keeps its old behaviour and is replaced.
+        if (hold) {
+          const held = q("SELECT key FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL AND key LIKE 'wait:%' AND cause NOT LIKE 'hold:%' LIMIT 1").get(caller.task) as { key: string } | undefined;
           if (held) throw fail(409, "conflict", "this task already waits on its own release; its holder's wait stands, so nothing was held: release it (task_route, or its comment) before placing a hold");
         }
         const to = r?.to ?? (who === "owner" ? "owner" : "delegator");
@@ -462,13 +500,19 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
           if (askedOf) escalate!.record(caller.task, askedOf, t);
           // A wait the kernel didn't ask leaves no ask for the gate: an earlier marker would pair with this wait's question and hold the task.
           else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
-          // A hold on another agent's task parks it: its queued wakes would otherwise start a job that ends the hold before the release it names.
-          if (caller.task !== job.task) wakes.parked(caller.task, "the Fleet Steward holds the task until its release");
           // A replacement can arrive in the same millisecond: give its fact and wake their own id (the suffix also makes the wake replace the old one) or both drop as duplicates.
           let n = 0;
           while (facts && !facts.record({ type: "work.waiting", subject: `wait:${caller.task}`, version: `wait@${t}${n ? `:${n}` : ""}`, at: iso(t), actor: `agent:${caller.key}`, task: caller.task, data: { reason: who ? (to === "owner" ? "owner_wait" : "delegator_wait") : "agent_wait", note: reason, until: iso(until), ...(r?.agent && to !== "owner" ? { agent: r.agent } : {}), ...(on ? { on } : {}), ...(question ? { question } : {}), ...(detail ? { detail } : {}), ...(b.handoff === true ? { handoff: true } : {}) } })) n++;
-          // The episode is in the wake key too, or two replacements with the same `until` collapse into one.
-          wakes.open({ key: `wait:${caller.task}:${until}:${t}${n ? `:${n}` : ""}`, task: caller.task, agent: caller.agent, cause: `wait: ${reason}`.slice(0, 200), at: until, replaces: `wait:${caller.task}:`, author: `agent:${caller.key}` });
+          // The episode is in the wake key too, or two replacements with the same `until` collapse into one. A hold's row is kept
+          // out of the `wait:` prefix: it is the one wake nothing else (a comment, a dependency, a re-park) may replace.
+          const key = `${hold ? "hold" : "wait"}:${caller.task}:${until}:${t}${n ? `:${n}` : ""}`;
+          wakes.open({ key, task: caller.task, agent: caller.agent, cause: `${hold ? "hold" : "wait"}: ${reason}`.slice(0, 200), at: until, ...(hold ? {} : { replaces: `wait:${caller.task}:` }), author: `agent:${caller.key}` });
+          // A hold parks another agent's task: its queued wakes would otherwise start a job that ends the hold before the release it
+          // names. A wake that falls after the release (a timed reminder) is kept, since it cannot end the hold early.
+          if (hold) {
+            wakes.parked(caller.task, "the Fleet Steward holds the task until its release", { after: until, except: key });
+            q("INSERT INTO wait_holds (task, agent, until, at) VALUES (?, ?, ?, ?) ON CONFLICT(task) DO UPDATE SET agent = excluded.agent, until = excluded.until, at = excluded.at").run(caller.task, caller.agent, until, t);
+          }
         });
         // The wait is durable; park the issue at once so the recovery sweep (next tick: 60-90 s) never reads it as stranded. A failed write is logged and retried next settle pass, never a reason to fail the wait.
         freshAgents();
