@@ -356,7 +356,7 @@ experiments ([design/settings-changes.md](design/settings-changes.md), Routing t
 1. `scripts/compile.ts` reads `modules/` and the instance and writes `config/paperclip.yaml` (company, agents,
    routines, labels, MCP servers), `config/apps.modules.yaml`, `compose.modules.yaml`, `config/modules.json` (the
    catalog) and `config/computers.json`. These are generated: edit the module or instance instead.
-2. `docker compose up -d --build --remove-orphans` starts the services (`COMPOSE_FILE=compose.yaml:compose.modules.yaml`).
+2. `node scripts/service-base.ts` builds the node services' shared runtime image (`services/service-base`, the `FROM` of every service Dockerfile that declares `ARG BASE=aidenhq/service-base`) when this host lacks it; the apply does it before the service builds. `docker compose up -d --build --remove-orphans` starts the services (`COMPOSE_FILE=compose.yaml:compose.modules.yaml`).
 3. `scripts/paperclip-setup.ts` applies the Paperclip config idempotently and writes `config/grants/grants.json`.
 
 `ops/apply-config.sh` runs all of it (see [operations.md](operations.md)).

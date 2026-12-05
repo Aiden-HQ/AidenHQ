@@ -976,6 +976,7 @@ buildImages() {
   model="${1:-}"
   if [ -z "$model" ] && ! model="$(COMPOSE_FILE="$build_files" docker compose config --format json)"; then
     echo "images: compose config unreadable: building every service"; rm -rf "$stamps"
+    node scripts/service-base.ts >/dev/null || return
     env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build; return
   fi
   while IFS='|' read -r svc image paths refs entry; do
@@ -1016,15 +1017,10 @@ buildImages() {
   if [ "${#todo[@]}" = 0 ]; then echo "images: inputs unchanged since each last built: skipped"; return 0; fi
   echo "images: building ${#todo[@]} of ${#order[@]}: ${todo[*]}"
   mkdir -p "$stamps"; for svc in "${todo[@]}"; do rm -f "$stamps/$svc"; done
-  # A service on the shared runtime image gets its tag as the BASE build arg (scripts/service-base.ts, named by content): the base builds
-  # first when this host lacks that tag, since compose starts every service's build at once. Its tag is in each service's build config, so
-  # a changed base rebuilds them.
+  # A service on the shared runtime image names its tag in its build config (scripts/service-base.ts), so a changed base rebuilds it; the
+  # base builds first when this host lacks that tag, since compose starts every service's build at once.
   for svc in "${todo[@]}"; do
-    ref="$(jq -r --arg s "$svc" '.services[$s].build.args.BASE // empty | select(startswith("aidenhq/service-base:"))' <<< "$model")"
-    if [ -n "$ref" ] && ! docker image inspect "$ref" >/dev/null 2>&1; then
-      echo "images: building the service base $ref"
-      env BUILDX_NO_DEFAULT_ATTESTATIONS=1 docker build --quiet -t "$ref" services/service-base >/dev/null || return
-    fi
+    if jq -e --arg s "$svc" '.services[$s].build.args.BASE // "" | startswith("aidenhq/service-base:")' <<< "$model" >/dev/null; then node scripts/service-base.ts >/dev/null || return; break; fi
   done
   env BUILDX_NO_DEFAULT_ATTESTATIONS=1 COMPOSE_FILE="$build_files" docker compose build "${todo[@]}" || return
   for svc in "${todo[@]}"; do printf '%s %s\n' "${hash[$svc]}" "$(docker image inspect -f '{{.Id}}' "${img[$svc]}")" > "$stamps/$svc"; done

@@ -108,5 +108,5 @@ docker compose --env-file "$env_file" -f compose.yaml config --quiet
 echo "Done. Next:"
 echo "  1. set AIDENHQ_INSTANCE_DIR in $env_file (your instance repo checkout)"
 echo "  2. node scripts/compile.ts"
-echo "  3. docker compose up -d --build"
+echo "  3. node scripts/service-base.ts && docker compose up -d --build"
 echo "  4. node scripts/paperclip-setup.ts   (or ops/apply-config.sh)"
