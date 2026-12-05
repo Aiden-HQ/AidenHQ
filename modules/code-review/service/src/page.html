@@ -576,13 +576,13 @@
     if (have && have.sig === g.sig && have.loading) return void xp.replaceChildren(t("div", "soft", "Reading the findings…"));
     if (have && have.sig === g.sig) { fillPanel(g, xp, have); if (Date.now() - have.at < 30000) return; }
     if (!(have && have.sig === g.sig)) xp.replaceChildren(t("div", "soft", "Reading the findings…"));
-    const heldRun = (ov.needs ?? []).find((n) => n.kind === "held" && n.repo === g.repo && n.number === g.number)?.run;
-    if (!g.done.length && g.cur.some(live) && !heldRun) return fillPanel(g, xp, { sig: g.sig, at: Date.now(), items: [], gate: null, reviews: [] });
+    // A new review under way still leaves the earlier head's open findings holding the merge: the Needs you item carries them, so they show here with their Dismiss.
+    const held = (ov.needs ?? []).find((n) => n.kind === "held" && n.repo === g.repo && n.number === g.number);
+    if (!g.done.length && g.cur.some(live)) return fillPanel(g, xp, { sig: g.sig, at: Date.now(), items: [], gate: held ? { verdict: "wait", reasons: [], open: held.findings, tier: null } : null, reviews: [] });
     const token = {};
     if (!have || have.sig !== g.sig) details.set(g.key, { sig: g.sig, token, loading: true, at: Date.now(), items: [], gate: null, reviews: [] }); else details.set(g.key, { ...have, token });
     try {
-      // A new review under way still leaves the earlier head's open findings holding the merge: they are read from the run the page says holds it.
-      const picked = g.done.length ? g.done : heldRun ? [{ id: heldRun }] : [g.newest], got = await Promise.all(picked.map((r) => tool("code_review_run_detail", { id: r.id })));
+      const picked = g.done.length ? g.done : [g.newest], got = await Promise.all(picked.map((r) => tool("code_review_run_detail", { id: r.id })));
       const merged = new Map();
       for (const d of got) {
         const outcome = new Map(d.findings.map((f) => [f.id, f.outcome]));
