@@ -143,7 +143,7 @@ code review's service and recipe, and the engineer image.
   | `skip` | none | none | 0 |
   | `trivial` | codex, deepseek flash, medium | none | 0 |
   | `standard` | codex, deepseek flash, medium | codex-native, Sol 6.2, low | 1 |
-  | `sensitive` | codex-native Sol 6.2 medium; claude-code Sonnet 5.5 medium | codex-native, Sol 6.2, low | 2 |
+  | `sensitive` | codex-native Sol 6.2 medium | codex-native, Sol 6.2, low | 2 |
 
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the
