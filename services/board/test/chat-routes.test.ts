@@ -119,7 +119,7 @@ describe("chat routes", () => {
 
 
   it("only teammates take a chat: @Fleet Engineer goes to Aiden with a note, an explicit hidden agent is refused, a mention is plain text", async () => {
-    const created: { assigneeAgentId?: string; description?: string }[] = [];
+    const created: { assigneeAgentId?: string; description?: string; allowDuplicate?: boolean }[] = [];
     const commented: string[] = [];
     const mine: Issue = { ...base, id: "44444444-4444-4444-4444-444444444444", identifier: "WOR-12", title: "My task", description: "", status: "todo", assigneeAgentId: null, assigneeUserId: "me-1" };
     const tpc = { ...pc, createIssue: async (b: { assigneeAgentId?: string; description?: string }) => (created.push(b), { ...chat, id: "55555555-5555-5555-5555-555555555555", identifier: "WOR-13" }), issue: async (ref: string) => [chat, child, mine].find((i) => i.id === ref || i.identifier === ref) ?? Promise.reject(new Error("404")), children: async () => [], addComment: async (id: string) => (commented.push(id), { id: "c9" }) } as unknown as Paperclip;
@@ -138,7 +138,7 @@ describe("chat routes", () => {
       });
     try {
       expect((await post("/api/chats", { text: "@Fleet Engineer do X" })).status).toBe(200);
-      expect(created[0]).toMatchObject({ assigneeAgentId: "cos", description: expect.stringContaining("(No agent called @Fleet; sent to Aiden.)") });
+      expect(created[0]).toMatchObject({ assigneeAgentId: "cos", allowDuplicate: true, description: expect.stringContaining("(No agent called @Fleet; sent to Aiden.)") });
       const refused = await post("/api/chats", { text: "do X", agent: "fe" });
       expect(refused.status).toBe(400);
       expect(refused.body.error).toBe("Fleet Engineer works behind Aiden; ask Aiden instead");

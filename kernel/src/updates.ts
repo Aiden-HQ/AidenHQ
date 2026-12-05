@@ -585,6 +585,9 @@ const MOVING = ["review", "owner", "approved", "claimed"];
 const HOUR = 3_600_000;
 /** Checks an Update now gets, the waits between them growing from ASK_WAIT. */
 const ALERT_AFTER = 3, ASK_TRIES = 3, ASK_WAIT = 2 * 60_000;
+/** A filing that failed on the way (the control plane restarting) is tried again by the poll after FILE_WAIT, doubling each time;
+ * the owner hears of it only once FILE_TELL tries in a row failed. */
+const FILE_WAIT = 5_000, FILE_TELL = 4;
 const MOVED_TRIES = 3;
 
 /** The kernel's half: runs the check, files the prepared release as a kernel.apply, follows that record to its end and tells the owner each event once. */
@@ -606,7 +609,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS update_notices (id TEXT PRIMARY KEY, at TEXT NOT NULL)");
   const d = { dir, board, generations };
-  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0, seen = "", again = false;
+  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0, seen = "", again = false, fileFails = 0, fileRetry = 0;
 
   async function follow(s: State) {
     const f = s.flight!;
@@ -689,16 +692,18 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       const s = readState(dir);
       if (s.ready && !s.flight) {
         const r = s.ready;
+        if (r.sha !== seen) fileFails = 0;
         seen = r.sha;
         try {
           s.flight = { ...r, ...(await file(r)) };
           delete s.ready;
           log("release filed", { release: r.release, record: s.flight.record });
         } catch (e) {
-          // Refused (planner rules, the grant): dropped, never re-prepared; anything else is filed again next pass.
+          // Refused (planner rules, the grant): dropped, never re-prepared; anything else is filed again soon (poll).
           const status = (e as { status?: number }).status;
           const refused = status === 403 || status === 404 || status === 422;
-          event(s, `notfiled:${r.release}`, `AidenHQ ${r.release} couldn't be filed${refused ? "" : " yet"}: ${plain((e as Error).message, 300)}. Nothing changed.`);
+          if (!refused) fileRetry = now() + FILE_WAIT * 2 ** fileFails++;
+          if (refused || fileFails === FILE_TELL) event(s, `notfiled:${r.release}`, `AidenHQ ${r.release} couldn't be filed${refused ? "" : " yet"}: ${plain((e as Error).message, 300)}. Nothing changed.`);
           if (refused) { delete s.ready; s.failed = [...new Set([...(s.failed ?? []), r.release])]; }
           log("release not filed", { release: r.release, err: (e as Error).message.slice(0, 300) });
         }
@@ -716,11 +721,10 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       return (running ??= (async () => { try { do { again = false; await pass(); } while (asked || again); } finally { running = null; } })());
     },
     /** A pass now when there is something to do: a release prepared outside this process (the host's own check) waits to be
-     * filed, or the flight's record has ended (in this kernel or the one it replaced). A ready release that failed to file
-     * waits for the regular pass. */
+     * filed (again, once its retry is due and no pass is running, when it failed to file), or the flight's record has ended (in this kernel or the one it replaced). */
     async poll(): Promise<void> {
       const s = readState(dir);
-      const fresh = !!s.ready && !s.flight && s.ready.sha !== seen;
+      const fresh = !!s.ready && !s.flight && (s.ready.sha !== seen || (fileFails > 0 && !running && now() >= fileRetry));
       const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
       // A pass already running (an hourly check) may be past filing and following: it runs once more.
       if (fresh || ended) { again = true; await this.tick(); }
@@ -746,7 +750,9 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     requestNow(release: string, by: string): string {
       const s = readState(dir);
       if (!s.available || s.available.name !== release) throw new Error("that release isn't the one available any more; reload the page");
-      asked = { release, by };
+      // Already prepared (the host's own check): the ask is met, so the pass files it now instead of running a check first.
+      if (s.ready?.release === release && !s.flight) again = true;
+      else asked = { release, by };
       this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
       return `Filing ${release} now. ${s.auto ? "The AI reviewer checks it" : "It installs on your approval (its card)"}; the board and this page restart while it installs, and you'll get a message when it is done.`;
     },
