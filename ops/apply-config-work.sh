@@ -213,11 +213,21 @@ main() {
   local baseline="$GEN_DIR/apply-$n.baseline" staged=0 why=""
   : > "$baseline"
   # 1. Validate the whole generation before anything restarts (a product that predates staging compiles in place, as before).
+  local dump_pid="" dumped_warehouse=0
   if grep -q AIDENHQ_COMPILE_STAGE scripts/compile.ts; then
     staged=1
+    # A product move's warehouse dump (the copy its migrations stand behind) runs beside validate's pulls and builds, without
+    # the lock's descriptor; it has finished, or refused the generation, before anything stops, migrates or is recreated.
+    if [ "$before" != "$product" ]; then ops/warehouse-dump.sh 9>&- & dump_pid=$!; fi
     validate || refuseGeneration
   fi
   lap validate
+  if [ -n "$dump_pid" ]; then
+    local drc=0; wait "$dump_pid" || drc=$?; dump_pid=""
+    [ "$drc" = 0 ] || { why="the warehouse dump failed (exit $drc)"; refuseGeneration; }
+    dumped_warehouse=1
+    lap dump
+  fi
   # Before anything stops: the claimed records of the modules this apply removes or replaces are settled through their
   # executors' status while they still run, and their open records cancelled (spec §5.7.1 step 4; kernel/src/reconcile.ts).
   if [ "$staged" = 1 ] && [ -f kernel/src/reconcile.ts ]; then
@@ -713,6 +723,8 @@ applyGeneration() {
 # apply's reclaim runs anyway: a refused image build is exactly what left build cache and dangling layers with no reclaim
 # (AidenHQ#2295), and this generation never ran, so nothing here is needed for a rollback.
 refuseGeneration() {
+  # A dump still running beside a refused validate is let finish: the checkout it runs from is about to move back.
+  [ -z "${dump_pid:-}" ] || wait "$dump_pid" 2>/dev/null || true
   genMark "$n" refused "$why" "$log"
   reclaimAfterApply "$n"
   genRecordReclaim "$n"
@@ -798,10 +810,16 @@ stagedComposeFiles() {
 validate() {
   # The health baseline (about 5 s of probes, read-only) runs beside the checks and builds below; both must be done before the switch.
   # Without the apply lock's descriptor (9), so a probe that outlives a refused apply never holds the lock.
-  scripts/healthcheck.sh > "$baseline" 2>&1 9>&- & local hc=$! rc=0
+  scripts/healthcheck.sh > "$baseline" 2>&1 9>&- & local hc=$! rc=0 cimg=""
   validateChecks || rc=$?
   if [ "$rc" != 0 ]; then pkill -P "$hc" 2>/dev/null || true; kill "$hc" 2>/dev/null || true; fi   # a refused apply never waits on probes
   wait "$hc" 2>/dev/null || true
+  # The agent computers' images, pulled and built beside the service images (validateChecks starts them once the staged config is
+  # written); the switch then finds them here.
+  if [ -n "$cimg" ]; then
+    if ! wait "$cimg"; then [ "$rc" != 0 ] || { rc=1; why="an agent computer image failed to pull or build"; }; fi
+    [ "$rc" != 0 ] || lap computer-images-staged
+  fi
   [ "$rc" != 0 ] || echo "health baseline: $(grep -c '^  ok    ' "$baseline" || true) ok, $(grep -c '^  FAIL  ' "$baseline" || true) failing (not counted)"
   return "$rc"
 }
@@ -846,6 +864,7 @@ validateChecks() {
     local inst_args=(); [ -z "$inst_before" ] || inst_args=("$inst" "$inst_before" "$want")
     node scripts/compiler/authority-cli.ts "$before" "$product" "${inst_args[@]}" || { why="the authority diff could not be computed"; return 1; }
   fi
+  ops/computer-images.sh --stage 9>&- & cimg=$!
   # The instance repo's own images, built in a build box before compose pulls anything: a pull of a missing aidenhq-local/*
   # tag would ask a registry for it (compose's pull ignores a service's pull_policy: never).
   local lerr; lerr="$(mktemp)"
@@ -1253,7 +1272,7 @@ switchOver() {
   [ "$pgtuned" = 0 ] || [ "$pgtuned" = 10 ] || switchExit "$pgtuned" "ops/paperclip-pg-tune.sh"
   # The warehouse dump guards a product's migrations: a recreate on the product already running dumps only if an image moved.
   moved=1; [ "$before" != "$product" ] || moved=0
-  AIDENHQ_PRODUCT_MOVED="$moved" ops/compose-recreate.sh # recreate only the services that moved, and stop and remove what this config dropped
+  AIDENHQ_PRODUCT_MOVED="$moved" AIDENHQ_WAREHOUSE_DUMPED="${dumped_warehouse:-0}" ops/compose-recreate.sh # recreate only the services that moved, and stop and remove what this config dropped
   if [ "$pgtuned" = 10 ]; then docker compose restart paperclip; fi
   # The host's own tailnet name keeps Paperclip and the board only; apps are on their own node (compose.yaml apps-edge).
   node scripts/host-serve.ts prune
@@ -1578,7 +1597,7 @@ lap() { echo "apply timing: $1 $(apply_secs "$apply_lap")s"; apply_lap="$(apply_
 # shellcheck disable=SC2034  # read through progress.sh's nameref
 APPLY_PHASES=(
   "instance|3|checking your instance" "product|3|updating AidenHQ's code" "deps|20|installing tooling"
-  "validate|5|checking the configuration" "reconcile|2|checking what changed" "snapshot|5|taking a safety snapshot"
+  "validate|5|checking the configuration" "dump|5|saving a copy of the warehouse" "reconcile|2|checking what changed" "snapshot|5|taking a safety snapshot"
   "compile|10|preparing the services" "computer-images|40|preparing agent computers" "compose|240|downloading and starting the services"
   "setup|90|setting up Aiden and the agents" "units|5|starting background services"
   "prune|5|tidying up" "health|60|waiting for the services to be healthy" "agent-check|20|checking the agents"

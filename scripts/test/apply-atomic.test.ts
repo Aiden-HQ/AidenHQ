@@ -138,12 +138,20 @@ echo "  ok    kernel (10.231.0.1:3130)"
   // With ctrl/block the step waits (blocked) until ctrl/release, then lets later applies through: an apply to kill mid-compose.
   "ops/compose-recreate.sh": `#!/usr/bin/env bash
 touch "$CTRL/switched"
-echo recreate >> "$CALLS"
+echo "recreate dumped=$AIDENHQ_WAREHOUSE_DUMPED" >> "$CALLS"
 # ctrl/fail-compose-once: this generation's switch fails at compose, and the next (the auto-revert's) does not.
 [ -f "$CTRL/fail-compose-once" ] && { rm -f "$CTRL/fail-compose-once"; echo "compose: recreate failed"; exit 1; }
 [ -f "$CTRL/badrevert" ] && { echo "compose: recreate failed in the revert"; exit 1; }
 if [ -f "$CTRL/block" ]; then touch "$CTRL/blocked"; while [ ! -f "$CTRL/release" ]; do sleep 0.1; done; rm -f "$CTRL/block"; fi
 echo "compose: recreated what moved"
+`,
+  // The warehouse dump, beside validate: it ends only once validate's pull has run, so a dump that blocked validate would hang
+  // the apply (bounded), and ctrl/fail-dump fails it.
+  "ops/warehouse-dump.sh": `#!/usr/bin/env bash
+echo "dump start" >> "$CALLS"
+for _ in $(seq 100); do grep -q "compose pull" "$CALLS" && break; sleep 0.1; done
+[ -f "$CTRL/fail-dump" ] && { echo "dump failed" >> "$CALLS"; exit 3; }
+echo "dump end" >> "$CALLS"
 `,
   "ops/paperclip-pg-tune.sh": "#!/usr/bin/env bash\n", // exit 0: nothing changed, no Paperclip restart
   "ops/computer-images.sh": "#!/usr/bin/env bash\n",
@@ -339,6 +347,23 @@ test("a first apply seeds the running pair as the last known good, validates, sw
   const board = YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")).services.board.volumes.find((v) => String(v).endsWith(":/generations:ro"));
   assert.ok(board, "the board mounts the generations mirror");
   assert.match(board, /\/board:\/generations:ro$/, `the mirror's directory, not the file: ${board}`);
+});
+
+test("a product move dumps the warehouse beside validate and recreates only after it; a failed dump refuses before anything stops", async () => {
+  const w = world();
+  w.commitInstance(w.commitProduct("2"));
+  const r = await w.run();
+  assert.equal(r.status, 0, r.out);
+  const calls = w.calls(), at = (s) => calls.indexOf(s);
+  assert.ok(at("dump start") >= 0 && at("dump start") < at("compose pull") && at("compose pull") < at("dump end"), `the dump ran beside validate: ${calls}`);
+  assert.ok(at("dump end") < at("recreate dumped=1"), `nothing is recreated before the dump has finished, and compose takes no second one: ${calls}`);
+  const f = world();
+  writeFileSync(f.d("ctrl/fail-dump"), "");
+  f.commitInstance(f.commitProduct("2"));
+  const bad = await f.run();
+  assert.notEqual(bad.status, 0, bad.out);
+  assert.deepEqual([f.gens().at(-1).health, f.gens().at(-1).reason], ["refused", "the warehouse dump failed (exit 3)"]);
+  assert.ok(!f.calls().includes("recreate"), "nothing was recreated");
 });
 
 // three applies that each failed an image build left ~10 GB of layers and cache with nothing at apply time to
