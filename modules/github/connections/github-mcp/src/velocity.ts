@@ -917,23 +917,17 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         // merged onto one already waiting) would otherwise spend one of MAX_REOPENS on a read that never happened, and a place could reach the
         // limit with no read of its window behind it. Once the limit is truly spent (every one of them a read) the place is left with its verdict.
         const opened = replaying && replayKey ? walk.replay?.[replayKey] : undefined;
-        if (opened?.reopen) {
-          const spent = walk.reopens ?? 0;
-          if (spent >= MAX_REOPENS) {
-            delete walk.replay![replayKey!];
-            if (!Object.keys(walk.replay!).length) delete walk.replay;
-            delete walk.empty;
-            // The place is left through: `done` keeps the baseline (a refused window is not a new baseline to re-count), and the verdict keeps
-            // the gap visible. Only the replay is dropped, so the next pass doesn't read it again.
-            walk.done = true;
-            delete walk.after;
-            note(r, "prs", "refused: the window is still unread after its reopens; left with that verdict");
-            await save(r);
-            break;
-          }
-          walk.reopens = spent + 1;
-          walk.auditAt = iso(now);
-          delete opened.reopen; // this read is the one it counted; a cut replay keeps its page and can't spend it again
+        if (opened?.reopen && (walk.reopens ?? 0) >= MAX_REOPENS) {
+          delete walk.replay![replayKey!];
+          if (!Object.keys(walk.replay!).length) delete walk.replay;
+          delete walk.empty;
+          // The place is left through: `done` keeps the baseline (a refused window is not a new baseline to re-count), and the verdict keeps
+          // the gap visible. Only the replay is dropped, so the next pass doesn't read it again.
+          walk.done = true;
+          delete walk.after;
+          note(r, "prs", "refused: the window is still unread after its reopens; left with that verdict");
+          await save(r);
+          break;
         }
         // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
         // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
@@ -947,8 +941,21 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // must not be taken as one (that marked a baseline done with no PR rows: wallet-playground's shape). Thrown here, it takes the
           // page-failure path below: counted against this page, recorded, replayed after its tries, and never reported as a read window.
           if (!res.data?.repository?.pullRequests) failPage(res.errors);
+          // The page actually read, so a targeted reopen it spends is counted now — after the read, never before it: a rate limit or a
+          // sign-in change throws above with the reopen still owed, and the replay keeps its `done` baseline for the next pass to resume as
+          // the replay it is (never as a first baseline, which would write a change since the walk's start as history).
+          if (opened?.reopen) {
+            walk.reopens = (walk.reopens ?? 0) + 1;
+            walk.auditAt = iso(now);
+            delete opened.reopen; // this read is the one it counted; a cut replay keeps its page and can't spend it again
+          }
         } catch (err) {
-          if (limited(err) || signInChanged(err)) throw err;
+          if (limited(err) || signInChanged(err)) {
+            // A replay stopped before its page read keeps its `done` baseline: the reopen is still owed, so the next pass must resume the
+            // replay (a row updated since the walk's start would land as news), not start a first walk and write it as history.
+            if (replaying) walk.done = true;
+            throw err;
+          }
           note(r, "prs", refusedText(err));
           log?.warn({ repo: r.full, after: walk.after, err: String(err).slice(0, 200) }, "src_github velocity: a pull request page failed");
           // A page-level error names no item, so nothing on it can be skipped and the saved cursor would be retried identically on every

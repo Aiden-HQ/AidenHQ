@@ -3177,3 +3177,27 @@ it("velocity: a PR reopen whose read recorded unread items still waits out its i
   const after = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(after.prs.reopens).toBe(2);
 });
+
+it("velocity: a targeted reopen a rate limit stops before its page is read stays owed, baseline intact", async () => {
+  const { store, tables, scopes } = fake();
+  // The reopen must not be spent (nor the place left as a first baseline) when the pass is refused before the page reads: the counter still
+  // counts, `done` stays true, and the queued replay is still marked a reopen for the next pass to read as the replay it is.
+  const old = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prsReopenRev: 2,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ limitOn: (q: string) => q.includes("pullRequests(first:"),
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }) });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens ?? 0).toBe(0); // no page read, so nothing spent
+  expect(s.prs.done).toBe(true); // the baseline is still complete, not a first walk part-way
+  expect(s.prs.replay?.["page:start"]?.reopen).toBe(true); // still owed
+  expect(tables.get("pr_stat")?.get("o/a/69")).toBeUndefined();
+  expect(pass).toMatchObject({ finished: false }); // a rate limit leaves the pass unfinished
+});
