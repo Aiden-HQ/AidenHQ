@@ -83,8 +83,9 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   wedged outbound call. Work the timed-out pass still has running is fenced: its later warehouse queries and connections are
   refused, so it cannot write a stale result over the retry that replaced it, and a connection it still held is rolled back and
   destroyed rather than returned to the pool, so the retry cannot inherit its open transaction. The start and finish rows are
-  bounded client-side too, so a warehouse that stops answering them does not keep the writer stopped; a finish row that times out on a pass that
-  succeeded is logged rather than failing that pass.
+  bounded client-side too, and a connection that does not answer one is destroyed rather than returned to the pool, so one wedged
+  connection cannot hold a slot through the whole pass; a finish row that times out on a pass that succeeded is logged rather than
+  failing that pass.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
   inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two

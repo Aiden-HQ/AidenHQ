@@ -19,7 +19,8 @@ test("SourceStore.schedule: a pass past its deadline ends as failed and the writ
   const lines: string[] = [];
   const log = { info: (_f: object, m: string) => void lines.push(m), warn: (_f: object, m: string) => void lines.push(m) };
   const written: { text: string; values: unknown[] }[] = [];
-  const fake = (query: (text: string, values: unknown[]) => Promise<unknown>) => new SourceStore("src_x", { query } as never);
+  const fake = (query: (text: string, values: unknown[]) => Promise<unknown>) =>
+    new SourceStore("src_x", { query, connect: async () => ({ query, release: () => undefined }) } as never);
   const store = fake(async (text, values) => {
     written.push({ text: String(text), values });
     return { rows: [] };

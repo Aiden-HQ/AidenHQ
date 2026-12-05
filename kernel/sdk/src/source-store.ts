@@ -317,12 +317,28 @@ export class SourceStore {
     const pass: Pass = {};
     // A pass run inside another (a module's sub-scope) is abandoned with its parent, but its own rows still land.
     const state: PassRun = { source, scope, abandoned: false, parent: passRuns.getStore() };
-    // This pass's own rows are written outside any context: a pass nested in an abandoned one still records its outcome.
-    const write = (q: string, v: unknown[]) => passRuns.exit(() => this.pool.query(q, v));
+    // This pass's own rows are written outside any context: a pass nested in an abandoned one still records its outcome. Each
+    // takes its own client and destroys it when it does not answer: a timed-out `pool.query` would keep the wedged connection
+    // checked out (an unanswered insert can hold a slot for the whole pass, and the scanner's `pool.end()` behind it), where
+    // `release(err)` removes it. A client that answers is released as usual.
+    const write = (q: string, v: unknown[], bound: number) =>
+      passRuns.exit(async () => {
+        const c = await this.pool.connect();
+        let timedOut = false;
+        try {
+          return await withTimeout(c.query(q, v), bound, `ingest_run start row for ${source}/${scope}`);
+        } catch (err) {
+          timedOut = (err as { timedOut?: boolean }).timedOut === true;
+          throw err;
+        } finally {
+          // Destroy a connection that did not answer; return a healthy one to the pool.
+          if (timedOut) c.release(new Error("ingest_run row had no answer"));
+          else c.release();
+        }
+      });
     try {
-      const marker = write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS]);
       // The marker is observation only: a pass whose start row is lost or unanswered still runs and still writes its finish row.
-      await withTimeout(marker, startBound, `ingest_run start row for ${source}/${scope}`).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
+      await write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS], startBound).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
       rows = await passRuns.run(state, () => withDeadline(fn(pass), { ms: deadlineMs, source, scope, started, state }));
       return rows;
     } catch (err) {
@@ -341,7 +357,7 @@ export class SourceStore {
         // statement it accepts. Any other insert error is not the column order's to fix.
         for (const [i, [q, v]] of statements.entries()) {
           try {
-            await withTimeout(write(q, v), FINISH_BOUND_MS, `ingest_run finish row for ${source}/${scope}`);
+            await write(q, v, FINISH_BOUND_MS);
             break;
           } catch (err) {
             if ((err as { code?: string }).code !== "42703" || i === statements.length - 1) throw err;

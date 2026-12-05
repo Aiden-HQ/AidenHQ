@@ -5,7 +5,13 @@ import { SourceStore, type Pass } from "../src/source-store.ts";
 
 // SourceStore.run against a fake pool: what one ingest pass writes to src_meta.ingest_run.
 type Query = { text: string; values: unknown[] };
-const fake = (query: (text: string, values: unknown[]) => Promise<unknown>) => new SourceStore("src_x", { query } as unknown as pg.Pool);
+// The fake pool hands out a client per checkout whose query is the fake's; `released` records what `release` was called with
+// (an error means the connection is destroyed, the way `pg` removes it instead of pooling it).
+const fake = (query: (text: string, values: unknown[]) => Promise<unknown>, released: unknown[] = []) =>
+  new SourceStore("src_x", {
+    query,
+    connect: async () => ({ query, release: (err?: unknown) => void released.push(err) }),
+  } as unknown as pg.Pool);
 const rows = (before: (text: string) => unknown = () => undefined) => {
   const written: Query[] = [];
   const store = fake(async (text, values) => {
@@ -175,22 +181,37 @@ test("run: a pass that rejects after its deadline has already fired cannot crash
   }
 });
 
-test("run: a start row whose warehouse call never answers is abandoned at a client-side bound, so the pass still runs and finishes", async () => {
+test("run: a start row whose warehouse call never answers is abandoned at a client-side bound, its connection destroyed, and the pass still runs and finishes", async () => {
   const written: Query[] = [];
-  const store = fake(async (text, values) => {
-    if (/status/.test(String(text))) return new Promise(() => undefined); // the connection stopped answering
-    written.push({ text: String(text), values });
-    return { rows: [] };
-  });
+  const released: unknown[] = [];
+  // The first client's connection stopped answering: its statement never settles. A later checkout (the finish row) is healthy,
+  // as the pool gives it a different connection once the wedged one is destroyed.
+  let checkouts = 0;
+  const store = new SourceStore("src_x", {
+    query: async () => ({ rows: [] }),
+    connect: async () => {
+      const wedged = checkouts++ === 0;
+      const query = async (text: string, values: unknown[]) => {
+        if (wedged) return new Promise(() => undefined);
+        written.push({ text: String(text), values });
+        return { rows: [] };
+      };
+      return { query, release: (err?: unknown) => void released.push(err) };
+    },
+  } as unknown as pg.Pool);
   const warnings = console.warn; const said: string[] = [];
   console.warn = (...a: unknown[]) => void said.push(a.join(" "));
   try {
+    // The pass's first two writes are its start row on the wedged client; the finish row then takes a healthy one.
     assert.equal(await store.run("src_x", "all", async (p: Pass) => (p.finished = true, 2), { deadlineMs: 40 }), 2);
   } finally {
     console.warn = warnings;
   }
-  assert.equal(written.length, 1, "the pass ran and its finish row was written");
+  assert.equal(written.length, 1, "the finish row was written on a healthy connection");
   assert.deepEqual(pass(written[0]!), { total: null, fetched: null, finished: true, error: null, status: null });
+  assert.equal(released.length, 2);
+  assert.ok(released[0] instanceof Error, "the unanswered start row's connection was destroyed, not returned to the pool");
+  assert.equal(released[1], undefined, "the healthy finish row's connection was returned");
   assert.match(said.join("\n"), /start row not written for src_x\/all: ingest_run start row for src_x\/all had no answer within/);
 });
 
