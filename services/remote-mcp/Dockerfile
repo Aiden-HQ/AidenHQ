@@ -9,8 +9,10 @@ COPY src ./src
 RUN bun run build && rm -rf node_modules && bun install --frozen-lockfile --ignore-scripts --production
 
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-# npm 11.21.2: Node 24.22.3's bundled npm 11.19.1 carries undici and brace-expansion advisories at the paths the scanner reads.
-RUN npm install -g npm@11.21.2 && npm cache clean --force
+# No npm at run time (the service runs node alone): drop the bundled npm, npx and corepack. Node's npm carries advisories in
+# undici, brace-expansion and tar 7.x (fixed only in tar 8, which npm 11 cannot load), and no npm release fixes them.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
 # Debian sid, not bookworm/trixie: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image still carries the zlib one. Node and npm come from the node stage above (as services/computer/images/browser does); this base has no `node` account, so it is re-created.

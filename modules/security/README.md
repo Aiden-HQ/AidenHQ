@@ -76,6 +76,11 @@ still be on disk and nothing removed it. They settle against, in order:
 - the one same-repository `image:` target scanned cleanly this pass (a tag renamed in place), or the replacement `RETIRED_TARGETS` names for a cross-repository rename (used only when it scanned cleanly this pass);
 - no replacement, when none or several qualify: a complete batch that omits the reference proves nothing runs it and no configured image names it (a fleet computer image, a bare `image:sha256:...` id, a tag whose repository had no clean scan).
 
+A target the writer leaves out of scope on purpose (a row with a reason in its fifth column) is not scanned: its present findings retire the same way, with that reason as
+`out_of_scope_reason`. The writer does this for the product's own targets (`repo:product`, the product modules' images and apps, the agent computers) unless compile's
+`config/security-scope.json` says security work may open PRs on the product repo (`kernel/src/security-prs.ts` `takesSecurityPrs`): only the product repo's owner can fix those, and
+every other install gets the fixes by upgrading. The reason starts `product:`.
+
 Exception: if any `image:` row the batch listed failed to scan, the image may be running under another name (the writer keys a container by a configured tag or its own tag, and a bare
 `image:sha256:...` names no repository), so absence is no proof and the target keeps its absent/unverified row until a pass inventories every image it listed. Targets other than
 `image:` (`host`, `repo:*`, `app:*`) are not enumerated completely, so absence keeps their findings present and unverified, with the absence shown as an `ingest_run` error row.

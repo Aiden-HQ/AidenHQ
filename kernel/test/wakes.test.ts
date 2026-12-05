@@ -1072,6 +1072,48 @@ test("an owner's note on a task blocked by an open dependency files no wake; its
   assert.match(w.rows("t1").join("\n"), /^unblocked:t1:b1:done open$/m);
 });
 
+test("a task the Fleet Steward holds (idle.ts's row) is not moved by a dependency closing, and a comment on it waits for the release", async () => {
+  const w = world();
+  const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });
+  w.issue("b1", { status: "in_progress", assigneeAgentId: OTHER });
+  w.issue("t1", { status: "blocked", blockedBy: [b("b1", "in_progress")] });
+  await w.wakes.poll();
+  // idle.ts placed the hold: its row, and the wait wake it records.
+  w.db.prepare("CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)").run();
+  w.db.prepare("INSERT INTO wait_holds (task, agent, until, at) VALUES ('t1', 'steward-id', ?, ?)").run(w.tick() + 3_600_000, w.tick());
+  await w.wakes.schedule("dispatch", { task: "t1", at: w.tick() + 3_600_000, id: "hold", cause: "hold: retest" });
+  w.tick();
+  // The dependency closes while the hold stands: no unblock, no move, no wake.
+  w.issues.t1.blockedBy = [b("b1", "done")];
+  for (let i = 0; i < 3; i++) { w.tick(); await w.wakes.poll(); }
+  assert.equal(w.issues.t1.status, "blocked", "the hold's release ends it, not the dependency");
+  assert.equal(w.rows("t1").filter((x) => x.startsWith("unblocked:")).length, 0);
+  // A comment on it is no run either: the held agent's own wait is the one that starts it.
+  w.comment("t1", "c1");
+  await w.wakes.event({ issueId: "t1" });
+  assert.deepEqual(w.rows("t1").filter((x) => x.startsWith("comment:")), [], "waits for the release");
+  // Its timer, still open: the hold keeps the task out of every other path.
+  assert.deepEqual(w.rows("t1"), ["wake_at:dispatch.hold open"]);
+});
+
+test("reassigning a held task re-points its hold wake to the new holder, so the release starts their run", async () => {
+  const w = world();
+  w.issue("t1", { status: "todo" });
+  w.join(OTHER);
+  await w.wakes.poll();
+  w.db.prepare("CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)").run();
+  const at = w.tick();
+  w.db.prepare("INSERT INTO wait_holds (task, agent, until, at) VALUES ('t1', ?, ?, ?)").run(AGENT, at + 3_600_000, at);
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, until, state) VALUES ('hold:t1:x', 't1', ?, 'hold: retest', ?, ?, 'open')").run(AGENT, at + 3_600_000, at + 3_600_000);
+  // The owner hands it to another agent while the hold stands.
+  Object.assign(w.issues.t1, { assigneeAgentId: OTHER, updatedAt: iso(w.tick()) });
+  await w.wakes.event({ issueId: "t1" });
+  await w.wakes.poll();
+  assert.equal(w.db.prepare("SELECT agent FROM wakes WHERE key = 'hold:t1:x'").get().agent, OTHER, "the release wakes the new holder");
+  assert.equal(w.db.prepare("SELECT agent FROM wait_holds WHERE task = 't1'").get().agent, OTHER, "and the row names them");
+  assert.equal(w.db.prepare("SELECT state FROM wakes WHERE key = 'hold:t1:x'").get().state, "open", "the hold is still the task's one run");
+});
+
 test("a todo task with an open blocker still files the move's wake, so it is never stranded", async () => {
   const w = world();
   const b = (id, status) => ({ id, identifier: `WOR-${id}`, status });

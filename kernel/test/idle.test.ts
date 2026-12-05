@@ -613,6 +613,107 @@ test("an armed wait parks the issue in backlog: outside the pinned sweep's eligi
   assert.equal(w.writes.filter((x) => x.body.status === "backlog").length, 2, "one park, then one re-park after the restore");
 });
 
+test("a fleet-settle caller holds another agent's open task: it parks and resumes like its own; a closed task or a caller without the role is refused", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 61 * MIN).toISOString();
+  // No role on the same task: the pre-existing refusal.
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0" }, { reason: "retest held", until, task: "t1" }), { status: 409 });
+  // Its holder's own wait, or a wake already queued to it, is not overwritten by a hold.
+  w.issues.t3 = { id: "t3", identifier: "T3", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  assert.equal((await w.idle.wait({ agent: AGENT, key: "eng", task: "t3" }, { reason: "PR #12 merges", until: new Date(w.now() + 6 * 60 * MIN).toISOString() })).waiting, true);
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t3" }), { status: 409 });
+  // The role reaches the call and the named task is another agent's, open.
+  const r = await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t1" });
+  assert.deepEqual([r.waiting, r.until], [true, until]);
+  assert.equal(w.issues.t1.status, "backlog", "the held task is parked, not the run's own");
+  assert.equal(w.issues.t0.status, "blocked", "the Steward's own task is left alone");
+  assert.deepEqual(w.parks().filter((x) => x.task === "t1").map((x) => ({ ...x })), [{ task: "t1", agent: AGENT, from_status: "todo" }], "the park row names the held task's assignee");
+  const wake = w.db.prepare("SELECT task, agent, state FROM wakes WHERE key LIKE 'hold:%' AND task = 't1'").get();
+  assert.deepEqual([wake.task, wake.agent, wake.state], ["t1", AGENT, "open"], "the wait's wake resumes the held agent");
+  // It resumes at `until`, exactly as an own-task hold does.
+  w.tick(62 * MIN);
+  assert.deepEqual(w.wakes.claim("dispatch").map((x) => [x.task, x.agent]), [["t1", AGENT]]);
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: ["t1"], resolved: [] });
+  assert.equal(w.issues.t1.status, "in_progress");
+  // A status wake already queued when the hold lands is dropped with it, so it can't start a job that ends the hold early.
+  w.issues.t2 = { ...w.issues.t2, status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  w.wakes.open({ key: "issue:t2:1", task: "t2", agent: AGENT, cause: "status" });
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until: new Date(w.now() + 61 * MIN).toISOString(), task: "t2" });
+  assert.equal(w.issues.t2.status, "backlog");
+  assert.equal(w.db.prepare("SELECT state FROM wakes WHERE key = 'issue:t2:1'").get().state, "dropped");
+  // A closed task is refused for everyone, the Steward included.
+  w.issues.t1.status = "done";
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until: new Date(w.now() + 61 * MIN).toISOString(), task: "t1" }), { status: 409 });
+  assert.equal(w.issues.t1.status, "done", "a closed task is never moved by a hold");
+});
+
+test("a hold parks another agent's task and its own wake restores it: a timer due before the release waits for the restore, not fires early", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  // A timer due under the hold: live, it would start a run that ends the hold before the release it names.
+  w.db.prepare("INSERT INTO wakes (key, task, agent, cause, at, until, state) VALUES ('wake_at:dispatch.check', 't4', ?, 'scheduled: check', ?, ?, 'open')").run(AGENT, w.now() + 10 * MIN, w.now() + 10 * MIN);
+  assert.equal((await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until, task: "t4" })).waiting, true);
+  assert.equal(w.db.prepare("SELECT state FROM wakes WHERE key = 'wake_at:dispatch.check'").get().state, "dropped", "the timer can't end the hold early");
+  assert.deepEqual(await w.idle.settle(), { parked: ["t4"], resumed: [], resolved: [] }, "re-parked off the timer's drop, its hold's wake untouched");
+  assert.equal(w.issues.t4.status, "backlog");
+  // At its release the hold's own wake restores it exactly once.
+  w.tick(21 * MIN);
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t4").map((x) => x.cause.startsWith("hold:")), [true]);
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: ["t4"], resolved: [] });
+  assert.equal(w.issues.t4.status, "in_progress");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+  // A task closed under a hold drops it too: reopened, the board's moves and comments wake its agent as before.
+  assert.equal((await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until: new Date(w.now() + 20 * MIN).toISOString(), task: "t4" })).waiting, true);
+  w.issues.t4 = { ...w.issues.t4, status: "done" };
+  await w.idle.settle();
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "a closed task keeps no hold");
+});
+
+test("a hold whose release run already ended is over: settle does not re-park the task, and a row whose park failed is still settled", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until, task: "t4" });
+  // The release run is claimed and ends before this pass: the wake is `done`, the task back in progress.
+  w.tick(21 * MIN);
+  const [claimed] = w.wakes.claim("dispatch").filter((x) => x.task === "t4");
+  w.db.prepare("UPDATE wakes SET state = 'done', until = NULL WHERE key = ?").run(claimed.key);
+  w.issues.t4 = { ...w.issues.t4, status: "in_progress" };
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] }, "released: not re-parked");
+  assert.equal(w.issues.t4.status, "in_progress");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+  // A park write that failed as the hold landed leaves no park row: the hold's row still selects the task, and its due wake ends
+  // it exactly as any other release.
+  w.issues.t5 = { id: "t5", identifier: "T5", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  w.refusePatch("backlog");
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until: new Date(w.now() + 20 * MIN).toISOString(), task: "t5" });
+  w.refusePatch(undefined);
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_parks WHERE task = 't5'").get().n, 0, "no park row");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't5'").get().n, 1, "the hold row outlives the failed park");
+  assert.deepEqual(await w.idle.settle(), { parked: ["t5"], resumed: [], resolved: [] }, "settled from its hold row, not stranded");
+  assert.equal(w.issues.t5.status, "backlog");
+});
+
+test("a person moving a held task out of backlog ends the hold: its wake goes, and the next settle leaves the task where they put it", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until, task: "t4" });
+  assert.equal(w.issues.t4.status, "backlog");
+  // The owner moves it back to todo while the hold stands: that is the release.
+  w.tick(MIN);
+  w.issues.t4 = { ...w.issues.t4, status: "todo" };
+  w.add("task.status_changed", "task:t4", "t4", { from: "backlog", to: "todo" });
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
+  assert.equal(w.issues.t4.status, "todo", "left where the owner put it");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wakes WHERE task = 't4' AND key LIKE 'hold:%' AND state = 'open'").get().n, 0, "no armed hold wake is left to re-park it");
+  // A second pass changes nothing either.
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
+  assert.equal(w.issues.t4.status, "todo");
+});
+
 test("a wake ends the wait and reconciles the issue exactly once (backlog → in_progress, never todo: no second dispatch)", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 61 * MIN).toISOString();

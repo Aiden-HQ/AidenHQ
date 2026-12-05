@@ -1808,9 +1808,10 @@ const TOOLS: Record<string, Tool> = {
   }),
   task_wait: tool({
     description:
-      "Record that this run's task waits, so it isn't left idle: why, and until when (`until`, ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, then 24 hours unless `until` says otherwise): a PR or issue `{ref: owner/repo#N, until: merged | closed | deployed}` (any close wakes you; `deployed` waits past the merge for the deploy, the product repo only), a commit `{sha, until: merged | deployed}`, or a task closing `{task: <identifier>}`. Anything else (a card, a person) is a timed wait: `until`. A judgement you can't make yourself, even with your handbook, the brief and the advisor, goes to whoever makes it: set `for` to `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions. The answer comes back as a comment that wakes you; the result's `to` says who got it. In a chat with the owner, use notify's form instead (it records this wait itself). End your turn after it. Only touches the current run's task.",
+      "Record that this run's task waits, so it isn't left idle: why, and until when (`until`, ISO time with Z or an offset, at most 7 days ahead) or for what (`on`, then 24 hours unless `until` says otherwise): a PR or issue `{ref: owner/repo#N, until: merged | closed | deployed}` (any close wakes you; `deployed` waits past the merge for the deploy, the product repo only), a commit `{sha, until: merged | deployed}`, or a task closing `{task: <identifier>}`. Anything else (a card, a person) is a timed wait: `until`. A judgement you can't make yourself, even with your handbook, the brief and the advisor, goes to whoever makes it: set `for` to `delegator` (whoever handed you the task) or `owner`, and `question` to the decision with the context, the options and your recommendation. The owner hears it directly only on a task they are talking to you on; otherwise the Fleet Steward settles it from the owner's decisions. The answer comes back as a comment that wakes you; the result's `to` says who got it. In a chat with the owner, use notify's form instead (it records this wait itself). End your turn after a wait on this run's task. `hold` names another open agent task to hold instead, by identifier or id, and only a fleet-settle caller may hold one it does not own: it wakes that task's own agent at the release, not this run's, so it does not settle this run's task -- finish it or arm its next check (`task_wait` on it) after a hold.",
     props: {
       reason: { type: "string", description: "what the task waits on and why, in one line" },
+      hold: { type: "string", description: "fleet-settle only: another open agent task to hold, by identifier or id; it waits and resumes exactly as this run's task would, and a task with no agent assignee is refused" },
       until: { type: "string", description: "ISO 8601 time to resume at, with Z or an offset (2026-11-28T05:00Z), at most 7 days ahead" },
       on: {
         type: "object", additionalProperties: false, description: "what it waits for: exactly one of ref, sha or task (ref and sha with until)",
@@ -1826,10 +1827,11 @@ const TOOLS: Record<string, Tool> = {
     },
     required: ["reason"],
     hint: WRITE,
-    run: async ({ reason, until, on, for: who, question }: Args) => {
+    run: async ({ reason, until, on, for: who, question, hold }: Args) => {
       if (!CURRENT()) throw new Error("no current task");
       if (who && !String(question ?? "").trim()) throw new Error("`for` asks them a `question`: say what you need them to decide");
-      return kernelWait({ reason: String(reason), ...(until ? { until: String(until) } : {}), ...(on ? { on } : {}), ...(who ? { for: String(who), question: String(question) } : {}) });
+      if (hold !== undefined && (who || !String(hold).trim())) throw new Error("`hold` is another task's wait alone: it takes no `for` or `question` (a question waits on the task this run is on)");
+      return kernelWait({ reason: String(reason), ...(until ? { until: String(until) } : {}), ...(on ? { on } : {}), ...(who ? { for: String(who), question: String(question) } : {}), ...(hold ? { task: String(hold) } : {}) });
     },
   }),
   task_finish: tool({

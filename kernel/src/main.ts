@@ -1468,3 +1468,6 @@ drain = () => {
   done();
   setInterval(done, 1000);
 };
+// Once the kernel is fully up: a release the host's own check prepared is filed, and a filed one's ended record followed, within
+// seconds (updates.poll), not at the next pass.
+if (selfHosted) every(() => void updates.poll().catch((e) => log("update pass failed", { err: errText(e) })), 2_000);

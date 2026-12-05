@@ -232,6 +232,20 @@ export function createWakes({ db, owner, post, dispatches, containers = () => ne
   const dropped = (w: { key: string; task: string }, why: string) => fact({ type: "wake.dropped", subject: `wake:${w.key}`, version: "dropped", at: iso(now()), actor: "kernel", task: w.task, data: { why: why.slice(0, 200) } });
   /** A comment a job consumed (its prompt, or its live input, carried it): bound to that job, as admission binds a starter. */
   const covered = (w: { key: string; task: string }, job: string) => fact({ type: "wake.bound", subject: `wake:${w.key}`, version: `bound:${job}`, at: iso(now()), actor: "kernel", task: w.task, data: { job } });
+  /** Whether idle.ts holds this task for the Fleet Steward: its own wake is the one that releases it, never a comment or a dependency. */
+  const onHold = (task: string) => { try { return Boolean(q("SELECT 1 AS x FROM wait_holds WHERE task = ?").get(task)); } catch { return false; } };
+  /**
+   * A held task whose assignee changed: its hold wake and row name the new holder, or the release run would wake the old one,
+   * whom admission refuses (idle.ts's row).
+   */
+  const rehomeHold = (task: string, agent: string) => {
+    if (!agent) return;
+    for (const w of q("SELECT key FROM wakes WHERE task = ? AND key LIKE 'hold:%' AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND agent <> ?").all(task, agent) as { key: string }[]) {
+      q("UPDATE wakes SET agent = ? WHERE key = ?").run(agent, w.key);
+      fact({ type: "wake.rehomed", subject: `wake:${w.key}`, version: "rehomed", at: iso(now()), actor: "kernel", task, data: { agent } });
+    }
+    try { q("UPDATE wait_holds SET agent = ? WHERE task = ?").run(agent, task); } catch { /* ignore: the hold table isn't made yet (a kernel still starting) */ }
+  };
   const blockedKey = (i: Issue) => (i.blockedBy ? i.blockedBy.map((b) => b.id).sort().join(",") : null);
   /** A read's verdict for a blocker id: `listed` or `absent`, the live list at the time it was read. */
   type Verdicts = Record<string, "listed" | "absent">;
@@ -561,6 +575,8 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     const waiting = () => Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND agent = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%'").get(issue.id, agent));
     for (const c of all) {
       if (c.deletedAt || c.authorAgentId === agent || SELF_TAG.test(c.body ?? "")) continue;
+      // A hold is the task's one run to come: a comment wakes nobody until its release (or the held agent's own comment, above).
+      if (onHold(issue.id)) continue;
       // A live job of the agent's (a session, or a run still going) reads only its input, never the thread again: the progress
       // notice is passed to it as input. With no live job the due wait's run re-reads the thread, so the notice can wait there.
       if (WAIT_FOOTER.test(String(c.body ?? "")) && waiting() && !liveJob(issue.id)) continue;
@@ -579,8 +595,10 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
     // by the owner's move to todo: that move must not file a second job beside it).
     // A wait is its agent's: once the task is another agent's (the owner reassigned it) the old wait is over, so it neither holds
     // the new holder's "handed to you" wake back nor wakes the old agent, whom admission would refuse.
-    endOtherWaits(issue, agent);
-    const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND key LIKE 'wait:%' AND agent = ?").get(issue.id, agent));
+    // A Fleet Steward's hold on the task (idle.ts) is not its agent's wait, and the owner's reassignment is theirs: it ends nothing,
+    // but the release starts the new holder's run, so the hold's wake follows the task to them.
+    if (onHold(issue.id)) rehomeHold(issue.id, agent); else endOtherWaits(issue, agent);
+    const armedWait = Boolean(q("SELECT 1 FROM wakes WHERE task = ? AND (state = 'open' OR (state = 'claimed' AND job IS NULL)) AND (key LIKE 'wait:%' OR key LIKE 'hold:%')").get(issue.id));
     // The reopen above files the owner's comment's wake: no second status wake for the move itself. A chat whose comment wake
     // this scan filed is the same case seen from another scan (a concurrent one reopened it): the comment carries the run.
     // A reply already has a wake (another scan filed it while this one read an older cursor): its run is that comment's, not a
@@ -627,6 +645,8 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
    * outside from a task a team route parked with no blockers of its own: only the former is released when its list is empty.
    */
   async function unblock(issue: Issue, agent: string) {
+    // A held task is released by its hold's own wake, never a dependency closing while it stands.
+    if (onHold(issue.id)) return;
     const r = await owner("GET", `/api/issues/${encodeURIComponent(issue.id)}`);
     if (r.status !== 200) throw new Error(`control plane GET issue → ${r.status}`);
     const task = r.json as Issue;
@@ -1060,7 +1080,7 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
       }
       // Every open or blocked task of a polled agent, and every task whose own wait is armed (parked in backlog: a lost comment
       // event would leave an answer unread until the timed wake), from the mirror the lists just refreshed.
-      const waits = new Set((q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%'").all() as { task: string }[]).map((r) => r.task));
+      const waits = new Set((q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND (key LIKE 'wait:%' OR key LIKE 'hold:%')").all() as { task: string }[]).map((r) => r.task));
       const rows = q(`SELECT task, issue FROM task_facts_seen WHERE issue IS NOT NULL AND (status IN ('todo', 'in_progress', 'in_review', 'blocked')${waits.size ? ` OR task IN (${[...waits].map(() => "?").join(",")})` : ""})`).all(...waits) as { task: string; issue: string }[];
       for (const r of rows) {
         if (signal?.aborted) return;
@@ -1357,6 +1377,37 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
           fact({ type: "wake.dropped", subject: `wake:${x.key}`, version: "dropped", at: iso(now()), actor: "kernel", task: w.task, data: { why: "the live session took the answer" } });
         }
         return true;
+      });
+    },
+    /**
+     * A task's queued wakes with no job yet (open, or claimed and unbound) are dropped with their facts: `why` names who does what
+     * they don't. `after` keeps the ones that cannot end a hold early: a timer due past it (a reminder, whose ticker would not arm it
+     * again once its row was dropped), and `except`, the hold's own wake.
+     */
+    parked(task: string, why: string, o: { after?: number; except?: string } = {}) {
+      return inTx(db, "wakes_parked", () => {
+        const rows = q("SELECT key, task, until FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL").all(task) as { key: string; task: string; until: number | null }[];
+        const keep = rows.filter((w) => w.key === o.except || (o.after !== undefined && w.key.startsWith("wake_at:") && w.until !== null && w.until > o.after));
+        const drop = rows.filter((w) => !keep.includes(w));
+        for (const w of drop) {
+          q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ? AND job IS NULL").run(w.key);
+          dropped(w, why);
+        }
+        return drop.map((w) => w.key);
+      });
+    },
+    /**
+     * A person moved a held task out of backlog, so its hold is over: the hold's own wake (open, or claimed with no job) goes with
+     * its fact, or the next settle would read it as an armed wait and park the task again (idle.ts).
+     */
+    release(task: string, why: string) {
+      return inTx(db, "wake_release", () => {
+        const rows = q("SELECT key, task FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL AND key LIKE 'hold:%'").all(task) as { key: string; task: string }[];
+        for (const w of rows) {
+          q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ? AND job IS NULL").run(w.key);
+          dropped(w, why);
+        }
+        return rows.map((w) => w.key);
       });
     },
     /** The owner is waiting on this task (a summons, summon.ts): its wakes are claimed ahead of background work for a day. */

@@ -453,6 +453,11 @@ it("src_security: a retired target carries an out-of-scope reason (never resolve
   sboms["board-back.json"] = { matches: [match("coreutils", "9.1", "CVE-2024-0010", "/usr/bin/ls")] };
   await scanPass(store, deps(`repo:product\trepo2.json\t\t\n${mapped}\tmapped.json\t\t\n${board}\tboard-back.json\t\t`));
   expect(rows.get(`${board}|bash|5.2|CVE-2024-0009`)).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null });
+
+  // A target the writer leaves out of scope on purpose (a reason in the fifth column) is not scanned: its findings retire with that reason.
+  now += 86_400_000;
+  await scanPass(store, deps(`repo:product\t-\t\t\tproduct: fixes arrive by upgrading\n${board}\tboard-back.json\t\t`));
+  expect(rows.get("repo:product|lodash|4.17.20|CVE-2021-23337")).toMatchObject({ present: false, out_of_scope_reason: "product: fixes arrive by upgrading" });
 });
 
 it("src_security: the upgrade backfill re-delivers historical retirements as a change (new seq and a change row)", () => {

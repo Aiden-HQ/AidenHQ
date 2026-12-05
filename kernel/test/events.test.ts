@@ -216,8 +216,50 @@ test("a reader whose grant or scope shrinks stops seeing those items on its next
     // The routine's agent loses its read tool: its run reads nothing, refused before it could reset the reader's cursor.
     (r.grants.agents as any).a1.tools.slack = [];
     assert.equal(await status(() => r.events.range({ task: "t1", agent: "a1", routine: "slack-triage" })), 403);
+    // The new reader would have read nothing in the gap the jump covers, so the re-anchor is quiet: no gap is stamped.
     const info = (await r.events.readers()).find((x) => x.reader === "routine:slack-triage")!;
-    assert.equal(info.gap?.why, "selector or grants changed");
+    assert.equal(info.gap, undefined);
+  } finally { await r.done(); }
+});
+
+test("a re-scope that skips no matching event re-anchors quietly, with no gap", async () => {
+  const r = await rig();
+  try {
+    // The reader registers at the tail, then nothing arrives: the jump to the tail skips nothing.
+    await r.events.log("watcher", "slack");
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", kind: ["message"] };
+    assert.equal((await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!.gap, undefined);
+    // An event past the cursor that the old selector took but the new one does not: it is skipped, but none the new reader would read.
+    await r.post("slack", ev("e1", { kind: "reaction" }));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["zzz"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap, undefined);
+    assert.equal(info.after, 1, "the cursor re-anchors at the tail");
+  } finally { await r.done(); }
+});
+
+test("a re-scope that skips matching events records the gap with the count", async () => {
+  const r = await rig();
+  try {
+    // The reader's last read is the tail at registration; three events that the new selector takes wait after it.
+    await r.events.log("watcher", "slack");
+    await r.post("slack", ev("n1", { kind: "reaction", text: "other" }), ev("h1"), ev("h2"), ev("h3"));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", contains: ["hello"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap?.why, "selector or grants changed: 3 skipped");
+    assert.equal(info.after, 4, "the cursor jumps to the tail");
+  } finally { await r.done(); }
+});
+
+test("a count the scan window cut short records a gap, never a quiet re-anchor", async () => {
+  const r = await rig();
+  try {
+    // More than 50 000 events sit between the cursor and the tail: the waiting scan (50 000 rows) cannot reach the end.
+    await r.events.log("watcher", "slack");
+    for (let i = 0; i < 101; i++) await r.post("slack", ...Array.from({ length: 499 }, (_, k) => ev(`r${i}-${k}`, { kind: "reaction" })));
+    r.subs.watcher!.slack = { connection: "slack", resource: "*", kind: ["message"] };
+    const info = (await r.events.readers()).find((x) => x.reader === "module:watcher:slack")!;
+    assert.equal(info.gap?.why, "selector or grants changed: at least 0 skipped (the scan window stopped before the tail)");
   } finally { await r.done(); }
 });
 

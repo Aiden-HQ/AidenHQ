@@ -124,7 +124,7 @@ export type ApplyHost = {
 /** A failure worth trying again: no answer, a timeout, a 5xx or a 429 (a 4xx is the code host's answer). */
 const transient = (e: unknown) => { const st = (e as { status?: number }).status; return st === undefined || st >= 500 || st === 429; };
 
-export function createApply({ db, codehost, launch, unit, generations, contains, tail, providerRefusal, log = () => {}, pollMs = 5_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
+export function createApply({ db, codehost, launch, unit, generations, contains, tail, providerRefusal, log = () => {}, pollMs = 1_000, retryMs = [5_000, 30_000, 120_000], unitWaitMs = 30 * 60_000 }: ApplyHost & {
   db: DatabaseSync; log?: (msg: string, f?: Record<string, unknown>) => void; pollMs?: number;
   /** The waits between tries of a code host call that failed transiently; `unitWaitMs`: how long systemd may stay unreadable. */
   retryMs?: number[]; unitWaitMs?: number;
