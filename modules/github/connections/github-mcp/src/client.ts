@@ -92,6 +92,17 @@ export class GitHubNeed extends Error {
   }
 }
 
+/** A read retry the client declined because another account signed in while it waited: the retry would go out, and answer, under the
+ *  new account, showing its private data to a caller that asked under the old one. A caller that would otherwise recover (the velocity
+ *  batch split) must stop instead of continuing under the new identity. */
+export class GitHubSignInChanged extends Error {
+  readonly signInChanged = true;
+  constructor(message = "the GitHub sign-in changed before a retry could be sent") {
+    super(message);
+    this.name = "GitHubSignInChanged";
+  }
+}
+
 export function needResult(e: GitHubNeed): { isError: true; content: { type: "text"; text: string }[] } {
   const n = e.need;
   if (n.cause === "unreachable" || n.cause === "rate_limited" || n.cause === "write_busy" || n.cause === "app_broken" || n.cause === "app_refused") {
@@ -302,17 +313,23 @@ export function createAccess(o: {
     throw new GitHubNeed(n, (n.cause === "sso" || n.cause === "restricted") && n.message ? `${needText(n)}. GitHub said: ${n.message}` : undefined);
   }
 
+  /** When `admit` would sleep to before the request can go out: a blocked identity, or a background read's depleted reserve. 0 when it wouldn't wait. */
+  const admissionUntil = (p: Pace, resource: string, background: boolean, feed: boolean): number => {
+    const t = now();
+    const r = p.rates.get(resource);
+    const low = r && r.limit > 0 && r.remaining < (feed ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * reserve) && r.reset > t ? r.reset : 0;
+    const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
+    return until > t ? until : 0;
+  };
+
   /** Waits out a rate-limit refusal (background) or refuses (interactive: a tool can't sleep past its timeout). A background call sleeps on the reserve and on a refusal alike, only where a write can still see its attempt through inside its budget; anything it can't wait out is the same typed need. A read's `deadline` bounds the wait, never the attempt. */
   async function admit(p: Pace, resource: string, background: boolean, deadline?: number, read = false, feed = false): Promise<void> {
     for (;;) {
-      const t = now();
-      const r = p.rates.get(resource);
-      const low = r && r.limit > 0 && r.remaining < (feed ? Math.min(FEED_FLOOR, r.limit * reserve) : r.limit * reserve) && r.reset > t ? r.reset : 0;
-      const until = Math.max(p.blockedUntil > t ? p.blockedUntil : 0, background ? low : 0);
+      const until = admissionUntil(p, resource, background, feed);
       if (!until) return;
       const canWait = read ? deadline === undefined || until <= deadline : fits(deadline, until);
       if (!background || (deadline !== undefined && !canWait)) fail({ cause: "rate_limited", until: new Date(until).toISOString() });
-      await sleep(until - t);
+      await sleep(until - now());
     }
   }
 
@@ -550,9 +567,14 @@ export function createAccess(o: {
     // A read's `deadline` bounds only its rate-limit wait (admit); the attempt has its own timeout, and a read creates nothing, so nothing lands after a caller was told it failed.
     const read = !createsContent(method, path, body);
     await admit(p, resource, background, deadline, read, caller === "feed");
+    // A retry was captured under `since`; if another account signed in while admission waited, the retry would carry the new account's
+    // token and return its private data to the caller who asked under the old one, so it is refused instead of sent.
+    if (since !== undefined && o.auth.signInCount?.() !== since) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry waited to be admitted");
     // The sign-in this request belongs to: a 401 is retried only within it (see `replaced`); a retry keeps the count its first attempt captured, so a sign-in landing between the two isn't mistaken for the same one.
     const signedInAt = as ? undefined : (since ?? o.auth.signInCount?.());
     const t = as ? await appCall(() => as.token(retried)) : await token();
+    // token() may itself wait (a refresh): recheck once more before the request goes out.
+    if (since !== undefined && o.auth.signInCount?.() !== since) throw new GitHubSignInChanged("the GitHub sign-in changed while a retry fetched its token");
     const sentFor = signInScopes();
     // Never a fetch once the write's budget has run out: nothing lands after the caller was told it failed.
     if (!read && deadline !== undefined && !fits(deadline)) noBudget(p);
@@ -581,18 +603,22 @@ export function createAccess(o: {
     if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
       const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
       const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
+      // The next attempt sleeps this backoff and then, inside `attempt`, may still have to wait out a rate limit before it can be sent
+      // (a 5xx can carry depleted rate-limit headers): both waits count against the caller's deadline.
+      const sendAt = Math.max(now() + wait, admissionUntil(p, resource, background, caller === "feed"));
       // A different account signing in during the wait is a new identity: resending would answer the caller who asked under the old
-      // one with the new account's private data (as the 401 path refuses), so this answer stands.
+      // one with the new account's private data (as the 401 path refuses), so the failure is refused as that identity change instead.
       const sameSignIn = signedInAt === undefined || o.auth.signInCount?.() === signedInAt;
       if (!sameSignIn) {
         o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
-      } else if (deadline === undefined || now() + wait + ATTEMPT_TIMEOUT_MS <= deadline) {
+        throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
+      } else if (deadline === undefined || sendAt + ATTEMPT_TIMEOUT_MS <= deadline) {
         o.log?.("github read answered a request-level failure; trying again", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS, wait_ms: wait });
         await sleep(wait);
         // Checked again after the wait: a new sign-in during it is the same identity change as above.
         if (signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
           o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
-          return { status: res.status, body: parsed, headers: res.headers };
+          throw new GitHubSignInChanged(`the GitHub sign-in changed before retrying GitHub GraphQL answered ${res.status}`);
         }
         return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, signedInAt, failures + 1);
       } else {
