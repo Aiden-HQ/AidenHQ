@@ -2,9 +2,15 @@
 
 Every app repo's CI comes from `.github/` here: the workflow on the self-hosted runners (tests, secret scan, image scan) and
 the supply-chain checks (canonical here, in `.github/supply-chain/`; the product's own CI runs these copies).
+
+**Runner rule.** Every job in an app repo runs on `[self-hosted, aidenhq]`; never add a GitHub-hosted runner (`ubuntu-latest`) to a private
+app repo, which is on the free-minute limit. A job that seems to need Docker is rewritten to run without it (the template's
+`image-scan` no-build scan is the model) rather than moved to a hosted runner.
+
 An `apt install pkg=version` needs a line above it saying where the pin is dated from: `# apt-source: debian bookworm` (the
 distro's own pockets) or `# apt-source: https://repo.example/apt stable main` (a repository: url, suite, component); `pins.ts` fails
 without one and prints the line to add.
+
 Apps start from the apps platform's starter (`modules/apps-platform/starter/`).
 
 ## Updating an app repo from the old template
