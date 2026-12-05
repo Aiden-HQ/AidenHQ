@@ -319,8 +319,8 @@ type State = {
 };
 const parseState = (c: string | null): State => { try { return c ? JSON.parse(c) : {}; } catch { return {}; } };
 const baselined = (s: State) => !!(s.prs?.done && s.commits?.through && s.releases?.through && s.deployments?.through);
-/** A page the walk kept for a later replay (a refused PR page, or a commits start page recorded as a hole): rows of that window are missing. */
-const pageGap = (s: State) => !!(s.prs && Object.keys(s.prs.replay ?? {}).length) || !!s.commits?.unread?.["page:start"];
+/** A PR page the walk kept for a later replay: rows of the pull-request window are missing (a commit hole is recorded in `commits`, not here). */
+const prPageGap = (s: State) => !!(s.prs && Object.keys(s.prs.replay ?? {}).length);
 const coverageName = (e: string) => e.toLowerCase();
 
 /** How many times an item that can't be read is tried again before its place moves past it (it stays recorded either way). */
@@ -557,7 +557,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     await put(COVERAGE, {
       repo: r.full, default_branch: r.branch, pushed_at: r.pushed, prs_from: s.prs?.from ?? null, prs_done: !!s.prs?.done, commits_through: s.commits?.through ?? null,
       releases_through: s.releases?.through ?? null, deployments_through: s.deployments?.through ?? null, baselined: base,
-      details_done: !!s.x?.done && !!s.prs?.done && !pageGap(s) && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
+      details_done: !!s.x?.done && !!s.prs?.done && !prPageGap(s) && !Object.keys(s.x.unread ?? {}).length && !Object.keys(s.prs.unread ?? {}).length, runs_through: s.runs?.through ?? null,
     }, false);
   };
   /**
