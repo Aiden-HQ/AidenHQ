@@ -58,7 +58,7 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
     async (a) => {
       if (!lane || !caller) return json({ ok: false, reason: "wakes aren't available here" });
       // A lane agent's wakes are kept under its key (they show in its lane context); any other agent's under its id.
-      const who = Object.values(lane.agents()).find((x) => x.id === caller.id)?.key;
+      const who = Object.values(lane.agents()).find((x) => x.id === caller.id && !x.thread)?.key;
       const owner = who ?? caller.id;
       if (!a.chat === !a.task) return json({ ok: false, reason: "pass exactly one of chat: true or task" });
       // A chat wake is a turn in the caller's own chat with the owner, so only a lane agent has one.
@@ -98,7 +98,7 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
     },
     async () => {
       if (!lane || !caller) return json({ ok: false, reason: "wakes aren't available here" });
-      const who = Object.values(lane.agents()).find((x) => x.id === caller.id)?.key;
+      const who = Object.values(lane.agents()).find((x) => x.id === caller.id && !x.thread)?.key;
       const owner = who ?? caller.id;
       const all = lane.store.pendingWakes(owner);
       const live = new Set((await liveWakes(lane, all)).map((w) => w.id));
@@ -120,13 +120,17 @@ export function buildServer(lane: LaneTools, caller?: Caller): McpServer {
     "chat_send",
     {
       description:
-        "Answer in your fast-lane chat with the owner from a background run: the follow-up to an ask you replied \"on it\" to. Say which ask it answers. Posted as you in your chat task, and on your own Telegram bot if you have one.",
-      inputSchema: z.strictObject({ text: z.string().min(1).max(8000) }),
+        "Answer in your fast-lane chat with the owner from a background run: the follow-up to an ask you replied \"on it\" to. Say which ask it answers. Posted as you in your chat task, and on your own Telegram bot if you have one. With `request` (an app viewer's open ask, named in your task) it answers that person's ask in the app instead.",
+      inputSchema: z.strictObject({ text: z.string().min(1).max(8000), request: z.string().regex(/^req_[0-9a-f]{12}$/).optional() }),
       annotations: { readOnlyHint: false, openWorldHint: true },
     },
     async (a) => {
       if (!lane || !caller) return json({ ok: false, reason: "chat_send isn't available here" });
-      const key = Object.values(lane.agents()).find((x) => x.id === caller.id)?.key ?? "";
+      if (a.request) {
+        const sent = await lane.lane.followUpRequest(caller.id, a.request, a.text);
+        return json(sent.ok ? { ok: true } : { ok: false, reason: sent.reason });
+      }
+      const key = Object.values(lane.agents()).find((x) => x.id === caller.id && !x.thread)?.key ?? "";
       if (!key) return json({ ok: false, reason: "you have no fast-lane chats" });
       // Always the caller's own chat: there is no other to name. The caller's task (its assertion) is the task this answers.
       const sent = await lane.lane.followUp(key, a.text, caller.task);
