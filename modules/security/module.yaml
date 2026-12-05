@@ -15,7 +15,7 @@ contributes:
   warehouse.sources:
     - schema: src_security
       writer: security-scanner
-      about: "src_security.findings (CVE and App Auditor findings in what we run, by target) / changes / zerowire (Cloudflare Zero Wire briefings on critical CVEs)"
+      about: "src_security.findings (CVE and App Auditor findings in what we run, by target; out_of_scope_reason = retired/left the batch, not resolved) / changes / zerowire (Cloudflare Zero Wire briefings on critical CVEs)"
       views:
         - { name: findings, time: ingested_at, project: target, tsv: true, exclude: { column: verdict, value: not-affected } }
         - { name: changes, time: observed_at, project: scope }

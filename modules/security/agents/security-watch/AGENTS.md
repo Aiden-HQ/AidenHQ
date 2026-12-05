@@ -33,11 +33,13 @@ databases and writes the hits to the warehouse (`src_security`).
 - `src_security.findings`: one row per (target, package, version, vuln_id). `target` is `host`, `image:<ref>`,
   `repo:product`, `repo:instance` or `app:<name>`; `tool` is `grype` or `app-auditor` (AppSec's App Auditor audit of an app
   repo). Also `severity`, `fixed_version`, `fix_state`, `finding_id` (stable), `present = false` (the latest scan no longer
-  finds it), `kev` (CISA lists it as exploited), `epss`, and `verdict*` from `finding_verdict` (null: not reviewed, or the
-  finding changed since).
-- `src_security.changes`: one row per changed field (`severity`, `fixed_version`, `fix_state`, `present`) of a finding seen
-  before: `seq`, `entity_id` (`<target>/<package>/<version>/<vuln_id>`), `scope` (the target), `field`, `old_value`,
-  `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
+  finds it), `out_of_scope_reason` (non-null = the target left the scan batch and is **not** resolved: the image may still be
+  on disk), `kev` (CISA lists it as exploited), `epss`, and `verdict*` from `finding_verdict` (null: not reviewed, or the
+  finding changed since). `present = false` with `out_of_scope_reason` null is resolved; with it set the target is out of
+  scope, never resolved (a later clean scan of that same target clears it to resolved).
+- `src_security.changes`: one row per changed field (`severity`, `fixed_version`, `fix_state`, `present`,
+  `out_of_scope_reason`) of a finding seen before: `seq`, `entity_id` (`<target>/<package>/<version>/<vuln_id>`), `scope`
+  (the target), `field`, `old_value`, `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
 - `src_meta.ingest_run` (`source in ('security', 'app-auditor')`): one row per target per pass; `error` says why a target
   couldn't be scanned; scope `sbom-batch` means the host inventory is stale or missing.
 - `src_security.zerowire`: daily Zero Wire briefings (from Cloudflare Radar): `guid`, `title`, `cves`, `exploitation`,
@@ -85,10 +87,18 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    deferred row is never older than the cursor the next run resumes from. The next run starts after it, judges the next
    targets, and passes a group once every row in it is judged. The per-target markers keep a re-read from filing twice (a
    fixed target's new finding files as step 5 says).
-2. **Resolved rows** (`present = false`): find the fix task by marker (`task_search` for `security:finding:<finding_id>`,
-   then `security:target:<target>` and `security:private:<target>`); if it is open, yours and lists this finding, comment
-   "the scan no longer finds it on <date>". Set it done only when none of its listed findings is still present
-   (`warehouse_query` on `finding_id`).
+2. **Resolved rows** (`present = false`): first split by `out_of_scope_reason`. A row with `out_of_scope_reason` set is
+   **not** resolved and never closes a fix task as fixed, whatever its other findings say: find the task by the same markers
+   (`task_search` for `security:finding:<finding_id>`, then `security:target:<target>` and `security:private:<target>`). If it
+   is open, yours and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave it open.
+   If it is closed but lists this finding and was closed as fixed, `task_comment` with `reopen: true` saying the finding is
+   back as out of scope — a retirement the old rules recorded as a fix is undone here, while a task closed on other evidence
+   of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
+   together (and a one-time upgrade backfill re-delivers historical retirements), so read the task's comments and post the
+   notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment
+   "the scan no longer finds it on <date>", and set the task done only when every listed finding is `present = false` with
+   `out_of_scope_reason` null (`warehouse_query` on `finding_id`): a row that is out of scope, or still present, keeps the
+   task open.
 3. **New or changed present rows**, grouped by vuln_id (the same CVE in several targets is verified once):
    - `critical` and `high`: verify every one.
    - `medium`: verify only when the package is internet-facing in our setup (an app's web server, a TLS or auth library,

@@ -10,6 +10,7 @@ import type { SourceStore } from "@aidenhq/sdk/source-store";
 function fakeStore(failIngestInsert = { value: false }) {
   const rows = new Map<string, Record<string, any>>();
   const runs: { scope: string; error: string | null; commit: string | null; status: string | null }[] = [];
+  const changes: { entity_id: string; scope: string; field: string; old_value: string | null; new_value: string | null }[] = [];
   const scopes = new Map<string, { baselined: boolean; cursor: string | null; syncedAt: number }>();
   const key = (r: Record<string, any>) => [r.target, r.package, r.version, r.vuln_id].join("|");
   const store = {
@@ -36,14 +37,15 @@ function fakeStore(failIngestInsert = { value: false }) {
     pool: {
       query: async (sql: string, p: any[] = []) => query(sql, p),
       connect: async () => {
-        let snapshot: { rows: [string, Record<string, any>][]; runs: number } | null = null;
+        let snapshot: { rows: [string, Record<string, any>][]; runs: number; changes: number } | null = null;
         return {
           query: async (sql: string, p: any[] = []) => {
-            if (sql === "BEGIN") snapshot = { rows: [...rows].map(([k, v]) => [k, { ...v }]), runs: runs.length };
+            if (sql === "BEGIN") snapshot = { rows: [...rows].map(([k, v]) => [k, { ...v }]), runs: runs.length, changes: changes.length };
             if (sql === "ROLLBACK" && snapshot) {
               rows.clear();
               for (const [k, v] of snapshot.rows) rows.set(k, v);
               runs.length = snapshot.runs;
+              changes.length = snapshot.changes;
               snapshot = null;
             }
             if (sql === "COMMIT") snapshot = null;
@@ -61,9 +63,15 @@ function fakeStore(failIngestInsert = { value: false }) {
     else if (sql.startsWith("INSERT INTO src_meta.ingest_run")) runs.push({ scope: p[1], error: p[4] ?? null, commit: null, status: null });
     if (sql.includes("SET present = false")) {
       const r = rows.get(`${p[0]}|${p[1]}|${p[2]}|${p[5]}`);
-      if (r) Object.assign(r, { present: false, resolved_at: p[3], resolved_reason: p[4] });
+      if (r) Object.assign(r, { present: false, resolved_at: p[3], resolved_reason: p[4], out_of_scope_reason: sql.includes("out_of_scope_reason = $5") ? p[4] : null });
     }
+    if (sql.startsWith("INSERT INTO src_security.change"))
+      changes.push({ entity_id: p[0], scope: p[1], field: sql.includes("'out_of_scope_reason'") ? "out_of_scope_reason" : "present", old_value: sql.includes("'out_of_scope_reason'") ? null : "true", new_value: sql.includes("'out_of_scope_reason'") ? p[2] : "false" });
     if (sql.includes("SELECT package, version, vuln_id, url FROM src_security.finding")) return { rows: all.filter((r) => r.target === p[0] && r.tool === "grype" && r.present).map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id, url: r.url ?? null })) };
+    if (sql.includes("out_of_scope_reason IS NOT NULL")) {
+      const fresh = p[2] === true;
+      return { rows: all.filter((r) => r.target === p[0] && r.tool === p[1] && (r.present || (fresh && r.out_of_scope_reason != null))).map((r) => ({ package: r.package, version: r.version, vuln_id: r.vuln_id })) };
+    }
     if (sql.includes("SET epss")) for (const r of all) {
       const i = r.target === p[0] && r.tool === p[1] ? (p[2] as string[]).findIndex((pkg, j) => pkg === r.package && p[3][j] === r.version && p[4][j] === r.vuln_id) : -1;
       if (i >= 0) Object.assign(r, { epss: p[5][i], epss_percentile: p[6][i] });
@@ -72,7 +80,7 @@ function fakeStore(failIngestInsert = { value: false }) {
     if (sql.includes("DISTINCT target")) return { rows: [...new Set(all.filter((r) => r.present).map((r) => r.target))].map((target) => ({ target })) };
     return { rows: all.filter((r) => r.target === p[0] && r.tool === p[1] && r.present) };
   }
-  return { store: store as unknown as SourceStore, rows, runs, failIngestInsert };
+  return { store: store as unknown as SourceStore, rows, runs, changes, failIngestInsert };
 }
 
 const match = (pkg: string, version: string, id: string, path: string, fixed = "1.2.4") => ({
@@ -130,7 +138,7 @@ it("src_security: one row per finding key across passes and paths, gone findings
   // A complete batch with no row that could be this image settles it: no container runs it and no configured image names
   // it, so the target retires with no replacement instead of staying absent with an error. The last row is this pass's
   // (the first pass's clean scan is still in `runs`).
-  expect(rows.get("image:aidenhq/board:local|openssl|3.0.1|CVE-2024-0001")).toMatchObject({ present: false, resolved_reason: expect.stringMatching(/retired: no container runs this image and no configured image names it/) });
+  expect(rows.get("image:aidenhq/board:local|openssl|3.0.1|CVE-2024-0001")).toMatchObject({ present: false, out_of_scope_reason: expect.stringMatching(/retired: no container runs this image and no configured image names it/) });
   expect(runs.filter((r) => r.scope === "image:aidenhq/board:local").at(-1)).toMatchObject({ status: "retired", error: null });
 
   // A stale batch (the host timer stopped) resolves nothing and is reported.
@@ -179,7 +187,7 @@ it("src_security: a mapped target absent from a fresh batch is retired against i
   expect(runs.filter((x) => x.scope === retired)).toHaveLength(1);
 
   // The finding the replacement does not carry is gone, with the replacement named as the reason.
-  expect(rows.get(retiredOnly)).toMatchObject({ present: false });
+  expect(rows.get(retiredOnly)).toMatchObject({ present: false, out_of_scope_reason: expect.stringContaining(replacement) });
   expect(rows.get(retiredOnly)!.resolved_reason).toContain(replacement);
   expect(rows.get(retiredOnly)!.resolved_at).toEqual(new Date(now));
   expect(rows.get(retiredOnly)!.resolved_reason).toMatch(/does not report/);
@@ -192,7 +200,7 @@ it("src_security: a mapped target absent from a fresh batch is retired against i
   // An image that is neither mapped nor a configured computer image retires too: the batch is complete and nothing in it
   // could be this image, so no container runs it and no configured image names it.
   expect(runs.find((x) => x.scope === unmapped)).toMatchObject({ status: "retired", error: null });
-  expect(rows.get(unmappedRow)).toMatchObject({ present: false, resolved_reason: expect.stringMatching(/retired: no container runs this image and no configured image names it/) });
+  expect(rows.get(unmappedRow)).toMatchObject({ present: false, out_of_scope_reason: expect.stringMatching(/retired: no container runs this image and no configured image names it/) });
 });
 
 it("src_security: an absent image target retires against the one clean target of its repository in this pass", async () => {
@@ -229,7 +237,7 @@ it("src_security: an absent image target retires against the one clean target of
   const run = runs.find((x) => x.scope === oldTag)!;
   expect(run).toMatchObject({ status: "retired", error: null });
   expect(runs.filter((x) => x.scope === oldTag)).toHaveLength(1);
-  expect(rows.get(retiredOnly)).toMatchObject({ present: false });
+  expect(rows.get(retiredOnly)).toMatchObject({ present: false, out_of_scope_reason: expect.stringContaining(newTag) });
   expect(rows.get(retiredOnly)!.resolved_reason).toContain(newTag);
   expect(rows.get(retiredOnly)!.resolved_reason).toMatch(/does not report/);
   expect(rows.get(carried)).toMatchObject({ present: false });
@@ -391,6 +399,72 @@ it("src_security: a batch is read from one generation, even after the writer swa
   expect(JSON.parse(readFileSync(batch.targets[0]!.file!, "utf8")).matches[0].generation).toBe("old");
   expect(readSbomBatch(join(root, "missing"))).toEqual({ finishedAt: null, targets: [] });
   rmSync(root, { recursive: true, force: true });
+});
+
+it("src_security: a retired target carries an out-of-scope reason (never resolved) while a clean scan's absence is resolved, and the change feed records the transition", async () => {
+  const { store, rows, runs, changes } = fakeStore();
+  const mapped = "image:aidenhq/github-mcp:local";
+  const replacement = "image:aidenhq/github-github:local";
+  const board = "image:aidenhq/board:local";
+  const sboms: Record<string, unknown> = {
+    "repo1.json": { matches: [match("lodash", "4.17.20", "CVE-2021-23337", "/package-lock.json"), match("openssl", "3.0.1", "CVE-2024-0001", "/var/lib/dpkg/status")] },
+    "repo2.json": { matches: [match("lodash", "4.17.20", "CVE-2021-23337", "/package-lock.json")] },
+    "mapped.json": { matches: [match("curl", "7.88.1", "CVE-2023-0001", "/usr/bin/curl")] },
+    "replacement.json": { matches: [match("zlib", "1.2.11", "CVE-2022-37434", "/usr/lib/libz.so")] },
+    "board.json": { matches: [match("bash", "5.2", "CVE-2024-0009", "/bin/bash")] },
+  };
+  let now = Date.parse("2026-11-20T00:00:00Z");
+  const deps = (index: string) => ({
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({ finishedAt: new Date(now - 3_600_000), targets: parseTargets(index, "/sbom"), imagesComplete: true }),
+    grype: async (f: string) => sboms[f.split("/").pop()!],
+    now: () => now,
+  });
+
+  expect(await scanPass(store, deps(`repo:product\trepo1.json\t\t\n${mapped}\tmapped.json\t\t\n${board}\tboard.json\t\t`))).toBe(4);
+  now += 86_400_000;
+  changes.length = 0;
+  runs.length = 0;
+  // repo:product cleanly scans with one finding gone; the mapped image is replaced by a clean scan that does not report
+  // its finding; the board image is absent with no replacement.
+  expect(await scanPass(store, deps(`repo:product\trepo2.json\t\t\n${replacement}\treplacement.json\t\t`))).toBe(4);
+
+  // A clean scan's absence is resolved: present false, no out-of-scope state.
+  const gone = rows.get("repo:product|openssl|3.0.1|CVE-2024-0001")!;
+  expect(gone).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null });
+  expect(gone.resolved_at).toEqual(new Date(now));
+
+  // Both retirement cases carry the reason and are kept apart from resolved.
+  expect(rows.get(`${mapped}|curl|7.88.1|CVE-2023-0001`)).toMatchObject({ present: false, out_of_scope_reason: expect.stringMatching(/gone: replacement/) });
+  expect(rows.get(`${board}|bash|5.2|CVE-2024-0009`)).toMatchObject({ present: false, out_of_scope_reason: expect.stringMatching(/retired: no container runs this image/) });
+
+  // The change feed gets both the existing present -> false entry and its own out-of-scope transition for each retired row.
+  const forRow = (entity: string) => changes.filter((c) => c.entity_id === entity);
+  for (const [target, id] of [[mapped, `${mapped}/curl/7.88.1/CVE-2023-0001`], [board, `${board}/bash/5.2/CVE-2024-0009`]] as const) {
+    const row = forRow(id);
+    expect(row.find((c) => c.field === "present")).toMatchObject({ old_value: "true", new_value: "false" });
+    expect(row.find((c) => c.field === "out_of_scope_reason")).toMatchObject({ scope: target, new_value: expect.stringMatching(/replacement|retired/) });
+  }
+  // The clean-scan resolution has no out-of-scope entry.
+  expect(forRow("repo:product/openssl/3.0.1/CVE-2024-0001").filter((c) => c.field === "out_of_scope_reason")).toEqual([]);
+
+  // The retired image returns under the same target and scans cleanly without the old finding: it is resolved, not left out of scope.
+  now += 86_400_000;
+  sboms["board-back.json"] = { matches: [match("coreutils", "9.1", "CVE-2024-0010", "/usr/bin/ls")] };
+  await scanPass(store, deps(`repo:product\trepo2.json\t\t\n${mapped}\tmapped.json\t\t\n${board}\tboard-back.json\t\t`));
+  expect(rows.get(`${board}|bash|5.2|CVE-2024-0009`)).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null });
+});
+
+it("src_security: the upgrade backfill re-delivers historical retirements as a change (new seq and a change row)", () => {
+  // A plain UPDATE would leave seq unchanged and its change row absent, so Security Watch's cursor-based triage would never
+  // reach a task the old rule closed on a retirement.
+  const backfill = DDL.slice(DDL.indexOf("WITH backfilled AS"), DDL.indexOf("CREATE INDEX IF NOT EXISTS finding_present"));
+  expect(backfill).toContain("seq = nextval('src_meta.seq')");
+  expect(backfill).toContain("INSERT INTO src_security.change");
+  expect(backfill).toContain("RETURNING target, package, version, vuln_id, out_of_scope_reason, url");
+  expect(backfill).toContain("resolved_reason LIKE 'retired:%'");
+  expect(backfill).toContain("resolved_reason LIKE 'covered by replacement %'");
+  expect(backfill).toContain("resolved_reason LIKE 'gone: replacement %'");
 });
 
 it("src_security: DDL single-quoted literals stay closed (a bare apostrophe in the findings COMMENT breaks migrate())", () => {
