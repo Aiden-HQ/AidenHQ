@@ -707,6 +707,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (!s.prior?.commits) (s.prior ??= {}).commits = c.began ?? c.since ?? iso(now);
       }
       const first = !c.through;
+      // A start-page hole still recorded leaves the window's oldest part unread: what a read writes before the hole's wait is that
+      // history, never news (a push's overlap must not announce a year of commits), and only a read from the window's own start,
+      // after the wait, fills the hole. `holeOpen` survives the `reopening` clear above (it is false then: that read fills it).
+      const holeOpen = !first && !!c.unread?.["page:start"];
       // The first walk's start is the news boundary a restart replays against: a commit pushed after the baseline began is news, not
       // history, even though the reread of the window is what reads it.
       if (first && !c.began) c.began = iso(now);
@@ -730,7 +734,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
                 log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a commit was skipped");
                 continue;
               }
-              await put(COMMIT, row, history(r, "commits", node.committedDate, first)); // a failed write ends this repo's read before its place is saved
+              await put(COMMIT, row, history(r, "commits", node.committedDate, first || holeOpen)); // a failed write ends this repo's read before its place is saved
               if (!top || node.committedDate > top) top = node.committedDate;
             }
             if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) {
@@ -742,7 +746,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
               continue;
             }
             const end = top && (!c.through || top > c.through) ? top : (c.through ?? since);
-            s.commits = { through: end, pushed: r.pushed, ...(c.began ? { began: c.began } : {}) };
+            // A read from the hole's own start fills it; a later-starting one (a push's overlap) leaves the hole recorded for its re-read.
+            const keeps = holeOpen ? { unread: { ...(c.unread ?? {}) } } : {};
+            s.commits = { through: end, pushed: r.pushed, ...(c.began ? { began: c.began } : {}), ...keeps };
             if (withStats) s.cstats = { done: true };
             await save(r);
             break;
@@ -775,8 +781,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const through = c.through && c.through > since ? c.through : since;
             s.commits = { through, pushed: r.pushed, ...(c.began ? { began: c.began } : {}),
               unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
-            // An unfinished stats backfill keeps its own cursor: marking it done would lose the commits it hasn't enriched yet.
-            if (!s.cstats || s.cstats.done) s.cstats = { done: true }; // nothing was read to add stats to
+            // Nothing was read to add stats to, so a walk that hasn't started is done; an unfinished or pending one keeps its own state
+            // (a cursor, or a recorded retry) rather than losing the commits it hasn't enriched yet.
+            if (!s.cstats) s.cstats = { done: true };
             await save(r);
             break;
           }

@@ -1642,3 +1642,36 @@ it("velocity: a commits cursor that is rejected again after the one restart is r
   expect(asked).toBeLessThanOrEqual(4); // start, c1, the restart's start, c2: never a loop
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined();
 });
+
+it("velocity: a push retry while a commits hole is recorded writes the window as history and keeps the hole", async () => {
+  const { store, tables, scopes } = fake();
+  // The window's start page was refused and recorded (through is set, the hole is younger than its wait). A push one minute later makes
+  // the walk read its overlap again: what it reads is that window's history, never events, and the hole stays for its own re-read.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-21T23:50:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const g = github({ pushed: "2026-11-21T23:55:00Z" });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: true }); // never news
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined(); // kept for its re-read
+});
+
+it("velocity: a refused commits start page keeps an unfinished commit-stats backfill", async () => {
+  const { store, scopes } = fake();
+  // A repo upgraded from a version without stats has its stats backfill part-way (a cursor saved). Its commits start page is then
+  // refused three times: marking stats done would lose the commits it hasn't enriched, so the backfill's own state is kept.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, cstats: { since: "2025-11-22T00:00:00Z", after: "page2" } }) });
+  const g = github({});
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at });
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(c.commits.unread["page:start"]).toBeDefined(); // the commits hole is recorded
+  expect(c.cstats).toMatchObject({ after: "page2" }); // and the stats backfill keeps its place
+  expect(c.cstats.done).toBeFalsy();
+});
