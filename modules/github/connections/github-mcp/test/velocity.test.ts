@@ -1496,6 +1496,69 @@ it("velocity: a coverage-only owner's recent-PR walk that finds the repo missing
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBe(1);
 });
 
+it("velocity: commits refused at the window's start are counted, marked through and recorded so the repo can baseline", async () => {
+  const { store, scopes } = fake();
+  // No saved commits cursor (a first walk) and the very first history page is refused every pass. With no cursor to drop, the try
+  // count is what has to advance the walk: without it the repo asks for the same page forever and `commits_through` stays null.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(")) { refused++; throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]'); }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.through).toBeDefined(); // marked through so the repo can baseline
+  expect(s.commits.unread["page:start"]).toMatchObject({ tries: 3 }); // the refusal is recorded, not silently dropped
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true);
+  expect(pass).toMatchObject({ fetched: 1, finished: true }); // no pass left unfinished forever
+  expect(refused).toBe(3); // bounded: three tries, not one per pass for the branch's life
+});
+
+it("velocity: a commits window recorded as refused is read again after its wait, so the gap is never skipped for good", async () => {
+  const { store, tables, scopes } = fake();
+  const g = github({});
+  const request = g.gh.request;
+  let refused = true;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("history(") && refused) throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    return request(org, method, path, body, o);
+  };
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at });
+  const gap = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(gap.unread["page:start"]).toBeDefined(); // the refusal is on record
+  refused = false;
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { now: NOW + 8 * 3_600_000, pass }); // past UNREAD_LATER
+  const c = JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits;
+  expect(c.unread).toBeUndefined(); // the recorded gap is cleared once its read lands
+  expect(c.through).toBeDefined();
+  expect(tables.get("repo_commit")?.size ?? 0).toBeGreaterThan(0); // the commits are now really there
+  expect(pass).toMatchObject({ fetched: 1, finished: true });
+});
+
+it("velocity: a first PR page refused on every pass still reaches done in three tries, without restarting a window already at its start", async () => {
+  const { store, scopes } = fake();
+  // `walk.after` is null and the page is refused every pass. A "restart" from the start has nothing to re-read and would reset the
+  // try count it just recorded, so the tries would never reach UNREAD_TRIES and the repo would never finish.
+  const g = github({});
+  const request = g.gh.request;
+  let refused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    refused++;
+    return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] };
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { now: NOW + at, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true); // walked past after its tries, so the repo can baseline
+  expect(s.prs.replay["page:start"]).toMatchObject({ after: null }); // and the page is kept to replay later
+  expect(pass).toMatchObject({ fetched: 1 });
+});
+
 it("velocity: a page that failed once and then reads keeps no stale failure record", async () => {
   const { store, scopes } = fake();
   // The first page is refused once (no cursor saved): its failure is recorded at the start position, then it reads whole. The stale
@@ -1514,4 +1577,34 @@ it("velocity: a page that failed once and then reads keeps no stale failure reco
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.prs.done).toBe(true);
   expect(Object.keys(s.prs.unread ?? {}).filter((k) => k === "page:start" || k === "page:page:start")).toEqual([]);
+});
+
+it("velocity: commit stats refused at the window's start are recorded and bounded, so the repo still baselines", async () => {
+  resetBackfillAllowance();
+  const { store, scopes } = fake();
+  // A window read by an older version that didn't ask for stats: its commits landed, but their additions/deletions are still missing, so
+  // the stats walk reads the window again. Every pass refuses that read. Without a bound it would run forever and leave every pass
+  // unfinished; with one its refusal is recorded and read again after its wait.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2026-11-21T08:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
+    commits: { began: "2026-11-21T08:00:00Z", through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z", stats: false },
+    releases: { through: "2026-11-21T09:05:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" } }) });
+  const g = github({ pushed: "2026-11-01T00:00:00Z" });
+  const request = g.gh.request;
+  let statsRefused = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The commits read of this repo is already done (`through` is set) and its push is old, so any history read here is the stats walk's.
+    if (body?.query?.includes("history(")) {
+      statsRefused++;
+      throw new Error('GitHub GraphQL failed: [{"type":"FORBIDDEN","path":["repository","defaultBranchRef"],"message":"Resource not accessible by integration"}]');
+    }
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  for (const at of [0, 900_000, 1_800_000]) await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW + at, pass });
+  expect(pass).toMatchObject({ fetched: 1, finished: true }); // the refused stats page never leaves the pass unfinished
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.cstats?.done).toBe(true);
+  expect(s.cstats?.unread?.tries).toBe(1); // the refusal is recorded, not silently dropped
+  expect(statsRefused).toBe(1); // tried once, then left for its wait rather than every pass
 });

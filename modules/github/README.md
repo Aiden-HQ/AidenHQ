@@ -48,8 +48,10 @@ its repo: what it did give is written, the refusal is kept in that repo's place 
 releases or deployments connection is read through, and a page that fails outright leaves the pass unfinished so the next one resumes it.
 A page that fails (a saved cursor GitHub no longer accepts — its PR moved, say — or a page refused at any position) is retried once from the
 window's start, and a page that still fails after its tries is recorded, replayed later and walked past with the walk finished, so it can't park
-its repo; a replay whose own cursor is rejected rereads from the baseline's start the same way. A commit pushed while a restarted read runs is
-kept as news (`prior` is the walk's start). A repo GitHub no longer resolves (a 404 also means "private, not visible to GraphQL") is kept,
+its repo; a replay whose own cursor is rejected rereads from the baseline's start the same way. A page refused at the window's own start has no
+cursor to drop: the commits, a PR walk and the commit stats walk count its tries the same way and are marked through after them, with the gap
+recorded and read again after its wait, so a start page refused every pass can't keep a repo from batching forever. A commit pushed while a
+restarted read runs is kept as news (`prior` is the walk's start). A repo GitHub no longer resolves (a 404 also means "private, not visible to GraphQL") is kept,
 marked missing so it doesn't count as fetched until a read of it answers again, and retried; a row that had baselined keeps its baseline only
 once a read answers, and its scope marker is cleared while it is missing, so the scope agrees with `velocity_coverage`.
 

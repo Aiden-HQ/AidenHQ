@@ -287,7 +287,8 @@ type State = {
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean }> };
   // `stats`: this walk began with the stats in its query (a walk an older version part-read has rows without them).
-  commits?: { through?: string; since?: string; began?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** consecutive failures at the saved page: past UNREAD_TRIES the cursor is dropped and the window read again */ afterTries?: number };
+  // `unread`: a window whose own start page GitHub refused (no cursor to drop): recorded and marked through so the repo can baseline.
+  commits?: { through?: string; since?: string; began?: string; after?: string | null; top?: string | null; pushed?: string | null; stats?: boolean; /** consecutive failures at the saved page: past UNREAD_TRIES the cursor is dropped and the window read again */ afterTries?: number; unread?: Record<string, Unread> };
   // `fresh`: the first read of this window was refused, so rows a later walk of it writes are history until that walk reaches its end.
   // `redo`: the pages skipped after their tries, each read again when its own wait has passed so a refusal that cleared isn't lost for good.
   releases?: { through?: string; after?: string | null; top?: string; unread?: Record<string, Unread>; fresh?: boolean; redo?: Record<string, { after: string | null; at: string; history?: boolean }> };
@@ -295,8 +296,8 @@ type State = {
   checked?: string;
   /** The details walk (comments, threads, files and later timeline kinds of PRs read before they existed): newest-updated first back to `from`. */
   x?: { from: string; after?: string | null; done?: boolean; unread?: Record<string, Unread> };
-  /** The commit stats walk over the baseline window. */
-  cstats?: { since?: string; after?: string | null; done?: boolean };
+  /** The commit stats walk over the baseline window. `unread` = the window's start page was refused (no cursor to drop): recorded and marked done so it can't hold every pass unfinished, and read again after its wait. */
+  cstats?: { since?: string; after?: string | null; done?: boolean; unread?: Unread };
   /** Workflow runs: `through` = where the next read starts (set once the window is walked: a first walk's start, so runs that arrived while it was paused are read next; later the newest created read), `page`/`top` = a walk part-way, `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
   // `began`: when a first walk started; runs created after it are live news, not history.
   runs?: { through?: string; page?: number; top?: string; checked?: string; blocked?: string; began?: string };
@@ -690,8 +691,18 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     for (const r of repos) {
       const s = states.get(r.full)!;
       const c = (s.commits ??= {});
-      if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK)) continue;
+      // A window recorded as refused (no cursor to drop, so none to resume from) is read again once its wait has passed, never left
+      // skipped for good: the gap is a real hole in the history and `source_new`/the app must not treat it as read.
+      const hole = c.unread?.["page:start"];
+      const reopening = !!hole && now - Date.parse(hole.at) >= UNREAD_LATER;
+      if (c.through && !c.since && c.pushed === r.pushed && !(r.pushed && now - Date.parse(r.pushed) < PUSH_RECHECK) && !reopening) continue;
       if (over()) { cut = true; break; }
+      if (reopening) {
+        // Re-open the refused window: clear the marker and `through` so the walk reads its start again; a commit pushed since the walk
+        // began stays news (`began` is kept), and the gap is what this read fills.
+        delete c.unread!["page:start"]; if (!Object.keys(c.unread!).length) delete c.unread;
+        c.through = undefined; delete c.afterTries; delete c.after;
+      }
       const first = !c.through;
       // The first walk's start is the news boundary a restart replays against: a commit pushed after the baseline began is news, not
       // history, even though the reread of the window is what reads it.
@@ -701,7 +712,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const since = c.since ?? (c.through ? iso(Date.parse(c.through) - COMMIT_OVERLAP) : iso(now - BASELINE_DAYS * DAY));
       let after: string | null = c.after ?? null;
       let top: string | null = c.top ?? null;
-      for (let attempt = 0; ; attempt++) {
+      for (;;) {
         try {
           for (;;) {
             const res = await gql(historyQuery(r, since, after), true);
@@ -733,16 +744,31 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         } catch (err) {
           if (limited(err)) throw err;
           log?.warn({ repo: r.full, after, err: String(err).slice(0, 200) }, "src_github velocity: commits of a repo failed");
+          // A repo GitHub no longer resolves can't be cured by rereading: it is marked missing and retried a pass.
+          if (goneRepo(err)) { gone.add(r.full); break; }
           // A cursor GitHub rejects would fail identically every pass, so `commits_through` would never be set: drop it and read the
-          // window from its start again once. A page that keeps failing for another reason is treated the same after UNREAD_TRIES.
-          if (after && attempt === 0 && (rejectedCursor(err) || (c.afterTries = (c.afterTries ?? 0) + 1) >= UNREAD_TRIES)) {
+          // window from its start again once. Any other page refusal is counted and treated the same after UNREAD_TRIES.
+          const tries = (c.afterTries = (c.afterTries ?? 0) + 1);
+          const giveUp = rejectedCursor(err) || tries >= UNREAD_TRIES;
+          if (after && giveUp) {
             after = null;
             delete c.after;
             rereading(); // the reread is the same baseline window; a commit pushed since the restart is news
             await save(r);
             continue;
           }
-          if (goneRepo(err)) { gone.add(r.full); break; } // no page of it can be read now; the caller keeps its place and marks it missing, retried next pass
+          if (!after && giveUp) {
+            // The window's own start page is refused and there is no cursor to drop: asking for the same place every pass would stall
+            // the repo forever (`commits_through` never set, the pass unfinished). It is recorded in the repo's place and the window
+            // marked through so the repo can baseline; a later read (a push, or a re-read) reads the gap again, so it isn't lost.
+            // Through never moves backwards: a window re-opened and refused again keeps the place it already had.
+            const through = c.through && c.through > since ? c.through : since;
+            s.commits = { through, pushed: r.pushed, ...(c.began ? { began: c.began } : {}),
+              unread: { ...(c.unread ?? {}), "page:start": { at: iso(now), error: String(err).slice(0, 200), tries } } };
+            s.cstats = { done: true }; // nothing was read to add stats to
+            await save(r);
+            break;
+          }
           cut = true; // its place is short of where the read failed: next pass resumes it, so this one isn't finished
         }
         break;
@@ -1004,7 +1030,10 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A repo GitHub can't resolve is not cured by rereading: it is marked missing and retried a pass, never restarted within one. A
           // replay that finds it missing keeps the baseline done (the page stays for later), so live reads don't stop.
           if (goneRepo(err)) { gone.add(r.full); if (replaying) walk.done = true; break; }
-          if (!replaying && !walk.restarted && (!!walk.after || rejectedCursor(err) || tries >= UNREAD_TRIES)) {
+          // A restart only has a cursor to drop when the walk is part-way: at the window's start there is nothing to re-read, and
+          // restarting there would throw away the try count it just recorded, so a page refused every pass would take unbounded
+          // passes before the walk-past branch below. With no cursor, the tries accumulate and the walk past happens on their count.
+          if (!replaying && !!walk.after && !walk.restarted && (rejectedCursor(err) || tries >= UNREAD_TRIES)) {
             walk.restarted = true;
             log?.warn({ repo: r.full, after: walk.after, rejected: rejectedCursor(err) }, "src_github velocity: a pull request page can't be read; reading the window from its start");
             delete walk.unread?.[key]; // the refused cursor is never read again, so it must not drive a retry either
@@ -1229,29 +1258,47 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     // 7. Commit stats (additions, deletions, files) of the commits read before they had them: the baseline window again, rows written as history. Charged to the allowance.
     stats: for (const r of repos) {
       const s = states.get(r.full)!;
-      if (!s.commits?.through || s.cstats?.done) continue;
+      // A window still recorded as refused has nothing to add stats to yet: the live walk reopens it first.
+      if (!s.commits?.through || s.commits.unread?.["page:start"]) continue;
+      // A recorded refusal is read again after its wait; until then this walk stays done.
+      if (s.cstats?.done && !(s.cstats.unread && now - Date.parse(s.cstats.unread.at) >= UNREAD_LATER)) continue;
       const cs = (s.cstats ??= {});
+      // A recorded refusal is read again from the window's start once its wait has passed.
+      const retried = cs.unread;
+      if (retried) { delete cs.unread; cs.done = false; delete cs.after; }
+      let refused = retried?.tries ?? 0;
       cs.since ??= iso(now - BASELINE_DAYS * DAY);
-      try {
-        for (;;) {
-          if (over() || !backfillLeft()) { cut = true; break stats; }
-          const stats = await gql(historyQuery(r, cs.since, cs.after ?? null), true, false, true);
-          if (stats.data?.repository) answered.add(r.full);
-          const hist = stats.data?.repository?.defaultBranchRef?.target?.history;
-          for (const node of hist?.nodes ?? []) {
-            let row;
-            try { row = commitRow(r.full, node); } catch { continue; } // the live read of that commit logged it
-            await put(COMMIT, row, true);
+      for (;;) {
+        try {
+          for (;;) {
+            if (over() || !backfillLeft()) { cut = true; break stats; }
+            const stats = await gql(historyQuery(r, cs.since, cs.after ?? null), true, false, true);
+            if (stats.data?.repository) answered.add(r.full);
+            const hist = stats.data?.repository?.defaultBranchRef?.target?.history;
+            for (const node of hist?.nodes ?? []) {
+              let row;
+              try { row = commitRow(r.full, node); } catch { continue; } // the live read of that commit logged it
+              await put(COMMIT, row, true);
+            }
+            if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) cs.after = hist.pageInfo.endCursor;
+            else cs.done = true;
+            await save(r);
+            if (cs.done) break;
           }
-          if (hist?.pageInfo?.hasNextPage && hist.pageInfo.endCursor) cs.after = hist.pageInfo.endCursor;
-          else cs.done = true;
-          await save(r);
-          if (cs.done) break;
+        } catch (err) {
+          if (limited(err)) throw err;
+          log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: the commit stats of a repo failed");
+          refused++;
+          // A cursor GitHub rejects would fail identically every pass: drop it and read the window from its start once.
+          if (cs.after && rejectedCursor(err)) { delete cs.after; cs.done = false; await save(r); continue; }
+          // Stats are an enrichment of rows already read: a walk that keeps failing is recorded and marked done (the rows keep the
+          // columns they have) so it can't hold every pass unfinished, and the recorded gap is read again after its wait.
+          cs.unread = { at: iso(now), error: String(err).slice(0, 200), tries: refused };
+          // A page part-way is retried at its cursor; the window's start, with no cursor to drop, is marked done after its tries so a
+          // repo whose stats read is refused still baselines, and the recorded gap is read again once its wait has passed.
+          if (!cs.after || refused >= UNREAD_TRIES) cs.done = true;
         }
-      } catch (err) {
-        if (limited(err)) throw err;
-        log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: the commit stats of a repo failed");
-        cut = true;
+        break;
       }
     }
 
