@@ -100,7 +100,12 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
   // old path (no request, no wait); a page that said yes but doesn't answer leaves the draft unsaved rather than saving a stale one.
   const asking = useRef(0);
   const flushable = useRef(false);
+  // A page that keeps its place in the address (appCapabilities.navigate) is told of a route change in place; any other page starts over from it.
+  const navigable = useRef(false);
+  const subNow = useRef(sub);
+  const seenSub = useRef(sub);
   const questions = useRef(new Map<string, (r: { result?: unknown; error?: { message?: string } }) => void>());
+  const bar = useRef<HTMLDivElement>(null);
   const [saving, setSaving] = useState(false);
   const [said, setSaid] = useState("");
   // A page proposes from the settings as applied, so a proposal built while another change to the same settings is still under way
@@ -130,7 +135,15 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     loads.current = 0;
     started.current = false;
     flushable.current = false;
+    navigable.current = false;
   }, [id, attempt]);
+  useEffect(() => {
+    subNow.current = sub;
+    if (seenSub.current === sub) return;
+    seenSub.current = sub;
+    if (!navigable.current) return void (newest.current = undefined, setProposal(null), setBroken(""), setAttempt((a) => a + 1));
+    frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { ...hostContext(frame.current), route: sub ?? "" } }, "*");
+  }, [sub]);
   function loaded() {
     loads.current += 1;
     if (loads.current > 1) return setBroken("The page left its own view, so the board stopped it.");
@@ -169,10 +182,11 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
       if (m.method === "ui/initialize") {
         started.current = true;
         flushable.current = (m.params as { appCapabilities?: { flush?: unknown } } | undefined)?.appCapabilities?.flush === true;
+        navigable.current = (m.params as { appCapabilities?: { navigate?: unknown } } | undefined)?.appCapabilities?.navigate === true;
         // `teammates`: each teammate's key and current name (an owner may rename one), for a view that speaks of its own.
         const teammates = await names();
         if (!live || e.source !== frame.current?.contentWindow || loads.current > 1) return;
-        return answer(m, { result: { protocolVersion: PROTOCOL, hostInfo: { name: "AidenHQ board", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { ...hostContext(frame.current), teammates, route: sub ?? "", origin: window.location.origin } } });
+        return answer(m, { result: { protocolVersion: PROTOCOL, hostInfo: { name: "AidenHQ board", version: "1" }, hostCapabilities: { serverTools: {} }, hostContext: { ...hostContext(frame.current), teammates, route: subNow.current ?? "", origin: window.location.origin } } });
       }
       if (m.method === "ui/notifications/size-changed" && typeof m.params?.height === "number") {
         setHeight(Math.min(4000, Math.max(160, Math.ceil(m.params.height))));
@@ -183,6 +197,14 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
         return;
       }
       // A link the view asks to open: http(s) only, in a new tab the page can't reach back from.
+      // The page moves its own place in the address (a tab, an open sheet): one history entry each, so Back undoes it. Only a page that said it navigates.
+      if (m.method === "ui/navigate") {
+        const route = m.params?.route;
+        if (!navigable.current || typeof route !== "string" || !/^[\w./-]{0,220}$/.test(route) || route.includes("..")) return answer(m, { error: { code: -32602, message: "a route is path segments" } });
+        const to = `#/team/m/${id}${route ? `/${route}` : ""}`;
+        if (window.location.hash !== to) window.location.hash = to;
+        return answer(m, { result: {} });
+      }
       if (m.method === "ui/open-link") {
         const url = typeof m.params?.url === "string" && URL.canParse(m.params.url) ? new URL(m.params.url) : null;
         if (!url || (url.protocol !== "https:" && url.protocol !== "http:")) return answer(m, { error: { code: -32602, message: "only http and https links open" } });
@@ -230,7 +252,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     }
     window.addEventListener("message", onMessage);
     return () => (live = false, window.removeEventListener("message", onMessage), dark.removeEventListener("change", restyle), unTheme(), box?.removeEventListener("scroll", moved), window.removeEventListener("scroll", moved), window.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("resize", moved), window.visualViewport?.removeEventListener("scroll", moved), cancelAnimationFrame(queued));
-  }, [id, sub, onSignIn, attempt]);
+  }, [id, onSignIn, attempt]);
 
   useEffect(() => {
     for (const c of changes) if (IN_FLIGHT.includes(c.stage) && c.items.some((i) => "key" in i && keys.has(i.key))) watched.current.add(c.identifier);
@@ -243,6 +265,9 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     }
   }, [changes, proposal]);
 
+  // A proposal that arrives is the next thing to do (Save): bring its bar into view, whatever the page was scrolled to.
+  const proposing = proposal !== null;
+  useEffect(() => { if (proposing) bar.current?.scrollIntoView?.({ block: "nearest", behavior: "smooth" }); }, [proposing]);
   if (!page)
     return (
       <Page>
@@ -288,7 +313,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     <Page className="module-view">
       <PageHeader title={page.title} />
       {proposal && (
-        <div className="mv-proposal" role="region" aria-label="Proposed change">
+        <div className="mv-proposal" role="region" aria-label="Proposed change" ref={bar}>
           <div className="mv-proposal-text">
             <b>Save this change to {page.module}'s settings?</b>
             {blocking && <p className="mv-said">{blocking.identifier} changes the same settings and is {blocking.stage === "waiting" ? "waiting for approval" : "being applied"}: Save unlocks once it is decided, and it starts the page over from the result.</p>}
