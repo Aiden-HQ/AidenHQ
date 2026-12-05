@@ -27,6 +27,8 @@ const die: (msg: string) => never = (msg) => { console.error(`compile: ${msg}`);
 const stage = process.argv.includes("--stage") || process.env.AIDENHQ_COMPILE_STAGE === "1";
 const cfgOut = join(repo, stage ? "config.next" : "config");
 const composeOut = join(repo, stage ? "compose.modules.next.yaml" : "compose.modules.yaml");
+// The product's own compose file (compose.modules.yaml goes beside it): its secrets, its services on the base, its release images.
+const rootCompose = YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")) ?? {};
 // Before anything is written: this product never starts on a host older than its checkpoint (it no longer reads that data).
 try {
   // Both what last ran well (a failed apply leaves data/applied-product ahead of it) and what the data was last applied with
@@ -88,7 +90,7 @@ for (const src of (out.points.warehouse?.sources ?? []) as { schema: string; log
 if (secretsDir && !stage) for (const n of ensureIdentityKeys(secretsDir)) console.log(`  created key ${n}`);
 // Last: every other mounted secret file must exist before compose; optional and owner-provided ones start empty, a missing auth or signing secret stops here.
 if (secretsDir && !stage) {
-  const mounts = composeSecretFiles(YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")), out.compose);
+  const mounts = composeSecretFiles(rootCompose, out.compose);
   const { missing } = ensureMountedSecrets(secretsDir, mounts, [...out.optionalSecrets, ...out.askedSecrets], "paperclip_auth_secret");
   if (missing.length) die(`missing secret files in ${secretsDir}: ${missing.map((m) => `${m.secret} (mounted by ${m.services.join(", ")})`).join("; ")}. Run scripts/bootstrap.sh, or put the secret there.`);
 }
@@ -137,11 +139,11 @@ const dump = (v: unknown) => header + YAML.stringify(v, { lineWidth: 0 });
 writeFileSync(join(cfgOut, "paperclip.yaml"), dump(out.paperclip));
 writeFileSync(join(cfgOut, "apps.modules.yaml"), dump(out.apps));
 // A built service on the shared runtime image builds with its tag as the BASE argument (scripts/service-base.ts), before the release's images replace builds.
-out.compose.services = withServiceBase(out.compose.services, YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")).services ?? {}, repo);
+out.compose.services = withServiceBase(out.compose.services, rootCompose.services ?? {}, repo);
 let images = {};
 try { images = readRelease(YAML.parse(readFileSync(join(instanceDir, "instance.yaml"), "utf8")) ?? {}, hostFetch(repo))?.images ?? {}; } catch (e) { die((e as Error).message); }
 if (Object.keys(images).length) {
-  out.compose = useReleaseImages(out.compose, YAML.parse(readFileSync(join(repo, "compose.yaml"), "utf8")), images);
+  out.compose = useReleaseImages(out.compose, rootCompose, images);
   computers.pull = computerPulls(computers.images, images);
 }
 // The apps' tailnet node is the door only in tailscale mode: only there may apps-mcp let token-less callers into an app as anonymous (AIDENHQ_ANONYMOUS); elsewhere every app requires a signed identity. It joins with tailscale_apps_authkey, else signs in once via the board's Apps page; apps-mcp treats it as a door once logged in.
