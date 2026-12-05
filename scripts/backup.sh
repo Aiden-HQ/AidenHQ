@@ -35,6 +35,12 @@ warehouse_live=no
 vols=()
 app_vols="$(docker volume ls -q --filter name='^app-')"
 for v in $app_vols; do
+  # The warehouse's retired dump volume: a running warehouse is dumped fresh into this backup below, so its old dumps would
+  # only add size (and fail the free-space check) twice. Without a live warehouse it stays, as the only recovery copy there.
+  if [ "$v" = app-warehouse_backups ] && [ -n "$(docker ps -q --filter volume=app-warehouse_pgdata)" ]; then
+    echo "  volume $v: retired dumps, skipped (warehouse.dump carries the warehouse)"
+    continue
+  fi
   if [ -n "$(docker ps -q --filter volume="$v")" ] && [ -n "$(docker run --rm -v "$v:/v:ro" "$IMG" find /v -name PG_VERSION -print -quit)" ]; then
     # Nothing dumps the warehouse on a schedule: a running one is dumped below, once the free-space check has passed.
     if [ "$v" = app-warehouse_pgdata ]; then
@@ -64,11 +70,21 @@ done
 # The warehouse dump is written later, at most about the size of the cluster it comes from.
 [ "$warehouse_live" = no ] || need_kb=$((need_kb + $(size_kb app-warehouse_pgdata)))
 # Paperclip's dump is written into the data dir, about the size of the live database the data part leaves out.
-[ "$paperclip_running" = no ] || need_kb=$((need_kb + $(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1')))
+paperclip_dump_kb=0
+[ "$paperclip_running" = no ] || paperclip_dump_kb="$(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1' || true)"
+paperclip_dump_kb="${paperclip_dump_kb:-0}"
+need_kb=$((need_kb + paperclip_dump_kb))
 need_kb=$((need_kb * 12 / 10 + 20 * 1024 * 1024))
 free_kb="$(df -Pk "$out_dir" | awk 'NR==2 {print $4}')"
 echo "Needs $((need_kb / 1048576)) GB free in $out_dir, has $((free_kb / 1048576)) GB"
 [ "$free_kb" -ge "$need_kb" ] || { echo "error: not enough free space in $out_dir; free some or pass another output dir" >&2; exit 1; }
+# The Paperclip dump is written into the data filesystem before it is archived, so that disk needs room for it too.
+data_need_kb=$((paperclip_dump_kb * 12 / 10 + 1024 * 1024))
+data_free_kb="$(df -Pk "$data" | awk 'NR==2 {print $4}')"
+[ "$paperclip_dump_kb" = 0 ] || [ "$data_free_kb" -ge "$data_need_kb" ] || {
+  echo "error: not enough free space in $data for Paperclip's dump (needs $((data_need_kb / 1048576)) GB, has $((data_free_kb / 1048576)) GB); free some and run again" >&2
+  exit 1
+}
 
 umask 077
 mkdir "$work"

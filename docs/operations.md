@@ -253,7 +253,7 @@ Every job of a task runs in `<work_dir>/tasks/<identifier>` (default `~/aidenhq-
 of those folders, and check folders a dead kernel left in `checks/`, once nothing live uses it (no running job, no box not yet released) and its task has been done or
 cancelled for a day, or it has been idle for 3 days whatever the task's state (a resumed task clones again and starts a fresh
 session). Run logs in `<state_dir>/logs` (a job's `.log`, `.exit` and `.last.md`) go 7 days after their last write, never those of a running job. When a disk is over 80% used the limits drop to a day idle and closed at all. Every job box shares one npm cache,
-`<work_dir>/.cache/npm` (Bun's install cache is its `bun/` folder; packages filed by their integrity hash; `node_modules` and build output stay in the task folder); the
+`<work_dir>/.cache/npm` (packages filed by their integrity hash); a job's `node_modules`, build output and Bun cache stay in its task folder and go with it; the
 sweep starts it afresh weekly while no job runs, or over 80% once it is an hour old. Docker is bounded by
 `prune-docker.timer` (Backups above); journald (its default cap), `~/checkpoints` (the last generations)
 and the skill runtimes are bounded where they are made. `DiskSpaceLow` (80%) and `DiskNearlyFull` (95%) file Fleet Ops

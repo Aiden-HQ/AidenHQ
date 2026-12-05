@@ -10,7 +10,7 @@
 //   <workDir>/checks/<attempt>           a check attempt's folder (checkjobs.ts), left by a kernel that died mid-check;
 //   <stateDir>/logs/<label>-<ts>.log*    a job run's log, its .exit and .last.md: deleted LOG_DAYS after their last write, never
 //                                        those of an admitted or running job;
-//   <workDir>/.cache/npm                 every job box's shared npm cache, which holds Bun's cache too (services/computer/lib.ts npmCacheDir): started
+//   <workDir>/.cache/npm                 every job box's shared npm cache (services/computer/lib.ts npmCacheDir): started
 //                                        afresh once it is CACHE_DAYS old while no job is live, or under pressure once it is
 //                                        an hour old (a parked box still mounting the old one never fits a job again).
 // A folder goes when nothing live uses it (no admitted or running job, no box released less than a day ago; no running check

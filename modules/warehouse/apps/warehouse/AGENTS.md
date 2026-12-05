@@ -31,10 +31,13 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
 - No scheduled dumps. `ops/warehouse-dump.sh` takes a `pg_dump -Fc` from the host: before every apply that moves the product
   (the copy its migrations stand behind: `data/dumps/warehouse*.dump`, only the newest kept) and into every `scripts/backup.sh`
   backup as `warehouse.dump`.
-- A warehouse deployed before the scheduled dumps were removed keeps its `backup` container until its next approved redeploy;
-  `docker rm -f app-warehouse-backup-1` stops it now, and `docker volume rm app-warehouse_backups` frees its old dumps.
+- A warehouse deployed before the scheduled dumps were removed keeps its `backup` container until its next approved redeploy.
+  Take a fresh dump first (`ops/warehouse-dump.sh`; confirm its file is in `data/dumps/`), then
+  `docker rm -f app-warehouse-backup-1` stops it and `docker volume rm app-warehouse_backups` frees its old dumps.
 - Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
-  `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists < <dump file>`
+  first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
+  source's writer and each app's login exist (a dump carries no cluster roles), then
+  `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error < <dump file>`
 
 ## Upgrades
 - Patch and digest bumps: normal deploy.
