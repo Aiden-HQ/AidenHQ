@@ -487,7 +487,7 @@ test("a row saved before hints were recorded keeps the owner's confirmed class (
   assert.equal(listed.switchTier(on).rule, "connection-write", "the switch is tiered at the owner's write, never the vendor's read");
   // Once switched on, the write class and its hints are recorded: a later hint change is then a real move.
   await listed.executeSwitch({ id: "k-101", args: on } as never);
-  assert.deepEqual(listed.def("acme")!.def.hints?.make, { readOnlyHint: true });
+  assert.deepEqual(listed.def("acme")!.def.hints?.make, { readOnlyHint: true, destructiveHint: false });
 });
 
 test("a pre-change row's tool is never enabled weaker than the vendor now proposes (no baseline takes the stronger class)", async () => {
@@ -506,4 +506,73 @@ test("a pre-change row's tool is never enabled weaker than the vendor now propos
   assert.equal(listed.switchTier(on).rule, "connection-destructive", "a tool the vendor now marks destructive is not switched on read");
   await listed.executeSwitch({ id: "k-111", args: on } as never);
   assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "drop_item")?.class, "destructive", "the row's class moved to destructive");
+});
+
+test("a non-class annotation change (a display title) never changes the owner's class or lets all_read re-enable a write as read", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, title: "Search v1" } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  // The owner confirms the vendor's read tool as a WRITE (an override), then switches it off.
+  await listed.execute({ id: "k-120", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "write", on: true }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  await listed.executeSwitch({ id: "k-121", args: listed.prepareSwitch({ name: "acme", tools_off: ["search"] }) } as never);
+  // Refresh finds only the display title changed: not a class move, so the owner's write stands.
+  tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true, title: "Search v2" } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  const on = listed.prepareSwitch({ name: "acme", tools_on: ["search"] });
+  assert.equal(listed.switchTier(on).rule, "connection-write", "a title change keeps the owner's write class");
+  // all_read (the read tools only) must not re-enable it as a read.
+  assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /discovered no read tools|already has every tool that way/);
+});
+
+test("all_read never switches on an HTTP `get` under review-every-call: it is a write and needs an explicit enable", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools: [] }) }) });
+  // "Review every call" makes the HTTP `get` a write, though its stored class is read; both tools start off.
+  await listed.execute({ id: "k-130", args: listed.prepare({ name: "api", kind: "http", url: "https://api.example.com", auth: { mode: "none" }, tools: [], review_all: true, grants: {} }, false) } as never);
+  assert.throws(() => listed.prepareSwitch({ name: "api", all_read: true }), /discovered no read tools/, "a reviewed GET is a write, not an all_read read");
+  // An explicit enable of the GET is the write's tier.
+  const get = listed.prepareSwitch({ name: "api", tools_on: ["get"] });
+  assert.equal(listed.switchTier(get).rule, "connection-write");
+});
+
+test("every enabled tool is bound to its discovery: a Refresh that changed an off tool's schema refuses the re-enable at execution", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "search", inputSchema: { type: "object", v: 1 }, annotations: { readOnlyHint: true } }, { name: "make", inputSchema: { type: "object", v: 1 }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  await listed.execute({ id: "k-140", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "read", on: true }, { name: "make", class: "read", on: false }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  // A switch re-enabling the off tool: its basis is on `bind` even though its class did not move (no `add`).
+  const pending = listed.prepareSwitch({ name: "acme", tools_on: ["make"] });
+  assert.deepEqual(pending.add, [], "the class is unchanged, so no reclassification");
+  assert.equal(pending.bind.find((b) => b.name === "make")?.basis.length, 32, "every enabled tool carries a basis");
+  // Refresh changes make's input schema (a new required field, same class): the revision does not bump.
+  tools = [{ name: "search", inputSchema: { type: "object", v: 1 }, annotations: { readOnlyHint: true } }, { name: "make", inputSchema: { type: "object", v: 2, required: ["id"] }, annotations: { readOnlyHint: true } }];
+  await listed.refresh("acme", (ts) => listed.changed("acme", ts));
+  const ran = await listed.executeSwitch({ id: "k-141", args: pending } as never);
+  assert.equal(ran.ok, false, "the re-enable is refused: the schema changed after review");
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "make")?.on, false);
+});
+
+test("the owner's class override is used the same at filing and execution: an unchanged override re-enables at its tier", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  const tools = [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  await listed.test({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [] });
+  // The owner marks a vendor-read tool a write, keeps it off; the vendor's hints are recorded as confirmed.
+  await listed.execute({ id: "k-150", args: listed.prepare({ name: "acme", kind: "mcp", url: "https://mcp.acme.example/mcp", auth: { mode: "none" }, tools: [{ name: "search", class: "write", on: true }], grants: {} }, false) } as never);
+  listed.confirmed("acme");
+  await listed.executeSwitch({ id: "k-151", args: listed.prepareSwitch({ name: "acme", tools_off: ["search"] }) } as never);
+  // No Refresh, no vendor change: the plan files it as a write and execution reproduces the same class (not the vendor's read).
+  const on = listed.prepareSwitch({ name: "acme", tools_on: ["search"] });
+  assert.equal(listed.switchTier(on).rule, "connection-write", "filed at the owner's write");
+  const ran = await listed.executeSwitch({ id: "k-152", args: on } as never);
+  assert.equal(ran.ok, true, "execution agrees with the plan: the override stays valid");
+  assert.equal(listed.def("acme")!.def.tools.find((t) => t.name === "search")?.class, "write");
 });
