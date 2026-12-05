@@ -217,6 +217,12 @@ const SECONDARY_BASE_MS = 60_000;
 const ATTEMPT_TIMEOUT_MS = 30_000;
 /** A content-creating call's whole budget, fixed at its start: the kernel gives a tool 300 s plus 30 s more (kernel/src/proxy.ts:156,239) and the tool timeout is 300 s (services/computer/lib.ts:28), so a write waits and retries only inside this. The module can't read its own allowance: this is the conservative constant. */
 const WRITE_BUDGET_MS = 240_000;
+/** A read's request-level failures (GitHub's edge, or its own overload) are sent again this many times in all, after a backoff that doubles from the base and never passes the cap. */
+const READ_ATTEMPTS = 3;
+const READ_BACKOFF_BASE_MS = 250;
+const READ_BACKOFF_CAP_MS = 4_000;
+/** The answers that are a refused request rather than an answer: no body to read, and a read creates nothing, so it may be sent again. */
+const REQUEST_FAILURE = new Set([408, 500, 502, 503, 504]);
 const SECONDARY = /secondary rate limit|abuse detection|submitted too quickly/i;
 const invocation = new AsyncLocalStorage<{ deadline: number; owner: boolean }>();
 const callers = new AsyncLocalStorage<string>();
@@ -538,7 +544,7 @@ export function createAccess(o: {
     calls.n.set(k, (calls.n.get(k) ?? 0) + 1);
   };
 
-  async function attempt(p: Pace, method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, deadline?: number, as?: Identity, retried = false, etag?: string, caller?: string, since?: number): Promise<{ status: number; body: any; headers: Headers }> {
+  async function attempt(p: Pace, method: string, path: string, body: unknown, resource: string, background: boolean, accept?: string, deadline?: number, as?: Identity, retried = false, etag?: string, caller?: string, since?: number, failures = 0): Promise<{ status: number; body: any; headers: Headers }> {
     // Only the path asked for: a `.` or `..` segment (encodeURIComponent leaves them) would move the request elsewhere.
     if (!path.startsWith("/") || new URL(path, API).pathname !== path.split("?")[0]) throw new Error(`refused a GitHub path that resolves elsewhere: ${path.slice(0, 200)}`);
     // A read's `deadline` bounds only its rate-limit wait (admit); the attempt has its own timeout, and a read creates nothing, so nothing lands after a caller was told it failed.
@@ -568,6 +574,22 @@ export function createAccess(o: {
     let parsed: any = text;
     try { parsed = text ? JSON.parse(text) : {}; } catch { /* ignore: a non-JSON answer (a diff, a log) stays text */ }
     if (createsContent(method, path, body)) for (const fn of writeListeners) { try { fn(method, path, res.status, parsed); } catch { /* ignore: a listener never breaks the write */ } }
+    // A read GitHub's edge refused (a 502/504 with no body to read) is sent again a bounded number of times. A read creates nothing,
+    // so a second attempt is safe; a write may already have landed, so it is never retried here. The wait doubles from the base,
+    // with jitter, and never passes the cap; an attempt that cannot see its own timeout through inside the caller's deadline is
+    // refused instead of sleeping past it.
+    if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
+      const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
+      const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
+      if (deadline === undefined || now() + wait + ATTEMPT_TIMEOUT_MS <= deadline) {
+        o.log?.("github read answered a request-level failure; trying again", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS, wait_ms: wait });
+        await sleep(wait);
+        return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since, failures + 1);
+      }
+      o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+    } else if (read && REQUEST_FAILURE.has(res.status)) {
+      o.log?.("github read answered a request-level failure; retries exhausted", { method, path: path.split("?")[0], status: res.status, attempts: READ_ATTEMPTS });
+    }
     // Another identity's token GitHub refused (revoked, or the installation changed): once more with a new token.
     if (as && res.status === 401 && !retried) return attempt(p, method, path, body, resource, background, accept, deadline, as, true, etag, caller);
     // The owner's 401 is a refusal only when GitHub refuses the token itself: a stray 401 (another resource, a blip) is an answer.
@@ -653,7 +675,7 @@ export function createAccess(o: {
     const res = await send("POST", "/graphql", { query, variables }, "graphql", Boolean(opts.background), undefined, as, undefined, opts.deadline);
     const body = res.body;
     // A failed answer (a 502 with no `errors`) is not an empty result: a caller would read it as "no items" and drop what it holds.
-    if (res.status >= 300) throw new Error(`GitHub GraphQL answered ${res.status}`);
+    if (res.status >= 300) throw Object.assign(new Error(`GitHub GraphQL answered ${res.status}`), { status: res.status });
     // The App's refusals (attempt: a FORBIDDEN "not accessible by integration" is the REST 403's) are thrown already.
     if (as) return body;
     const org = typeof variables.org === "string" ? variables.org : "";

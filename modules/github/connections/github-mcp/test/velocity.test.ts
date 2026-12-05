@@ -87,7 +87,7 @@ function wellFormed(q: string) {
   if (/\.\.\.PR\b/.test(bare) && !/fragment PR on PullRequest/.test(bare)) throw new Error("fragment PR is used but not defined");
 }
 
-function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string; details?: (after: string | null) => any; rest?: (path: string) => any; cost?: number } = {}) {
+function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; queue?: Record<number, any>; limitOn?: (q: string) => boolean; failOn?: (q: string) => boolean; errorOn?: (q: string) => boolean; more?: (q: string) => any; queueErrors?: any[]; releases?: (after: string | null) => any; deploys?: (after: string | null) => any; deployErrors?: () => any[]; pushed?: string; details?: (after: string | null) => any; rest?: (path: string) => any; cost?: number } = {}) {
   const queries: string[] = [];
   const repos = [
     { full_name: "o/a", archived: false, fork: false, pushed_at: o.pushed ?? "2026-11-21T10:00:00Z", default_branch: "main" },
@@ -104,6 +104,7 @@ function github(o: { walk?: (after: string | null) => any; walkErrors?: any[]; q
       wellFormed(q);
       queries.push(q);
       if (o.limitOn?.(q)) throw Object.assign(new Error("rate limited"), { need: { cause: "rate_limited", until: "x" } });
+      if (o.failOn?.(q)) throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 });
       if (o.errorOn?.(q)) return { data: { repository: null }, errors: [{ type: "FORBIDDEN", path: ["repository"] }] };
       if (q.includes("contexts(first:100, after:")) return o.more!(q);
       if (q.includes("...PRX")) return { data: { repository: { pullRequests: o.details?.(/after:"([^"]+)"/.exec(q)?.[1] ?? null) ?? { pageInfo: { hasNextPage: false }, nodes: [] } }, rateLimit: { cost: o.cost ?? 1 } } };
@@ -290,6 +291,34 @@ it("velocity: a baseline page where one PR's later pages fail still lands the re
   await syncVelocity(store, next.gh, "o", { now: NOW + 900_000 });
   expect(tables.get("ci_check")!.get("o/a/31/head31/run:B")).toMatchObject({ conclusion: "success" });
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.unread["31"]).toBeUndefined();
+});
+
+it("velocity: a batched PR read the edge refuses is halved until it lands, and the pass finishes", async () => {
+  const { store, tables, issues } = fake();
+  // A first pass baselines o/a (the issue queue only reads repos whose PR walk is done).
+  await syncVelocity(store, github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) }).gh, "o", { coverage: ["o/a"], now: NOW });
+  const numbers = Array.from({ length: 20 }, (_, i) => 100 + i);
+  for (const n of numbers) issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
+  const queue = Object.fromEntries(numbers.map((n) => [n, pr(n, "2026-11-21T20:00:00Z")]));
+  // A read of more than five PRs is what the edge refuses (a request-level 5xx): 20 → 10 → 5, then each lands.
+  let biggest = 0;
+  const reads: number[] = [];
+  const { gh } = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }), queue,
+    failOn: (q) => { const count = [...q.matchAll(/pullRequest\(number:/g)].length; biggest = Math.max(biggest, count); if (count) reads.push(count); return count > 5; },
+  });
+  const pass: any = {};
+  const warnings: string[] = [];
+  const log = { info: () => undefined, warn: ((_f: object, m: string) => void warnings.push(m)) as any };
+  await syncVelocity(store, gh, "o", { coverage: ["o/a"], now: NOW + 3_600_000, pass, log });
+
+  // Every one of the 20 PRs landed: the refused batch was re-read in smaller ones, not dropped.
+  expect([...tables.get("pr_stat")!.keys()].filter((k) => k.startsWith("o/a/1")).sort()).toEqual(numbers.map((n) => `o/a/${n}`));
+  // The pass still completes, with the other sections reached (non-null counters, finished true).
+  expect(pass).toMatchObject({ total: 1, fetched: 1, finished: true });
+  expect(biggest).toBe(20);
+  expect(reads).toContain(10);
+  expect(warnings.some((m) => /reading it in smaller batches/.test(m))).toBe(true);
 });
 
 it("velocity: a baseline page error on one PR doesn't stall the page or the repo", async () => {
