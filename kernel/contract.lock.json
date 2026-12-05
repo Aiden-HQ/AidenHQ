@@ -172,6 +172,7 @@
     "route POST /v1/connections/test": {"state":"experimental","fp":"auth=board"},
     "route POST /v1/conversation/context": {"state":"experimental","fp":"auth=module+assertion"},
     "route POST /v1/cp/tasks": {"state":"experimental","fp":"auth=board"},
+    "route POST /v1/escalate": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/events": {"state":"experimental","fp":"auth=module"},
     "route POST /v1/events/range/ack": {"state":"experimental","fp":"auth=module+assertion"},
     "route POST /v1/facts": {"state":"experimental","fp":"auth=module"},

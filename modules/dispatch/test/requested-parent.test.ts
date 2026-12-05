@@ -24,7 +24,7 @@ function world({ adjusted }: { adjusted: boolean }) {
       description: adjusted ? `${MARK("WOR2")}\n\nBuild it.` : "Build it.",
     },
   };
-  const seen = { wakes: [] as { task: string; text: string; id?: string }[], filed: [] as Json[], noted: [] as Json[], pending: new Set<string>(), posted: new Set<string>(), duplicates: 0 };
+  const seen = { wakes: [] as { task: string; text: string; id?: string }[], routed: [] as Json[], filed: [] as Json[], noted: [] as Json[], pending: new Set<string>(), posted: new Set<string>(), duplicates: 0, hears: [] as Record<string, string>[] };
   const fullReads: string[] = [];
   const kernel = {
     task: async (id: string) => (fullReads.push(id), tasks[id] ?? (() => { throw new KernelError(404, "no task"); })()),
@@ -39,6 +39,20 @@ function world({ adjusted }: { adjusted: boolean }) {
     },
     // A wake the kernel still holds for the task (a retry, or the agent's own wait).
     wakePending: async (t: string) => seen.pending.has(t),
+    // The needs cases hand the task to the kernel's settler routing: it wakes the open, reachable parent itself, else files the
+    // settler's task, and answers the route. `hears` forces a route the way the kernel would (a parent closed since, or no agent).
+    settleRoute: async (b: Json) => {
+      seen.routed.push(b);
+      const forced = seen.hears.shift();
+      if (forced) return forced;
+      const asked = typeof b.task === "string" ? Object.values(tasks).find((t) => t.id === b.task) : undefined;
+      const requester = asked?.id === "WOR3" ? tasks.WOR2 : undefined;
+      if (requester && requester.status !== "done" && requester.status !== "cancelled") {
+        seen.wakes.push({ task: requester.id, text: String(b.body) });
+        return { to: "parent" };
+      }
+      return { to: "steward", id: `settler-${seen.routed.length}` };
+    },
     fileTask: async (b: Json) => (seen.filed.push(b), { id: `card-${seen.filed.length}` }),
     notify: async (b: Json) => void seen.noted.push(b),
   };
@@ -61,14 +75,34 @@ test("what a blocked task needs reaches the task that asked for it, not the pare
   assert.match(w.seen.wakes[1].text, /WOR-3/);
 });
 
-test("with the requester closed, the ask becomes a card for the agent that made the task, as before", async () => {
+test("a parent closed since dispatch's read falls through to the settler: the kernel decides whether a parent can hear", async () => {
+  const w = world({ adjusted: true });
+  w.seen.hears.push({ to: "steward", id: "settler-late" });
+  const told = await w.asker.tell(w.tasks.WOR3, "**WOR-3 is blocked.** Its reason: a stale path.", "is blocked", "blocked:b1");
+  assert.deepEqual(told, { heard: "steward" }, "not reported heard by a parent that cannot receive");
+  assert.deepEqual(w.seen.wakes, [], "the kernel posted nothing on the parent");
+  assert.equal(w.seen.routed.length, 1, "the needs case always asks the kernel's settler routing");
+  assert.deepEqual([w.seen.filed.length, w.seen.noted.length], [0, 0], "no card of dispatch's own and no owner notify");
+});
+
+test("no agent holds the settler's role: tell reports unavailable and files nothing of its own", async () => {
   const w = world({ adjusted: true });
   w.tasks.WOR2.status = "done";
-  const told = await w.asker.tell(w.tasks.WOR3, "**WOR-3 is blocked.** Its reason: a stale path.", "is blocked");
-  assert.equal(told.heard, "asker");
+  w.seen.hears.push({ to: "unavailable" });
+  const told = await w.asker.tell(w.tasks.WOR3, "**WOR-3 is blocked.** Its reason: a stale path.", "is blocked", "blocked:b1");
+  assert.deepEqual(told, { heard: "unavailable" });
+  assert.deepEqual([w.seen.wakes, w.seen.filed, w.seen.noted], [[], [], []], "nothing posted, filed or notified");
+});
+
+test("with the requester closed, the ask goes to the kernel's settler routing, not a card for an agent or the owner", async () => {
+  const w = world({ adjusted: true });
+  w.tasks.WOR2.status = "done";
+  const told = await w.asker.tell(w.tasks.WOR3, "**WOR-3 is blocked.** Its reason: a stale path.", "is blocked", "blocked:b1");
+  assert.deepEqual(told, { heard: "steward" }, "the Fleet Steward settles it");
   assert.deepEqual(w.seen.wakes, []);
-  assert.equal(w.seen.filed.length, 1);
-  assert.equal(w.seen.filed[0].agent, ARCHITECT);
+  assert.equal(w.seen.routed.length, 1, "one call to the kernel endpoint");
+  assert.deepEqual(w.seen.routed[0], { task: "WOR3", key: "tell:WOR3:blocked:b1", body: "**WOR-3 is blocked.** Its reason: a stale path." }, "the caller's key is the episode");
+  assert.deepEqual([w.seen.filed.length, w.seen.noted.length], [0, 0], "no card of dispatch's own and no owner notify");
 });
 
 test("a delegation Paperclip left standalone (no structural parent) still reports to the task that asked for it", async () => {
