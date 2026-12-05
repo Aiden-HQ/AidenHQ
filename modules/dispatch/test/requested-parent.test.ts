@@ -70,7 +70,7 @@ test("with the requester closed, the ask goes to the kernel's settler routing, n
   assert.deepEqual(told, { heard: "steward" }, "the Fleet Steward settles it");
   assert.deepEqual(w.seen.wakes, []);
   assert.equal(w.seen.routed.length, 1, "one call to the kernel endpoint");
-  assert.deepEqual(w.seen.routed[0], { task: "WOR3", key: "tell:WOR3:blocked:b1", body: "**WOR-3 is blocked.** Its reason: a stale path." });
+  assert.deepEqual(w.seen.routed[0], { task: "WOR3", key: "tell:WOR3:blocked:b1", body: "**WOR-3 is blocked.** Its reason: a stale path." }, "the caller's key is the episode");
   assert.deepEqual([w.seen.filed.length, w.seen.noted.length], [0, 0], "no card of dispatch's own and no owner notify");
 });
 

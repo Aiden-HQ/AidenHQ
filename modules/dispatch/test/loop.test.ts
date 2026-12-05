@@ -219,7 +219,7 @@ test("a blocked task that ends two runs on the same open blocker routes to the s
   }
   assert.equal(k.routed.length, 1, "the unchanged blocker set is one blocked episode, so it reaches the settler once");
   assert.equal(k.routed[0].task, "t1");
-  assert.equal(k.routed[0].key, "tell:t1:blocked:b1", "keyed on the blocked episode, never on the run");
+  assert.match(k.routed[0].key, /^tell:t1:blocked:b1@j1$/, "keyed on the blocked episode and the run that reported it");
   assert.match(k.routed[0].body, /Waiting on WOR-9 for the repo\./, "the settler hears the reason");
   assert.deepEqual([k.filed.length, k.notified.length], [0, 0], "no card of dispatch's own and no owner notify");
   const row = k.db.prepare("SELECT episode, card FROM escalated WHERE task = ?").get("t1");
