@@ -182,17 +182,20 @@ apt-mark hold "${held[@]}" gh
 # gitleaks/go.mod: go 1.26.11, brotli 1.3.0, klauspost/compress 1.20.4, x/crypto 0.59.0, x/text 0.44.0). The release tarballs
 # are cut with go1.24.11 and carry brotli 1.1.2-pre, compress 1.17.11 and x/text 0.22.0, all with fixable advisories, so a
 # binary is up to date only when it says 8.30.1 AND its build metadata shows the fixed deps. The host has no Go: the
-# official go.dev archive pinned in pins.json (version, URL template, per-arch sha256) is fetched, checked before extraction,
-# and kept under $gl_dir/go so `go version -m` can read the installed binary on the next run. GOTOOLCHAIN=local keeps a
-# too-old toolchain a failed build, never a download of another.
+# official go.dev archive pinned in pins.json (version, URL template, per-arch sha256) is fetched and checked, then extracted
+# into the temp build dir only, so GOROOT never stays on disk (its own go.mod files carry the advisories the binary does not).
+# The install dir keeps the binary and a stamp of its sha256, the recipe and the toolchain: the stamp is written only after
+# the floors pass, so a matching stamp is the assertion and a skip needs no Go at all. GOTOOLCHAIN=local keeps a too-old
+# toolchain a failed build, never a download of another.
 gl_dir="${AIDENHQ_GITLEAKS_DIR:-/opt/aidenhq/gitleaks}" # a test points it at a temp dir
 gl_version=8.30.1
 go_version="$(jq -r '.go.version' "$pins")"
 go_url="$(jq -r --arg v "$go_version" --arg a "$arch" '.go.url | split("{version}") | join($v) | split("{arch}") | join($a)' "$pins")"
 go_sum="$(jq -r --arg a "$arch" '.go.sha256[$a] // ""' "$pins")"
 [ -n "$go_sum" ] || die "'$arch' has no Go toolchain sha256 in ops/vm/pins.json; AidenHQ's host setup supports amd64 and arm64"
-# The Go that reads the installed binary's build info: the kept toolchain, else one on PATH (a test's stub).
-gl_go() { if [ -x "$gl_dir/go/bin/go" ]; then echo "$gl_dir/go/bin/go"; else command -v go || true; fi; }
+# The Go that reads a binary's build info: the toolchain inside the temp build dir, else one on PATH (a test's stub). Never
+# the install dir: the toolchain is not kept there.
+gl_go() { if [ -n "${gl_tmp:-}" ] && [ -x "$gl_tmp/go/bin/go" ]; then echo "$gl_tmp/go/bin/go"; else command -v go || true; fi; }
 # The recipe as installed: the shared go.mod/go.sum and the toolchain, so a dependency bump inside the floors rebuilds too.
 gl_recipe() { cat "$src/../../services/computer/images/engineer/gitleaks/go.mod" "$src/../../services/computer/images/engineer/gitleaks/go.sum" | sha256sum | cut -d' ' -f1; }
 # A version at or above a floor, by its first three numeric components (1.2.7 <= 1.3.0, 1.20.2 <= 1.20.4).
@@ -227,30 +230,44 @@ gl_compliant() { # binary
 # The shared recipe, read from this checkout (root's copy carries it), never re-derived here.
 gl_src="$src/../../services/computer/images/engineer/gitleaks"
 [ -f "$gl_src/go.mod" ] && [ -f "$gl_src/go.sum" ] || die "the gitleaks recipe ($gl_src/go.mod, go.sum) is missing from the checkout"
-# Up to date only when the binary is compliant AND it was built from this exact recipe and toolchain: a dep bump that still
-# clears the floors (say compress 1.20.5 for a new advisory) must rebuild, not be masked by the old minimums.
+# The install dir holds the binary and this stamp: the binary's sha256, the recipe and the toolchain. The stamp is written
+# only after the built binary passed every floor, so an equal stamp proves the installed binary was asserted then; a skip
+# therefore needs no Go on disk. A different binary (a rebuild, a replaced file) or stamp (a recipe or toolchain bump, say
+# compress 1.20.5 for a new advisory) does not match, so it rebuilds instead of trusting the old minimums.
 gl_stamp="$gl_dir/.recipe"
-if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "go$go_version $(gl_recipe)" ]; }; then
-  install -d -m 0755 "$gl_dir"
+gl_stamp_now() { echo "$(sha256sum "$gl_dir/gitleaks" | cut -d' ' -f1) go$go_version $(gl_recipe)"; }
+# Remove what the previous version kept under the install dir: the GOROOT source tree (its go.mod files carry the advisories)
+# and the module/build cache. Done on every run, converged or not, so this host drops them on its next setup.
+rm -rf "$gl_dir/go" "$gl_dir/cache"
+# The installer and the boot-time unit are not serialized, so one run at a time: a run holds flock on a lock file beside the
+# install dir (not inside it: that holds the binary and stamp only) for the whole block. A second run waits for the holder
+# and then finds the install converged instead of sweeping a live build's dir.
+install -d -m 0755 "$gl_dir"
+exec 8>>"$gl_dir.build.lock"
+flock -w 1800 8 || die "another gitleaks build has held $gl_dir.build.lock for 30 minutes"
+# An abandoned temp build dir is removed too: a host that reboots mid-build never runs the EXIT trap, and its toolchain would
+# otherwise stay under the install dir for the scanner to inventory. Only the lock holder sweeps, so no live build is taken,
+# and a rebooted host holds no lock, so its leftovers go.
+for gl_stale in "$gl_dir"/.build.*; do
+  [ -d "$gl_stale" ] && rm -rf "$gl_stale"
+done
+if ! { [ -f "$gl_dir/gitleaks" ] && [ "$("$gl_dir/gitleaks" version 2>/dev/null)" = "$gl_version" ] &&
+  [ "$(cat "$gl_stamp" 2>/dev/null)" = "$(gl_stamp_now)" ]; }; then
   gl_tmp="$(mktemp -d "$gl_dir/.build.XXXXXX")"
   trap 'rm -rf "$keytmp" "${gl_tmp:-}"' EXIT
   echo "gitleaks $gl_version: building from source with Go $go_version"
-  # GOTOOLCHAIN=local: the cached toolchain's own version, never one the workspace would switch to.
-  if ! { [ -x "$gl_dir/go/bin/go" ] && [ "$(GOTOOLCHAIN=local "$gl_dir/go/bin/go" version 2>/dev/null)" = "go version go$go_version linux/$arch" ]; }; then
-    curl -fsSLo "$gl_tmp/go.tgz" "$go_url"
-    echo "$go_sum  $gl_tmp/go.tgz" | sha256sum -c - || die "the Go $go_version archive for $arch does not match its pinned sha256"
-    tar -xzf "$gl_tmp/go.tgz" -C "$gl_tmp" || die "the Go $go_version archive could not be extracted"
-    [ -x "$gl_tmp/go/bin/go" ] || die "the Go $go_version archive has no go/bin/go"
-    rm -rf "$gl_dir/go"
-    mv "$gl_tmp/go" "$gl_dir/go"
-    chown -R root:root "$gl_dir/go"
-  fi
+  curl -fsSLo "$gl_tmp/go.tgz" "$go_url"
+  echo "$go_sum  $gl_tmp/go.tgz" | sha256sum -c - || die "the Go $go_version archive for $arch does not match its pinned sha256"
+  tar -xzf "$gl_tmp/go.tgz" -C "$gl_tmp" || die "the Go $go_version archive could not be extracted"
+  [ -x "$gl_tmp/go/bin/go" ] || die "the Go $go_version archive has no go/bin/go"
+  [ "$(GOTOOLCHAIN=local "$gl_tmp/go/bin/go" version 2>/dev/null)" = "go version go$go_version linux/$arch" ] ||
+    die "the Go $go_version archive for $arch is not a $go_version linux/$arch toolchain"
   cp "$gl_src/go.mod" "$gl_src/go.sum" "$gl_tmp/"
   (
     cd "$gl_tmp"
-    # The caches live inside $gl_tmp (not $gl_dir) so a failed download or build leaves nothing under /opt: the EXIT trap
-    # removes $gl_tmp either way. A completed build removes them with it below.
-    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH="$gl_tmp/cache" GOCACHE="$gl_tmp/cache/build" PATH="$gl_dir/go/bin:$PATH"
+    # GOROOT, GOPATH and GOCACHE all live inside $gl_tmp: a failed download or build leaves nothing under /opt, and the EXIT
+    # trap removes the toolchain after success and failure alike.
+    export GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH="$gl_tmp/cache" GOCACHE="$gl_tmp/cache/build" PATH="$gl_tmp/go/bin:$PATH"
     go mod download all
     go build -trimpath -ldflags "-s -w -X=github.com/zricethezav/gitleaks/v8/version.Version=$gl_version" -o "$gl_tmp/gitleaks" github.com/zricethezav/gitleaks/v8
   ) || die "the gitleaks $gl_version build failed"
@@ -258,11 +275,12 @@ if ! { gl_compliant "$gl_dir/gitleaks" && [ "$(cat "$gl_stamp" 2>/dev/null)" = "
   gl_compliant "$gl_tmp/gitleaks" || die "the built gitleaks is not a compliant $gl_version (its version or go version -m is below the floors)"
   install -m 0755 "$gl_tmp/gitleaks" "$gl_dir/gitleaks"
   chown root:root "$gl_dir/gitleaks"
-  echo "go$go_version $(gl_recipe)" >"$gl_stamp"
+  gl_stamp_now >"$gl_stamp"
   chown root:root "$gl_stamp"
   rm -rf "$gl_tmp"
   trap 'rm -rf "$keytmp"' EXIT
 fi
+
 # Distro updates, after the holds so they never move a pinned package.
 apt-get -y upgrade
 

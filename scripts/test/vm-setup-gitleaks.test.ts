@@ -1,11 +1,13 @@
 // ops/vm/setup.sh's gitleaks block: the host builds gitleaks 8.30.1 from source with the engineer image's recipe (go 1.26.11,
 // brotli 1.3.0, klauspost/compress 1.20.4, x/text 0.44.0) instead of the release tarball, whose go1.24.11 stdlib and old deps
-// carry fixable advisories. The block is sliced verbatim from setup.sh and run against stubs in a temp tree: a fake Go archive
-// whose `go` "builds" a gitleaks stub carrying embedded build metadata, as the real binary does. No root, no network.
+// carry fixable advisories. The Go toolchain is extracted into the temp build dir only and removed after the build, so GOROOT
+// (whose own go.mod files carry advisories) never stays under the install dir. The block is sliced verbatim from setup.sh and
+// run against stubs in a temp tree: a fake Go archive whose `go` "builds" a gitleaks stub carrying embedded build metadata, as
+// the real binary does. No root, no network.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -39,8 +41,8 @@ const RELEASE_META = [
 
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
 const recipeDir = join(repo, "services/computer/images/engineer/gitleaks");
-// The stamp setup writes after a build: the toolchain and the hash of the shared go.mod+go.sum.
-const stamp = () => `go${GO} ${createHash("sha256").update(readFileSync(join(recipeDir, "go.mod"))).update(readFileSync(join(recipeDir, "go.sum"))).digest("hex")}`;
+// The stamp setup writes after a build: the installed binary's sha256, the toolchain and the hash of the shared go.mod+go.sum.
+const stamp = (binary: string) => `${createHash("sha256").update(binary).digest("hex")} go${GO} ${createHash("sha256").update(readFileSync(join(recipeDir, "go.mod"))).update(readFileSync(join(recipeDir, "go.sum"))).digest("hex")}`;
 
 // A gitleaks stub: `version` prints 8.30.1; its build metadata is the lines after `#META`, as `go version -m` reads it out of a
 // real binary. A file with no `#META` is unreadable metadata.
@@ -85,7 +87,7 @@ interface Run { status: number | null; stderr: string; dir: string; curl: string
 
 // Runs the block with $arch, a pins copy, a stub curl serving `archive`, and a fake go on PATH. `digest` overrides the pin for
 // this arch (the bad-checksum case); `installed` seeds an existing binary with that embedded metadata.
-function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string; failBuild?: boolean } = {}): Run {
+function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string; failBuild?: boolean; goOnPath?: boolean; leftoverGo?: boolean; leftoverCache?: boolean; leftoverBuild?: boolean; holdBuildLock?: boolean } = {}): Run {
   const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -99,6 +101,24 @@ function run(arch: string, opts: { archive?: string; digest?: string; installed?
   writeFileSync(pinsCopy, JSON.stringify(p));
   if (opts.installed !== undefined) writeFileSync(join(gl, "gitleaks"), gitleaksStub("8.30.1", opts.installed), { mode: 0o755 });
   if (opts.stamp !== undefined) writeFileSync(join(gl, ".recipe"), opts.stamp);
+  // What the previous setup kept: the GOROOT source tree (with the go.mod files the scanner inventories) and the module cache.
+  if (opts.leftoverGo) {
+    mkdirSync(join(gl, "go/bin"), { recursive: true });
+    mkdirSync(join(gl, "go/src"), { recursive: true });
+    writeFileSync(join(gl, "go/src/go.mod"), "module std\n\nrequire golang.org/x/crypto v0.46.1-0.20251210140736-7dacc380ba00\n");
+    writeFileSync(join(gl, "go/bin/go"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
+  }
+  if (opts.leftoverCache) mkdirSync(join(gl, "cache/build"), { recursive: true });
+  // What a host that rebooted mid-build leaves: the EXIT trap never ran, so the temp dir and its toolchain stay.
+  if (opts.leftoverBuild) {
+    mkdirSync(join(gl, ".build.Ab12Cd/go/src"), { recursive: true });
+    writeFileSync(join(gl, ".build.Ab12Cd/go/src/go.mod"), "module std\n");
+  }
+  // A build a concurrent run is still making: its shell holds flock on the dir's .lock for the whole block.
+  if (opts.holdBuildLock) {
+    mkdirSync(join(gl, ".build.Live01/go/src"), { recursive: true });
+    writeFileSync(join(gl, ".build.Live01/go/src/go.mod"), "module std\n");
+  }
 
   // The built binary the fake go copies: metadata embedded, as a real build carries it.
   const built = join(dir, "fake-gitleaks");
@@ -117,7 +137,8 @@ exit 0
 `, { mode: 0o755 });
   const chownLog = join(dir, "chown.log");
   writeFileSync(join(bin, "chown"), `#!/bin/bash\necho "$*" >>'${chownLog}'\n`, { mode: 0o755 });
-  writeFileSync(join(bin, "go"), FAKE_GO, { mode: 0o755 });
+  // The fake Go sits on PATH only when a test asks: a skip must work with no Go on disk at all.
+  if (opts.goOnPath) writeFileSync(join(bin, "go"), FAKE_GO, { mode: 0o755 });
   const goLog = join(dir, "go.log");
 
   const script = `set -euo pipefail
@@ -129,7 +150,14 @@ src='${join(repo, "ops/vm")}'
 AIDENHQ_GITLEAKS_DIR='${gl}'
 ${block}
 `;
-  const r = spawnSync("bash", ["-c", script], {
+  // With holdBuildLock a concurrent run holds the block's lock first, so this run waits on it: `timeout` ends it (a run that
+  // would wait 30 minutes is not what a test spends its time on), and the assertions read what the waiting run did not do.
+  const holder = opts.holdBuildLock
+    ? `mkfifo '${dir}/hold.fifo'\n( exec 7>>'${gl}.build.lock'; flock 7; : >'${dir}/held'; read -t 20 -r _ <'${dir}/hold.fifo' ) >/dev/null 2>&1 &\nfor i in $(seq 2000); do [ -f '${dir}/held' ] && break; done\n`
+    : "";
+  const cmd = opts.holdBuildLock ? "timeout" : "bash";
+  const args = opts.holdBuildLock ? ["3", "bash", "-c", holder + script] : ["-c", holder + script];
+  const r = spawnSync(cmd, args, {
     encoding: "utf8",
     cwd: dir,
     env: {
@@ -155,11 +183,11 @@ test("a clean install builds gitleaks from source and installs a 0755 binary", (
   assert.match(r.curl, /^https:\/\/go\.dev\/dl\/go1\.26\.11\.linux-amd64\.tar\.gz$/m, "the pinned go.dev archive for amd64");
   assert.match(r.goLog, /build GOTOOLCHAIN=local CGO_ENABLED=0 GOFLAGS=-mod=readonly GOPATH=.*\/gitleaks\/\.build\.[^/]+\/cache GOCACHE=.*\/gitleaks\/\.build\.[^/]+\/cache\/build/);
   assert.match(r.goLog, /^mod mod download all$/m, "the recipe's go.sum is fetched through the module cache");
-  assert.ok(existsSync(join(r.dir, "gitleaks/go/bin/go")), "the toolchain is kept so go version -m can read the binary next run");
-  assert.match(r.chown, /gitleaks\/go$/m, "the toolchain is chowned to root");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/go")), "the Go toolchain is not kept under the install dir");
   assert.match(r.chown, /gitleaks\/gitleaks$/m, "the binary is chowned to root");
   assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "GOPATH/GOCACHE are removed after the build");
-  assert.ok(!existsSync(join(r.dir, "gitleaks/.build")), "no temp build dir is left behind");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/.build")), "no temp build dir (nor its toolchain) is left behind");
+  assert.equal(readFileSync(join(r.dir, "gitleaks/.recipe"), "utf8").trim(), stamp(readFileSync(installed)), "the stamp is the binary's sha256, toolchain and recipe");
 });
 
 test("a failed build leaves no Go cache under the install dir", () => {
@@ -170,6 +198,7 @@ test("a failed build leaves no Go cache under the install dir", () => {
   assert.ok(!existsSync(join(r.dir, "gitleaks/gitleaks")), "nothing is installed from a failed build");
   assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "the module cache is not left under /opt");
   assert.ok(!existsSync(join(r.dir, "gitleaks/.build")), "the temp build dir (and the cache inside it) is removed on failure");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/go")), "the toolchain is removed after a failed build too");
 });
 
 test("the v8.30.1 release binary (same version, old deps) is rebuilt", () => {
@@ -182,21 +211,60 @@ test("the v8.30.1 release binary (same version, old deps) is rebuilt", () => {
   assert.match(meta, /klauspost\/compress\tv1\.20\.4/);
 });
 
-test("a compliant 8.30.1 binary is left alone", () => {
-  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp() });
+test("a compliant 8.30.1 binary with a matching stamp is skipped with no go on PATH", () => {
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary) });
   assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
   assert.equal(r.curl, "", "nothing is downloaded");
   assert.equal(r.goLog, "", "nothing is built");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/go")), "no toolchain appears under the install dir");
+});
+
+test("a pre-existing go/ tree is removed, even when the install is otherwise up to date", () => {
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary), leftoverGo: true, leftoverCache: true });
+  assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
+  assert.equal(r.curl, "", "the converged install is not rebuilt");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/go")), "the previous version's GOROOT is removed");
+  assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "the previous version's cache is removed");
+});
+
+test("an abandoned temp build dir from an interrupted run is removed", () => {
+  // A host that reboots mid-build never runs the EXIT trap: the next setup removes the stale tree, converged or not.
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary), leftoverBuild: true });
+  assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
+  assert.equal(r.curl, "", "the converged install is not rebuilt");
+  assert.deepEqual(readdirSync(join(r.dir, "gitleaks")).filter((f) => f.startsWith(".build")), [], "no temp build dir is left under the install dir");
+});
+
+test("a temp build dir a concurrent run holds is left alone", () => {
+  // A second setup run waits on the block's lock and then finds the install converged: it never pulls a build dir out from
+  // under a live build, and the converged install is not rebuilt.
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary), holdBuildLock: true });
+  assert.notEqual(r.status, 0, "the run waits on the holder instead of sweeping and finishing");
+  assert.ok(existsSync(join(r.dir, "gitleaks/.build.Live01/go/src/go.mod")), "the locked build dir is not swept");
+  assert.equal(r.curl, "", "the converged install is not rebuilt");
+});
+
+test("a changed binary rebuilds even when the stamp's recipe still matches", () => {
+  // The stamp holds the built binary's sha256: a binary replaced in place (or one whose stamp never described it) is not
+  // trusted, even though its own metadata would still clear the floors.
+  const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-arch-"));
+  const r = run("amd64", { archive: goArchive(dir), installed: COMPLIANT_META, stamp: stamp("a different binary") });
+  assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
+  assert.match(r.curl, /go1\.26\.11\.linux-amd64\.tar\.gz/, "a binary that is not the stamped one rebuilds");
 });
 
 test("a recipe change rebuilds even when the old binary still clears the floors", () => {
   // A dependency bump inside the floors (say compress 1.20.5 for a new advisory) keeps the old binary compliant; the stamp
   // of the recipe it was built from is what re-triggers the build.
-  const r = run("amd64", { archive: goArchive(mkdtempSync(join(tmpdir(), "vm-gitleaks-arch-"))), installed: COMPLIANT_META, stamp: `go${GO} ${"0".repeat(64)}` });
+  const r = run("amd64", { archive: goArchive(mkdtempSync(join(tmpdir(), "vm-gitleaks-arch-"))), installed: COMPLIANT_META, stamp: `${"0".repeat(64)} go${GO} ${"0".repeat(64)}` });
   assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
   assert.match(r.curl, /go1\.26\.11\.linux-amd64\.tar\.gz/, "a stale recipe stamp rebuilds");
   const got = existsSync(join(r.dir, "gitleaks/.recipe")) ? readFileSync(join(r.dir, "gitleaks/.recipe"), "utf8") : "<missing>";
-  assert.equal(got.trim(), stamp(), `the stamp records the recipe just built (got ${JSON.stringify(got)})`);
+  assert.equal(got.trim(), stamp(readFileSync(join(r.dir, "gitleaks/gitleaks"))), `the stamp records the binary just built (got ${JSON.stringify(got)})`);
 });
 
 test("missing or unreadable go version -m metadata rebuilds", () => {
