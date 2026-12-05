@@ -233,7 +233,7 @@ function parseRoute(): Route {
   const mod = /^team\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
   if (mod) return { kind: "module", name: mod[1]!, tab: (mod[2] as ModuleTab | undefined) ?? "overview" };
   // #/team/m/<id>[/<sub>] opens a module's page (board.pages, ModuleView.tsx).
-  const page = /^team\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w/-]{1,100}))?$/.exec(path);
+  const page = /^team\/m\/([a-z][a-z0-9-]{0,30})(?:\/([\w./-]{1,100}))?$/.exec(path);
   if (page) return { kind: "page", id: page[1]!, ...(page[2] ? { sub: page[2] } : {}) };
   // #/team/<key>[/c/<chat>][?text=…]: a teammate's page (after the reserved hire, agents, modules and m, which the compiler
   // refuses as a teammate's key: scripts/modules.ts TEAM_PAGES).
@@ -1074,7 +1074,7 @@ export function App({ updateIn }: { updateIn?: string | null }) {
       {view === "modules" && page.kind === "module" && <Suspense fallback={<PageLoading />}><ModulePage key={page.name} name={page.name} tab={page.tab} go={go} onSignIn={signInNeeded} can={{ signIn: signInConnect }} /></Suspense>}
       {view === "apps" && <Suspense fallback={<PageLoading />}><AppsView key={page.kind === "apps" ? page.name ?? "" : ""} app={page.kind === "apps" ? page.name : undefined} onSignIn={signInNeeded} mobile={mobile} crew={mates} faces={board.assignees} prefix={board.prefix} go={go} toast={toast} /></Suspense>}
       {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
-      {view === "page" && page.kind === "page" && <Suspense fallback={<PageLoading />}><ModuleView key={`${page.id}/${page.sub ?? ""}`} sub={page.sub} page={pages.find((p) => p.id === page.id)} onSignIn={signInNeeded} /></Suspense>}
+      {view === "page" && page.kind === "page" && <Suspense fallback={<PageLoading />}><ModuleView key={page.id} sub={page.sub} page={pages.find((p) => p.id === page.id)} onSignIn={signInNeeded} /></Suspense>}
       {view === "sessions" && <Suspense fallback={<PageLoading />}><SessionsView key={page.kind === "sessions" ? page.ref ?? "" : ""} open={page.kind === "sessions" ? page.ref : undefined} fresh={page.kind === "sessions" && !!page.fresh} mobile={mobile} prefix={board.prefix} go={go} onSignIn={signInNeeded} onChanged={sessionsQ.reload} /></Suspense>}
       {view === "flow" && <Suspense fallback={<PageLoading />}><FlowView onSignIn={signInNeeded} /></Suspense>}
       {view === "costs" && <Suspense fallback={<PageLoading />}><CostsView onSignIn={signInNeeded} /></Suspense>}

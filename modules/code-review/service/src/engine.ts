@@ -2267,6 +2267,15 @@ export function createEngine(d: EngineDeps) {
       return { run: view({ ...r, title: p?.title ?? null }, waiting.has(r.id)), review: v ? (JSON.parse(v.json) as Review) : null, findings, gate };
     },
     /** What waits on the owner per open PR of a watched repo: a merge held by an open important finding (keep waiting or dismiss) and a fork's PR no one asked to review, each with when its latest run ended. */
+    /** The Reviews page's figures: the last 7 days (PRs with a run, PRs reviewed, findings, spend, spend per repo) and what a review costs per
+     * engine, model, effort and moment (the mean over finished, billed PR runs of the last 90 days: carried runs bill nothing and repo reviews are another thing). */
+    stats() {
+      const from = new Date(now() - 7 * 86_400_000).toISOString(), longer = new Date(now() - 90 * 86_400_000).toISOString();
+      const t = one<{ prs: number; reviewed: number; findings: number; usd: number }>("SELECT COUNT(DISTINCT repo || '#' || number) prs, COUNT(DISTINCT CASE WHEN status = 'done' THEN repo || '#' || number END) reviewed, COALESCE(SUM(important + nit), 0) findings, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE target = 'pr' AND COALESCE(ended, started) >= ?", from)!;
+      const repos = all<{ repo: string; usd: number }>("SELECT repo, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE COALESCE(ended, started) >= ? GROUP BY repo", from).map((r) => ({ repo: r.repo, usd: round(r.usd) }));
+      const costs = all<{ engine: string; model: string; effort: string; moment: string | null; n: number; usd: number }>("SELECT engine, model, effort, moment, COUNT(*) n, AVG(cost_usd) usd FROM runs WHERE target = 'pr' AND status = 'done' AND cost_usd > 0 AND carried IS NULL AND ended >= ? GROUP BY engine, model, effort, moment", longer).map((c) => ({ ...c, usd: round(c.usd) }));
+      return { prs: t.prs, reviewed: t.reviewed, findings: t.findings, usd: round(t.usd), repos, costs };
+    },
     needs() {
       const out: { kind: "held" | "fork"; repo: string; number: number; title: string | null; since: string | null; run: string | null; findings?: { id: string; path: string; line: number; title: string }[] }[] = [];
       for (const r of d.config().repos) {
@@ -2388,7 +2397,7 @@ const round = (n: number) => Math.round(n * 10_000) / 10_000;
  * plain text only) and, once posted, the review's link and the threads it resolved. */
 /** `waiting`: the run is started but its check job has no computer yet (the pool is full): shown as "waiting", not "running". */
 function view(r: RunRow & { title?: string | null; pr_open?: number | null; pr_merged?: number | null; pr_author?: string | null }, waiting = false) {
-  return { id: r.id, repo: r.repo, number: r.number, head: r.head, engine: r.engine, model: r.model, effort: r.effort, kind: r.kind, status: waiting ? "waiting" : r.status, why: r.why, cost_usd: round(r.cost_usd),
+  return { id: r.id, repo: r.repo, number: r.number, head: r.head, engine: r.engine, model: r.model, effort: r.effort, kind: r.kind, moment: r.moment, status: waiting ? "waiting" : r.status, why: r.why, cost_usd: round(r.cost_usd),
     tokens_in: r.tokens_in, tokens_cached: r.tokens_cached, tokens_out: r.tokens_out, duration_ms: r.duration_ms,
     important: r.important, nit: r.nit, pre_existing: r.pre_existing, started: r.started, ended: r.ended, box_at: r.box_at, check_job: r.check_job,
     full: !!r.full, incremental_from: r.incremental_from, posted: r.posted, ...(r.complete === 0 ? { partial: true } : {}), target: r.target, batch: r.batch, ...(r.option ? { option: r.option } : {}), ...(r.area ? { area: r.area } : {}),

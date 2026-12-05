@@ -21,7 +21,7 @@ Rules that bind (owner and design):
 | Check job `code-review` (`recipe/`) | The review run itself: credential-free box, read-only repo tools, a model token (`check_jobs:` in `module.yaml`, 45 min timeout) |
 | Poster (`modules/github/connections/github-mcp/src/review-post.ts`, `review-render.ts`) | Turns findings into GitHub text; code, never the model |
 | Reviewer Manager agent (`agents/reviewer-manager/`) | Conversation only: sets up and edits config when the owner asks Aiden, starts one-off reviews, answers `aiden` questions on reviews. Holds no code tools and no delegation |
-| Reviews page (`service/src/page.html`, a module view: `board.pages` in `module.yaml`, docs/design/board-ui.md "Modules") | Results first (summary, needs you, one row per PR, rail with Advanced); reads and acts through the module's own `code_review_*` tools on the owner's calls |
+| Reviews page (`service/src/page.html`, a module view: `board.pages` in `module.yaml`, docs/design/board-ui.md "Modules") | Repos first (tabs Repos, Pull requests, Whole-repo checks; needs you only when something waits; a sheet per repo for reviewers, sorting rules and options); reads and acts through the module's own `code_review_*` tools on the owner's calls |
 
 ## Config (`settings.code_review`, schema in `module.yaml`, validated in `service/src/config.ts`)
 

@@ -10,7 +10,7 @@ const hostContext = (ctx) => { if (ctx?.frameViewport) frameViewport = ctx.frame
 addEventListener("message", (e) => {
   if (e.source !== parent) return;
   // Host theme or visible slice changed: restyle; re-place an open picker while its trigger is in sight, close it once scrolled out.
-  if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.keep?.(); return; }
+  if (e.data?.method === "ui/notifications/host-context-changed") { hostContext(e.data.params); mpOpen?.keep?.(); window.onHostContext?.(e.data.params); return; }
   // The host is about to save: settle the page's own draft first (its debounced edits run and the proposals they queue are answered).
   // The flush runs on a timer, never inside the message dispatch: a page's own ui/flush listener (a field the kit doesn't debounce)
   // has then run its edit and queued it, whatever order the listeners were added in.
@@ -307,9 +307,11 @@ const modelPicker = (k) => {
   return h("div", { className: `mp${k.className ? ` ${k.className}` : ""}` }, trigger, field, panel);
 };
 // Handshake with the host, then the page's own first load. The host context says where the page was opened (hostContext.route: the part of the address after the page's own).
-const start = async (name, load) => {
+// navigate: a page that keeps its place in the address (hostContext.route, and ui/navigate to change it) says so, and the board then keeps its frame across route changes.
+const goTo = (route) => send("ui/navigate", { route });
+const start = async (name, load, caps = {}) => {
   // appCapabilities.flush: this kit answers the host's ui/flush, so the board that serves this page can settle the draft before Save.
-  const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: { flush: true }, protocolVersion: "2026-01-26" });
+  const init = await send("ui/initialize", { appInfo: { name, version: "1" }, appCapabilities: { flush: true, ...caps }, protocolVersion: "2026-01-26" });
   hostContext(init.hostContext);
   notify("ui/notifications/initialized", {});
   load(init.hostContext);
