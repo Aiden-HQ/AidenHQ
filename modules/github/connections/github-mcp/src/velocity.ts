@@ -681,8 +681,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           const r = byName.get(batch[0]!.repo.toLowerCase());
           if (r) {
             const walk = (states.get(r.full)!.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
-            // The issue queue only reads PRs that changed since their row: this read is live news, so a later successful retry lands as news.
-            remember((walk.unread ??= {}), String(batch[0]!.number), String(err).slice(0, 200), { at: iso(now), history: false });
+            // Keep the existing record's history flag: a PR first recorded during the baseline walk whose issue row has not changed since
+            // stays history, so a later read of it isn't written as news (the queue's own reads below compare the same way).
+            const prev = walk.unread?.[String(batch[0]!.number)];
+            const mark = prev?.history === true && !(prev.at && batch[0]!.source_updated_at && Date.parse(batch[0]!.source_updated_at) > Date.parse(prev.at));
+            remember((walk.unread ??= {}), String(batch[0]!.number), String(err).slice(0, 200), { at: iso(now), history: mark });
           }
           continue;
         }

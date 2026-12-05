@@ -581,12 +581,18 @@ export function createAccess(o: {
     if (read && REQUEST_FAILURE.has(res.status) && failures < READ_ATTEMPTS - 1) {
       const backoff = Math.min(READ_BACKOFF_CAP_MS, READ_BACKOFF_BASE_MS * 2 ** failures);
       const wait = Math.round(backoff / 2 + (Math.random() * backoff) / 2);
-      if (deadline === undefined || now() + wait + ATTEMPT_TIMEOUT_MS <= deadline) {
+      // A different account signing in during the wait is a new identity: resending would answer the caller who asked under the old
+      // one with the new account's private data (as the 401 path refuses), so this answer stands.
+      const sameSignIn = signedInAt === undefined || o.auth.signInCount?.() === signedInAt;
+      if (!sameSignIn) {
+        o.log?.("github read answered a request-level failure during another sign-in; not retried", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
+      } else if (deadline === undefined || now() + wait + ATTEMPT_TIMEOUT_MS <= deadline) {
         o.log?.("github read answered a request-level failure; trying again", { method, path: path.split("?")[0], status: res.status, attempt: failures + 2, attempts: READ_ATTEMPTS, wait_ms: wait });
         await sleep(wait);
         return attempt(p, method, path, body, resource, background, accept, deadline, as, retried, etag, caller, since, failures + 1);
+      } else {
+        o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
       }
-      o.log?.("github read answered a request-level failure; no retry fits the deadline", { method, path: path.split("?")[0], status: res.status, attempt: failures + 1, attempts: READ_ATTEMPTS });
     } else if (read && REQUEST_FAILURE.has(res.status)) {
       o.log?.("github read answered a request-level failure; retries exhausted", { method, path: path.split("?")[0], status: res.status, attempts: READ_ATTEMPTS });
     }
