@@ -527,6 +527,28 @@ test("a non-class annotation change (a display title) never changes the owner's 
   assert.throws(() => listed.prepareSwitch({ name: "acme", all_read: true }), /discovered no read tools|already has every tool that way/);
 });
 
+test("a Refresh leaves an HTTP API's on `get` on: its class is the method's, not a vendor hint", async () => {
+  const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
+  let tools = [{ name: "get", description: "Read a path", inputSchema: { type: "object", properties: { path: { type: "string" } } } }, { name: "request", description: "Change data", inputSchema: { type: "object", properties: { path: { type: "string" } } } }];
+  const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},
+    call: async () => ({ status: 200, body: JSON.stringify({ ok: true, live: true, tools }) }) });
+  // An HTTP API saved with its `get` on: its schemas carry no annotations, so the row has no `hints` baseline at all.
+  await listed.execute({ id: "k-135", args: listed.prepare({ name: "api", kind: "http", url: "https://api.example.com", auth: { mode: "none" }, tools: [{ name: "get", class: "read", on: true }, { name: "request", class: "write", on: false }], grants: {} }, false) } as never);
+  // The schema `seen` at save is the kernel's own for http (`httpSchemas`), not the connector's answer.
+  tools = listed.schemas("api")!.map((t) => ({ name: t.name, description: t.description, inputSchema: t.inputSchema }));
+  assert.equal(listed.def("api")!.def.hints, undefined);
+  // A Refresh re-serves the same two tools: nothing moved, so the on `get` is not switched off as "raised" to a write.
+  const r = await listed.refresh("api", (ts) => listed.changed("api", ts));
+  assert.equal(r.ok, true);
+  assert.deepEqual(listed.asConnections().api.tools, { read: ["get"], write: [], destructive: [] }, "the on get stays on and reachable");
+  assert.equal(listed.def("api")!.revision, 1, "nothing changed, so no revision bump");
+  // Even a different reported schema doesn't switch it off: an HTTP API's tools and schemas are the kernel's, not the vendor's.
+  tools = tools.map((t) => (t.name === "get" ? { ...t, inputSchema: { type: "object", properties: { path: { type: "string" }, other: { type: "string" } } } } : t));
+  await listed.refresh("api", (ts) => listed.changed("api", ts));
+  assert.equal(listed.def("api")!.def.tools.find((t) => t.name === "get")?.on, true, "the on get stays on across a Refresh");
+  assert.deepEqual(listed.asConnections().api.tools, { read: ["get"], write: [], destructive: [] });
+});
+
 test("all_read never switches on an HTTP `get` under review-every-call: it is a write and needs an explicit enable", async () => {
   const db = openRecords(join(mkdtempSync(join(tmpdir(), "listed-")), "kernel.db")).db;
   const listed = createListedConnections({ db, connector: () => ({ url: "http://connector:8080", auth_secret: "connections_service_key" }), compiled: () => ({}), reserved: () => [], agents: () => AGENTS, stage: async () => {},

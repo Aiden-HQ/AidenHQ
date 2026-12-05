@@ -477,6 +477,9 @@ export function createListedConnections({ db, connector, compiled, reserved, age
   function changed(name: string, tools: Schema_[]) {
     const cur = rows().get(name);
     if (!cur) return;
+    // An HTTP API's two tools and their schemas are the kernel's own (`httpSchemas`), and its class is the method's: nothing a
+    // Refresh reports can move them, and it records no `hints`/`seen` baseline to compare against, so there is nothing to switch off.
+    if (cur.def.kind === "http") return;
     const now = new Map(tools.map((t) => [t.name, t.inputSchema ?? { type: "object" }]));
     const ann = new Map(tools.map((t) => [t.name, t.annotations]));
     const was = cur.def.seen ?? {};
