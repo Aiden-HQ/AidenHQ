@@ -7,7 +7,7 @@ description: "Covers building or changing an app's UI, pages or multi-step featu
 
 You work in your agent computer: `/workspace/<name>` holds the task's repos. Install dev tools yourself (`bun install --frozen-lockfile --ignore-scripts`,
 `bun add -d`, `bunx`, `pip install --user`; skill `supply-chain` picks versions). No root or `apt`: say in your reply which system
-package is missing (it goes into the `engineer` image by a PR). You have no warehouse or private data; work that needs it isn't yours.
+package is missing (it goes into the agent computer image by a PR). You have no warehouse or private data; work that needs it isn't yours.
 
 ## Tools
 

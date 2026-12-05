@@ -2,7 +2,7 @@
 // The ui.scan option's capture step (check job `code-review-ui`): the repo's own app, started and captured with no model.
 // Docs: docs/design/code-review.md "UI scan".
 // This box runs the repo's code, so it holds no model token: the check declares no `model` (kernel/src/checkjobs.ts checkEnv "result").
-// It runs in the engineer image (which carries the `ui-review` engine) with the commit's tree and the spec at $AIDENHQ_SPEC: { repo, head,
+// It runs in the computer image (which carries the `ui-review` engine) with the commit's tree and the spec at $AIDENHQ_SPEC: { repo, head,
 // base (the head itself), run, option, model }. Steps:
 //   1. The app: dependencies installed with the lockfile's package manager, its `build` script if declared, then its `start` script with
 //      PORT=8080 HOST=127.0.0.1, waited for (180 s; a 5xx counts after a minute). No start script: the check fails (it never guesses).

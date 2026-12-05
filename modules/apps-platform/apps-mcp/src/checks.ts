@@ -1,7 +1,7 @@
 // Post-deploy checks: a very light look at a freshly deployed app, not QA. Each deploy (auto-deploy, app_deploy) and each
 // app_rollback runs them after the health wait; app_check runs them on demand. Three kinds, picked from what the app is:
 //   health  every app: the existing health wait (health.url answers under 400, or its containers are healthy).
-//   render  web apps (exposed, with a port and health.url): load the pages in the headless renderer (view.ts's browser image, in the
+//   render  web apps (exposed, with a port and health.url): load the pages in the headless renderer (view.ts's computer image, in the
 //           app's own network namespace) and report what looks broken (a CSP violation, a stylesheet or script that failed or
 //           was blocked, a console error, a linked stylesheet that didn't apply) as warnings; a 5xx page is the only hard one.
 //   agent   apps with an agent API (`api:`): GET its schema with the app's bearer and expect 200 and JSON.
@@ -388,7 +388,7 @@ export function summary(rs: ProbeResult[]): string {
   return warn.length ? `checks passed with ${warn.length} warning${warn.length === 1 ? "" : "s"} (${warn.slice(0, 3).join(" | ")})`.slice(0, 400) : "";
 }
 
-// The render check, run as `node -e` in view.ts's browser image with { pages: [{ path, url }], headers? } on stdin. One browser
+// The render check, run as `node -e` in view.ts's computer image with { pages: [{ path, url }], headers? } on stdin. One browser
 // and tab for all pages; each page has its own load timeout and the script exits itself at CHECK_TIMEOUT_MS. Prints
 // { pages: PageFacts[] } or { error }. The facts come from the tab's own DevTools events (console, log, exceptions, network),
 // as a person's DevTools would show them. Gate headers (shared apps) go only to the app's own origin, as in view.ts.

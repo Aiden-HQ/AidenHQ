@@ -112,8 +112,8 @@ first — the comment read back on the task, the decision read at the record. Th
 the owner's writes at `/v1/cp/owner/*`, each on the board's own path list, with the admin the write is for.
 
 **Agent computers (`services/computer`).** Every agent job and every check runs in its own isolated gVisor container, started by a launcher
-that issues each run a token. The image follows the agent's profile (`crew`: `agent-base`, `engineer` and `check`: `engineer`, `session`: `session`);
-`image:` on an agent picks another.
+that issues each run a token. Every box runs the one computer image (`services/computer/image`); the job's profile (`crew`,
+`engineer`, `check`, `session`) is runtime config: its grants, mounts, env and command.
 
 **Secret vault.** The secrets directory is an encrypted gocryptfs view, unlocked at boot with a password sealed to the
 host's TPM2 (or to a host key on hosts without one) ([ops/vault/README.md](../ops/vault/README.md)).

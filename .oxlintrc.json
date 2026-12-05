@@ -18,5 +18,5 @@
     { "files": ["**/*.test.ts", "**/*.test.tsx", "**/test/**", "**/fixtures/**"], "rules": { "aidenhq/no-test-env": "off", "aidenhq/no-legacy-names": "off", "aidenhq/no-silent-catch": "off", "max-params": "off" } },
     { "files": ["modules/apps-platform/starter/src/components/ui/**"], "rules": { "aidenhq/no-legacy-names": "off" } }
   ],
-  "ignorePatterns": ["node_modules", "dist", "data", "**/vendor/**", "services/computer/images/**/node_modules"]
+  "ignorePatterns": ["node_modules", "dist", "data", "**/vendor/**", "services/computer/image/**/node_modules"]
 }

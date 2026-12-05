@@ -13,7 +13,7 @@ import { createServer, type Server } from "node:http";
 import { readFileSync } from "node:fs";
 import { connect } from "node:net";
 import { fileURLToPath } from "node:url";
-import { totp } from "../../../images/agent-base/ui-review/totp.ts";
+import { totp } from "../../../image/ui-review/totp.ts";
 
 export const SIGN_IN = { user: "member", password: "correct horse battery staple", totp: "JBSWY3DPEHPK3PXP" };
 

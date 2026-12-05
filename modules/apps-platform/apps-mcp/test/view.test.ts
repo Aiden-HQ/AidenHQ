@@ -87,13 +87,13 @@ describe("web_view", () => {
 });
 
 describe("renderer", () => {
-  it("runs the host's browser image, non-root, without capabilities, read-only and limited, with no mounts, secrets or token", () => {
+  it("runs the host's computer image, non-root, without capabilities, read-only and limited, with no mounts, secrets or token", () => {
     const a = renderArgs(`container:${ID}`, BROWSER_IMAGE);
     const after = (f: string) => a[a.indexOf(f) + 1];
     expect([after("--network"), after("--pull"), after("--cap-drop"), after("--security-opt"), after("--user")]).toEqual([`container:${ID}`, "never", "ALL", "no-new-privileges", "65534:65534"]);
     for (const f of ["--rm", "-i", "--init", "--read-only", "--memory", "--cpus", "--pids-limit"]) expect(a).toContain(f);
     expect(a.slice(-4)).toEqual([BROWSER_IMAGE, "node", "-e", VIEW_SCRIPT]);
-    expect(BROWSER_IMAGE).toBe("aidenhq/computer-browser:current"); // the host's own build (ops/computer-images.sh), never pulled
+    expect(BROWSER_IMAGE).toBe("aidenhq/computer:current"); // the host's own build (ops/computer-images.sh), never pulled
     expect(a.slice(0, -1).join(" ")).not.toMatch(/token|secret|authorization|bearer|-v |--volume|--mount|--privileged|--cap-add/i);
     expect(renderArgs(WEB_NETWORK, BROWSER_IMAGE)).toContain(WEB_NETWORK);
     for (const n of ["host", "bridge", "container:abc", "app-roadmap-keeper"]) expect(() => renderArgs(n, BROWSER_IMAGE), n).toThrow(/network/);

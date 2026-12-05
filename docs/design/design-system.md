@@ -46,5 +46,5 @@ Usage and migration live in `modules/apps-platform/design-system/README.md`; thi
 |---|---|
 | `modules/apps-platform/design-system/` | `guidelines.md`, `review-checklist.md`, `README.md` (usage and migration) |
 | `modules/apps-platform/starter/` | The app starter: blocks, `server.mjs`, example dashboard, catalog, e2e tests |
-| `services/computer/images/agent-base/ui-review/` | The review engine: `capture` (screenshots at every width and theme, measurements, axe, vitals, layout checks, diffs), `routes`, `review` and `fix-check`, all to `report.md` |
+| `services/computer/image/ui-review/` | The review engine: `capture` (screenshots at every width and theme, measurements, axe, vitals, layout checks, diffs), `routes`, `review` and `fix-check`, all to `report.md` |
 | `modules/design/` | The UI/UX Designer's and the UI Reviewer's handbooks (no scheduled audit: the designer audits an app when it moves to the starter, and on request) |

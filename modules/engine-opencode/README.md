@@ -56,7 +56,7 @@ state folder on every start:
 
 ## Plugins
 
-`plugins.json` is the one list. The session image installs exactly it (copied to `services/computer/images/session/plugins.json`
+`plugins.json` is the one list. The computer image installs exactly it (copied to `services/computer/image/opencode/plugins.json`
 by `scripts/sync-shared.ts`) and the engine loads the same names. A plugin goes in only if it needs no credential, sends nothing
 to a third party, duplicates no kernel function (waits and schedules, memory, notifications, auth, sandboxing) and has a release
 at least 7 days old, pinned exactly. Reviewed 2026-11-25 (weekly downloads from npm):
@@ -76,4 +76,4 @@ Supply chain: opencode is `1.19.6` (2026-11-17), both plugins are older than 7 d
 
 `test/config.test.ts` and `test/engine.test.ts` run anywhere (a stand-in `opencode`, `tmux`, `ttyd` and `setsid` in
 `test/bin`). `test/fresh-session.e2e.test.ts` runs the real opencode 1.19.6 and is skipped where it is not on PATH:
-`docker run --rm -v "$PWD":/m -w /m aidenhq/computer-session node --test test/fresh-session.e2e.test.ts`.
+`docker run --rm -v "$PWD":/m -w /m aidenhq/computer:current node --test test/fresh-session.e2e.test.ts`.

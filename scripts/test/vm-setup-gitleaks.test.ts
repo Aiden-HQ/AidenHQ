@@ -1,4 +1,4 @@
-// ops/vm/setup.sh's gitleaks block: the host builds gitleaks 8.30.1 from source with the engineer image's recipe (go 1.26.11,
+// ops/vm/setup.sh's gitleaks block: the host builds gitleaks 8.30.1 from source with the computer image's recipe (go 1.26.11,
 // brotli 1.3.0, klauspost/compress 1.20.4, x/text 0.44.0) instead of the release tarball, whose go1.24.11 stdlib and old deps
 // carry fixable advisories. The Go toolchain is extracted into the temp build dir only and removed after the build, so GOROOT
 // (whose own go.mod files carry advisories) never stays under the install dir. The block is sliced verbatim from setup.sh and
@@ -40,7 +40,7 @@ const RELEASE_META = [
 ].join("\n");
 
 const sha256 = (file: string) => createHash("sha256").update(readFileSync(file)).digest("hex");
-const recipeDir = join(repo, "services/computer/images/engineer/gitleaks");
+const recipeDir = join(repo, "services/computer/image/gitleaks");
 // The stamp setup writes after a build: the installed binary's sha256, the toolchain and the hash of the shared go.mod+go.sum.
 const stamp = (binary: string) => `${createHash("sha256").update(binary).digest("hex")} go${GO} ${createHash("sha256").update(readFileSync(join(recipeDir, "go.mod"))).update(readFileSync(join(recipeDir, "go.sum"))).digest("hex")}`;
 
@@ -322,8 +322,8 @@ test("host-setup-hash.sh changes when the shared gitleaks recipe changes", () =>
   const files = [
     "ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/lib/kernel-exports.sh",
     "ops/vm/pins.json", "ops/vm/computer-net.sh",
-    "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh", "services/computer/images/engineer/gitleaks/go.mod",
-    "services/computer/images/engineer/gitleaks/go.sum", "ops/units/aidenhq-thp.service", "ops/units/aidenhq-computer-net.service",
+    "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh", "services/computer/image/gitleaks/go.mod",
+    "services/computer/image/gitleaks/go.sum", "ops/units/aidenhq-thp.service", "ops/units/aidenhq-computer-net.service",
     "ops/units/aidenhq-ci-net.service", "ops/units/aidenhq-canary-net.service", "ops/units/aidenhq-apps-tools-net.service", "ops/units/aidenhq-public-fw.service",
     "ops/units/aidenhq-public-fw-reload.service", "ops/units/aidenhq-public-fw.path", "ops/units/aidenhq-host-setup.service",
     "ops/units/aidenhq-host-setup.path",
@@ -338,7 +338,7 @@ test("host-setup-hash.sh changes when the shared gitleaks recipe changes", () =>
   assert.equal(beforeRun.status, 0, beforeRun.stderr);
   const before = beforeRun.stdout.trim();
   assert.match(before, /^[0-9a-f]{64}$/);
-  for (const f of ["services/computer/images/engineer/gitleaks/go.mod", "services/computer/images/engineer/gitleaks/go.sum"]) {
+  for (const f of ["services/computer/image/gitleaks/go.mod", "services/computer/image/gitleaks/go.sum"]) {
     writeFileSync(join(dir, f), readFileSync(join(dir, f), "utf8") + "\n# changed\n");
     const changed = h();
     assert.equal(changed.status, 0, changed.stderr);

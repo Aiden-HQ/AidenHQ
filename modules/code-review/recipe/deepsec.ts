@@ -1,4 +1,4 @@
-// deepsec (Vercel's scanner, installed pinned in the engineer image) as a review engine: it sets a repo up or scans it. Design:
+// deepsec (Vercel's scanner, installed pinned in the computer image) as a review engine: it sets a repo up or scans it. Design:
 // docs/design/code-review.md and the README's deepsec row.
 // Anything under `.deepsec/` at the commit (links and node_modules included) or a pending setup branch's files (`setupFiles`) → `scan`, then
 // `process` and `revalidate` (a tree) or `process --diff <base>` (a change). Nothing there → `init` sets it up in the box and scans (a tree:

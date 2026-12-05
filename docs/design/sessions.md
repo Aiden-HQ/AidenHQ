@@ -102,7 +102,7 @@ tiers and write records apply unchanged.
   collision-safe paths (`[a-z0-9_-]`, a hash suffix on a change or clash). A connection that missed the deadline gets
   `UNAVAILABLE.md` and a `codemode.unavailable` log, and is retried at the next launch; a generator error fails the launch
   (`codemode-failed`).
-- **Client** (`kernel/sdk/src/tools-client.ts`, copied into the engineer image as `/opt/aidenhq/lib/tools.ts` by
+- **Client** (`kernel/sdk/src/tools-client.ts`, copied into the computer image as `/opt/aidenhq/lib/tools.ts` by
   `scripts/sync-shared.ts`; the `aidenhq` CLI's `task`, `tasks` and `advise` use it too). It posts to
   `$AIDENHQ_GATEWAY_URL/c/<connection>/mcp` with `X-Agent-Key: $AIDENHQ_RUN_TOKEN`, reads JSON or SSE, and resolves to
   `{ text, images }` (images saved under `/tmp`). A call is sent once and never replayed: a timeout can mean the write happened.

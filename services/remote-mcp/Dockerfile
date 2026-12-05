@@ -15,7 +15,7 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack 
       /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 
 FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
-# Debian sid, not bookworm/trixie: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image still carries the zlib one. Node and npm come from the node stage above (as services/computer/images/browser does); this base has no `node` account, so it is re-created.
+# Debian sid, not bookworm/trixie: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image still carries the zlib one. Node and npm come from the node stage above (as services/computer/image does); this base has no `node` account, so it is re-created.
 # glibc 2.43-8 fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high); naming a package upgrades it; libc-gconv-modules-extra follows libc6's exact Depends. 2.43-8 is a floor: if sid drops it the exact install fails and falls back to upgrading both, and the check below still fails the build under 2.43-8.
 # apt-source: debian sid
 RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \

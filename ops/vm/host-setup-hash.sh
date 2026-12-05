@@ -13,7 +13,7 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../.."
   cat ops/vm/host-setup-hash.sh ops/vm/setup.sh ops/vm/host-setup-run.sh ops/lib/kernel-exports.sh \
     ops/vm/pins.json ops/vm/computer-net.sh \
     ops/vm/canary-net.sh ops/vm/public-fw.sh ops/vm/ufw-rules.sh \
-    services/computer/images/engineer/gitleaks/go.mod services/computer/images/engineer/gitleaks/go.sum \
+    services/computer/image/gitleaks/go.mod services/computer/image/gitleaks/go.sum \
     ops/units/aidenhq-thp.service ops/units/aidenhq-computer-net.service ops/units/aidenhq-ci-net.service \
     ops/units/aidenhq-canary-net.service ops/units/aidenhq-apps-tools-net.service ops/units/aidenhq-public-fw.service ops/units/aidenhq-public-fw-reload.service \
     ops/units/aidenhq-public-fw.path ops/units/aidenhq-host-setup.service ops/units/aidenhq-host-setup.path

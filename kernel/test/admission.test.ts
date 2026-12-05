@@ -71,7 +71,6 @@ test("the job's authority is frozen at admission: later grant edits neither wide
   assert.deepEqual(job.authority.tools, { slack: ["search"], tasks: ["create"] });
   // Only reviewed kinds whose tools it holds: slack.post needs a tool it doesn't have; a floor-0 kind never.
   assert.deepEqual(job.authority.writes, ["tasks.create_task"]);
-  assert.equal(job.authority.image, "agent-base");
   assert.deepEqual([job.authority.model, job.authority.effort], ["acme/m2", "low"]); // the routine's model
   grants["agent-1"].tools.slack.push("post");
   delete grants["agent-1"].tools.tasks;

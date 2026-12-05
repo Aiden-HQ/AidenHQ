@@ -64,12 +64,12 @@ the final message out; fan-out, verification, dedupe and the schema are `review.
 | `claude-code` | Claude Code's own `/code-review <effort>` over the change, then our finder prompt in the same session restates its findings as our JSON | our prompts | `claude -p` through the gateway's Anthropic route; built-in tools off but Agent and Bash, the repo tools (MCP); empty cwd, user settings only, CLAUDE.md off |
 | `codegenie` | `codegenie review --format json` (Polygon's harness, its own planning and verification), mapped to our findings | recheck by codex on the same model | a worktree of the trusted base (its `codegenie.toml` and `.codegenie/skills` are the base's), the head as review data; its OpenRouter calls rewritten to the gateway (`gateway-fetch.ts`) |
 | `codex-native` | `codex exec review --base <base>` (OpenAI's built-in reviewer and its own prompt; the brief as its developer instructions), its findings mapped to ours (P0-P2 important, P3 nit) | recheck by codex on the same model | the box's checkout (base and head commits) as its cwd and the shell; it reads git itself, so which parts it read isn't tracked: a note (`coverage_note`), never partial coverage; a failed or cut-off run still is |
-| `skill:<option>` | an installed upstream skill or plugin (the engineer image's pinned `/opt/review`) run in its harness (`claude-code` or `codex`, the catalog's `run.harness`) over the range (`base..HEAD`), or in a whole-repo review each skill's `tree` contract from the catalog (its arguments for the
+| `skill:<option>` | an installed upstream skill or plugin (the computer image's pinned `/opt/review`) run in its harness (`claude-code` or `codex`, the catalog's `run.harness`) over the range (`base..HEAD`), or in a whole-repo review each skill's `tree` contract from the catalog (its arguments for the
 whole repo, or `false` to leave out a skill that only reviews a change, like Trail of Bits' differential review), told to run the skill's whole workflow, its sub-agents included (`skillRun`), its own turns sharing three turn allowances (120 minutes at the default 40), then our restate-as-JSON step in the same session, which says per skill whether it reviewed the code and all of it: a skill that reviewed only part, or was stopped at the time limit, keeps its findings and the review is incomplete; none that reviewed anything fails the run | the harness's, our prompts | the harness's own (above); only the selected skill or plugin is linked into the run's throwaway home, never the repo's; reads the code its own way, so coverage is a note, not tracked |
 | `deepsec` | Vercel's scanner on its pi backend through the gateway (pi's provider `openrouter`, key `$OPENROUTER_API_KEY`): `init` when nothing is under `.deepsec/` (the allowlisted files but the lockfile come back as `setup`; on a tree it runs on through `process` under deepsec's own cap, `--max-cost-usd` = the catalog's `run.max_cost_usd`, then `revalidate`), else `scan`, `process` and `revalidate` (a tree, bounded by the gateway alone: 2.3.12 has no cap flag there) or `process --diff <base>` (a change); a failed step's reason is deepsec's own last error, quoted as data; CRITICAL/HIGH/HIGH_BUG important, the rest nits | recheck by codex on the same model | its own read-only agent on the box's checkout, run from a scratch workspace with our config (the repo's deepsec config and matchers are never loaded as code; only its INFO.md, as text); state in the run's scratch (`DEEPSEC_DATA_ROOT`), the run's token only in `OPENROUTER_API_KEY`, install scripts off |
 
 **Threat model** (owner, 2026-11-23: "we trust our agents, so malicious PRs from our agents are not an attack vector, and we don't
-run it by default on external PRs"). The review computer is the only boundary: the engineer image under gVisor, with no credential
+run it by default on external PRs"). The review computer is the only boundary: the computer image under gVisor, with no credential
 but the run's capped token, thrown away after the run. It is the same boundary Engineers run in. Inside it there is no second
 sandbox: no jail around Claude Code, no separate users, no read-only mounts, no guard on the result. A hostile PR is out of scope,
 and a finding that only argues one tampering with the review is answered "by design".
@@ -91,7 +91,7 @@ the project never trusted. The run's token (the check's own `check` token, time-
 secret; a command can still read it from the engine's process, which the owner accepted, and every engine's output has it and
 any key-shaped text (`ahq*_`, `sk-`) redacted before it is mapped (`review.ts` scrub).
 
-The box image (`services/computer/images/agent-base`) pins `@anthropic-ai/claude-code` 2.1.330 and `@0xsequence/codegenie`
+The box image (`services/computer/image`) pins `@anthropic-ai/claude-code` 2.1.330 and `@0xsequence/codegenie`
 0.7.0, dependencies resolved as of 2026-11-21 and 2026-11-13. Repo context is the repo's own `REVIEW.md`, `AGENTS.md` and `CLAUDE.md` at the
 root and above each changed file, read from the **base** commit, never the PR; guidance grants no authority.
 
@@ -108,7 +108,7 @@ PR state, not config.
 Every open PR head gets one tier from cheap facts about its own change, by the repo's ordered rules; no model call, no labels.
 Code review owns the rules and serves the tier on its verdict; ship reads it (end of this section). The
 classifier (`classify`), the facts and the default rules are `kernel/sdk/src/tiers.ts`, copied by `scripts/sync-shared.ts` into
-code review's service and recipe, and the engineer image.
+code review's service and recipe, and the computer image.
 
 - **Tiers** (a fixed set): `skip` (no review), `trivial` (a small change by a member), `standard`, `sensitive` (sensitive paths,
   outsiders, big changes, critical repos). Risk tiers are always named; the kernel's write tiers are numbered.
@@ -278,7 +278,7 @@ token:
 - `code-review-ui` (`recipe/ui.ts`, 60 minutes, spec `{ base, run, option, model }`, `keep`, no `model` line: the kernel gives it no
   OpenRouter token or address, and it runs no model). It installs the root package.json's dependencies with the lockfile's package manager (yarn
   through corepack), runs its `build` script when it declares one, then its `start` script with `PORT=8080 HOST=127.0.0.1`, up once
-  `/` answers (a 5xx only after a minute of them) (no start script: the check fails, `no start command: add a "start" script`), then the agent-base image's `ui-review` engine: `capture` (the pages: a committed `.aidenhq-ui/pages.json`, else its crawl)
+  `/` answers (a 5xx only after a minute of them) (no start script: the check fails, `no start command: add a "start" script`), then the computer image's `ui-review` engine: `capture` (the pages: a committed `.aidenhq-ui/pages.json`, else its crawl)
   and `routes` over the same pages (exit 1 of either means blocking findings; 2 a failed check). It keeps a bundle (a gzipped tar of
   at most 64 MB: the reports, run.json, queue.json and per page the shots the review reads, pages left out from the end when they
   don't fit, saying so) and its result is coverage only. Its failure is the option's.

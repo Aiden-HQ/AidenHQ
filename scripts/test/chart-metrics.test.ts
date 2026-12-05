@@ -9,7 +9,7 @@ const helm = spawnSync("helm", ["version", "--short"]).status === 0;
 if (!helm && process.env.CI) throw new Error("helm is required in CI to render the chart");
 
 test("the kernel is annotated for the scrape and its metrics port opens to the monitoring namespace only", { skip: !helm }, () => {
-  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=platform"], { encoding: "utf8" });
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=platform"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const docs = r.stdout.split(/^---$/m);
   const kernel = docs.find((d) => /^kind: Deployment/m.test(d) && /^  name: kernel$/m.test(d))!;
@@ -22,14 +22,14 @@ test("the kernel is annotated for the scrape and its metrics port opens to the m
   assert.equal(policy.match(/port: "9464"/g)?.length, 2, "one allow, one deny");
   assert.equal(docs.filter((d) => /port: "9464"/.test(d) && /^  ingress:/m.test(d) && /kind: CiliumNetworkPolicy/.test(d)).length, 1, "no other policy opens the metrics port");
   assert.match(policy, /ingressDeny:\n    - fromEndpoints: \[\{ matchLabels: \{"app.kubernetes.io\/instance":"x"\} \}\]\n      toPorts: \[\{ ports: \[\{ port: "9464"/, "instance services are denied the port");
-  const custom = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=platform,monitoring.namespaceSelector.team=obs"], { encoding: "utf8" }).stdout;
+  const custom = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=platform,monitoring.namespaceSelector.team=obs"], { encoding: "utf8" }).stdout;
   const customPolicy = custom.split(/^---$/m).find((d) => /name: aidenhq-metrics$/m.test(d))!;
   assert.match(customPolicy, /labels\.team":"obs"\}/);
   assert.doesNotMatch(customPolicy, /alloy/);
 });
 
 test("core placement reaches every core pod and the data PVC is protected from Argo CD", { skip: !helm }, () => {
-  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,images.computer-agent-base=c,ingress.namespaceSelector.team=platform";
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=platform";
   const out = (...a: string[]) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", base, ...a], { encoding: "utf8" }).stdout;
   const on = out("--set", "core.computeClass=aiden-core", "--set", "core.tolerations[0].key=dedicated,core.tolerations[0].operator=Exists");
   const pods = on.split(/^---$/m).filter((d) => /^kind: Deployment/m.test(d));
@@ -40,10 +40,10 @@ test("core placement reaches every core pod and the data PVC is protected from A
 });
 
 test("without the chart's policies the kernel opens no unauthenticated metrics port unless metrics.enabled", { skip: !helm }, () => {
-  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,networkPolicies.enabled=false"], { encoding: "utf8" });
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,networkPolicies.enabled=false"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
-  const own = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,networkPolicies.enabled=false,metrics.enabled=true"], { encoding: "utf8" }).stdout;
-  const absent = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=p,metrics=null"], { encoding: "utf8" });
+  const own = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,networkPolicies.enabled=false,metrics.enabled=true"], { encoding: "utf8" }).stdout;
+  const absent = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=p,metrics=null"], { encoding: "utf8" });
   assert.equal(absent.status, 0, absent.stderr);
   assert.match(absent.stdout, /AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464"/, "a missing metrics map follows networkPolicies.enabled");
   assert.match(own, /AIDENHQ_METRICS_LISTEN, value: "0.0.0.0:9464"/);
@@ -56,14 +56,14 @@ test("without the chart's policies the kernel opens no unauthenticated metrics p
 });
 
 test("a release upgraded with --reuse-values (no core or monitoring maps) renders", { skip: !helm }, () => {
-  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=p,core=null,monitoring=null"], { encoding: "utf8" });
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=p,core=null,monitoring=null"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   assert.doesNotMatch(r.stdout, /compute-class/);
   assert.match(r.stdout, /name: aidenhq-metrics/);
 });
 
 test("the kernel and apps-mcp write Cilium policies only when the chart owns them, and delete only off", { skip: !helm }, () => {
-  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=p";
+  const base = "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=p";
   const render = (extra: string) => spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--set", `${base},${extra}`], { encoding: "utf8" });
   const on = render("networkPolicies.enabled=true"), off = render("networkPolicies.enabled=false");
   assert.equal(on.status, 0, on.stderr);
@@ -80,7 +80,7 @@ test("the kernel and apps-mcp write Cilium policies only when the chart owns the
 });
 
 test("the kernel's apps listener is bound, served and admitted from app pods alone, and apps-mcp names it", { skip: !helm }, () => {
-  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--namespace", "acme", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer-browser=cb,ingress.namespaceSelector.team=platform"], { encoding: "utf8" });
+  const r = spawnSync("helm", ["template", "x", "../deploy/helm/aidenhq", "--namespace", "acme", "--set", "image.repository=r,image.tag=t,images.gate=g,images.board=b,images.apps-mcp=a,images.computer=cb,ingress.namespaceSelector.team=platform"], { encoding: "utf8" });
   assert.equal(r.status, 0, r.stderr);
   const docs = r.stdout.split(/^---$/m);
   const kernel = docs.find((d) => /^kind: Deployment/m.test(d) && /^  name: kernel$/m.test(d))!;

@@ -181,12 +181,12 @@ test("a change to the prune helper alone re-runs host provisioning", () => {
   // Provisioning runs only when its input hash moves. The helper is sourced by ops/vm/setup.sh, so a release that fixes
   // only the helper must still change the hash (ops/vm/host-setup-hash.sh lists it).
   const dir = mkdtempSync(join(tmpdir(), "kernel-exports-hash-"));
-  for (const sub of ["ops/vm", "ops/lib", "ops/units", "services/computer/images/engineer/gitleaks"]) mkdirSync(join(dir, sub), { recursive: true });
+  for (const sub of ["ops/vm", "ops/lib", "ops/units", "services/computer/image/gitleaks"]) mkdirSync(join(dir, sub), { recursive: true });
   for (const f of ["ops/vm/host-setup-hash.sh", "ops/vm/setup.sh", "ops/vm/host-setup-run.sh", "ops/vm/pins.json", "ops/vm/computer-net.sh", "ops/vm/canary-net.sh", "ops/vm/public-fw.sh", "ops/vm/ufw-rules.sh", "ops/lib/kernel-exports.sh"]) {
     copyFileSync(join(repo, f), join(dir, f));
   }
-  copyFileSync(join(repo, "services/computer/images/engineer/gitleaks/go.mod"), join(dir, "services/computer/images/engineer/gitleaks/go.mod"));
-  copyFileSync(join(repo, "services/computer/images/engineer/gitleaks/go.sum"), join(dir, "services/computer/images/engineer/gitleaks/go.sum"));
+  copyFileSync(join(repo, "services/computer/image/gitleaks/go.mod"), join(dir, "services/computer/image/gitleaks/go.mod"));
+  copyFileSync(join(repo, "services/computer/image/gitleaks/go.sum"), join(dir, "services/computer/image/gitleaks/go.sum"));
   for (const f of readFileSync(join(repo, "ops/vm/host-setup-hash.sh"), "utf8").matchAll(/ops\/units\/([\w.-]+)/g)) {
     copyFileSync(join(repo, "ops/units", f[1]!), join(dir, "ops/units", f[1]!));
   }

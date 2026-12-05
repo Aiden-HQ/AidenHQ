@@ -54,7 +54,7 @@ agents:
     reasoning_effort: high
     timeout_sec: 4800 # a full mockup (data, three screens built from the starter, screenshots) ran past 40 minutes
     # Its own computer (services/computer): Chrome + agent-browser to build a mockup and screenshot it, and repo-checkout for an app's code.
-    image: agent-base
+    computer: true
     connections:
       owner_channel: [ notify ]
       apps: [ app_list, app_status, app_view, app_check, web_view, app_build_update ]
@@ -75,7 +75,7 @@ agents:
     model: role:advisor
     reasoning_effort: medium
     timeout_sec: 2400
-    image: agent-base
+    computer: true
     connections:
       owner_channel: [ notify ]
       apps: [ app_list, app_status, app_view, app_check, web_view ]

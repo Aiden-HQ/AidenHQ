@@ -1,4 +1,4 @@
-// What every renderer script starts with (view and the post-deploy check, checks.ts), run as node -e in the browser image.
+// What every renderer script starts with (view and the post-deploy check, checks.ts), run as node -e in the computer image.
 // agent-browser drives the image's Chrome: one daemon and browser for the container, its launch options only in the
 // environment so every command shares the one launch, Chrome's background services off (they only slow a one-shot render) and
 // no version check (it would reach the internet from inside the app's namespace). timeout is the launch's default for each

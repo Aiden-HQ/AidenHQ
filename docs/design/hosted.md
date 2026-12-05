@@ -3,7 +3,7 @@
 One person's instance on a Kubernetes cluster (GKE, with GKE Sandbox for jobs), from the same product as a self-hosted
 install. `AIDENHQ_RUNTIME=kubernetes`, set by the chart, is the one switch; with it unset nothing below runs and self-hosted
 behaves exactly as before. Code: `kernel/src/kube/`, `scripts/kube-render.ts`, `scripts/hosted-apply.ts`,
-`deploy/helm/aidenhq/`, `services/computer/images/agent-base/bin/aidenhq-pod`.
+`deploy/helm/aidenhq/`, `services/computer/image/bin/aidenhq-pod`.
 
 ## Shape
 
@@ -85,7 +85,7 @@ apps-mcp keeps its app spec, health, rollback, roles, previews and warehouse log
   apps-mcp's image, `pods/ephemeralcontainers`), never the app's binaries, and probes each on the pod's address; a loopback-only listener is unreachable from outside the pod, so it
   isn't probed. Resource stats aren't read.
 - **The page renderer** (`app_view`, `web_view`, the deploy's render checks): each render is a one-shot Job of the release's
-  browser image (`images.computer-browser`), as a host runs a `docker run --rm` per render, and the same view and check
+  computer image (`images.computer`), as a host runs a `docker run --rm` per render, and the same view and check
   scripts run in it. apps-mcp creates it (`render-<id>`, labels `aidenhq.ai/renders-of: <instance>`, `aidenhq.ai/render: app|web`,
   for an app's page `aidenhq.ai/render-app: <app>`, and for an app without Internet `aidenhq.ai/render-no-internet: "1"`), waits
   for it to run, execs the script with its input on stdin and deletes the Job. It runs under the untrusted runtime class
@@ -203,7 +203,7 @@ only empty folders.
   picks a Ready pod of this instance by its component label and exits with the command's code; `kubeRun` is `spawn("docker",
   ["exec", …])` with it swapped in, so callers keep a real ChildProcess. Retention's Paperclip prune and the sign-in's box
   commands use it (`AIDENHQ_PAPERCLIP_CONTAINER=paperclip`).
-- **The owner's Claude login** is opt-in. The chart's `claude-box` Deployment (image `images.computer-agent-base`) is at 0
+- **The owner's Claude login** is opt-in. The chart's `claude-box` Deployment (image `images.computer`) is at 0
   replicas until the kernel's launcher answers `/claude/start` (the adapter asks it on loopback, `AIDENHQ_LAUNCHER_URL`) by
   scaling it to 1 and waiting for Ready; it stays up after that (no stop yet), and a chart upgrade puts it back to 0, which the
   adapter's next `claude` call starts again. Its login folder (`state/claude/login` on the volume, `CLAUDE_CONFIG_DIR`) goes to an

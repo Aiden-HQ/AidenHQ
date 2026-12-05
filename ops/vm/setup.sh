@@ -188,7 +188,7 @@ if [ "$(dpkg-query -W -f='${Version}' gh 2>/dev/null)" != 2.105.0 ]; then
 fi
 apt-mark hold "${held[@]}" gh
 # gitleaks, the `secrets` check of change requests on this server (codehost-local: the runner runs it in the job jail): the
-# CI template's version, v8.30.1, built from source with the engineer image's recipe (services/computer/images/engineer/
+# CI template's version, v8.30.1, built from source with the computer image's recipe (services/computer/image/
 # gitleaks/go.mod: go 1.26.11, brotli 1.3.0, klauspost/compress 1.20.4, x/crypto 0.59.0, x/text 0.44.0). The release tarballs
 # are cut with go1.24.11 and carry brotli 1.1.2-pre, compress 1.17.11 and x/text 0.22.0, all with fixable advisories, so a
 # binary is up to date only when it says 8.30.1 AND its build metadata shows the fixed deps. The host has no Go: the
@@ -207,7 +207,7 @@ go_sum="$(jq -r --arg a "$arch" '.go.sha256[$a] // ""' "$pins")"
 # the install dir: the toolchain is not kept there.
 gl_go() { if [ -n "${gl_tmp:-}" ] && [ -x "$gl_tmp/go/bin/go" ]; then echo "$gl_tmp/go/bin/go"; else command -v go || true; fi; }
 # The recipe as installed: the shared go.mod/go.sum and the toolchain, so a dependency bump inside the floors rebuilds too.
-gl_recipe() { cat "$src/../../services/computer/images/engineer/gitleaks/go.mod" "$src/../../services/computer/images/engineer/gitleaks/go.sum" | sha256sum | cut -d' ' -f1; }
+gl_recipe() { cat "$src/../../services/computer/image/gitleaks/go.mod" "$src/../../services/computer/image/gitleaks/go.sum" | sha256sum | cut -d' ' -f1; }
 # A version at or above a floor, by its first three numeric components (1.2.7 <= 1.3.0, 1.20.2 <= 1.20.4).
 gl_at_least() { # version floor
   local i h w
@@ -238,7 +238,7 @@ gl_compliant() { # binary
   done
 }
 # The shared recipe, read from this checkout (root's copy carries it), never re-derived here.
-gl_src="$src/../../services/computer/images/engineer/gitleaks"
+gl_src="$src/../../services/computer/image/gitleaks"
 [ -f "$gl_src/go.mod" ] && [ -f "$gl_src/go.sum" ] || die "the gitleaks recipe ($gl_src/go.mod, go.sum) is missing from the checkout"
 # The install dir holds the binary and this stamp: the binary's sha256, the recipe and the toolchain. The stamp is written
 # only after the built binary passed every floor, so an equal stamp proves the installed binary was asserted then; a skip

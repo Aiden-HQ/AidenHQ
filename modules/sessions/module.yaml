@@ -38,7 +38,6 @@ agents:
       - openrouter/qwen/qwen3-coder-next
     # One standing computer holds every session (a lease each).
     profile: session
-    image: session
     max_parallel: 8
     # Broad access: every connection the default bundle ships, each optional, reads and writes (the kernel still files each write as a record).
     connections:

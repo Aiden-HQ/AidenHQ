@@ -196,7 +196,7 @@ outcomes:
   profile`, the whole file), replacing a superseded decision in place (git keeps the history).
 
 - **Overrides** change a fixed set of fields on things that exist: agents (`model`, `reasoning_effort`, `timeout_sec`,
-  `image`, `max_parallel` for a bigger host) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
+  `computer`, `max_parallel` for a bigger host) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
 - **Waiting for connections:** `needs: [<connection>, ...]` on a routine: its schedules fire only while each connection is ready (its `/healthz` answers ok, or `state: "expired"`; `missing` or `empty` waits). The kernel alone switches those schedule triggers (`kernel/src/routine-needs.ts`): setup creates them off, the kernel turns them on (Paperclip moves the next run to the next tick from now) at start, every 10 minutes and on the board's Connect. The module page shows the routine as "Waits for <connection>". Compile warns about a connection that isn't installed. Design: `docs/design/featureful-start.md`.
 - **A first run after onboarding:** `after_setup: true` on a routine that is not a trial: the board runs it once through Paperclip's `/run` with the fixed key `aidenhq-after-setup:<routine>` when the owner finishes onboarding (Get started's finish) and a model is connected. E.g. the chief of staff's `daily-brief`.
 - **A first run after Connect:** `after_connect: <connection>` on a routine (any schedule or event stays): the kernel runs it once, the first time that connection connects (the board's Connect, `connection-state.ts`), through Paperclip's `/run` with the fixed key `after_connect:<routine>`; only a connect (the board's Connect) starts it, never a successful call's self-heal; a start Paperclip refused is retried on the next connect and every 10 minutes until it answers. A name no installed connection has never fires. E.g. the chief of staff's `daily-brief` after `google_workspace`.
@@ -240,8 +240,8 @@ outcomes:
   and the app runs on this host (`host: local`). A fresh install with local services seeds the launcher's `config/computers.json` from the staged compile so its
   first apply can build them.
 - **A fast-lane tool of an optional connection.** An agent's `chat.tools` entry is `connection.tool`, and must be one of its granted tools. Written `connection?.tool`, it is kept while that connection is granted (its grant is `connection?:`) and dropped while the module is off, so the lane works either way.
-- `image: engineer` on an Engineer (`profile: engineer`): every Engineer has one; its jobs run in that agent computer (a job for an
-  agent without one is refused).
+- `computer: true` on a crew agent: its handbook gets the section about its agent computer (shell, browser, `gh`). Every job
+  runs in one, in the one computer image, whatever the agent's profile. A retired `image:` is converted at compile, with a warning naming the edit.
 - `jobcaps: [<id>]` on an Engineer (`profile: engineer`) (`<id>?` when its module is optional): the reads its jobs hold,
   through the kernel's proxy with the box's run token; no connection URL or token enters a job. A module declares them under
   `jobcaps:` (`id`, `connection`, `tools` or `read`, `tool_timeout_s`, `read_url`, `read_secret`). `engine:` on an
@@ -408,9 +408,9 @@ settings and removes `apps.yaml`. No apply may add `apps.yaml` back.
   keeps search but from the cache. Computers inherit both.
 - **`web_view(url, screenshot?, width?)`** and **`app_view(name, path?, screenshot?, width?)`** (apps-mcp, read tools):
   every codex agent is granted both explicitly (`apps: [web_view, app_view]`). One renderer
-  (`modules/apps-platform/apps-mcp/src/view.ts`): a one-shot container of the browser image (`services/computer/images/browser`:
-  agent-browser and its pinned Chrome, ~1.3 GB, built on the host by `ops/computer-images.sh` on every apply; every agent
-  computer builds on it, and Engineer jobs on the host use the same build from `ops/vm/setup.sh`), non-root, `--cap-drop
+  (`modules/apps-platform/apps-mcp/src/view.ts`): a one-shot container of the computer image (`services/computer/image`:
+  agent-browser and its pinned Chrome, the image every agent computer runs, built or pulled on the host by
+  `ops/computer-images.sh` on every apply), non-root, `--cap-drop
   ALL`, read-only with a `/tmp` tmpfs, 1 GB / 1 CPU / 512 pids, no mounts, secrets or token, at most two at once, 40 s.
   GET only: no clicks, forms or cookies (`app_view` fails any other method, and sends its identity header to the app's own
   origin alone). It returns the page's accessibility snapshot (agent-browser's, ≤20 KB, fenced as untrusted) and, with

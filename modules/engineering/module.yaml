@@ -36,9 +36,8 @@ agents:
       - openrouter/deepseek/deepseek-v4-pro
       - openrouter/moonshotai/kimi-k3
       - openrouter/qwen/qwen3-coder-next
-    # The task's repositories are cloned into its workspace, in an `engineer` agent computer (gVisor).
+    # The task's repositories are cloned into its workspace, in its agent computer (gVisor).
     profile: engineer
-    image: engineer
     isolation: code-exec
     max_parallel: 4
     connections:

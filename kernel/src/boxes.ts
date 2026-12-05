@@ -322,7 +322,7 @@ export function createBoxes({ db, cfg, jobs, call, secret, whoami, connections, 
     insideNoLinks(root, workspace, "workspace");
     // 409: the task's box is still going; a 5xx, a timeout or no answer: the launcher can't now.
     // `shellTools`: the image's shell tools (`aidenhq.tools` label), for the prompt only.
-    const { shellTools, ...box } = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, image: a.image, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
+    const { shellTools, ...box } = (await call("/job", { job: job.id, agentId: job.agent, issueId: job.task, identifier: job.identifier, workspace, engine: a.engine, state, token, mcp, roles: a.roles, identity: await identity(job.agent), ...(session ? { standing: true } : {}),
       // The product's engine that calls its vendor itself (engine-claude) uses the plan login the claude box holds, mounted read-write at
       // /claude-login (Claude Code rewrites it on token refresh). Write access to the owner's login from an agent's box is an accepted risk:
       // own agents are trusted, the box is the boundary. Another module's metered engine runs without it.

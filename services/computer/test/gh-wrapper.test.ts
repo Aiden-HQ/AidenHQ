@@ -1,4 +1,4 @@
-// The box's `gh` wrapper (images/agent-base/gh): which repo it asks a token for, that an `aidenhq clone`'s aidenhq:// origin
+// The box's `gh` wrapper (image/bin/gh): which repo it asks a token for, that an `aidenhq clone`'s aidenhq:// origin
 // reaches gh as GH_REPO, that a refused token stops the call with the helper's reason, and that a call naming no repo runs
 // without one. The credential helper and the real gh are stubs; git is the host's.
 import { test } from "node:test";
@@ -15,7 +15,7 @@ function box(refuse = false) {
   const dir = mkdtempSync(join(tmpdir(), "tb-gh-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
-  copyFileSync(join(here, "../images/agent-base/gh"), join(bin, "gh"));
+  copyFileSync(join(here, "../image/bin/gh"), join(bin, "gh"));
   // The helper answers a token naming the repo it was asked for, or refuses as the kernel does when GitHub isn't connected.
   writeFileSync(join(bin, "git-credential-aidenhq"), refuse
     ? "#!/bin/sh\ncat >/dev/null; echo 'git-credential-aidenhq: no token for x (409): set up the GitHub App' >&2; exit 1\n"

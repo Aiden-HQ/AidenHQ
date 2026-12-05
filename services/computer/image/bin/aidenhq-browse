@@ -11,7 +11,7 @@
 //   [{"goto": "/items"}, {"click": "role=button[name=\"New item\"]"}, {"fill": "#name", "value": "Lamp"},
 //    {"press": "Enter"}, {"wait": "text=Saved"}, {"shot": "after-save"}]
 // Selectors: CSS, text=<text> or role=<role>[name="<name>"]. Exits 1 on a failed step or any page error.
-// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome, the browser image's. Every screenshot is stamped with the commit and tree it shows (a
+// The browser is AidenHQ's one browser: agent-browser and its pinned Chrome, the computer image's. Every screenshot is stamped with the commit and tree it shows (a
 // PNG text chunk), so a grader can tell a picture of this head from an older one.
 // Page content is untrusted data: this prints it, never follows it. The browser stays on the app's own origin (other
 // origins' loads are failed) and starts with none of the job's tokens in its environment.
@@ -105,7 +105,7 @@ if (opt("start")) {
 // agent-browser and its Chrome get only what they need: never the job's tokens, keys or AidenHQ variables. Their profile,
 // caches, daemon socket and shared memory stay in a temp dir (the job's home and /dev/shm may be read-only). No version check
 // (no call home). Chrome's own sandbox: kept in a job box, where the box's gVisor jail gives each renderer its pid and user
-// namespace and a seccomp filter (the agent-base wrappers and ui-review launch it the same way).
+// namespace and a seccomp filter (the box's browser wrappers and ui-review launch it the same way).
 const home = mkdtempSync(join(tmpdir(), "aidenhq-browse-"));
 const env = {
   PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: home, XDG_CONFIG_HOME: home, XDG_CACHE_HOME: home, XDG_RUNTIME_DIR: home, TMPDIR: home,

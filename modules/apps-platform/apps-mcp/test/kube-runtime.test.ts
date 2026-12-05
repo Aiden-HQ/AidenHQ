@@ -69,7 +69,7 @@ it("deploys, runs on the live revision, and rolls a bad deploy back", async () =
 
 it("renders in a one-shot render Job its app's policy admits, with the input on stdin, and removes the Job", async () => {
   const { kube, objects, execs } = fakeKube({ code: 0, out: "chrome noise\n{}", stdout: '{"status":200}' });
-  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", untrustedClass: "gvisor", browserImage: "registry.example/computer-browser@sha256:" + "b".repeat(64), nodeSelector: { "cloud.google.com/compute-class": "sandboxed" }, tolerations: [{ key: "sandbox", operator: "Exists", effect: "NoSchedule" }], sleep: async () => {} });
+  const rt = kubeRuntime({ kube, cilium: true, instance: "acme", claim: "data", root: "/aidenhq", appsData: "/aidenhq/data/apps", untrustedClass: "gvisor", browserImage: "registry.example/computer@sha256:" + "b".repeat(64), nodeSelector: { "cloud.google.com/compute-class": "sandboxed" }, tolerations: [{ key: "sandbox", operator: "Exists", effect: "NoSchedule" }], sleep: async () => {} });
   const applied: KubeObject[] = [];
   const apply = kube.apply;
   kube.apply = async (o) => (applied.push(structuredClone(o)), apply(o));
@@ -78,7 +78,7 @@ it("renders in a one-shot render Job its app's policy admits, with the input on 
   const pod = job.spec.template.spec;
   expect(job.spec.template.metadata.labels).toEqual({ "app.kubernetes.io/name": "aidenhq", "aidenhq.ai/renders-of": "acme", "aidenhq.ai/render": "app", "aidenhq.ai/render-app": "demo" });
   expect(pod).toMatchObject({ runtimeClassName: "gvisor", automountServiceAccountToken: false, securityContext: { runAsNonRoot: true }, nodeSelector: { "cloud.google.com/compute-class": "sandboxed" }, tolerations: [{ key: "sandbox", operator: "Exists", effect: "NoSchedule" }] });
-  expect(pod.containers[0]).toMatchObject({ image: "registry.example/computer-browser@sha256:" + "b".repeat(64), securityContext: { readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
+  expect(pod.containers[0]).toMatchObject({ image: "registry.example/computer@sha256:" + "b".repeat(64), securityContext: { readOnlyRootFilesystem: true, capabilities: { drop: ["ALL"] } } });
   expect(pod.containers[0].env).toContainEqual({ name: "RENDER_SCRIPT", value: "SCRIPT" });
   expect(JSON.stringify(job)).not.toContain("one-time");
   expect(execs[0]).toMatchObject({ container: "browser", argv: ["sh", "-c", 'exec node -e "$RENDER_SCRIPT"'], input: '{"url":"http://10.0.0.7:8080/","code":"one-time"}' });

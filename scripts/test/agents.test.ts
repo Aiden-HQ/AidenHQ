@@ -142,7 +142,7 @@ test("the in-box `aidenhq task|tasks` reads are the tasks module's default grant
   const reads = (yaml) => (compile(product, withAgents({ x: { yaml } }, ["slack"])).paperclip.agents.x.enabled_tools.paperclip_tasks ?? []).filter((t) => ["task_get", "task_search"].includes(t)).sort();
   const crew = { connections: { slack: "read" } };
   assert.deepEqual(reads(crew), ["task_get", "task_search"]);
-  assert.deepEqual(reads({ ...crew, image: "agent-base" }), ["task_get", "task_search"]);
+  assert.deepEqual(reads({ ...crew, computer: true }), ["task_get", "task_search"]);
   assert.deepEqual(reads({ ...crew, profile: "check" }), [], "a check agent");
   assert.deepEqual(reads({ ...crew, profile: "engineer" }), ["task_get", "task_search"], "an Engineer");
 });

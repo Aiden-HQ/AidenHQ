@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { ask, visionVerdict, VisionUnavailable } from "../images/agent-base/ui-review/model.ts";
+import { ask, visionVerdict, VisionUnavailable } from "../image/ui-review/model.ts";
 
 test("vision unavailable is explicit", async () => {
   const shot = join(mkdtempSync(join(tmpdir(), "uirv-")), "a.png");

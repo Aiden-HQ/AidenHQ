@@ -1,5 +1,5 @@
 // codex-native sends the patch itself (patchGroups), one request for an ordinary change; the review is clean only when every group
-// came back. Run against the pinned Codex (0.166.0, the engineer image's) and a recording model endpoint: the outbound request holds the
+// came back. Run against the pinned Codex (0.166.0, the computer image's) and a recording model endpoint: the outbound request holds the
 // exact patch, its last hunk included, and a failed group blocks clean. Codex is the PATH's when it is that version, else installed once.
 import { test } from "node:test";
 import assert from "node:assert/strict";

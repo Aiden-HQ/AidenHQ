@@ -1,6 +1,5 @@
 #!/usr/bin/env bash
-# Reclaim superseded and dangling computer images and instance images (ops/apply-config-work.sh, once an apply's generation is good). The image prunes skip every image labelled aidenhq.keep=true (services/computer/images/browser/Dockerfile;
-# every computer image inherits it), because an idle install runs no box and would otherwise lose them. So the ones a
+# Reclaim superseded and dangling computer images and instance images (ops/apply-config-work.sh, once an apply's generation is good). The image prunes skip every image labelled aidenhq.keep=true (services/computer/image/Dockerfile), because an idle install runs no box and would otherwise lose them. So the ones a
 # newer apply replaced go here instead: labelled images config/computers.json no longer names. Under the apply lock, after the
 # health check passed; a rollback re-applies the old product, whose computer-images.sh rebuilds what it needs. Docker
 # refuses to remove an image a running box uses; the next apply retries.
@@ -11,10 +10,10 @@ cd "$(dirname "${BASH_SOURCE[0]}")/.."
 # a child image dropped its tag). `rm -f` removes every reference; it still refuses an image a running box uses. Three passes:
 # a parent only goes once the child that held it is gone.
 # Any configured image that cannot be resolved aborts the sweep: nothing is removed against an incomplete keep list.
-tags="$(jq -r '.images | to_entries[].value' config/computers.json)"
-[ -n "$tags" ] || { echo "config/computers.json names no images" >&2; exit 1; }
+tags="$(jq -r '.image // empty' config/computers.json)"
+[ -n "$tags" ] || { echo "config/computers.json names no computer image" >&2; exit 1; }
 keep=""
-for tag in $tags aidenhq/computer-browser:current; do
+for tag in $tags aidenhq/computer:current; do
   keep+="$(docker image inspect --format '{{.Id}}' "$tag")"$'\n'
 done
 # The instance repo's own images (kernel/src/local-images.ts; labelled aidenhq.keep too): the ones this generation and the last

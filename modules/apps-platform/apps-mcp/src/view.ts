@@ -1,5 +1,5 @@
 // app_view and web_view: look at a page the way a person would, through one renderer. A one-shot, hardened container of the
-// browser image (agent-browser and its pinned Chrome, services/computer/images/browser) per call (GET only: no clicks, forms, cookies or credentials) returns the page's accessibility snapshot and,
+// agent computer image (agent-browser and its pinned Chrome, services/computer/image) per call (GET only: no clicks, forms, cookies or credentials) returns the page's accessibility snapshot and,
 // on request, a viewport screenshot. app_view runs it inside the app's own network namespace (like app_api, with a read-only
 // identity token); web_view runs it on the agent computers' network, whose host firewall (ops/vm/computer-net.sh) keeps it off the
 // LAN, the tailnet, the host and other containers. The address check here is a second, thinner layer. Hosted, each render is a
@@ -10,9 +10,9 @@ import { apiTarget, plainPath } from "./api.js";
 import { IDENTITY_HEADER, memberScope, type Sign } from "./identity.js";
 import type { App } from "./registry.js";
 
-/** The one browser image (services/computer/images/browser: Node, agent-browser and its pinned Chrome), built on the host by
- * ops/computer-images.sh, which points this name at the current build. Local only: `--pull never`. */
-export const BROWSER_IMAGE = "aidenhq/computer-browser:current";
+/** The image the renderer runs: the agent computer image (services/computer/image: Node, agent-browser and its pinned Chrome),
+ * built on the host by ops/computer-images.sh, which points this name at the current build. Local only: `--pull never`. */
+export const BROWSER_IMAGE = "aidenhq/computer:current";
 export const WEB_NETWORK = "aidenhq-computers";
 /** The one-shot canary browser's own bridge (ops/vm/canary-net.sh): only the gate's test listener is reachable from it. */
 export const CANARY_NETWORK = "aidenhq-canary";
@@ -137,7 +137,7 @@ export function viewContent(r: ViewResult) {
   return { content: [{ type: "text" as const, text }, ...(png ? [{ type: "image" as const, data: png, mimeType: "image/png" }] : [])] };
 }
 
-// The renderer, run as `node -e` in the browser image with the request JSON on stdin. Exits itself at 40 s. The accessibility
+// The renderer, run as `node -e` in the computer image with the request JSON on stdin. Exits itself at 40 s. The accessibility
 // tree is agent-browser's snapshot (an indented outline, role "name" [attributes], like Playwright's aria snapshot) without
 // its element refs, which mean nothing outside the one session.
 export const VIEW_SCRIPT = script({ timeout: 20_000, snapshotCap: SNAPSHOT_CAP }, "kit", "view");

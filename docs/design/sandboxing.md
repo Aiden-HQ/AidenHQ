@@ -8,19 +8,19 @@ public Internet is open by owner policy, so no tier alone stops exfiltration thr
 
 ## Tiers
 
-| Tier | What runs there | Box image |
+| Tier | What runs there | Box |
 |---|---|---|
-| Crew job (profile `crew`) | every agent's job that isn't an Engineer: chief of staff, triage, designers, reviewers | `agent-base` (browser, `agent-browser`, app starter, design system), or the agent's own `image:` |
-| Engineer job (profile `engineer`) | an Engineer turn: the task's repositories cloned by its box (`aidenhq clone`), tests, installs | `engineer` |
-| Check job (profile `check`) | a repo's checks, the reviewer eval, a module's contract kit, the CI code review | `engineer`, credential-free |
+| Crew job (profile `crew`) | every agent's job that isn't an Engineer: chief of staff, triage, designers, reviewers | the computer image |
+| Engineer job (profile `engineer`) | an Engineer turn: the task's repositories cloned by its box (`aidenhq clone`), tests, installs | the computer image |
+| Check job (profile `check`) | a repo's checks, the reviewer eval, a module's contract kit, the CI code review | the computer image, credential-free |
 | Apps | agent-built services, deployed through apps-mcp | Docker containers under apps-mcp's policy, not boxes |
 | Module services | a module's containers (`services:`) | compose, `isolation:` below |
 | Build box | one image build of an instance-repo or marketplace module service (`/build`) | `moby/buildkit` rootless, by digest |
 
-The image a job gets is frozen at admission (`kernel/src/admission.ts`: `image:` wins, else crew `agent-base`, engineer
-and check `engineer`). `scripts/computers.ts` builds the images (`browser` is the base of both) tagged by content hash;
-an agent may name only `agent-base` or `engineer`. An Engineer's `image:` must be `engineer`. No repo code runs on the
-host: a repo's checks are check jobs.
+Every box runs one image (`services/computer/image`: Chrome and `agent-browser`, the app starter and design system, the
+toolchains and code review tools, opencode, tmux and ttyd), tagged by content hash (`scripts/computers.ts`). Its Dockerfile
+orders layers stable to volatile, so a change to a recipe, the starter or a wrapper ships as a few small layers. A crew agent
+with `computer: true` gets the handbook section about its computer. No repo code runs on the host: a repo's checks are check jobs.
 
 ## A box
 
@@ -46,7 +46,7 @@ host: a repo's checks are check jobs.
 - **Tools and installs.** Each image names its shell tools in an `aidenhq.tools` label (its build fails if one is missing);
   the launcher returns it with the box and the kernel leads every job prompt with it (not a check job's). A job installs what
   else it needs under its HOME, no root: npm, pnpm, bun, uv/pip and Go, their bin folders on PATH. npm, pnpm and bun take
-  only versions published 7+ days ago through defaults the box copies into HOME (`images/agent-base/home`), uv and pip through
+  only versions published 7+ days ago through defaults the box copies into HOME (`image/home`), uv and pip through
   `/etc/uv/uv.toml` and `/etc/pip.conf`; Go modules have no age gate (the checksum database verifies them).
 - **Codex inside.** The box is the boundary, so Codex's own sandbox is off (`danger-full-access`, approval `never`;
   [codex-openrouter-engine.md](codex-openrouter-engine.md)). A job whose agent sets `web_search: disabled` gets no web search.

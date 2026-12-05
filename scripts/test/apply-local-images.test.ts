@@ -44,7 +44,7 @@ test("the sweep keeps this generation's and the last good generation's instance 
   const dir = mkdtempSync(join(tmpdir(), "prune-local-")), bin = join(dir, "bin"), rm = join(dir, "removed"), records = join(dir, "local-builds");
   mkdirSync(join(dir, "ops")); copyFileSync(join(repo, "ops/prune-computer-images.sh"), join(dir, "ops/prune-computer-images.sh"));
   mkdirSync(join(dir, "config")); mkdirSync(records);
-  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ images: { agent: "aidenhq/computer-agent:1" } }));
+  writeFileSync(join(dir, "config/computers.json"), JSON.stringify({ image: "aidenhq/computer:1" }));
   writeFileSync(join(dir, "config/local-builds.json"), plan("aidenhq-local/echo-svc:current"));
   writeFileSync(join(records, "9.json"), plan("aidenhq-local/echo-svc:older"));
   writeFileSync(join(records, "10.json"), plan("aidenhq-local/echo-svc:lastgood"));

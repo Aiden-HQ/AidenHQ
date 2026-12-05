@@ -1,20 +1,20 @@
-// Prebuilt release images: a release file may carry `images: { <name>: <registry>/<repo>@sha256:<digest> }` that CI built from exactly that release. <name> is the local image name without `aidenhq/` and `:local` (`board`, `<module>-<service>`, `computer-<image>`). A release without `images`, or a service it doesn't name, builds locally (dev, forks).
+// Prebuilt release images: a release file may carry `images: { <name>: <registry>/<repo>@sha256:<digest> }` that CI built from exactly that release. <name> is the local image name without `aidenhq/` and `:local` (`board`, `<module>-<service>`, `computer`). A release without `images`, or a service it doesn't name, builds locally (dev, forks).
 //   node scripts/release-images.ts list [kernelDir] [modulesDir]   the build chains as JSON (the distro's release workflow builds them)
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
-import { COMPUTER_CONTEXTS, COMPUTER_IMAGES } from "./computers.ts";
+import { COMPUTER_CONTEXTS, COMPUTER_DIR } from "./computers.ts";
 import { composeKey } from "./compiler/services.ts";
 
 const LOCAL = /^aidenhq\/([a-z0-9][a-z0-9._-]*):local$/;
 interface Service { build?: unknown; image?: string }
 interface Compose { services?: Record<string, Service>; [k: string]: unknown }
-interface Build { name: string; context: string; base?: string; /** A Dockerfile outside the context's root (relative to it). */ dockerfile?: string }
+interface Build { name: string; context: string; /** A Dockerfile outside the context's root (relative to it). */ dockerfile?: string; /** Extra named build contexts: name -> dir. */ contexts?: Record<string, string> }
 
 const read = (f: string) => YAML.parse(readFileSync(f, "utf8")) ?? {};
 
-/** Every image this checkout builds, as chains in build order: `[{ name, context, base? }]` (base: the name it builds FROM). */
+/** Every image this checkout builds, as chains of one: `[{ name, context, contexts?, dockerfile? }]`. */
 export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modules")) {
   const one = (name: string, context: string): Build[] => [{ name, context }];
   const chains: Build[][] = [];
@@ -35,8 +35,8 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
   chains.push(one("gate", join(kernelDir, "modules/apps-platform/gate")));
   // The connector image the core connections module runs (compose key connections-connector): the product's services/remote-mcp, never built from a module.
   chains.push(one("remote-mcp", join(kernelDir, "services/remote-mcp")));
-  const chain = (name: string): Build => ({ name: `computer-${name}`, context: join(kernelDir, "services/computer/images", name), ...(COMPUTER_CONTEXTS[name] ? { contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS[name]!).map(([n, d]) => [n, join(kernelDir, d)])) } : {}), ...(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? { base: `computer-${COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]}` } : {}) });
-  chains.push(Object.keys(COMPUTER_IMAGES).map(chain));
+  // The one agent computer image, with its named build contexts.
+  chains.push([{ name: "computer", context: join(kernelDir, COMPUTER_DIR), contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS).map(([n, d]) => [n, join(kernelDir, d)])) }]);
   return chains;
 }
 
@@ -55,9 +55,8 @@ export function useReleaseImages(generated: Compose, root: Compose, images: Reco
   return { ...generated, services };
 }
 
-/** config/computers.json `pull`: computer image tag → the release's digest for it (those the release names). */
-export const computerPulls = (tags: Record<string, string>, images: Record<string, string> = {}) =>
-  Object.fromEntries(Object.entries(tags).filter(([n]) => images[`computer-${n}`]).map(([n, tag]) => [tag, images[`computer-${n}`]]));
+/** config/computers.json `pull`: the release's digest for the computer image, when it names one. */
+export const computerPull = (images: Record<string, string> = {}) => images.computer;
 
 if (process.argv[1] === fileURLToPath(import.meta.url) && process.argv[2] === "list") {
   const kernel = resolve(process.argv[3] ?? join(dirname(fileURLToPath(import.meta.url)), ".."));

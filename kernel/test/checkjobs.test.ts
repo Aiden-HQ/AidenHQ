@@ -60,7 +60,6 @@ test("checks: a receipt binds its head, run, judge and policy; the box gets no c
   assert.equal(checks.start("github", { repo: "acme/app", head: A, run: "fast", spec: { base: B } }).id, v.id);
   // Exactly the allowlisted env: no GitHub, run or tool token, nothing of the kernel's own.
   assert.deepEqual(Object.keys(runs[0].env).sort(), ["CI", "HOME", "npm_config_audit", "npm_config_fund", "npm_config_update_notifier"]);
-  assert.equal(runs[0].image, "engineer");
   // The box's folders are its attempt's, in the shape the launcher's /check takes: checks/c-<16 hex>/{ws,out}.
   assert.match(runs[0].check, /^c-[0-9a-f]{16}$/);
   assert.equal(basename(dirname(runs[0].workspace)), runs[0].check);

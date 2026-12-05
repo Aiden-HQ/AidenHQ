@@ -1,79 +1,69 @@
-// Agent computers (compile side): image tags by content hash, config/computers.json for the launcher (services/computer), and the handbook section of a crew agent with its own `image:`.
+// Agent computers (compile side): the one image's tag by content hash, config/computers.json for the launcher (services/computer), and the handbook section of a crew agent with `computer: true`.
 import { createHash } from "node:crypto";
 import { join } from "node:path";
 
 import { dirHash } from "./dir-hash.ts";
 
-/** The images and the image each builds FROM. `browser` (agent-browser and pinned Chrome) is always built: every computer builds on it and apps-mcp renders views in it. */
-export const COMPUTER_IMAGES = { browser: null, "agent-base": "browser", engineer: "agent-base", session: "engineer" };
+/** The one agent computer image's folder (services/computer/image): every box runs it, and apps-mcp renders views in it. */
+export const COMPUTER_DIR = "services/computer/image";
 /**
- * Extra named build contexts per image (`docker build --build-context <name>=<dir>`, a Dockerfile's `COPY --from=<name>`): folders
- * of this checkout the image carries a copy of, so each has one source. Paths are relative to the checkout. The image's tag hashes
- * them, ops/computer-images.sh passes them (config/computers.json `contexts`), and scripts/release-images.ts lists them for the
- * distro's release build.
+ * The image's extra named build contexts (`docker build --build-context <name>=<dir>`, a Dockerfile's `COPY --from=<name>`): folders
+ * of this checkout it carries a copy of, so each has one source. Paths are relative to the checkout. The image's tag hashes them,
+ * ops/computer-images.sh passes them (config/computers.json `contexts`), and scripts/release-images.ts lists them for the distro's
+ * release build.
  */
-export const COMPUTER_CONTEXTS: Record<string, Record<string, string>> = {
-  "agent-base": { "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval" },
-  engineer: { "code-review-recipe": "modules/code-review/recipe" },
+export const COMPUTER_CONTEXTS: Record<string, string> = {
+  "design-system": "modules/apps-platform/design-system", "app-starter": "modules/apps-platform/starter", "design-eval": "modules/design/eval",
+  "code-review-recipe": "modules/code-review/recipe",
 };
 /**
  * A context folder's files the image never carries: install and build output, and a local run's own screenshot/test output.
- * The agent-base Dockerfile copies a context whole, so the starter's `.dockerignore` lists exactly these and `imageTags`
- * skips them from the hash: a contributor's tested checkout then builds and hashes the same pinned source as a clean one.
+ * The Dockerfile copies a context whole, so the starter's `.dockerignore` lists exactly these and `imageTag` skips them from
+ * the hash: a contributor's tested checkout then builds and hashes the same pinned source as a clean one.
  */
 export const CONTEXT_SKIP = ["node_modules", "dist", ".aidenhq", "test-results", ".git"];
 
 /** The fields of a compiled agent that this file reads. */
-interface ComputerAgent { image?: string | null; profile?: string; enabled_tools?: Record<string, string[]>; roles?: string[] }
+interface ComputerAgent { image?: unknown; computer?: boolean; profile?: string; roles?: string[] }
 
-const AGENT_IMAGES = ["agent-base", "engineer", "session"];
-
-/** name → docker tag by content hash (covers the base image). */
-export function imageTags(productDir: string, names: string[]) {
-  const tags: Record<string, string> = {};
-  const add = (name: string): string => {
-    if (tags[name]) return tags[name]!;
-    if (!(name in COMPUTER_IMAGES)) throw new Error(`unknown image ${name} (known: ${Object.keys(COMPUTER_IMAGES).join(", ")})`);
-    const base = COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES] ? add(COMPUTER_IMAGES[name as keyof typeof COMPUTER_IMAGES]!) : "";
-    const h = createHash("sha256").update(base).update(dirHash(join(productDir, "services/computer/images", name), name === "agent-base" ? ["node_modules"] : [])); // agent-base/.dockerignore leaves node_modules out of the build
-    for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS[name] ?? {})) h.update(`${ctx}\0${dirHash(join(productDir, dir), CONTEXT_SKIP)}\0`);
-    const hash = h.digest("hex").slice(0, 12);
-    return (tags[name] = `aidenhq/computer-${name}:${hash}`);
-  };
-  for (const n of names) add(n);
-  return tags;
+/** The image's docker tag by content hash (its folder, less node_modules as its .dockerignore says, and its contexts). */
+export function imageTag(productDir: string) {
+  const h = createHash("sha256").update(dirHash(join(productDir, COMPUTER_DIR), ["node_modules"]));
+  for (const [ctx, dir] of Object.entries(COMPUTER_CONTEXTS)) h.update(`${ctx}\0${dirHash(join(productDir, dir), CONTEXT_SKIP)}\0`);
+  return `aidenhq/computer:${h.digest("hex").slice(0, 12)}`;
 }
 
-/** config/computers.json for the launcher: image tags (images some agent names, plus browser) and each connection a computer may reach through the gateway (URL and the host's bearer secret file). */
-/** Compile fails on an unknown image, or one given to an agent that can't run in a computer yet. */
+/**
+ * The retired `image:` (a module's agent or an instance override), converted where it stands: a crew agent's becomes
+ * `computer: true` (what it switched on; `image: null`, which switched it off, `computer: false`), an Engineer's or a session's
+ * goes (their jobs always run in a computer). Each is a warning
+ * naming the edit, so an install upgrades without a manual step. Delete this when kernel/checkpoint.json passes this release.
+ */
+export function retireImages(agents: Record<string, ComputerAgent>, warn: (w: string) => void) {
+  for (const [key, a] of Object.entries(agents)) {
+    if (a.image === undefined) continue;
+    const crew = (a.profile ?? "crew") === "crew";
+    const on = a.image !== null;
+    delete a.image;
+    if (crew) a.computer = on;
+    warn(`agents.${key}.image is retired (every agent computer runs one image): ${crew ? `write \`computer: ${on}\` instead` : "delete the line"} in instance.yaml or the agent's module`);
+  }
+}
+
+/** Compile fails on `computer:` anywhere but a crew agent (Engineer and session jobs always have one), or not a boolean. */
 export function validateImages(agents: Record<string, ComputerAgent>) {
   for (const [key, a] of Object.entries(agents)) {
-    if (a.image == null) continue;
-    // A session's box is the `session` image alone: it holds the session-stop that releases a lease.
-    if (a.profile === "session" && a.image !== "session") throw new Error(`${key}: a session runs only in the session image (got ${a.image})`);
-    if (!AGENT_IMAGES.includes(a.image)) throw new Error(`${key}: image must be one of ${AGENT_IMAGES.join(", ")} (got ${a.image})`);
-    // An Engineer's jobs run in an `engineer` box.
-    if (a.profile === "engineer") {
-      if (a.image !== "engineer") throw new Error(`${key}: an Engineer gets a computer only with image: engineer`);
-      continue;
-    }
-    // notify from a box is fine: its chat reply lands through the kernel's /v1/cp/agent (the launcher's /cp, as the run itself).
+    if (a.computer !== undefined && (typeof a.computer !== "boolean" || (a.profile ?? "crew") !== "crew")) throw new Error(`${key}: computer: true is for a crew agent (got ${JSON.stringify(a.computer)} on profile ${a.profile ?? "crew"})`);
   }
 }
 
 /** `max`: agent jobs' computers (settings.computers_max); `checks`: check jobs' (CHECK_COMPUTERS_MAX). The launcher keeps their sum; the kernel admits each kind against its own. */
-export function computersConfig(paperclip: Record<string, any>, productDir: string, max?: number, checks?: number, providers: string[] = [], hasCheckJobs = false) {
+export function computersConfig(paperclip: Record<string, any>, productDir: string, max?: number, checks?: number) {
   validateImages(paperclip.agents);
-  const used = [...new Set(Object.values<ComputerAgent>(paperclip.agents).map((a) => a.image ?? (a.profile === "session" ? "session" : null)).filter(Boolean) as string[])];
-  // The claude box runs the unmodified `claude` binary from agent-base outside the pool: build it even when no agent names an image, or "Sign in with Claude" fails with "no computer image agent-base".
-  if (providers.includes("claude")) used.push("agent-base");
-  // Every check job runs in the engineer image (kernel/src/checkjobs.ts), whether or not an agent names it.
-  if (hasCheckJobs) used.push("engineer");
   const connections: Record<string, { tool_timeout_sec: number }> = {};
   // Every connection is reached through the kernel's proxy (the launcher forwards a box's calls there with its run token).
   for (const [name, c] of Object.entries<{ tool_timeout_sec?: number }>(paperclip.mcp_servers)) connections[name] = { tool_timeout_sec: c.tool_timeout_sec ?? 300 };
-  const images = imageTags(productDir, ["browser", ...used]);
-  return { max, checks, images, contexts: Object.fromEntries(Object.entries(COMPUTER_CONTEXTS).filter(([n]) => n in images)), connections };
+  return { max, checks, image: imageTag(productDir), contexts: COMPUTER_CONTEXTS, connections };
 }
 
 const COMPUTER_SECTION = `
@@ -100,6 +90,7 @@ const CHECKOUT_LINE = `- Code: \`repo-checkout <org/name> [full commit sha]\` pu
   no SHA: its default branch) at /workspace/repos/<name>: files only, no .git and no credentials, so nothing there can be pushed. Changes go to an Engineer.
 `;
 
-const crewComputer = (agent: ComputerAgent) => Boolean(agent.image) && agent.profile !== "engineer";
+// A session always runs in the standing box; a crew agent opts in to the section with `computer: true`.
+const crewComputer = (agent: ComputerAgent) => agent.computer === true || agent.profile === "session";
 
 export const computerSection = (agent: ComputerAgent) => (crewComputer(agent) ? COMPUTER_SECTION + ((agent.roles ?? []).includes("kernel.repo-checkout") ? CHECKOUT_LINE : "") : "");

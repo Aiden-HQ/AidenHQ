@@ -9,15 +9,13 @@ base=$(bash "$here/base.sh")
 changed=$(git diff --name-only "$base" "$HEAD_SHA")
 found=""
 contexts=""
-# A computer image's named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) are part of its build: a dependency file
-# under a context root selects that image's Dockerfile too. One "<Dockerfile> <ownerDockerfile> <name> <dir>" line each,
-# read from this commit: a Dockerfile and the Dockerfile that names the context, which is itself when it names it and an
-# image in its FROM chain (session → engineer → agent-base → browser) otherwise. The scan step takes the contexts of
-# every Dockerfile in a selected image's FROM chain (the `contexts` output) as its --context arguments, so selection and
-# scan never disagree about where a context lives.
+# The computer image's named build contexts (scripts/computers.ts COMPUTER_CONTEXTS) are part of its build: a dependency file
+# under a context root selects its Dockerfile too. One "<Dockerfile> <ownerDockerfile> <name> <dir>" line each, read from this
+# commit (the owner is the Dockerfile that names the context). The scan step takes a selected image's contexts (the
+# `contexts` output) as its --context arguments, so selection and scan never disagree about where a context lives.
 ctx=$(node "$here/computer-contexts.ts") || exit 1
-# The mapping itself: a change to scripts/computers.ts can repoint a context (or a FROM chain) with no file under any
-# root changing, so it selects every computer image.
+# The mapping itself: a change to scripts/computers.ts can repoint a context with no file under any root changing, so it
+# selects the computer image.
 remap=""; grep -qx 'scripts/computers.ts' <<< "$changed" && remap=1
 while IFS= read -r -d '' df; do
   # A path with whitespace would split in DOCKERFILES, one starting with - could pass for an option: refuse both.
@@ -35,7 +33,7 @@ while IFS= read -r -d '' df; do
     [ "$cowner" = "$df" ] && roots+=("$cdir/")
   done <<< "$ctx"
   selected=""
-  case "$df" in services/computer/images/*) [ -n "$remap" ] && found="$found $df" && selected=1 ;; esac
+  case "$df" in services/computer/image/*) [ -n "$remap" ] && found="$found $df" && selected=1 ;; esac
   [ -z "$selected" ] && while IFS= read -r f; do
     hit=""
     for r in "${roots[@]}"; do case "$f" in "$r"*) hit=1 ;; esac; done

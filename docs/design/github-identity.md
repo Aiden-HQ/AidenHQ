@@ -97,7 +97,7 @@ that answers neither way is treated as a requirement: the unsigned merge is refu
 
 - **Agent job boxes** (sessions included; never a check job's or a scoped recipe run's) get App-only tokens, never the owner's:
   one installation token narrowed to the repo and to contents and pull_requests write, each only if the installation accepted it
-  (contents is required), asked per call by git's credential helper and the `gh` wrapper (`services/computer/images/agent-base`).
+  (contents is required), asked per call by git's credential helper and the `gh` wrapper (`services/computer/image`).
   Never the App's wider grants: a box can't touch workflows, issues or their labels. No App, no git credential in the box: only
   that `git` or `gh` call fails, with the setup hint. These writes skip the kernel's records: own agents are trusted.
 - **The host's instance checkout** (`ops/git-credential-github.mjs`) answers with an App installation token where the App is

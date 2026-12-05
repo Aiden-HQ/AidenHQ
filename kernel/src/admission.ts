@@ -22,8 +22,6 @@ export type Profile = (typeof PROFILES)[number];
 /** The role the code host reads as the product line (requester.platform), and the roles whose filed tasks may carry it (the Architect, the Fleet Steward). */
 const PLATFORM = "kernel.platform-engineer";
 const PLATFORM_FILERS = ["kernel.architect", "kernel.fleet-audit"];
-/** The computer image a profile's jobs run in when the agent names none (`image:` wins). */
-const IMAGE: Record<Profile, string> = { crew: "agent-base", engineer: "engineer", check: "engineer", session: "session" };
 /** The role that makes a session job's writes run at once (tier.ts `session`): it holds only on a profile-`session` authority. */
 const SESSION_ROLE = "kernel.session";
 /** Live agent jobs that take a computer from the pool (settings.computers_max): a session idles in the one standing box, bounded by its agent's max_parallel instead. */
@@ -31,7 +29,7 @@ export const agentJobsLive = (db: DatabaseSync) => (db.prepare("SELECT COUNT(*) 
 
 /** A grants-table entry (config/grants/grants.json `agents`, compiled by scripts/modules.ts grantEntry). */
 export type AgentGrant = {
-  key?: string; roles?: string[]; web_search?: string; profile?: Profile; image?: string; engine?: string; engines?: string[]; model?: string; effort?: string; models?: string[]; skills?: Skill[];
+  key?: string; roles?: string[]; web_search?: string; profile?: Profile; engine?: string; engines?: string[]; model?: string; effort?: string; models?: string[]; skills?: Skill[];
   tools?: Record<string, string[]>; jobcaps?: string[]; max_parallel?: number; routines?: Record<string, { model?: string; effort?: string; tools?: Record<string, string[]>; web?: true }>;
   /** A team record (compile's teams): it never runs; its members do. A member names its team record's key. */
   team?: { name: string; members: string[] }; member_of?: string;
@@ -39,7 +37,7 @@ export type AgentGrant = {
 /** What a job may do, frozen at admission: the job token and the tool proxy read this, never the grants table again. */
 export type Authority = {
   /** `engines`: the engines a job may ask its next turn to run on (`aidenhq engine`): the grant's, else only its own. */
-  profile: Profile; image: string; engine: string; engines: string[]; model: string; effort: string; models: string[]; skills: Skill[];
+  profile: Profile; engine: string; engines: string[]; model: string; effort: string; models: string[]; skills: Skill[];
   tools: Record<string, string[]>; jobcaps: string[]; writes: string[]; roles: string[];
   /** Web search: off for an agent whose definition turns it off (web_search: disabled), and for a recipe's run unless its recipe declares it. */
   web: boolean;
@@ -223,7 +221,7 @@ export function createAdmission({ db, grants, kinds, capacity, pool, spend, paus
     // A kind only the owner's own save files (`filer: owner`, a share's publish) is no job's.
     const writes = Object.entries(kinds()).filter(([id, k]) => !k.filer && ((k.floor >= 1 && k.tools.length > 0 && k.tools.some(holds)) || (!scoped && (engineer(id, k) || session(id, k))))).map(([id]) => id).sort();
     return {
-      profile, image: g.image ?? IMAGE[profile], engine: String(g.engine ?? ""), engines: [...(g.engines ?? [g.engine ?? ""])].filter(Boolean), model: String(routine?.model ?? g.model ?? ""), effort: String(routine?.effort ?? g.effort ?? ""),
+      profile, engine: String(g.engine ?? ""), engines: [...(g.engines ?? [g.engine ?? ""])].filter(Boolean), model: String(routine?.model ?? g.model ?? ""), effort: String(routine?.effort ?? g.effort ?? ""),
       models: [...(g.models ?? [])], skills: (g.skills ?? []).map((k) => ({ ...k })), tools, jobcaps: profile === "check" || scoped ? [] : [...(g.jobcaps ?? [])], writes,
       // A recipe's run holds no roles: what a role opens (repo checkout, module job tools, role-gated tool behaviour) lies outside its tools.
       roles: profile === "check" || scoped ? [] : (g.roles ?? []).filter((r) => (platform || r !== PLATFORM) && (profile === "session" || r !== SESSION_ROLE)),
