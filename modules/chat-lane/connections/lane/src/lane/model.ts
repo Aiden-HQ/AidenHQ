@@ -46,7 +46,7 @@ export async function runLoop(o: {
   onText?: (piece: string) => void;
 }): Promise<{ text: string; steps: number; tools: string[]; incomplete?: string }> {
   const used: string[] = [];
-  const max = o.maxSteps ?? 8;
+  const max = o.maxSteps ?? 12;
   const clean = o.clean ?? ((t: string) => t.trim());
   const { instructions, input: first } = asInput(o.messages);
   let input: Item[] = first;
