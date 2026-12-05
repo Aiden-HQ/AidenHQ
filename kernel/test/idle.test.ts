@@ -695,6 +695,25 @@ test("a hold whose release run already ended is over: settle does not re-park th
   assert.equal(w.issues.t5.status, "backlog");
 });
 
+test("a person moving a held task out of backlog ends the hold: its wake goes, and the next settle leaves the task where they put it", async (t) => {
+  const w = world(t);
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the covering monitor", until, task: "t4" });
+  assert.equal(w.issues.t4.status, "backlog");
+  // The owner moves it back to todo while the hold stands: that is the release.
+  w.tick(MIN);
+  w.issues.t4 = { ...w.issues.t4, status: "todo" };
+  w.add("task.status_changed", "task:t4", "t4", { from: "backlog", to: "todo" });
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
+  assert.equal(w.issues.t4.status, "todo", "left where the owner put it");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wakes WHERE task = 't4' AND key LIKE 'hold:%' AND state = 'open'").get().n, 0, "no armed hold wake is left to re-park it");
+  // A second pass changes nothing either.
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: [], resolved: [] });
+  assert.equal(w.issues.t4.status, "todo");
+});
+
 test("a wake ends the wait and reconciles the issue exactly once (backlog → in_progress, never todo: no second dispatch)", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 61 * MIN).toISOString();

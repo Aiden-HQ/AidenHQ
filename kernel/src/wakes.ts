@@ -1396,6 +1396,20 @@ const SCANNED = new Set(["todo", "in_progress", "in_review"]);
         return drop.map((w) => w.key);
       });
     },
+    /**
+     * A person moved a held task out of backlog, so its hold is over: the hold's own wake (open, or claimed with no job) goes with
+     * its fact, or the next settle would read it as an armed wait and park the task again (idle.ts).
+     */
+    release(task: string, why: string) {
+      return inTx(db, "wake_release", () => {
+        const rows = q("SELECT key, task FROM wakes WHERE task = ? AND state IN ('open', 'claimed') AND job IS NULL AND key LIKE 'hold:%'").all(task) as { key: string; task: string }[];
+        for (const w of rows) {
+          q("UPDATE wakes SET state = 'dropped', until = NULL WHERE key = ? AND job IS NULL").run(w.key);
+          dropped(w, why);
+        }
+        return rows.map((w) => w.key);
+      });
+    },
     /** The owner is waiting on this task (a summons, summon.ts): its wakes are claimed ahead of background work for a day. */
     first(task: string) {
       q("INSERT INTO wake_first (task, at) VALUES (?, ?) ON CONFLICT (task) DO UPDATE SET at = excluded.at").run(task, now());

@@ -63,7 +63,7 @@ const reviewParkable = (i: ParkedIssue) => String(i.status) === "in_review" && i
 export function createIdle({ db, facts, state, wakes, owner, team = () => false, escalate, product = "", now = Date.now, log = () => {} }: {
   /** kernel.db: a wait's fact, its wake and its park row are one transaction. */
   db: DatabaseSync;
-  facts?: Facts; state: Pick<TaskStateRead, "read">; wakes: Pick<Wakes, "open" | "parked" | "polls" | "settleOn" | "settleEach" | "mirror">;
+  facts?: Facts; state: Pick<TaskStateRead, "read">; wakes: Pick<Wakes, "open" | "parked" | "release" | "polls" | "settleOn" | "settleEach" | "mirror">;
   owner: Api;
   escalate?: Pick<Escalate, "ask" | "record" | "delegator">;
   team?: (agent: string) => boolean;
@@ -177,9 +177,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       // Over: its row goes and this pass settles the task as any wait's end does.
       if (released) {
         q("DELETE FROM wait_holds WHERE task = ?").run(task);
-        // A person's move (a `todo`/`in_progress` the board wrote under the hold) is the release: its park row goes with it and the
-        // task is left where they put it; the hold's own end resumes it through the wait's close.
-        if (p && (status === "todo" || status === "in_progress")) { forget(task); return undefined; }
+        // A person's move (a `todo`/`in_progress` the board wrote under the hold) is the release: its park row and its own wake go
+        // with it (an armed hold wake would park the task again next pass), and the task is left where they put it; the hold's own
+        // end resumes it through the wait's close.
+        if (p && (status === "todo" || status === "in_progress")) { forget(task); wakes.release(task, "a person moved the held task out of backlog"); return undefined; }
       }
       else {
         if (PARKABLE.has(status) || reviewParkable(i)) return (await park(task, agent, status === "todo" ? p?.from_status : undefined)) ? "parked" : undefined;
