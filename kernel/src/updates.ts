@@ -598,7 +598,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
 }) {
   db.exec("CREATE TABLE IF NOT EXISTS update_notices (id TEXT PRIMARY KEY, at TEXT NOT NULL)");
   const d = { dir, board, generations };
-  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0;
+  let running: Promise<void> | null = null, checked = 0, asked: Asked = null, failing = 0, seen = "";
 
   async function follow(s: State) {
     const f = s.flight!;
@@ -656,9 +656,10 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
         if (JSON.stringify([s.running, s.differs]) !== before) writeState(d, s);
       }
     });
-    const waiting = readState(dir).asking;
+    const st = readState(dir), waiting = st.asking;
     const ask = waiting && now() >= waiting.after ? waiting : undefined;
-    if (ask || now() - checked >= HOUR) {
+    // While a release is ready or in flight the hourly check can prepare nothing, so it never holds up filing or following.
+    if (ask || (now() - checked >= HOUR && !st.ready && !st.flight)) {
       checked = now();
       let failed: Error | undefined;
       await check(ask ? { release: ask.release, by: ask.by } : null).catch((e: Error) => { failed = e; log("update check failed", { err: e.message.slice(0, 300) }); });
@@ -704,6 +705,16 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
     /** One pass (every few minutes, and after Update now): follow, check when due, file, tell. A tick during a pass is that pass. */
     tick(): Promise<void> {
       return (running ??= (async () => { try { do await pass(); while (asked); } finally { running = null; } })());
+    },
+    /** A pass now when there is something to do: a release prepared outside this process (the host's own check) waits to be
+     * filed, or the flight's record has ended (in this kernel or the one it replaced). A ready release that failed to file
+     * waits for the regular pass. */
+    poll(): Promise<void> {
+      const s = readState(dir);
+      const fresh = !!s.ready && !s.flight && s.ready.sha !== seen;
+      if (s.ready) seen = s.ready.sha;
+      const ended = !!s.flight && !MOVING.includes(record(s.flight.record)?.state ?? "");
+      return fresh || ended ? this.tick() : Promise.resolve();
     },
     view: (): State => {
       const s = readState(dir);

@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { check, gitOwn, ownCredentials, readState, runCheck } from "../src/updates.ts";
 import { testGit as git } from "./git.ts";
-import { NIGHT, world, kernelSide } from "./updates-world.ts";
+import { DAY, NIGHT, world, kernelSide } from "./updates-world.ts";
 
 test("a failed record: the owner is told why, the night doesn't file it again, Update now does", async () => {
   const w = world();
@@ -33,6 +33,22 @@ test("a failed record: the owner is told why, the night doesn't file it again, U
   assert.match(u.requestNow("2026.11.3", "account:a1"), /Filing 2026\.11\.3 now/);
   await u.tick();
   assert.deepEqual([filed.length, filed[1].by], [2, "account:a1"], "Update now files it");
+});
+
+test("a release the host's own check prepared is filed at the next poll, and installed as soon as its record ends", async () => {
+  const w = world();
+  const filed = [];
+  const u = kernelSide(w, { filed, now: DAY });
+  await u.tick();
+  await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" });
+  assert.equal(readState(w.d.dir).ready?.release, "2026.11.3");
+  await u.poll();
+  assert.equal(filed.length, 1);
+  await u.poll();
+  assert.equal(readState(w.d.dir).last, undefined, "a record still in review is left alone");
+  w.records[filed[0].record] = { state: "done" };
+  await u.poll();
+  assert.equal(readState(w.d.dir).last?.outcome, "installed");
 });
 
 test("a release apply that did not install closes its task cancelled; one that installed closes it done", async () => {
