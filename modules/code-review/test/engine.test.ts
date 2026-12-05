@@ -534,6 +534,20 @@ test("a first feed pass that fails still lets finished reviews settle and post: 
   assert.equal(w.posted.length, 1, "the finished review posts while the feed's first pass is failing");
 });
 
+test("the review tick never starts the feed's first pass: a held feed read stalls only the feed timer, and finished reviews still settle", async () => {
+  const w = world();
+  await w.tick(); w.later(1000); w.pr(2, sha("2")); await w.tick();
+  w.finish(0, NONE); // its check is done and waiting to be posted
+  w.restart(); // a fresh service: the feed's first pass is still owed
+  const resume = w.holdFeed();
+  const held = w.engine.feedTick(); // the feed's own pass holds on its read
+  await new Promise((r) => setImmediate(r));
+  await w.engine.tick(); // the review tick doesn't queue behind it
+  assert.equal(w.posted.length, 1, "the finished review posts while the feed's first pass is held");
+  resume();
+  await held;
+});
+
 // ---- mandatory combos: coverage, the finding lifecycle and the merge verdict -------------------------------------------------
 
 const MUST = { ...CODEX, mandatory: true };
@@ -541,6 +555,28 @@ const MUST_PUSH = { ...CODEX, effort: "low", mandatory: true };
 const NONE = { findings: [] };
 const gatedWorld = (o = {}) => world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], ...o }] });
 async function opened(w, n, head) { await w.tick(); w.later(1000); w.pr(n, head); await w.tick(); }
+
+test("no review starts until the feed's first pass has looked: a queued run for a head that moved meanwhile is skipped, never started", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  w.finish(1, NONE); await w.tick();
+  // A new head queues a push review whose start can't get GitHub's merge base, so it waits as queued.
+  w.fails.push(503); w.pr(2, sha("4")); await w.tick();
+  const queued = w.db.prepare("SELECT id, head, status FROM runs WHERE number = 2 ORDER BY created DESC LIMIT 1").get();
+  assert.deepEqual([queued.head, queued.status], [sha("4"), "queued"]);
+  w.later(61_000); w.restart(); // a fresh service, its first feed pass still owed
+  // While the service was down the PR moved on to head 5, which only the feed's first pass can learn.
+  w.pr(2, sha("5"));
+  const before = w.started.length;
+  await w.engine.tick(); // nothing starts from the persisted rows before the look
+  assert.deepEqual([w.engine.run(queued.id).run.status, w.started.length], ["queued", before], "the head-4 run didn't start before the look");
+  await w.engine.feedTick(); // the look lands and its snapshot moves the row to head 5
+  await w.engine.tick();
+  assert.deepEqual(w.started.slice(before).map((s) => s.head), [sha("5")], "only the head the PR is really on is reviewed");
+});
+
 const codes = (v) => v.reasons.map((r) => r.code);
 
 test("single-commit PR: on_open mandatory combos done, nothing open → pass; a non-mandatory combo still running doesn't hold it", async () => {

@@ -1792,12 +1792,13 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
-    // The first look is the feed pass's (the watch list and every repo's whole read): until it lands, this tick does only what doesn't
-    // depend on the feed, exactly as when the feed led the tick. A failed first pass is asked again next tick.
-    if (after === undefined && !feeding) await feedTick();
+    // The first look is the feed pass's own (its timer, main.ts): this tick never waits on it, so a discovery or page read the code host
+    // holds can't keep finished reviews from settling. Until it lands, the tick does only what doesn't depend on the feed; the next feed
+    // pass asks again.
+    const looked = after !== undefined;
     // The feed may have admitted a fleet repo or queued a bootstrap since the last tick.
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
-    if (after !== undefined) {
+    if (looked) {
       // Take the entry out before reading the repo, so a resync the feed adds while the read runs survives and is done next tick.
       for (const r of [...boot]) {
         const cfg = repos.get(r);
@@ -1869,13 +1870,18 @@ export function createEngine(d: EngineDeps) {
     // A repo review whose last run ended before a restart (or whose report didn't render) gets its report now.
     for (const b of all<{ id: string }>("SELECT id FROM batches WHERE status = 'running'")) await batchEnded(b.id);
     // A head held for an earlier head's opening review (decide()) gets its triggers once that review is posted, failed or gone; a head
-    // seen while its tier was pending is run here too once classified. decide() is a no-op for every other row.
-    for (const p of all<PrRow>("SELECT * FROM prs WHERE open = 1 AND handled IS NOT NULL AND handled != head")) {
+    // seen while its tier was pending is run here too once classified. decide() is a no-op for every other row. Nothing starts from the
+    // persisted rows until the feed's first pass has landed: a review queued before a restart may be obsolete at a head only that look
+    // can learn (the rows aren't a snapshot until a pass has looked).
+    for (const p of looked ? all<PrRow>("SELECT * FROM prs WHERE open = 1 AND handled IS NOT NULL AND handled != head") : []) {
       const cfg = repos.get(p.repo);
       if (cfg && !boot.has(p.repo)) decide(cfg, asPr(p), p);
     }
     for (const r of all<RunRow>("SELECT * FROM runs WHERE status = 'queued' AND due <= ? ORDER BY created, rowid", now())) {
       // An automatic review starts only for the head it was queued for: a newer push supersedes it; a head whose tier is pending waits.
+      // And not before the feed's first pass has landed, since only that look says whether the PR has moved on from a row persisted by
+      // an earlier process. An explicit ask (a command or a one-off) is the head it was asked at, so it starts without waiting.
+      if (r.target === "pr" && r.kind === "auto" && !looked) continue;
       if (r.target === "pr" && r.kind === "auto" && repoCfg(r.repo)) {
         const p = prRow(r.repo, r.number);
         if (p?.open && p.head !== r.head) { skipQueued(r.id, "superseded: a newer push"); continue; }
