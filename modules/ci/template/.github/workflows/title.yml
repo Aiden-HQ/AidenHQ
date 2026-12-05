@@ -12,7 +12,7 @@ permissions:
 
 jobs:
   title:
-    runs-on: ubuntu-latest # metadata only, no checkout or secrets: also fine for a fork PR, which our runners refuse
+    runs-on: [self-hosted, aidenhq] # private app repos never take a GitHub-hosted runner; the runners refuse fork PRs
     timeout-minutes: 2
     steps:
       - env:
@@ -20,7 +20,7 @@ jobs:
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
-          TITLE=$(gh api "repos/$REPO/pulls/$PR" --jq .title)
+          TITLE=$(curl -sSf -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" "$GITHUB_API_URL/repos/$REPO/pulls/$PR" | jq -r .title)
           if ! printf '%s' "$TITLE" | grep -Eq '^(feat|fix|docs|chore|test|refactor|perf|ci|build|style|revert)(\([a-z0-9][a-z0-9._/-]*\))?!?: [^[:space:]]'; then
             echo '::error::The PR title must be a Conventional Commit, e.g. "fix(board): keep the drawer open" or "docs: explain pins". Types: feat, fix, docs, chore, test, refactor, perf, ci, build, style, revert. Edit the title and this check re-runs.'
             exit 1
