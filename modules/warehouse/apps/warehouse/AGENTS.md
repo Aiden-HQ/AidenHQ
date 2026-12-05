@@ -21,8 +21,8 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   only as metadata + a cheap summary + the link.
 - `src_meta`: `ingest_run` (one row per ingest pass: source, scope, rows, error, commit for a repo target, the
   `total`/`fetched` counters the pass measured with `finished` saying whether it read the scope from its start to its
-  end, and status for a non-error marker such as a retired security target), `cursor` (each consumer agent's position per view, written
-  by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
+  end, and status for a non-error marker such as a retired security target, a gap or a running pass's start), `cursor` (each
+  consumer agent's position per view, written by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
   person, proposed by apps-mcp on an exact email match only; the librarian approves) and the view `people_identities`.
 - `app_<app>`: data owned by an app.
 - Expose data through curated views with a `COMMENT ON VIEW`.

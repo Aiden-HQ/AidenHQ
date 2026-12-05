@@ -44,8 +44,9 @@ product's fixes arrive by upgrading, and their rows retire with an `out_of_scope
 - `src_security.changes`: one row per changed field (`severity`, `fixed_version`, `fix_state`, `present`,
   `out_of_scope_reason`) of a finding seen before: `seq`, `entity_id` (`<target>/<package>/<version>/<vuln_id>`), `scope`
   (the target), `field`, `old_value`, `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
-- `src_meta.ingest_run` (`source in ('security', 'app-auditor')`): one row per target per pass; `error` says why a target
-  couldn't be scanned; scope `sbom-batch` means the host inventory is stale or missing.
+- `src_meta.ingest_run` (`source in ('security', 'app-auditor')`): one row per target per pass plus a `status = 'running'`
+  start row before each pass runs; `error` says why a target couldn't be scanned; scope `sbom-batch` means the host inventory is
+  stale or missing. Read only finished rows (`status` NULL or `retired`) when looking at a target's passes.
 - `src_security.zerowire`: daily Zero Wire briefings (from Cloudflare Radar): `guid`, `title`, `cves`, `exploitation`,
   `published`.
 
@@ -218,7 +219,8 @@ over several runs instead of never.
    `source in ('security', 'app-auditor')` in the last 2 days. No successful `security` row with scope `pass` in 2 days, a
    target failing two passes in a row, or `sbom-batch` errors (the host inventory timer stopped) each get one task (marker
    `security:scan-health:<target>`, label `security`, `assignee: fleet-steward`, or none when `fleet_catalog` has no Fleet Steward, as in step 5) saying what failed. A target whose row says
-   `status = 'retired'` with no error is a live target's old name, not a failure. Never retry scans yourself.
+   `status = 'retired'` with no error is a live target's old name, not a failure. Leave out `status = 'running'` start rows: they
+   are not passes, so count a target's failures and its last success from finished rows only. Never retry scans yourself.
 8. **App Auditor:** `tool = 'app-auditor'` rows were already false-positive checked by AppSec's tool; read each high or
    critical one and file it like any other finding (its `description` holds impact and remediation). When there is no
    `app-auditor` row in `src_meta.ingest_run` (the automatic pass is off) and an `app:<name>` target appears for the first

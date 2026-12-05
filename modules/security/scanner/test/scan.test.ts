@@ -401,6 +401,34 @@ it("src_security: a batch is read from one generation, even after the writer swa
   rmSync(root, { recursive: true, force: true });
 });
 
+it("src_security: a grouped SBOM is scanned to completion as one inventory, and every member stays in the merge", async () => {
+  const { store, runs } = fakeStore();
+  // Three SBOMs under one image target: the grouped work every SBOM (each on its own generated file, swapped each pass) of
+  // one target is. They must all be reconciled together: a member left out would let syncTarget resolve its findings as gone.
+  const sboms: Record<string, unknown> = {
+    "a.json": { matches: [match("a", "1", "CVE-2024-0001", "/a")] },
+    "b.json": { matches: [match("b", "1", "CVE-2024-0002", "/b")] },
+    "c.json": { matches: [match("c", "1", "CVE-2024-0003", "/c")] },
+  };
+  let now = 0;
+  const seen: string[] = [];
+  const deps = {
+    dbUpdate: async () => undefined,
+    readBatch: async (): Promise<Batch> => ({
+      finishedAt: new Date(-3_600_000),
+      targets: parseTargets(["a", "b", "c"].map((f) => `image:x:local\t${f}.json\t\t`).join("\n"), "/sbom"),
+      imagesComplete: true,
+    }),
+    // Each call takes an hour: past the old 70-minute budget, which must no longer cut a group short.
+    grype: async (f: string) => { seen.push(f.split("/").pop()!); now += 60 * 60_000; return sboms[f.split("/").pop()!]; },
+    now: () => now,
+  };
+  expect(await scanPass(store, deps)).toBe(3); // every member's finding was written in the one reconciliation
+  expect(seen).toEqual(["a.json", "b.json", "c.json"]); // the whole group ran; no member is left unverified
+  // The target's own run recorded one clean pass, not a Skip, so it is not repeated ahead of the rest.
+  expect(runs.filter((r) => r.scope === "image:x:local").map((r) => r.error ?? "ok")).toEqual(["ok"]);
+});
+
 it("src_security: a retired target carries an out-of-scope reason (never resolved) while a clean scan's absence is resolved, and the change feed records the transition", async () => {
   const { store, rows, runs, changes } = fakeStore();
   const mapped = "image:aidenhq/github-mcp:local";

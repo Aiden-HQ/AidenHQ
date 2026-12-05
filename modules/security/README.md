@@ -65,7 +65,8 @@ error `ingest_run` row and is skipped; database errors rethrow. A finding no lon
 
 A batch is read through one handle on its directory: the host swaps `current/` between passes, so re-opening it per file could mix one generation's index with another's SBOMs.
 One target can list several SBOMs (two containers on one image index, or a configured tag naming what a container runs): they are reconciled as one inventory, and a failed
-member leaves the target unverified rather than resolved from a partial inventory.
+member leaves the target unverified rather than resolved from a partial inventory. A grouped target is scanned to completion in one pass (the pass's own deadline, above the
+store's default, covers each member back to back); a group that cannot fit ends as a recorded failed pass and is retried whole next pass, never reconciled from what was scanned.
 
 A finding a cleanly scanned target no longer reports is resolved: `present = false` with `resolved_at` set and no `out_of_scope_reason`. That includes a finding a previous pass settled out of scope: when the same target is scanned again and does not report it, the row is resolved and its out-of-scope state cleared. A present target missing from a fresh batch is
 recorded as absent with its findings unverified, never resolved. Only an `image:` target absent from a batch that listed every configured image as well as every running one (the

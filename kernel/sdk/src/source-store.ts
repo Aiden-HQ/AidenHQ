@@ -1,10 +1,118 @@
 // Shared sources (docs/design/sources.md): the writer side. Each source writer logs in to the warehouse as src_<source>, owns schema src_<source> (its module's warehouse.sources entry; apps-mcp creates both) and writes through this: typed upserts that keep first_seen_at, bump src_meta.seq on any difference and log tracked-field changes, a baseline flag for first syncs, per-scope sync state, one src_meta.ingest_run per pass. No LLM: ingest is code.
 // Modules import it from npm (@aidenhq/sdk/source-store) at an exact pin (pg is a peer dependency): a change here needs a package.json version bump, which publishes it.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { readFileSync } from "node:fs";
 import pg from "pg";
 
 /** Long text is cut to about 4 KB by default; the row keeps a <field>_truncated flag and its url for the rest. */
 const TEXT_CAP = 4096;
+
+/** How long one ingest pass may run before `run` ends it. The pool already bounds each SQL statement, so the unbounded part is
+ * an outbound call. The default sits above a velocity backfill and below the 105-minute stretch a hung writer was observed to
+ * take. A writer whose longest pass is longer passes its own budget (`deadlineMs`), as the security scanner does for a grouped
+ * SBOM scan. */
+const PASS_DEADLINE_MS = 100 * 60_000;
+
+/** How long the start row `run` awaits may go unanswered. The pool's server-side `statement_timeout` does not bound a
+ * connection that stopped answering, and an awaited start row that never returns would keep the writer's timer from re-arming.
+ * The row is observation only, so waiting longer than this buys nothing. A caller's own shorter `deadlineMs` caps it. */
+const START_BOUND_MS = 10_000;
+
+/** How long the finish row may go unanswered. It is written after the pass ended, and must not keep the writer stopped either,
+ * but a bound shorter than the pool's own 60 s `statement_timeout` would report a pass that did its work as failed. */
+const FINISH_BOUND_MS = 65_000;
+
+/** A start marker's `status`: a pass is running, not a completed or failed one. Readers leave it out of `last_ok` and of the
+ * latest-result check, as they do `gap`, so a pass that is still running neither counts as a good pass nor clears a failure;
+ * the pass's own finish row (`status` NULL) is what they read. */
+const RUNNING_STATUS = "running";
+
+/** The pass the current async work belongs to. `run` marks its context abandoned when its deadline fires, and the warehouse
+ * pool refuses work from an abandoned context: the pass stops at its next query instead of writing its stale result beside
+ * the retry that already replaced it. A nested `run` inherits its parent's flag. */
+type PassRun = { source: string; scope: string; abandoned: boolean; parent?: PassRun; clients: Set<pg.PoolClient> };
+const passRuns = new AsyncLocalStorage<PassRun>();
+
+/** Clients a pass holds but has not released. At its deadline they are destroyed: a statement that never settles would otherwise
+ * never reach its `finally`, holding a pool slot for good (and keeping a writer's `pool.end()` waiting forever). A nested pass's
+ * clients are destroyed with its parent's, since the parent's deadline abandons both. */
+function destroyHeldClients(dead: PassRun): void {
+  for (let s: PassRun | undefined = dead; s; s = s.parent) {
+    for (const c of s.clients) {
+      // ignore: `release` is guarded, so one already released by the pass's own finally is a no-op
+      try { c.release(new Error(`ingest pass ${s.source}/${s.scope} was abandoned at its deadline`)); } catch { /* ignore: already gone */ }
+    }
+    s.clients.clear();
+  }
+}
+
+function abandonedRun(): PassRun | undefined {
+  for (let r = passRuns.getStore(); r; r = r.parent) if (r.abandoned) return r;
+  return undefined;
+}
+
+/** Whether this pass may still write: false once its deadline fired, so a query or connection it starts after that is refused. */
+function refused(): never {
+  const dead = abandonedRun();
+  throw new Error(`ingest pass ${dead?.source}/${dead?.scope} was abandoned at its deadline; its warehouse use is refused`);
+}
+
+/** A pool client with the same fence: a client handed out before the deadline is still refused its next query after it, so a
+ * pass that was waiting for a connection (or between statements on one) cannot write its stale result once abandoned. The
+ * rest of the client (release, escape) is its own, bound to it as `pg` sets them on the client. `ROLLBACK` is let through: it
+ * only undoes the abandoned pass's open transaction, and refusing it would leave that transaction open on a client the pool
+ * hands to the retry, whose `COMMIT` would then land the abandoned pass's stale write. For the same reason an abandoned client
+ * is destroyed on release rather than returned to the pool, so no error path can leave its unfinished transaction reusable. */
+const undoOnly = (args: unknown[]) => String(args[0] ?? "").trim().toUpperCase() === "ROLLBACK";
+function fencedClient(c: pg.PoolClient): pg.PoolClient {
+  const held = passRuns.getStore();
+  let released = false;
+  const client = new Proxy(c, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop) as unknown;
+      if (typeof v !== "function") return v;
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() && !undoOnly(args) ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      // `release(err)` destroys the client when `err` is set; an abandoned client may still hold an open transaction. Releasing
+      // twice (the deadline's destroy, then the pass's own `finally`) is a no-op rather than a second release into the pool.
+      if (prop === "release")
+        return (err?: Error | boolean) => {
+          if (released) return;
+          released = true;
+          held?.clients.delete(client);
+          target.release(abandonedRun() ? (err ?? true) : err);
+        };
+      return (v as (...a: unknown[]) => unknown).bind(target);
+    },
+  }) as pg.PoolClient;
+  // Tracked so the deadline can destroy it even when a statement never settles and its `finally` never runs.
+  held?.clients.add(client);
+  return client;
+}
+
+/** The pool with one extra rule: a query or connection from an abandoned pass throws instead of reaching the warehouse, so the
+ * pass stops at its next call however it awaits the result (`pool.query(...)`, `.rows`, or a pool client in `upsert`, whose
+ * `finally` still releases it). A client acquired before the deadline is fenced too, so it cannot write afterwards. That throw
+ * lands in the pass promise `run` has already abandoned, which handles its rejection. Everything else (end, on, the fields) is
+ * the pool's own. */
+function fencedPool(pool: pg.Pool): pg.Pool {
+  return new Proxy(pool, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop) as unknown;
+      if (typeof v !== "function") return v;
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() && !undoOnly(args) ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      if (prop === "connect")
+        return (...args: unknown[]) => {
+          if (abandonedRun()) return refused();
+          const got = (v as (...a: unknown[]) => unknown).apply(target, args);
+          // `connect()` with a callback returns nothing (the callback gets the client); otherwise it returns the pool's promise.
+          if (!got) return got;
+          return typeof (got as Promise<pg.PoolClient>).then === "function" ? (got as Promise<pg.PoolClient>).then(fencedClient) : fencedClient(got as pg.PoolClient);
+        };
+        // `on` keeps the pool as `this`: an EventEmitter's registration calls its listener with it.
+      return (v as (...args: unknown[]) => unknown).bind(target);
+    },
+  });
+}
 
 export function capText(s: string | null | undefined, cap = TEXT_CAP): { text: string | null; truncated: boolean } {
   if (s == null) return { text: null, truncated: false };
@@ -91,7 +199,7 @@ export class SourceStore {
   // Plain fields (no parameter properties): the warehouse search service runs this file directly with Node's type stripping.
   constructor(schema: string, pool: pg.Pool) {
     this.schema = ident(schema);
-    this.pool = pool;
+    this.pool = fencedPool(pool);
   }
 
   /** The writer's store, or undefined while it can't be (no password file). WAREHOUSE_HOST defaults to the warehouse app's container on the `sources` network (compose.yaml), which no app joins. */
@@ -212,14 +320,51 @@ export class SourceStore {
    * early (budget, a resume inside a bulk edit) still records its counters with `finished` false. A failed pass keeps its
    * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
    * passes both fetched fewer than the source's total.
+   *
+   * A pass that runs past `deadlineMs` (100 minutes by default) is ended as failed, with a message naming the source, scope and
+   * elapsed time, and the writer's timer re-arms as after any pass, so one wedged outbound call no longer stops that writer.
+   * Before `fn` runs, a start row (`status` 'running', `error` NULL) is written so a reader can tell a running pass from one that
+   * was never scheduled; it is not a good pass or a failed one, and the finish row below is unchanged.
+   *
+   * The deadline ends this pass and fences the work it started: the work keeps running, but any warehouse query or connection
+   * it makes afterwards never reaches the warehouse, so it cannot write a stale result over the retry that replaced it. A writer
+   * whose legitimate pass is longer than the default passes `deadlineMs` (the security scanner does). The start and finish rows
+   * are bounded client-side too (10 s, and just above the pool's statement timeout), so a warehouse that stops answering them
+   * neither keeps the writer stopped nor records a pass that did its work as failed.
    */
-  async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null } = {}): Promise<number> {
+  async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null; deadlineMs?: number } = {}): Promise<number> {
     const started = new Date();
+    const deadlineMs = meta.deadlineMs ?? PASS_DEADLINE_MS;
+    // The marker and finish rows are observation only; a warehouse that stops answering them must not keep the writer stopped.
+    const startBound = Math.min(START_BOUND_MS, deadlineMs);
     let rows = 0;
     let error: string | null = null;
     const pass: Pass = {};
+    // A pass run inside another (a module's sub-scope) is abandoned with its parent, but its own rows still land.
+    const state: PassRun = { source, scope, abandoned: false, parent: passRuns.getStore(), clients: new Set() };
+    // This pass's own rows are written outside any context: a pass nested in an abandoned one still records its outcome. Each
+    // takes its own client and destroys it when it does not answer: a timed-out `pool.query` would keep the wedged connection
+    // checked out (an unanswered insert can hold a slot for the whole pass, and the scanner's `pool.end()` behind it), where
+    // `release(err)` removes it. A client that answers is released as usual.
+    const write = (q: string, v: unknown[], bound: number) =>
+      passRuns.exit(async () => {
+        const c = await this.pool.connect();
+        let timedOut = false;
+        try {
+          return await withTimeout(c.query(q, v), bound, `ingest_run start row for ${source}/${scope}`);
+        } catch (err) {
+          timedOut = (err as { timedOut?: boolean }).timedOut === true;
+          throw err;
+        } finally {
+          // Destroy a connection that did not answer; return a healthy one to the pool.
+          if (timedOut) c.release(new Error("ingest_run row had no answer"));
+          else c.release();
+        }
+      });
     try {
-      rows = await fn(pass);
+      // The marker is observation only: a pass whose start row is lost or unanswered still runs and still writes its finish row.
+      await write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS], startBound).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
+      rows = await passRuns.run(state, () => withDeadline(fn(pass), { ms: deadlineMs, source, scope, started, state }));
       return rows;
     } catch (err) {
       error = String((err as Error).message ?? err).slice(0, 500);
@@ -237,7 +382,7 @@ export class SourceStore {
         // statement it accepts. Any other insert error is not the column order's to fix.
         for (const [i, [q, v]] of statements.entries()) {
           try {
-            await this.pool.query(q, v);
+            await write(q, v, FINISH_BOUND_MS);
             break;
           } catch (err) {
             if ((err as { code?: string }).code !== "42703" || i === statements.length - 1) throw err;
@@ -245,17 +390,18 @@ export class SourceStore {
         }
       } catch (insert) {
         const why = String((insert as Error)?.message ?? insert).slice(0, 300);
-        // A failed insert never masks the pass's own error; a pass that succeeded reports it instead of its history being lost.
-        if (error !== null) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        // A failed insert never masks the pass's own error. A pass that succeeded throws it, except when the warehouse simply
+        // did not answer the row: the pass did its work, so a lost finish row is logged and the writer carries on.
+        if (error !== null || (insert as { timedOut?: boolean }).timedOut) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
         else throw insert;
       }
     }
   }
 
   /** A gap marker: a stretch the feed may have missed, for `<source>`'s `<scope>`. Not a failure (`error` stays NULL), not `retired`; the scope's next normal pass row (status null) is its recovery and is what a reader's newest-row query clears on. Best effort: never throws into the caller. */
-  async gap(source: string, scope: string, why: string): Promise<void> {
+  async gap(source: string, scope: string, whyText: string): Promise<void> {
     // ignore: a gap marker is best effort; the pass it describes already failed and the next pass records its own recovery
-    await this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, why]).catch(() => undefined);
+    await passRuns.exit(() => this.pool.query(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status, detail) VALUES ($1, $2, now(), 0, NULL, 'gap', $3)`, [source, scope, whyText])).catch(() => undefined);
   }
 
   /**
@@ -275,6 +421,48 @@ export class SourceStore {
     }
     next(o.firstMs ?? 60_000);
     return { stop: () => { stopped = true; clearTimeout(timer); } };
+  }
+}
+
+const why = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 300);
+
+/** `work`, or a rejection naming `what` once `ms` passes. The losing promise keeps its own rejection handled so a write that
+ * fails late cannot crash the writer as an unhandled rejection. */
+async function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(Object.assign(new Error(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`), { timedOut: true })), ms);
+    timer.unref?.();
+  });
+  work.catch(() => undefined); // ignore: the race below handles it while it is still the winner
+  try {
+    return await Promise.race([work, late]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/**
+ * `work`, or a rejection naming `<source>/<scope>` and how long it ran once `ms` passes, marking the pass's context abandoned so
+ * its later warehouse use is fenced out. The abandoned work is not cancelled (Promise.race cannot); its own rejection is handled
+ * so it cannot crash the writer.
+ */
+async function withDeadline<T>(work: Promise<T>, p: { ms: number; source: string; scope: string; started: Date; state: PassRun }): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const span = (n: number) => (n < 60_000 ? `${Math.max(0, Math.round(n / 1000))} s` : `${Math.round(n / 60_000)} min`);
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      p.state.abandoned = true;
+      destroyHeldClients(p.state);
+      reject(new Error(`ingest pass ${p.source}/${p.scope} ran past its ${span(p.ms)} deadline (${span(Date.now() - p.started.getTime())} elapsed); ended as failed`));
+    }, p.ms);
+    timer.unref?.();
+  });
+  work.catch(() => undefined); // ignore: the race below handles it while it is still the winner
+  try {
+    return await Promise.race([work, deadline]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 

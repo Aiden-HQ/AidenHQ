@@ -430,7 +430,8 @@ exact email match only).
   `finished` for whether it read the scope from its start to its end; `status` holds a non-error marker, e.g. `retired`
   for an image target absent from a batch that inventoried every running and configured image: settled against the
   replacement scanned that pass, or, when nothing runs the reference and no configured image names it, with no
-  replacement). A batch is complete when every planned image unit has a row; two units that share one key (two containers
+  replacement; `gap` is a feed's missed stretch, and `running` is a pass's start row, neither a pass). A batch is complete
+  when every planned image unit has a row; two units that share one key (two containers
   on one image index) are one row, so the marker is written when each planned key is covered, not when the row count
   equals the unit count. When the writer does list two SBOMs under one key, the scanner reconciles them as one
   inventory, and any image row the batch listed that did not scan cleanly leaves every absent image unverified (it may
