@@ -230,12 +230,12 @@ fail() { # <target> <error>: a target that never reached syft is a line with its
 
 inst="${AIDENHQ_INSTANCE_DIR:-}"
 scope="${AIDENHQ_CONFIG_DIR:-config}/security-scope.json"
-jq -e '(.scan_product | type) == "boolean" and (.own_services | type) == "array" and (.own_apps | type) == "array"' "$scope" >/dev/null 2>&1 \
+jq -e '(.scan_product | type) == "boolean" and (.own_services | type) == "array" and (.product_apps | type) == "array"' "$scope" >/dev/null 2>&1 \
   || keep_previous "config/security-scope.json is missing or unreadable"
 scan_product="$(jq -r .scan_product "$scope")"
-declare -A own_service=() own_app=()
+declare -A own_service=() product_app=()
 while IFS= read -r x; do [ -n "$x" ] && own_service[$x]=1; done < <(jq -r '.own_services[]' "$scope")
-while IFS= read -r x; do [ -n "$x" ] && own_app[$x]=1; done < <(jq -r '.own_apps[]' "$scope")
+while IFS= read -r x; do [ -n "$x" ] && product_app[$x]=1; done < <(jq -r '.product_apps[]' "$scope")
 stack="${COMPOSE_PROJECT_NAME:-aidenhq}" # as ops/compose-recreate.sh names the stack
 out_of_scope() { # <target>: a product target this instance does not scan
   printf '%s\t-\t\t\t%s\n' "$1" "product: shipped by the product, whose fixes this instance gets by upgrading (it opens no security PRs on the product repo)" >> "$next/targets.tsv"
@@ -246,7 +246,7 @@ product_container() { # <compose project> <compose service> <aidenhq.computer la
   [ "$3" = 1 ] && return 0
   case "$1" in
     "$stack") [ -z "${own_service[$2]:-}" ] ;;
-    app-*) [ -z "${own_app[${1#app-}]:-}" ] ;;
+    app-*) [ -n "${product_app[${1#app-}]:-}" ] ;;
     *) return 1 ;;
   esac
 }
@@ -588,7 +588,7 @@ for src in "$apps"/*/src; do
   # realpath below is what says so.
   [ -e "$src" ] || [ -L "$src" ] || continue
   app="$(basename "$(dirname "$src")")"
-  if [ "$scan_product" != true ] && [ -z "${own_app[$app]:-}" ]; then out_of_scope "app:$app"; continue; fi
+  if [ "$scan_product" != true ] && [ -n "${product_app[$app]:-}" ]; then out_of_scope "app:$app"; continue; fi
   # Docker resolves symlinks in a bind source, so a checkout that is (or holds) a link into another tree would scan that
   # tree while its rows still name this app, and the findings would read as the app's. The scan root has to be the app's
   # own checkout: one that resolves anywhere else is a line naming both paths, and no syft run that could misread it.

@@ -411,6 +411,13 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
     for (const { target } of r.rows as { target: string }[]) {
       if (listed.has(target)) continue;
       const mapped = RETIRED_TARGETS[target];
+      // Renamed into a deliberately unscanned target: it retires with that target's reason, not as gone or unverified.
+      const scoped = batch.targets.find((t) => t.outOfScope && (t.target === mapped || (imageRepository(t.target) != null && imageRepository(t.target) === imageRepository(target))))?.outOfScope;
+      if (scoped && target.startsWith("image:")) {
+        // ignore: a failed retirement rolls back and the next pass retries it
+        written += await retireTarget(store, target, null, [], new Date(now()), scoped).catch(() => 0);
+        continue;
+      }
       // A mapped cross-repository rename this batch lists but did not scan cleanly is not a replacement yet: retiring against it would close findings nothing verified.
       if (mapped && !clean.has(mapped)) {
         const attempted = batch.targets.some((t) => t.target === mapped);
@@ -438,13 +445,6 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         }
         // One cleanly-scanned target of the repository is the replacement; with none (or several), the target retires claiming no replacement. Proof only because the batch listed every planned image (marker above) and no row that could be this image failed (`failedAt`).
         if (same.length === 1) replacement = same[0]!;
-        // Renamed into a deliberately unscanned target: it retires with that target's reason, not as gone.
-        const scoped = repo && !replacement ? batch.targets.find((t) => t.outOfScope && imageRepository(t.target) === repo)?.outOfScope : undefined;
-        if (scoped) {
-          // ignore: a failed retirement rolls back and the next pass retries it
-          written += (await retireTarget(store, target, null, [], new Date(now()), scoped).catch(() => 0));
-          continue;
-        }
       }
       // A failed retirement rolls back as a whole and is recorded as absent, so it stays visible and the next pass retries.
       const retired = target.startsWith("image:") || replacement

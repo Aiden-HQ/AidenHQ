@@ -108,7 +108,7 @@ async function run(env: Record<string, string> = {}, {
   containers = [{ id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }] as Container[],
   tags = { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" } } as Record<string, Tag>,
   computers = undefined as Record<string, string> | null | undefined,
-  scope = { scan_product: true, own_services: [], own_apps: [] } as { scan_product: boolean; own_services: string[]; own_apps: string[] },
+  scope = { scan_product: true, own_services: [], product_apps: [] } as { scan_product: boolean; own_services: string[]; product_apps: string[] },
   held = undefined as string[] | undefined,
   inspectErrors = {} as Record<string, string>,
   seed = undefined as ((data: string) => void) | undefined,
@@ -231,6 +231,7 @@ test("security-sbom: with the product out of scope its targets are lines with th
       { id: "c1", image: "sha256:idx1", config: "aidenhq/board:local", descriptor: { digest: "sha256:man1", platform: amd64 } },
       { id: "c2", image: "sha256:idx2", config: "aidenhq/mine-svc:local", service: "mine-svc", descriptor: { digest: "sha256:man2", platform: amd64 } },
       { id: "c3", image: "sha256:idx3", config: "app-velocity/app", project: "app-velocity", service: "app", descriptor: { digest: "sha256:man3", platform: amd64 } },
+      { id: "c6", image: "sha256:idx6", config: "app-warehouse/postgres", project: "app-warehouse", service: "postgres", descriptor: { digest: "sha256:man6", platform: amd64 } },
       // An agent computer (the launcher's label) runs the product's image; a container started by hand is the host's own.
       { id: "c4", image: "sha256:idxe", config: "aidenhq/computer-engineer:h2", project: "-", service: "-", computer: "1", descriptor: { digest: "sha256:mane", platform: amd64 } },
       { id: "c5", image: "sha256:idx5", config: "acme/tool:1", project: "-", service: "-", descriptor: { digest: "sha256:man5", platform: amd64 } },
@@ -239,16 +240,17 @@ test("security-sbom: with the product out of scope its targets are lines with th
       "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" },
       "aidenhq/mine-svc:local": { id: "sha256:idx2", pin: "sha256:man2" },
       "app-velocity/app": { id: "sha256:idx3", pin: "sha256:man3" },
+      "app-warehouse/postgres": { id: "sha256:idx6", pin: "sha256:man6" },
       "aidenhq/computer-engineer:h2": { id: "sha256:idxe", pin: "sha256:mane" },
       "acme/tool:1": { id: "sha256:idx5", pin: "sha256:man5" },
       "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" },
     },
     computers: { browser: "aidenhq/computer-browser:h1" },
-    scope: { scan_product: false, own_services: ["mine-svc"], own_apps: ["velocity"] },
+    scope: { scan_product: false, own_services: ["mine-svc"], product_apps: ["warehouse"] },
   });
   assert.equal(status, 0, out);
   const row = (t: string) => targets.find((r) => r[0] === t);
-  for (const t of ["image:aidenhq/board:local", "image:aidenhq/computer-browser:h1", "image:aidenhq/computer-engineer:h2", "repo:product"]) {
+  for (const t of ["image:aidenhq/board:local", "image:aidenhq/computer-browser:h1", "image:aidenhq/computer-engineer:h2", "image:app-warehouse/postgres", "repo:product"]) {
     assert.match(row(t)?.[4] ?? "", /^product: /, `${t} is out of scope:\n${rows(targets)}`);
     assert.ok(!calls.some((c) => c.startsWith("run ") && c.includes(`--source-name ${t} `)), `${t} was scanned`);
   }
