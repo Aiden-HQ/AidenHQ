@@ -22,6 +22,9 @@
     "tdl": "8.1.0",
     "zod": "4.6.7"
   },
+  "overrides": {
+    "cross-spawn": "7.1.1"
+  },
   "devDependencies": {
     "@prebuilt-tdlib/types": "0.1008070.0",
     "@types/node": "24.19.2",

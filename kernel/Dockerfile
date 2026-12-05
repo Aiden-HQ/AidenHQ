@@ -6,6 +6,9 @@
 # apply writes beside the checkout each time (compose.modules.yaml, config.next/).
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
+# No npm at run time: drop the bundled npm, npx and corepack (their undici, brace-expansion and tar 7.x carry advisories).
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
+      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
 # The binaries the kernel spawns: git (codehost-local, the instance checkout), ps (jobs.ts runAlive), flock (the apply lock), tar.
 RUN apt-get update && apt-get install -y --no-install-recommends git procps util-linux tar ca-certificates && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
