@@ -7,7 +7,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
@@ -87,7 +87,7 @@ interface Run { status: number | null; stderr: string; dir: string; curl: string
 
 // Runs the block with $arch, a pins copy, a stub curl serving `archive`, and a fake go on PATH. `digest` overrides the pin for
 // this arch (the bad-checksum case); `installed` seeds an existing binary with that embedded metadata.
-function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string; failBuild?: boolean; goOnPath?: boolean; leftoverGo?: boolean; leftoverCache?: boolean } = {}): Run {
+function run(arch: string, opts: { archive?: string; digest?: string; installed?: string; stamp?: string; failBuild?: boolean; goOnPath?: boolean; leftoverGo?: boolean; leftoverCache?: boolean; leftoverBuild?: boolean; holdBuildLock?: boolean } = {}): Run {
   const dir = mkdtempSync(join(tmpdir(), "vm-gitleaks-"));
   const bin = join(dir, "bin");
   mkdirSync(bin);
@@ -109,6 +109,16 @@ function run(arch: string, opts: { archive?: string; digest?: string; installed?
     writeFileSync(join(gl, "go/bin/go"), "#!/bin/bash\nexit 1\n", { mode: 0o755 });
   }
   if (opts.leftoverCache) mkdirSync(join(gl, "cache/build"), { recursive: true });
+  // What a host that rebooted mid-build leaves: the EXIT trap never ran, so the temp dir and its toolchain stay.
+  if (opts.leftoverBuild) {
+    mkdirSync(join(gl, ".build.Ab12Cd/go/src"), { recursive: true });
+    writeFileSync(join(gl, ".build.Ab12Cd/go/src/go.mod"), "module std\n");
+  }
+  // A build a concurrent run is still making: its shell holds flock on the dir's .lock for the whole block.
+  if (opts.holdBuildLock) {
+    mkdirSync(join(gl, ".build.Live01/go/src"), { recursive: true });
+    writeFileSync(join(gl, ".build.Live01/go/src/go.mod"), "module std\n");
+  }
 
   // The built binary the fake go copies: metadata embedded, as a real build carries it.
   const built = join(dir, "fake-gitleaks");
@@ -140,7 +150,14 @@ src='${join(repo, "ops/vm")}'
 AIDENHQ_GITLEAKS_DIR='${gl}'
 ${block}
 `;
-  const r = spawnSync("bash", ["-c", script], {
+  // With holdBuildLock a concurrent run holds the block's lock first, so this run waits on it: `timeout` ends it (a run that
+  // would wait 30 minutes is not what a test spends its time on), and the assertions read what the waiting run did not do.
+  const holder = opts.holdBuildLock
+    ? `mkfifo '${dir}/hold.fifo'\n( exec 7>>'${gl}.build.lock'; flock 7; : >'${dir}/held'; read -t 20 -r _ <'${dir}/hold.fifo' ) >/dev/null 2>&1 &\nfor i in $(seq 2000); do [ -f '${dir}/held' ] && break; done\n`
+    : "";
+  const cmd = opts.holdBuildLock ? "timeout" : "bash";
+  const args = opts.holdBuildLock ? ["3", "bash", "-c", holder + script] : ["-c", holder + script];
+  const r = spawnSync(cmd, args, {
     encoding: "utf8",
     cwd: dir,
     env: {
@@ -210,6 +227,25 @@ test("a pre-existing go/ tree is removed, even when the install is otherwise up 
   assert.equal(r.curl, "", "the converged install is not rebuilt");
   assert.ok(!existsSync(join(r.dir, "gitleaks/go")), "the previous version's GOROOT is removed");
   assert.ok(!existsSync(join(r.dir, "gitleaks/cache")), "the previous version's cache is removed");
+});
+
+test("an abandoned temp build dir from an interrupted run is removed", () => {
+  // A host that reboots mid-build never runs the EXIT trap: the next setup removes the stale tree, converged or not.
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary), leftoverBuild: true });
+  assert.equal(r.status, 0, `the block ran: ${r.stderr}`);
+  assert.equal(r.curl, "", "the converged install is not rebuilt");
+  assert.deepEqual(readdirSync(join(r.dir, "gitleaks")).filter((f) => f.startsWith(".build")), [], "no temp build dir is left under the install dir");
+});
+
+test("a temp build dir a concurrent run holds is left alone", () => {
+  // A second setup run waits on the block's lock and then finds the install converged: it never pulls a build dir out from
+  // under a live build, and the converged install is not rebuilt.
+  const binary = gitleaksStub("8.30.1", COMPLIANT_META);
+  const r = run("amd64", { installed: COMPLIANT_META, stamp: stamp(binary), holdBuildLock: true });
+  assert.notEqual(r.status, 0, "the run waits on the holder instead of sweeping and finishing");
+  assert.ok(existsSync(join(r.dir, "gitleaks/.build.Live01/go/src/go.mod")), "the locked build dir is not swept");
+  assert.equal(r.curl, "", "the converged install is not rebuilt");
 });
 
 test("a changed binary rebuilds even when the stamp's recipe still matches", () => {

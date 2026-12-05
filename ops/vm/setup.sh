@@ -239,9 +239,20 @@ gl_stamp_now() { echo "$(sha256sum "$gl_dir/gitleaks" | cut -d' ' -f1) go$go_ver
 # Remove what the previous version kept under the install dir: the GOROOT source tree (its go.mod files carry the advisories)
 # and the module/build cache. Done on every run, converged or not, so this host drops them on its next setup.
 rm -rf "$gl_dir/go" "$gl_dir/cache"
+# The installer and the boot-time unit are not serialized, so one run at a time: a run holds flock on a lock file beside the
+# install dir (not inside it: that holds the binary and stamp only) for the whole block. A second run waits for the holder
+# and then finds the install converged instead of sweeping a live build's dir.
+install -d -m 0755 "$gl_dir"
+exec 8>>"$gl_dir.build.lock"
+flock -w 1800 8 || die "another gitleaks build has held $gl_dir.build.lock for 30 minutes"
+# An abandoned temp build dir is removed too: a host that reboots mid-build never runs the EXIT trap, and its toolchain would
+# otherwise stay under the install dir for the scanner to inventory. Only the lock holder sweeps, so no live build is taken,
+# and a rebooted host holds no lock, so its leftovers go.
+for gl_stale in "$gl_dir"/.build.*; do
+  [ -d "$gl_stale" ] && rm -rf "$gl_stale"
+done
 if ! { [ -f "$gl_dir/gitleaks" ] && [ "$("$gl_dir/gitleaks" version 2>/dev/null)" = "$gl_version" ] &&
   [ "$(cat "$gl_stamp" 2>/dev/null)" = "$(gl_stamp_now)" ]; }; then
-  install -d -m 0755 "$gl_dir"
   gl_tmp="$(mktemp -d "$gl_dir/.build.XXXXXX")"
   trap 'rm -rf "$keytmp" "${gl_tmp:-}"' EXIT
   echo "gitleaks $gl_version: building from source with Go $go_version"
