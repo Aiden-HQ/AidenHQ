@@ -139,6 +139,14 @@ describe("the reconnect banner's rule", () => {
     const sharedRedirect = shared({ id: "github", state: "ok", configured: true, since });
     expect(connectionStatus(sharedRedirect, can)).toMatchObject({ status: "signed_out", connect: "Reconnect", action: { label: "Reconnect", href: "/github/connect" } });
   });
+  it("never asks a sign-in to nothing (local Grafana's Viewer token) to reconnect: its refused token is fixed where it lives", () => {
+    const local = { ...row("grafana", { state: "none", configured: true, since }), probe: { ok: false, status: 401, detail: "health check answered HTTP 401", checkedAt: since, lastOkAt: since } };
+    const v = connectionStatus(local, can);
+    expect(v).toMatchObject({ status: "signed_out" });
+    expect(v.connect).toBeUndefined();
+    expect(v.action).toBeUndefined();
+    expect(rows(local)).toEqual([]);
+  });
   it("banners a probe that failed as a sign-in only when it worked before", () => {
     const probe = (lastOkAt?: string) => ({ ...row("lightdash", { state: "ok", configured: true, since }), probe: { ok: false, state: "expired", detail: "sign-in expired", checkedAt: since, lastOkAt } });
     const worked = connectionStatus(probe("2026-01-01T00:00:00.000Z"), can);
