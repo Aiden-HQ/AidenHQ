@@ -729,6 +729,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
       const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
+      /** A retried item that is still unread keeps its first attempt's time: a change since that read must still land as news when the issue
+       *  queue reads it later in this pass, not be written as history against this retry's later timestamp. */
+      const recordKept = (key: string, error: string, history?: boolean) => {
+        const prev = walk.unread?.[key];
+        remember((walk.unread ??= {}), key, error, { at: prev?.at ?? iso(now), history: history ?? prev?.history ?? true });
+      };
       // A PR recorded unread is read again on the next pass, whether the walk finished or not: a failure on one item mustn't lose it.
       // A PR this pass's issue queue already refused is left due for the next pass: retrying it here would spend the same failing read
       // again and its `cut = true` would end the pass unfinished.
@@ -742,22 +748,25 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           for (const [i, [k]] of again.entries()) {
             const n = one.data?.repository?.[`p${i}`];
             const err = page.items.get(i);
-            if (!n) { record(k, err?.text ?? "no content"); continue; }
+            if (!n) { recordKept(k, err?.text ?? "no content"); continue; }
             // A field the row itself is made from came back refused: writing it would null the stored one, so it is only recorded.
-            if (err && !err.rowSafe) { record(k, err.text); continue; }
+            if (err && !err.rowSafe) { recordKept(k, err.text); continue; }
             // The kind of the first read decides: a retried baseline PR lands as history, a live one stays news — unless it moved after
             // the baseline's attempt, which is a change since and belongs to `source_new`.
             const mark = walk.unread?.[k];
             const historical = mark?.history !== false && !(mark?.at && n.updatedAt && Date.parse(n.updatedAt) > Date.parse(mark.at));
-            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record, skip: err ? refusedTables(err.fields) : undefined });
+            const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record: recordKept, skip: err ? refusedTables(err.fields) : undefined });
             if (outcome === "ok" && !err) delete walk.unread![k]; // read whole now; a later page that failed is recorded by writePr
-            else if (err) record(k, err.text);
+            else if (err) recordKept(k, err.text);
           }
           await save(r);
         } catch (err) {
           if (limited(err) || signInChanged(err)) throw err;
           log?.warn({ repo: r.full, err: String(err).slice(0, 200) }, "src_github velocity: a recorded pull request couldn't be read again");
-          cut = true;
+          // A refusal of this one read is recorded and left for a later pass, like the issue queue's own: the item stays due and the pass
+          // still finishes, so a persistent refusal can't hold every pass unfinished (and finished-pass monitoring keeps its coverage).
+          if (requestFailure(err)) for (const [k] of again) recordKept(k, String(err).slice(0, 200));
+          else cut = true;
         }
       }
       // A page an earlier pass walked past with an item it couldn't read is read again once its wait has passed (a no-op replay for

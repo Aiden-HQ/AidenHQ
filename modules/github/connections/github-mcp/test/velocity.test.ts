@@ -2525,3 +2525,53 @@ it("velocity: repos are read side by side up to the pool size, and every repo's 
   expect(most).toBe(6);
   for (let i = 0; i < 12; i++) expect(JSON.parse(scopes.get(`velocity:o/r${i}`)!.cursor!).runs.through).toBeTruthy();
 });
+
+it("velocity: a baseline PR retried early and refused again keeps its first unread time, so a change since it stays news", async () => {
+  const { store, tables, scopes, issues } = fake();
+  // A baselined repo recorded PR 69 unread at T1; the PR changed at T2; the early owed retry at T3 answers a null node. The issue queue then
+  // reads the PR whole in the same pass. The retry must not move the classification boundary to T3: the T2 change has to land as news.
+  const t1 = new Date(NOW - 10 * 60_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+      unread: { 69: { at: t1, error: "Resource not accessible by integration", tries: 1, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  issues.push({ repo: "o/a", number: 69, kind: "pr", source_updated_at: new Date(NOW - 5 * 60_000).toISOString() });
+  const g = github({ walk: () => { throw new Error("a finished repo's window is not walked"); }, queue: { 69: pr(69, new Date(NOW - 5 * 60_000).toISOString()) }, queueErrors: [] });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    // The owed retry's own query answers a null node for the item it asked for.
+    if (/p0: pullRequest\(number:69\)/.test(body?.query ?? "")) return { data: { repository: { p0: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "p0"], message: "Resource not accessible by integration" }] };
+    return request(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  // The queue's read is news, not baseline: the PR moved after its first failed read, not after the retry's attempt.
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: false });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.unread?.[69]).toBeUndefined(); // read whole by the queue
+});
+
+it("velocity: a PR whose own read the early walk is refused leaves the pass finished, recorded for a later pass", async () => {
+  const { store, scopes } = fake();
+  // The queue's own single-item refusal never failed a pass: the item is recorded and the pass finishes, so monitoring still sees current
+  // coverage. The owed walk now runs first, so its retry must behave the same instead of cutting every pass the refusal persists.
+  const t1 = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+      unread: { 300: { at: t1, error: "Resource not accessible by integration", tries: 4, history: false } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => { throw new Error("a finished repo's window is not walked"); } });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (/p0: pullRequest\(number:300\)/.test(body?.query ?? "")) throw Object.assign(new Error("GitHub GraphQL answered 502"), { status: 502 });
+    return request(org, method, path, body, o);
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(pass).toMatchObject({ finished: true }); // one still-refused item does not fail the pass
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.unread["300"]).toMatchObject({ at: t1, tries: 5 }); // still due, its own wait kept
+});
