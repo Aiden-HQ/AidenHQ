@@ -49,7 +49,7 @@ after a later `product:` bump.
 - Woken on a conflict or a red check behind `main`: `aidenhq clone <product repo>`, merge `origin/main` in, rerun tests,
   publish once as skill `publish` says. A merge stopped on a red check: fix and publish again.
 - One task owns each PR branch: work only branches your task made.
-- Image or CVE changes are proven by the PR's `image-scan` check (`gh pr checks`, `gh run view`; no Docker here). It covers lockfiles and pinned base images, not packages a `RUN` step installs: the deployed image's security scan is their evidence.
+- Image or CVE changes are proven by the PR's `image-scan` check (`gh pr checks`, `gh run view`; no Docker here). It covers lockfiles and pinned base images, not packages a `RUN` step installs: the deployed image's security scan is their evidence. Never install or run grype in your box: its vulnerability database is about 3.6 GB and nothing sweeps it. Prove image-scan changes with the PR's `image-scan` check; read deployed-image findings from `src_security`.
 - The delegating agent's comment after your turn is its review: correct the same branch (an agent's request, not the owner's).
 
 ## Access proposals
