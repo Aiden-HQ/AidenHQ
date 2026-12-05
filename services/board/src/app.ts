@@ -3904,10 +3904,9 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
           return;
         }
         const { url: consent } = await opts.google.start(account, callback);
-        // What this sign-in's client is: kept for the account it reconnects, or (a new account) for its state, so the callback can
-        // keep it for the mailbox that lands (a reconnect later follows it).
+        // What this sign-in's client is, kept against its state until the callback lands: an attempt that is refused or abandoned
+        // leaves the account's recorded client as it was.
         const kind = route.via === "callback" ? "web" : "desktop";
-        if (account) store.setMeta(`google_client:${account}`, kind);
         const state = URL.canParse(consent) ? new URL(consent).searchParams.get("state") : null;
         if (state) store.setMeta(`google_client_by_state:${state}`, kind);
         log.info({ account: account ?? "(new)" }, "Google sign-in started");
@@ -3917,11 +3916,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (url.pathname === "/google/callback") {
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code") ?? undefined;
-        // Google's own error goes to the service, which explains it in words (the person refused, the project doesn't allow them).
-        const { email } = await opts.google.finish(state, code, code ? undefined : (url.searchParams.get("error") ?? "no_code").slice(0, 100));
-        // The client this account signed in with, kept for its reconnects; the state's record is spent.
+        // The client this attempt started with: kept for the account only once the sign-in lands, so an attempt that fails leaves
+        // the account's own client as it was; either way the state's record is spent.
         const kind = store.meta(`google_client_by_state:${state}`) as "web" | "desktop" | undefined;
-        if (kind) { store.setMeta(`google_client:${email}`, kind); store.delMeta(`google_client_by_state:${state}`); }
+        let email: string;
+        try {
+          // Google's own error goes to the service, which explains it in words (the person refused, the project doesn't allow them).
+          ({ email } = await opts.google.finish(state, code, code ? undefined : (url.searchParams.get("error") ?? "no_code").slice(0, 100)));
+        } finally {
+          if (kind) store.delMeta(`google_client_by_state:${state}`);
+        }
+        if (kind) store.setMeta(`google_client:${email}`, kind);
         log.info({ account: email }, "Google account connected");
         connected("google");
         res.writeHead(302, { ...SECURITY_HEADERS, location: "/#/settings/connections?connected=google_workspace", "cache-control": "no-store" }).end();

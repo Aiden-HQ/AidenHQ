@@ -103,6 +103,27 @@ describe("reconnect routes", () => {
   });
 
 
+  it("an account keeps the client it signed in with: the paste way for one attempt does not change its next reconnect", async () => {
+    const keep = new Store(":memory:");
+    keep.setMeta("google_client:me@work.com", "web");
+    const app = createApp({ ...base, store: keep, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
+    await new Promise<void>((r) => app.listen(0, "127.0.0.1", r));
+    const at = `http://127.0.0.1:${(app.address() as AddressInfo).port}`;
+    try {
+      const reconnect = await get(`${at}/google/connect?go=1&account=me%40work.com`, "board.example.ts.net");
+      expect(reconnect.status).toBe(302);
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/google/callback" } });
+      // The paste way starts a loopback attempt, but until it lands it leaves the account's Web client recorded as it was.
+      const paste = await get(`${at}/google/connect?go=1&account=me%40work.com&via=paste`, "board.example.ts.net");
+      expect(paste.status).toBe(302);
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+      await get(`${at}/google/connect?go=1&account=me%40work.com`, "board.example.ts.net");
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/google/callback" } });
+    } finally {
+      app.close();
+    }
+  });
+
   it("finishes the sign-in and returns to the board, or to its page with why not", async () => {
     const ok = await get(`${localBase}/google/callback?state=s&code=good`, "127.0.0.1:3121");
     expect(ok).toMatchObject({ status: 302, location: "/#/settings/connections?connected=google_workspace" });
