@@ -39,6 +39,7 @@ const lane = makeLane({
   agents: threads.all,
   tools: makeTools(inboundToken),
   memory: async (agent) => {
+    if (agent.thread) return ""; // a viewer's thread (key `<agent>~<app>~<viewer>`) never gets the owner's agent memory
     try { return String((await memoryRead("GET", `/v1/memory/${encodeURIComponent(agent.key)}`)).view ?? ""); } catch (e) {
       log.warn({ agent: agent.key, err: (e as Error).message }, "lane memory read failed");
       return "memory unavailable this turn";
