@@ -105,6 +105,8 @@ async function write(kind, args) {
   bad.push(r.id);
   return `${r.id}: ${r.state}${said(text)}`;
 }
+/** Where \`ship push\` keeps the record id of a push still under review, beside the clone's git data. */
+const pendingFile = (dir, number) => join(execFileSync("git", ["-C", dir, "rev-parse", "--absolute-git-dir"], { encoding: "utf8" }).trim(), `aidenhq-ship-pending-pr-${number}`);
 /** A PR link (GitHub's, or a change request's on this server) → {repo, number}. */
 const pr = (link) => {
   const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/pull\/(\d+)\/?$/.exec(link) ?? /^codehost:(local\/[\w.-]+)\/change\/(\d+)$/.exec(link);
@@ -333,6 +335,13 @@ if (command === "publish" || command === "review") {
     if (execFileSync("git", ["-C", dir, "status", "--porcelain"], { encoding: "utf8" }).trim()) fail(`${dir} has uncommitted changes: commit them on a branch of your own and check out again`, 2);
     const at = (ref) => { try { return execFileSync("git", ["-C", dir, "rev-parse", "--verify", "--quiet", ref], { encoding: "utf8" }).trim(); } catch { return ""; } };
     const kept = at(`refs/heads/ship-pr-${number}`);
+    // A push that was still under review when \`ship push\` returned: once its record is done, those commits are pushed.
+    if (kept && kept === at(`refs/ship/pending/pr-${number}`) && existsSync(pendingFile(dir, number))) {
+      const id = readFileSync(pendingFile(dir, number), "utf8").trim();
+      // ignore: a record the kernel can't show is treated as not pushed, as before
+      const r = await fetch(new URL(`/v1/writes/${encodeURIComponent(id)}`, gateway), { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) }).then((x) => (x.ok ? x.json() : null), () => null);
+      if (r?.state === "done") execFileSync("git", ["-C", dir, "update-ref", `refs/ship/pushed/pr-${number}`, kept]);
+    }
     if (kept && kept !== at(`refs/ship/pushed/pr-${number}`)) { try { execFileSync("git", ["-C", dir, "merge-base", "--is-ancestor", kept, head]); } catch { fail(`ship-pr-${number} has commits beyond ${head.slice(0, 12)}: push them with \`aidenhq ship push\`, or rename the branch, then check out again`, 2); } }
     execFileSync("git", ["-C", dir, "checkout", "--quiet", "-B", `ship-pr-${number}`, head], { stdio: ["ignore", "ignore", "inherit"] });
     execFileSync("git", ["-C", dir, "update-ref", `refs/ship/base/pr-${number}`, head]); // the PR's own review covers what lands on top of this: self-review starts here
@@ -356,10 +365,13 @@ if (command === "publish" || command === "review") {
   const sha = g(["rev-parse", "HEAD"]);
   if (sha === head) fail("no commit on top of the PR's head to push", 2);
   bundle(repo, branch, sha);
+  const before = bad.length;
   const pushed = await write("codehost.push", { only: [{ repo, branch, sha }], pr: { repo, number }, expected: head, generation: Number(gen) });
   lines.push(`${link}: ${pushed}`);
-  // Marked pushed only once the push landed: one still under review (or refused) may never reach GitHub, and \`ship checkout\` trusts the mark.
+  // Marked pushed only once the push landed (\`ship checkout\` trusts the mark). One still under review or awaiting approval is kept
+  // as pending with its record, and checkout marks it pushed once that record is done; a refused one is neither.
   if (/^\S+: done/.test(pushed)) g(["update-ref", `refs/ship/pushed/pr-${number}`, sha]);
+  else if (bad.length === before) { g(["update-ref", `refs/ship/pending/pr-${number}`, sha]); writeFileSync(pendingFile(dir, number), pushed.split(":")[0]); }
 } else {
   if (command === "engine" ? !words.length || words.length > 2 : words.length) fail(usage, 2);
   const body = command === "engine" ? { engine: words[0], ...(words[1] ? { model: words[1] } : {}) } : {};

@@ -270,8 +270,6 @@ export async function routesCommand(argv: string[]): Promise<number> {
       await settle(s);
       const clicked = await look(s);
       if (clicked.route === start.route) c.problems.push(`clicking it leaves the URL at ${start.route}`);
-      // It must reach the page it names: its own route, or one below it (a section redirecting to its first tab).
-      else if (!lands(clicked.route, l.to)) c.problems.push(`clicking it opens ${clicked.route}, not ${l.to}`);
       const stays = clicked.route !== start.route && clicked.all === start.all;
       const bad = await brokenView(s);
       if (bad) c.problems.push(`clicking it: ${bad}`);
@@ -296,6 +294,13 @@ export async function routesCommand(argv: string[]): Promise<number> {
       else if (!stays && alike(fresh.all, clicked.all) < 0.8) c.problems.push(`a reload of ${clicked.route} shows a different page than the click did`);
       // The click left the page as it was: a broken route if the target opened afresh is another page; else an alias or unknown route.
       if (stays) c.problems.push(alike(fresh.all, start.all) < 0.8 ? `clicking it changes the URL to ${clicked.route} but the page stays the same` : SAME);
+      // It must reach the page it names: its own route, one below it (a section opening its first tab), or where opening its
+      // address directly lands (a canonical redirect).
+      if (clicked.route !== start.route && !lands(clicked.route, l.to)) {
+        await openAt(s, base, l.to);
+        const direct = await look(s);
+        if (direct.route !== clicked.route) c.problems.push(`clicking it opens ${clicked.route}, not ${l.to}`);
+      }
     });
     await fingerprint();
     tasks.sort((a, b) => Number(!!b.c.to) - Number(!!a.c.to));
