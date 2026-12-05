@@ -19,11 +19,12 @@ export const serviceBaseTag = (productDir: string) => `${SERVICE_BASE_IMAGE}:${d
 export const buildsOnServiceBase = (dir: string, dockerfile = "Dockerfile") => new RegExp(`^ARG BASE=${SERVICE_BASE_IMAGE}$`, "m").test(readFileSync(join(dir, dockerfile), "utf8"));
 
 type Build = string | { context: string; dockerfile?: string; args?: Record<string, string> };
+type Service = { build?: Build; [field: string]: unknown };
 /**
  * compose.modules.yaml's services with the base's tag as the BASE build argument of every built service on it: its own services
  * (modules, the connector, the gate) and, as an override entry, the root compose.yaml's (`root`). Relative contexts are the project's (`productDir`).
  */
-export function withServiceBase(services: Record<string, { build?: Build }>, root: Record<string, { build?: Build }>, productDir: string) {
+export function withServiceBase(services: Record<string, Service>, root: Record<string, Service>, productDir: string) {
   const out = { ...services };
   const tag = serviceBaseTag(productDir);
   const onBase = (b: Build) => { const c = typeof b === "string" ? b : b.context; return buildsOnServiceBase(resolve(productDir, c), typeof b === "string" ? undefined : b.dockerfile); };
