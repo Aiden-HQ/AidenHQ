@@ -761,8 +761,13 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     // for the chief of staff would wait on the very dispatch that stalled, so this is the owner's second line beside a lost Steward.
     async dispatch() {
       const t = now();
-      const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null; reasons?: { reason: string | null; count: number; claimed?: boolean }[] }; last_started_at?: string | null };
-      const stalled = Boolean(w.waiting?.count && age(w.waiting.oldest_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
+      const w = (await d.kernel.call("GET", "/v1/work")) as { waiting?: { count: number; oldest_at: string | null; oldest_cause: string | null; reasons?: { reason: string | null; count: number; claimed?: boolean }[]; last_pass?: { at: string; duration_ms: number; claimed: number; startable_left: number } | null }; last_started_at?: string | null };
+      // The kernel's `waiting` is already claim's own set (an agent a dispatcher runs, one starter per task): a wake no pass can
+      // take is not waiting work, so an empty set or one that is entirely a recorded hold (max_parallel, spend cap, a paused
+      // provider) is not a stall. A wake with no hold, or a lease-expired one no admission recorded, still is.
+      const held = w.waiting?.reasons ?? [];
+      const unheld = held.some((r) => r.reason === null);
+      const stalled = Boolean(w.waiting?.count && unheld && age(w.waiting.oldest_at, t) > DOWN_MS && age(w.last_started_at, t) > DOWN_MS);
       const paged = told().includes("dispatch-stalled");
       const since = Number(d.kv.get("dispatch_healthy_since") ?? "") || undefined;
       const decide = dispatchDecision({ stalled, paged, ...(since ? { healthySince: since } : {}) }, t);
@@ -779,8 +784,10 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       // The kernel's `reasons` says why each held wake waits: admission's newest job.held, grouped; `null` is a wake with no
       // hold, `claimed: true` when a dispatcher did claim it but admission never recorded why, else no pass ever took it. Named
       // here, so the page says what the stall is rather than its size.
-      const held = (w.waiting!.reasons ?? []).map((r) => `${r.count} ${r.reason !== null ? slug(r.reason) : r.claimed ? "claimed, no hold recorded" : "no claim recorded"}`);
-      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)})${held.length ? `; held: ${held.join(", ")}` : ""}.`;
+      const reasons = held.map((r) => `${r.count} ${r.reason !== null ? slug(r.reason) : r.claimed ? "claimed, no hold recorded" : "no claim recorded"}`);
+      const pass = w.waiting!.last_pass;
+      const lastPass = pass ? `; the last pass took ${mins(pass.duration_ms)} and left ${pass.startable_left} startable wake${pass.startable_left === 1 ? "" : "s"} unclaimed` : "; no pass recorded";
+      const text = `No agent work has started for ${mins(Math.min(age(w.last_started_at, t), age(w.waiting!.oldest_at, t)))} while ${w.waiting!.count} wake${w.waiting!.count === 1 ? "" : "s"} wait (oldest: ${slug(w.waiting!.oldest_cause)})${reasons.length ? `; held: ${reasons.join(", ")}` : ""}${lastPass}.`;
       // Each stall episode gets its own router dedupe key. Not the text (same count and rounded age hash alike) and not the oldest
       // waiting wake either: that wake outlives a healthy spell, so two episodes would share a key and the router would drop the
       // second page as a duplicate while `announce` recorded it as told. The episode id is minted when a stall starts, kept while it

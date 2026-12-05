@@ -7,10 +7,11 @@ import { createDispatch } from "../service/src/loop.ts";
 import { KernelError } from "../service/src/kernel.ts";
 
 function fake({ task, comments = [], directory = {}, tasks = {}, paused = [] }) {
-  const k = { inbox: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), unavailable: false };
+  const k = { inbox: [], left: [], facts: [], jobs: new Map(), started: [], inputs: [], posts: [], notes: [], dropped: [], wakes: [], routed: [], filed: [], commented: [], notified: [], stopped: [], scheduled: [], busy: 0, defer: 0, failPost: 0, n: 0, takes: true, pending: new Set(), unavailable: false };
   const all = { [task.id]: task, ...tasks };
   k.kernel = {
-    claim: async () => k.inbox.splice(0),
+    claim: async () => ({ wakes: k.inbox.splice(0), left: k.left.splice(0) }),
+    fact: async (f) => void k.facts.push(f),
     drop: async (key, why) => void k.dropped.push({ key, why }),
     task: async (id) => all[id] ?? (() => { throw new KernelError(404, "no task"); })(),
     children: async (parent) => Object.values(all).filter((t) => t.parentId === parent),
@@ -661,6 +662,23 @@ test("an engineer text-only run past the retry bound posts a notice that it made
   assert.equal(k.posts[0].kind, "notice");
   assert.match(k.posts[0].body, /made no tool call/);
   assert.doesNotMatch(k.posts[0].body, /I'll look into it/);
+});
+
+test("a tick records its pass: its duration, what it claimed, and the startable wakes it left (one per task, an undispatched agent's)", async () => {
+  const task = { id: "t1", identifier: "WOR-1", title: "Fix the login", description: "It 500s.", status: "todo", assigneeAgentId: "eng", createdByUserId: "u1" };
+  const k = fake({ task });
+  let calls = 0;
+  const now = () => 1_000_000 + ++calls * 100; // each tick read advances a tenth of a second, so its duration is measurable
+  k.dispatch = createDispatch({ kernel: k.kernel, db: k.db, owner: "Dana", now });
+  k.inbox.push(wake("issue:t1:1", "assigned"));
+  k.left.push({ key: "comment:c1", task: "t1", agent: "eng", cause: "comment", reason: "task-started" });
+  k.left.push({ key: "comment:c9", task: "t9", agent: "ghost", cause: "comment", reason: "undispatched" });
+  await k.dispatch.tick();
+  assert.equal(k.started.length, 1);
+  const pass = k.facts.find((f) => f.type === "dispatch.pass");
+  assert.equal(pass.subject, "dispatch");
+  assert.ok(Number.isInteger(pass.data.duration_ms) && pass.data.duration_ms >= 100, "the pass measures its own duration");
+  assert.deepEqual({ ...pass.data, duration_ms: undefined }, { duration_ms: undefined, claimed: 1, startable_left: 2, left: { "task-started": 1, undispatched: 1 } });
 });
 
 test("a blocked delegated task no one holds in an open parent reaches the settler route, never a creator card or the owner", async () => {

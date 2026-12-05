@@ -2,7 +2,11 @@
 // records. Read-only; the loops that use them are started at the big switch, where the runner's copies are deleted.
 //   GET /v1/work?task=<id>   a task's (by id or identifier) jobs (newest first) and the write records filed on it (with their args and outcome text): { status, busy, jobs, records }
 //   GET /v1/work             what runs now, what waits (queued) and what ended lately, and the agents failing (their last 3 jobs all failed or were lost): the board's Agents view;
-//                            `capacity` (the computers the kernel admits jobs into), `waiting` (wakes that could start now, not an agent's with a live job: count, oldest_at, oldest_cause, and `reasons` grouping them by the newest `job.held` reason admission recorded, `reason: null` with `claimed: true` for one a pass took without a hold, else `null` for one no pass claimed) and `last_started_at` say whether dispatch has stalled
+//                            `capacity` (the computers the kernel admits jobs into), `waiting` (the wakes a dispatch pass can take now, by claim's own
+//                            rule: count, oldest_at, oldest_cause, `reasons` grouping them by the newest `job.held` reason admission recorded
+//                            (`reason: null` with `claimed: true` for one a pass took without a hold, else `null` for one no pass claimed), and
+//                            `last_pass` from dispatch's newest fact: its at, duration_ms, claimed and startable_left) and `last_started_at` say
+//                            whether dispatch has stalled
 //   GET /v1/work?job=<id>    one job for its run page (the board): state, times, why it ended, its engine's token count, its
 //                            progress (said, plan, steps) and final words (both the agent's: untrusted)
 //   GET /v1/work?record=<id> one write record (an approval card) by its id: state, kind, task, identifier, ok and outcome text
@@ -31,6 +35,7 @@ import { fleetGenerations } from "./generations.ts";
 import { addDays, dayStart, ownerDay } from "../sdk/src/owner-day.ts";
 import { MALICE } from "./tier.ts";
 import type { Records } from "./records.ts";
+import { leasedTasks, startableWakes } from "./wakes.ts";
 
 /** Job duration buckets, seconds: a quick reply to a two-hour build. */
 const BUCKETS = [60, 300, 900, 1800, 3600, 7200, Infinity];
@@ -46,7 +51,7 @@ const FINAL_HEAD = "substr(final, 1, 400) AS final";
 const SETTLED = "status NOT IN ('reserved', 'unsettled', 'estimated') AND cost_usd IS NOT NULL AND (cost_usd = 0 OR input > 0 OR cached > 0 OR output > 0)";
 const iso = (ms: unknown) => (typeof ms === "number" && ms > 0 ? new Date(ms).toISOString() : null);
 
-export function createWork({ db, records, timezone = () => "UTC", generationsFile = "", capacity = () => 0, pauses = async () => [], sessionAgents = () => [] }: { db: DatabaseSync; records: Records; /** The owner's timezone: the day edge of the usage and spend rows. */ timezone?: () => string; generationsFile?: string; capacity?: () => number; /** The agents whose grants have profile `session` (grants table): their tasks are the board's Sessions. */ sessionAgents?: () => string[]; pauses?: () => Promise<{ target: string; kind: string; name: string; at: string }[]> }) {
+export function createWork({ db, records, timezone = () => "UTC", generationsFile = "", capacity = () => 0, pauses = async () => [], sessionAgents = () => [], dispatched = () => true }: { db: DatabaseSync; records: Records; /** The owner's timezone: the day edge of the usage and spend rows. */ timezone?: () => string; generationsFile?: string; capacity?: () => number; /** The agents whose grants have profile `session` (grants table): their tasks are the board's Sessions. */ sessionAgents?: () => string[]; pauses?: () => Promise<{ target: string; kind: string; name: string; at: string }[]>; /** Whether a joined dispatcher runs this agent (wakes.ts `polls`): the `waiting` set's filter, as claim's. */ dispatched?: (agent: string) => boolean }) {
   const rows = (sql: string, ...args: (string | number)[]) => db.prepare(sql).all(...args) as Record<string, any>[];
   // `started`: whether the run got a shell. A row is written `admitted` with pid 0 and only `start()` sets the pid, so a job
   // that failed or was cancelled before launching is `failed`/`cancelled` with pid 0, and nothing about it ran.
@@ -263,26 +268,30 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       const ends = new Map<string, Record<string, any>[]>();
       for (const r of rows(`SELECT agent, state, ${FINAL_HEAD} FROM jobs WHERE state NOT IN ('admitted', 'running') ORDER BY ended DESC LIMIT 2000`)) ends.set(r.agent, [...(ends.get(r.agent) ?? []), r].slice(0, 3));
       const failing = [...ends].filter(([, l]) => l.length === 3 && l.every((r) => r.state === "failed" || r.state === "lost")).map(([agent, l]) => ({ agent, error: String(l[0]!.final || l[0]!.state).split("\n")[0]!.slice(0, 200) }));
-      // Dispatch health (the Fleet Steward's stall check): the wakes that could start now (open and due, or claimed with the lease
-      // expired and no job) of an agent with no live job (an agent already working has its queue held by max_parallel, which is not a
-      // stall), and when a job last started.
+      // Dispatch health (the Fleet Steward's stall check): the wakes a dispatch pass can take now, by claim's own rule (wakes.ts
+      // claimPass): open and due, or a claim whose lease expired with no job, of an agent a joined dispatcher runs, and the one
+      // starter per task (a task's later wakes wait for the job the first one brings). A wake of an agent with a live job is not
+      // counted: max_parallel holds that queue, which is not a stall. `last_pass` is dispatch's newest `dispatch.pass` fact.
       const t = now;
-      const startable = "((state = 'open' AND (until IS NULL OR until <= ?)) OR (state = 'claimed' AND job IS NULL AND until <= ?)) AND agent NOT IN (SELECT agent FROM jobs WHERE state IN ('admitted', 'running'))";
-      const w = rows(`SELECT COUNT(*) AS n, MIN(at) AS oldest FROM wakes WHERE ${startable}`, t, t)[0]!;
-      const oldest = w.n ? rows(`SELECT cause FROM wakes WHERE ${startable} AND at = ? LIMIT 1`, t, t, w.oldest)[0] : undefined;
+      const live = new Set(rows("SELECT DISTINCT agent FROM jobs WHERE state IN ('admitted', 'running')").map((r) => r.agent as string));
+      const heldTasks = leasedTasks(db, t);
+      const seenTasks = new Set<string>();
+      const got = startableWakes(db, t)
+        .filter((r) => dispatched(r.agent) && !live.has(r.agent) && !heldTasks.has(r.task) && (!seenTasks.has(r.task) && (seenTasks.add(r.task), true)));
+      const oldest = got.reduce((a: Record<string, any> | undefined, r) => (a && a.at <= r.at ? a : r), undefined);
       // Why each of those wakes waits: admission's newest `job.held` on its subject (admission.ts), counted together by reason.
       // Only a fact at or after the wake's own `at` attaches, so one from an earlier episode (the key reopened later) never does.
       // A wake with no fact was not admitted. A `claimed` row is one a dispatcher took and never admitted (`lease` expired, no
       // job.held): it was claimed, so its absence of a reason is its own label, apart from one no pass ever took.
       const reasons = (() => {
-        if (!w.n) return [];
-        const got = rows(`SELECT wk.at AS wake_at, wk.state = 'claimed' AS claimed, (SELECT json_extract(f.data, '$.reason') FROM facts f
+        if (!got.length) return [];
+        const got2 = rows(`SELECT wk.at AS wake_at, wk.state = 'claimed' AS claimed, (SELECT json_extract(f.data, '$.reason') FROM facts f
             WHERE f.subject = 'wake:' || wk.key AND f.type = 'job.held'
               AND f.at >= strftime('%Y-%m-%dT%H:%M:%f', wk.at / 1000.0, 'unixepoch') || 'Z'
             ORDER BY f.at DESC, f.seq DESC LIMIT 1) AS reason
-          FROM wakes wk WHERE ${startable}`, t, t) as { wake_at: number; claimed: number; reason: string | null }[];
+          FROM wakes wk WHERE wk.key IN (${got.map(() => "?").join(",")})`, ...got.map((r) => r.key as string)) as { wake_at: number; claimed: number; reason: string | null }[];
         const groups = new Map<string, { reason: string | null; claimed: boolean; count: number; oldest: number }>();
-        for (const x of got) {
+        for (const x of got2) {
           const claimed = x.reason === null && x.claimed === 1;
           const g = groups.get(`${x.reason ?? ""}|${claimed}`) ?? { reason: x.reason, claimed, count: 0, oldest: x.wake_at };
           if (x.wake_at < g.oldest) g.oldest = x.wake_at;
@@ -291,7 +300,11 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
         }
         return [...groups.values()].sort((a, b) => a.oldest - b.oldest).map((g) => ({ reason: g.reason, count: g.count, oldest_at: iso(g.oldest), ...(g.claimed ? { claimed: true } : {}) }));
       })();
-      const waiting = { count: w.n as number, oldest_at: w.n ? iso(w.oldest) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, reasons };
+      // The newest dispatch pass (dispatch's `dispatch.pass` fact): how long it took, how much it took, and the startable wakes
+      // it left (another starter on the task: a task's later wakes; an agent no dispatcher runs).
+      const pass = one("SELECT at, data FROM facts WHERE type = 'dispatch.pass' ORDER BY at DESC, seq DESC LIMIT 1");
+      const last_pass = pass ? { at: pass.at as string, ...(JSON.parse(pass.data) as Record<string, unknown>) } : null;
+      const waiting = { count: got.length, oldest_at: got.length ? iso(oldest!.at) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, reasons, last_pass };
       const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted' AND pid > 0")[0]?.at);
       return { running, capacity: capacity(), recent, latest: [...latest].slice(0, 200).map(([task, state]) => ({ task, state })), queued, parked, failing, waiting, last_started_at };
     },

@@ -9,7 +9,8 @@ roles:
   # needs reaches whoever asked (asker.ts): its open parent as a wake notice, else the kernel's settler routing (the Fleet
   # Steward, the chief of staff for the Steward's own). kernel.tasks posts a note on the task; kernel.owner-notice tells the owner
   # when a finished job's outcome can't be posted.
-  requests: [ kernel.jobs, kernel.cp-read, kernel.wake, kernel.settle-route, kernel.tasks, kernel.owner-notice ]
+  # kernel.facts: one dispatch.pass fact a tick, the pass's duration and what it left (work.ts `waiting.last_pass`).
+  requests: [ kernel.jobs, kernel.cp-read, kernel.wake, kernel.settle-route, kernel.tasks, kernel.owner-notice, kernel.facts ]
 # An Engineer job's workspace (kernel/src/boxes.ts): the kernel clones the repositories its task names, for this module as the
 # agent's dispatcher, on its default branch: the fleet's own repos (the agents org's, the product's and the instance's) and the
 # listed ones (the repos listed for the Maintainer or Ship), where ship's tasks fix PRs it adopted.
@@ -29,6 +30,9 @@ services:
         AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
         DISPATCH_TOKEN_FILE: ${secrets.dispatch_token}
         OWNER_NAME: "${settings.owner_name}"
+# Flow (docs/design/flow.md): each tick's pass, timed, with what it claimed and the startable wakes it left.
+facts:
+  dispatch.pass: { subject: dispatch }
 generated_secrets:
   - dispatch_token
 data_version: 0 # its data dir's format: bumped by each forward-only migration (docs/configuration.md)
