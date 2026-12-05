@@ -623,12 +623,12 @@ export async function gapSync(store: SourceStore, api: Api, team: Team, now = Da
       }
       if (!PERMANENT.test(msg)) throw err;
       skipped.push(`${id}: ${msg.slice(0, 80)}`);
-      await store.saveScope(`${chan}${id}`, null); // counts as covered this cycle and goes to the back of the line
+      await store.saveScope(`${chan}${id}`, null); // the channel is gone: covered this cycle and back of the line, never retried forever
+      covered++;
     }
   }
   if (skipped.length) log?.warn({ skipped: skipped.slice(0, 20), count: skipped.length }, "src_slack gap sync skipped conversations it couldn't read");
   if (skippedThreads.length) log?.warn({ skipped: skippedThreads.slice(0, 20), count: skippedThreads.length }, "src_slack gap sync skipped threads it couldn't read");
-  // A channel that timed out is not covered: the reconcile waits for it, and the pass is unfinished.
   // A timed-out channel, or one whose history or sweep was left unfinished, is not covered: the reconcile waits for it.
   const left = todo.length - covered + timedOut.size;
   log?.info({ team: T, processed: handled, pending: todo.length, listed: convs.length, left }, `src_slack gap sync of ${T}: ${handled} of ${todo.length} pending conversations this pass (${convs.length} listed)`);

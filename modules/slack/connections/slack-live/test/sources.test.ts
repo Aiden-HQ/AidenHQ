@@ -424,6 +424,24 @@ describe("src_slack", () => {
     expect(tombstones.n).toBe(1); // the deleted message is gone from the warehouse
   });
 
+  it("gap sync: a channel Slack won't let us read is skipped, and the reconcile still closes", async () => {
+    const { store, scopes } = fakeStore();
+    const now = 1_760_000_000_000;
+    const ts = (msAgo: number) => (now / 1000 - msAgo).toFixed(1);
+    const api: Api = async (method, p) => {
+      if (method === "users.conversations") return { ok: true, channels: [{ id: "C1", name: "readable", is_channel: true }, { id: "C2", name: "gone", is_channel: true }] };
+      if (method === "conversations.history") {
+        if (p.channel === "C2") throw new Error("slack conversations.history: not_in_channel"); // the bot was removed: permanent
+        return { ok: true, messages: [{ ts: ts(100), text: "a", user: "U1" }] };
+      }
+      return { ok: true, messages: [] };
+    };
+    scopes.set("T1:reconcile-cycle", { baselined: true, cursor: String(now - 60_000), syncedAt: 0 });
+    scopes.set("T1:reconcile", { baselined: true, cursor: String(now - 8 * 86_400_000), syncedAt: 0 });
+    await store.run("slack", "gap-sync", (pass) => gapSync(store, api, A, now, undefined, undefined, undefined, undefined, undefined, false, undefined, undefined, pass));
+    expect(scopes.get("T1:reconcile")?.cursor).toBe(String(now - 60_000)); // both channels settled: the cycle closed
+  });
+
   it("a channel read before history lines existed takes its last read as its line, not its weeks-old cursor", async () => {
     const { store, scopes } = fakeStore();
     const api: Api = async (method, p) => {
