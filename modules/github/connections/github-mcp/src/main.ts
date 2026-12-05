@@ -732,7 +732,7 @@ type ReportNeed = (need: { cause: "scope"; scope: string }, detail: string) => P
  * Starts both connections (8086 AidenHQ's tools, 8087 GitHub's own MCP and the sign-in) and hands back the owner's access and the
  * need queue: the GitHub process's code host (modules/github/service/src/main.ts) runs on the same sign-in.
  */
-export async function startGithubMcp(): Promise<{ access: GitHubAccess; app: GitHubApp; reportNeed: ReportNeed; sync?: () => Promise<void>; sources?: SourceStore; useFeed: (f: OpenPrs) => void }> {
+export async function startGithubMcp(): Promise<{ access: GitHubAccess; app: GitHubApp; reportNeed: ReportNeed; sync?: () => Promise<boolean>; sources?: SourceStore; useFeed: (f: OpenPrs) => void }> {
   http.listen(port, "0.0.0.0", () => log.info({ port }, "github-mcp listening"));
   official.listen(8087, "0.0.0.0", () => log.info({ port: 8087 }, "GitHub's MCP server and the sign-in listening"));
   for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => { official.close(); http.close(); });

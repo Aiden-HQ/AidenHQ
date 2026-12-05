@@ -347,8 +347,8 @@ async function retireOrg(store: SourceStore, org: string, scopes: string[], log:
   }
 }
 
-/** One sync pass (feed.ts's scheduler, every 15 minutes): each org in turn, recorded in src_meta.ingest_run (an unreadable org records its error). The configured list is authoritative: an org the writer still holds scope rows for that is no longer in it is retired first (retireOrg), orphans included. */
-export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger, coverage: string[] = []): () => Promise<void> {
+/** One sync pass (feed.ts's scheduler, every 15 minutes, or at once again while a velocity backfill ran out of time: it answers true then): each org in turn, recorded in src_meta.ingest_run (an unreadable org records its error). The configured list is authoritative: an org the writer still holds scope rows for that is no longer in it is retired first (retireOrg), orphans included. */
+export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger, coverage: string[] = []): () => Promise<boolean> {
   // The velocity data's owners: every synced org (a pass for an org the coverage doesn't name covers no repo of it, which prunes what it held) plus any owner the coverage names.
   const velocityOrgs = [...new Map([...orgs, ...coverage.map((e) => e.split("/")[0]!)].map((o) => [o.toLowerCase(), o])).values()];
   const configured = new Set([...orgs, ...velocityOrgs].map((o) => o.toLowerCase()));
@@ -376,13 +376,19 @@ export function syncPass(store: SourceStore, gh: Gh, orgs: string[], log: Logger
     }
     // The velocity data (velocity.ts) after the issues and PRs, its own recorded pass per owner: a failure here never costs another its sync.
     const synced = new Set(orgs.map((o) => o.toLowerCase()));
+    let more = false;
     for (const org of velocityOrgs) {
       try {
-        await store.run("github", `velocity:${org}`, (pass) => syncVelocity(store, gh, org, { coverage, issuesSynced: synced.has(org.toLowerCase()), log, pass }));
+        await store.run("github", `velocity:${org}`, async (pass) => {
+          const rows = await syncVelocity(store, gh, org, { coverage, issuesSynced: synced.has(org.toLowerCase()), log, pass });
+          more ||= (pass as { timedOut?: boolean }).timedOut === true;
+          return rows;
+        });
       } catch (err) {
         log.warn({ org, err: String(err).slice(0, 300) }, "src_github velocity failed");
       }
     }
     await syncEmails(store, gh, orgs, Date.now(), log).catch((err) => log.warn({ err: String(err).slice(0, 300) }, "src_github emails failed"));
+    return more;
   };
 }
