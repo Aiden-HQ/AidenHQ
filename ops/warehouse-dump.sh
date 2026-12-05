@@ -26,13 +26,13 @@ requirePassword() {
   return 1
 }
 
-# One fresh dump name, or nothing when every name is taken. `set -C` makes the redirect exclusive, so an existing name is
-# skipped rather than truncated, and the suffixes run on until one is free.
+# Names the finished part $1 with the first free name, or fails when every name is taken. A hard link is exclusive and
+# atomic, so an existing name is never rewritten and no name ever exists without the whole dump behind it.
 dumpTo() {
   local n=0 file
   while [ "$n" -lt 100 ]; do
     file="$dump_dir/$dump_base$([ "$n" -eq 0 ] || printf -- '-%d' "$n").dump"
-    if ( set -C; : > "$file" ) 2>/dev/null; then printf '%s\n' "$file"; return 0; fi
+    if ln -- "$1" "$file" 2>/dev/null; then rm -f -- "$1"; printf '%s\n' "$file"; return 0; fi
     n=$((n + 1))
   done
   return 1
@@ -59,8 +59,7 @@ take() {
 
 publish() {
   local file
-  file="$(dumpTo)" || { rm -f -- "$1"; echo "refusing: no free dump name in $dump_dir" >&2; exit 1; }
-  mv -f -- "$1" "$file"
+  file="$(dumpTo "$1")" || { rm -f -- "$1"; echo "refusing: no free dump name in $dump_dir" >&2; exit 1; }
   # Older dumps in the same place, without reading or rewriting them.
   find "$dump_dir" -maxdepth 1 -type f -name "$dump_base*.dump" ! -path "$file" -exec chmod 0600 {} + 2>/dev/null || true
   # A cleanup that fails is reported, never fails an apply that already has its dump.
