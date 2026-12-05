@@ -1476,7 +1476,8 @@ it("velocity: a replay whose saved cursor GitHub rejects rereads from the baseli
   await syncVelocity(store, g.gh, "o", { now: NOW });
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(dead).toBe(1); // the dead replay cursor was tried once, not kept
-  expect(s.prs.replay).toBeUndefined(); // reread from the start read the rest, so the replay is done
+  expect(s.prs.replay?.["page:dead"]).toBeUndefined(); // the dead cursor's entry moved with the reread
+  expect(s.prs.replay?.["page:start"]).toMatchObject({ after: null });
 });
 
 it("velocity: a coverage-only owner's recent-PR walk that finds the repo missing marks it missing instead of leaving the pass open", async () => {
@@ -1493,4 +1494,24 @@ it("velocity: a coverage-only owner's recent-PR walk that finds the repo missing
   await syncVelocity(store, g.gh, "o", { issuesSynced: false, now: NOW + 3_600_000, pass });
   expect(pass.finished).toBe(true); // the missing repo doesn't keep every pass unfinished
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).goneTries).toBe(1);
+});
+
+it("velocity: a page that failed once and then reads keeps no stale failure record", async () => {
+  const { store, scopes } = fake();
+  // The first page is refused once (no cursor saved): its failure is recorded at the start position, then it reads whole. The stale
+  // `page:start` record must not linger, or `coverage_repo.details_done` would stay false for a page that has landed.
+  let refused = true;
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T00:00:00Z")] }) });
+  const request = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    if (!refused) return request(org, method, path, body, o);
+    return { data: { repository: { pullRequests: null } }, errors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests"], message: "Resource not accessible by integration" }] };
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  refused = false;
+  await syncVelocity(store, g.gh, "o", { now: NOW + 900_000 });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true);
+  expect(Object.keys(s.prs.unread ?? {}).filter((k) => k === "page:start" || k === "page:page:start")).toEqual([]);
 });

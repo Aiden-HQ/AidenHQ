@@ -1029,7 +1029,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // GitHub rejects needs no waiting either: rereading from the baseline's start can change the page boundary, so it does now.
           if (replaying) {
             const entry = replayKey ? walk.replay?.[replayKey] : undefined;
-            if (entry && rejectedCursor(err)) { walk.after = null; delete walk.replay![replayKey!]; await save(r); continue; }
+            // A rejected cursor is replayed from the baseline's start: the entry moves with it, so a reread cut short (a deadline or a
+            // transient error) still leaves the gap recorded for the next pass.
+            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; delete walk.replay![replayKey!]; await save(r); continue; }
             if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
             // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
             // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
@@ -1071,6 +1073,8 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
         if (!skipped) {
           for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith(`${last}#`)) delete walk.unread![k];
+          // Its page-level failure record (`page:<cursor>`, not an item's `page:<cursor>#<i>`) is done with too: the page read.
+          delete walk.unread?.[last];
           // A replayed page clears only once it is walked to the end (or past the baseline's boundary): a newer item can push the one it
           // skipped onto the next page, so a clean page that still has a next one keeps its replay until the rest is read too.
           if (walk.replay && (old || !conn?.pageInfo?.hasNextPage)) {
