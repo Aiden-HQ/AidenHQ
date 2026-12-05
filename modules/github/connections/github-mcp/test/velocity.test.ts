@@ -2234,38 +2234,6 @@ it("velocity: a reopened baseline replay keeps the page it reached when the pass
   } finally { setSystemTime(); }
 });
 
-it("velocity: a section stopped by the reserve asks for the next pass at once, not at the quarter-hour", async () => {
-  const { store, scopes, issues } = fake();
-  // The reserve holds the queue back while a failed read waits, but the queue's own work is not finished. Reporting that as an ordinary
-  // pass would leave it for the 15-minute schedule; the pass is unfinished and its remainder is waiting, like a deadline cut.
-  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
-    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
-      replay: { "page:start": { after: null, at: "2026-11-21T00:00:00Z", history: true } } },
-    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
-    x: { from: "2025-11-22T00:00:00Z", done: true },
-  }) });
-  const queue: Record<number, any> = {};
-  for (let n = 200; n < 240; n++) {
-    queue[n] = pr(n, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null });
-    issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
-  }
-  let queueReads = 0;
-  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }), queue });
-  const request = g.gh.request;
-  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
-    // The first batch alone eats 95% of the pass: the second is cut by the reserve, not by the deadline.
-    if (/p(2[0-3]\d): pullRequest\(number:/.test(body?.query ?? "")) { queueReads++; if (queueReads === 1) setSystemTime(NOW + Math.round(BUDGET * 0.95)); }
-    return request(org, method, path, body, o);
-  };
-  setSystemTime(NOW);
-  try {
-    const pass: any = {};
-    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + BUDGET, pass });
-    expect(queueReads).toBe(1); // the second batch was held back by the reserve
-    expect(pass).toMatchObject({ finished: false, timedOut: true }); // and the caller is told to run the next pass at once
-  } finally { setSystemTime(); }
-});
-
 it("velocity: a null page waiting out its replay does not reserve the budget, since the walk can't retry it yet", async () => {
   const { store, scopes } = fake();
   // A page's null node is recorded and its replay put six hours out; `retry()` reports that marker as due, but the walk retries only numbered
@@ -2336,65 +2304,55 @@ it("velocity: a repo owed a replay is walked before repos that are not, so a lon
 it("velocity: a pass whose earlier reads use the budget still reaches the owed baseline replay", async () => {
   const { store, tables, scopes } = fake();
   // The walk is the pass's last section, so earlier reads that use the whole 10 minutes leave it nothing and the replay it owes is never read:
-  // the flags and the empty table stay exactly as they were. A slice of the budget is kept back for it while a repo owes one.
+  // the flags and the empty table stay exactly as they were. An owed repo is walked before those sections, so it gets read whatever they spend.
   scopes.set("velocity:o/old", { baselined: true, cursor: JSON.stringify({
     rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
       replay: { "page:start": { after: null, at: "2026-11-21T00:00:00Z", history: true } } },
     commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-20T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
     x: { from: "2025-11-22T00:00:00Z", done: true },
   }) });
-  let page = 0;
   const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }) });
   const request = g.gh.request;
   g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
-    if (body?.query?.includes("history(")) {
-      page++;
-      setSystemTime(NOW + Math.round(BUDGET / 10) * (page + 1));
-      return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: page < 10, endCursor: `h${page}` }, nodes: [commitNode(`c${page}`, "2026-11-21T09:00:00Z", "x")] } } } } } };
-    }
+    // Whatever the earlier sections ask for, they spend the rest of the pass.
+    if (body?.query?.includes("history(")) { setSystemTime(NOW + BUDGET); }
     return request(org, method, path, body, o);
   };
   setSystemTime(NOW);
   try {
     await syncVelocity(store, g.gh, "o", { coverage: ["o/old"], now: NOW, deadline: NOW + BUDGET });
-    expect(page).toBeLessThan(10); // the commit walk stopped at the reserve instead of spending the pass
-    expect(tables.get("pr_stat")!.get("o/old/1")).toMatchObject({ state: "merged" }); // the owed replay still ran
   } finally { setSystemTime(); }
+  expect(tables.get("pr_stat")!.get("o/old/1")).toMatchObject({ state: "merged" }); // the owed replay ran anyway
 });
 
-it("velocity: the reserve is a slice of the pass, so a busy pass still reads its PR queue and commits", async () => {
+it("velocity: walking an owed repo first does not cost the pass its PR queue", async () => {
   const { store, tables, scopes, issues } = fake();
-  // The reserve is only there to keep a failed read from waiting forever; it must not turn around and starve the sections it holds time back
-  // from. A pass with a due replay and a full queue still finishes both, and the walk gets the slice, not the other way round.
+  // The owed walk is one read up front, not a reservation that holds the other sections back: a pass with a due replay and a full queue still
+  // reads the queue's batches and lands their rows.
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
     rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
       replay: { "page:start": { after: null, at: "2026-11-21T00:00:00Z", history: true } } },
     commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
     x: { from: "2025-11-22T00:00:00Z", done: true },
   }) });
-  // Two full batches (PR_BATCH is 20), at 25% of the pass each; the commit re-read takes it to 80%. The walk must still get the last 20%,
-  // and the queue must still get its second batch.
   const queue: Record<number, any> = {};
   for (let n = 100; n < 140; n++) {
     queue[n] = pr(n, "2026-11-21T20:00:00Z", { state: "OPEN", mergedAt: null });
     issues.push({ repo: "o/a", number: n, kind: "pr", source_updated_at: "2026-11-21T20:00:00Z" });
   }
   let queueReads = 0;
-  let commitReads = 0;
   const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }), queue });
   const request = g.gh.request;
   g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
-    if (/p(1[0-3]\d): pullRequest\(number:/.test(body?.query ?? "")) { queueReads++; setSystemTime(NOW + Math.round(BUDGET / 4) * queueReads); }
-    if (body?.query?.includes("history(")) { commitReads++; setSystemTime(NOW + Math.round(BUDGET * 0.8)); }
+    if (/p(1[0-3]\d): pullRequest\(number:/.test(body?.query ?? "")) queueReads++;
     return request(org, method, path, body, o);
   };
   setSystemTime(NOW);
   try {
     await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + BUDGET });
-    expect(queueReads).toBe(2); // both queue batches ran: the reserve didn't cut them off
-    expect(commitReads).toBeGreaterThan(0); // and the commit section ran too
-    expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged" }); // the walk still got its slice
   } finally { setSystemTime(); }
+  expect(queueReads).toBe(2); // both queue batches ran
+  expect(tables.get("pr_stat")!.get("o/a/1")).toMatchObject({ state: "merged" }); // the due replay landed
 });
 
 it("velocity: a stale place with an unread item still reopens its empty PR baseline, so the other PRs are read", async () => {
