@@ -111,12 +111,13 @@ heartbeat run, check them with `warehouse_query`:
 
 ```sql
 SELECT source, max(finished_at) FILTER (WHERE error IS NULL AND status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running') AS last_ok,
-       (array_agg(error ORDER BY finished_at DESC))[1] AS last_error
+       (array_agg(error ORDER BY finished_at DESC) FILTER (WHERE status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running'))[1] AS last_error
 FROM src_meta.ingest_run GROUP BY source
 ```
 
 `status = 'gap'` (the feed missed a stretch) and `status = 'running'` (a pass has started but not ended) are not passes: leaving
-them out of `last_ok` keeps a stuck pass from reading as a fresh good one.
+them out of both `last_ok` and `last_error` keeps a stuck or just-started pass from reading as a fresh good one, or from hiding
+the last real failure behind a pass that is still going.
 
 Leave out `security` and `app-auditor` (watched by `security-watch`). A source whose `last_ok` is over an hour old (or null)
 is a stuck item: one comment on the "Fleet issues" task, as in "Heartbeats" (key `ingest · src_<source> · stale`), with

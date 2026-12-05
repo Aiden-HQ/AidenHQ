@@ -6,9 +6,10 @@ import pg from "pg";
 /** Long text is cut to about 4 KB by default; the row keeps a <field>_truncated flag and its url for the rest. */
 const TEXT_CAP = 4096;
 
-/** How long one ingest pass may run before `run` ends it: above the longest legitimate pass (a velocity backfill), below the
- * 39–105 min stretches a hung writer was observed to take. The pool already bounds each SQL statement. */
-const PASS_DEADLINE_MS = 45 * 60_000;
+/** How long one ingest pass may run before `run` ends it: above the longest legitimate pass (the security scanner's own 50-minute
+ * target budget, a velocity backfill), below the 105-minute stretch a hung writer was observed to take. The pool already bounds
+ * each SQL statement, so the unbounded part is an outbound call. A caller with a longer budget passes `deadlineMs`. */
+const PASS_DEADLINE_MS = 75 * 60_000;
 
 /** A start marker's `status`: a pass is running, not a completed or failed one. Readers leave it out of `last_ok` and of the
  * latest-result check, as they do `gap`, so a pass that is still running neither counts as a good pass nor clears a failure;
@@ -222,11 +223,15 @@ export class SourceStore {
    * counters NULL, so a failure is never read as a comparison. The Fleet Steward flags scopes whose last two finished
    * passes both fetched fewer than the source's total.
    *
-   * A pass that runs past `deadlineMs` (45 minutes by default) is ended as failed, with a message naming the source, scope and
+   * A pass that runs past `deadlineMs` (75 minutes by default) is ended as failed, with a message naming the source, scope and
    * elapsed time, and the work it started is left to finish or not on its own: the writer's timer re-arms as after any pass, so
    * one wedged outbound call no longer stops that writer. Before `fn` runs, a start row (`status` 'running', `error` NULL) is
    * written so a reader can tell a running pass from one that was never scheduled; it is not a good pass or a failed one, and
    * the finish row below is unchanged. A start row that cannot be written is logged and does not stop the pass.
+   *
+   * The deadline ends this pass, not the work it started: `fn` keeps running and its later `upsert`/`saveScope` calls still land,
+   * so a writer whose retry overlaps an abandoned pass writes both (a module that needs the old work stopped bounds it itself,
+   * as the ones with their own budget already do). Fencing every write against a dead pass is the modules' change, not this one.
    */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null; deadlineMs?: number } = {}): Promise<number> {
     const started = new Date();

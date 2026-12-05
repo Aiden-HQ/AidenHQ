@@ -36,5 +36,5 @@ test("SourceStore.schedule: a pass past its deadline ends as failed and the writ
   assert.ok(n >= 2, `the hung pass's deadline released its slot, so a later pass ran (${n})`);
   assert.deepEqual(lines.slice(0, 2), ["src_x sync failed", "src_x sync done"], "the timed-out pass is logged failed and the next one runs");
   const finish = written.filter((q) => !/status/.test(q.text));
-  assert.match(String(finish[0]!.values[4]), /^ingest pass x\/scope ran past its 0 s deadline \(0 s elapsed\); ended as failed$/);
+  assert.match(String(finish[0]!.values[4]), /^ingest pass x\/scope ran past its 0 s deadline \(\d+ s elapsed\); ended as failed$/);
 });

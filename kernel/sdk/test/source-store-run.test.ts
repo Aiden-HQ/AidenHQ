@@ -147,13 +147,14 @@ test("run: a pass past its deadline is recorded as failed with its source, scope
   const { store, written } = rows();
   const started = Date.now();
   await assert.rejects(store.run("src_x", "scope", () => new Promise<number>(() => undefined), { deadlineMs: 20 }), (err: Error) => {
-    assert.match(err.message, /^ingest pass src_x\/scope ran past its 0 s deadline \(0 s elapsed\); ended as failed$/);
+    // The elapsed time is rounded to whole seconds (a busy worker may resume the timer late), so only its shape is fixed.
+    assert.match(err.message, /^ingest pass src_x\/scope ran past its 0 s deadline \(\d+ s elapsed\); ended as failed$/);
     return true;
   });
   // The deadline, not the pass, wrote the finish row: a failure with NULL counters, and it names the pass that was abandoned.
   const finish = finishes(written).at(-1)!;
   assert.equal(written.length, 2);
-  assert.match(String(finish.values[4]), /^ingest pass src_x\/scope ran past its 0 s deadline \(0 s elapsed\); ended as failed$/);
+  assert.match(String(finish.values[4]), /^ingest pass src_x\/scope ran past its 0 s deadline \(\d+ s elapsed\); ended as failed$/);
   assert.deepEqual(finish.values.slice(0, 2), ["src_x", "scope"]);
   assert.deepEqual(finish.values.slice(6), [null, null, false]);
   assert.ok(Date.now() - started < 1_000, "ended at its deadline rather than waiting for the pass");
