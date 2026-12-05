@@ -191,7 +191,8 @@ export function createEvents(o: {
   /** A reader as it may read now: its selector, the connections it is granted, each limited to the source's scope. */
   function build(id: string, sel: Selector, conns: string[], extra: Pick<Reader, "module" | "routine">): Reader {
     const grants = conns.map((c) => ({ connection: c, resources: intersect(sel.resource, scopeOf(c)) }));
-    // A changed selector or connection grant starts the reader afresh; a source's scope only filters (it changes as channels come and go).
+    // A changed selector or connection grant moves the reader to the tail, recording a gap only when the jump skipped events it would
+    // have read; a source's scope only filters (it changes as channels come and go).
     const hash = sha256(JSON.stringify({ sel, conns: [...conns].sort() })).slice(0, 32);
     return { id, sel, code: Boolean(extra.module), grants, hash, ...extra };
   }
@@ -237,10 +238,18 @@ export function createEvents(o: {
       return { row: await store.call<ReaderRow>("reader.put", { reader: r.id, set: { acked: pruned, at: now(), ...(lost ? { gap_at: now(), gap_why: "retention" } : {}) } }), reset: false };
     }
     if (cur.sel === r.hash) return { row: cur, reset: false };
-    log("events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
+    // The jump to the tail is a loss only when it skipped events the new reader would have read: count them under the new selector and
+    // grants (the same `waiting` scan the readers listing uses). A re-scope that skipped nothing re-anchors quietly; a count cut short
+    // by the scan window says "at least". An old cursor already past retention lost events that cannot be counted, so that jump always
+    // records a gap: pruned events cannot be proven not to have matched.
+    const w = await store.call<{ n: number; oldest: number | null; scanned_to: number }>("waiting", pageArgs(r, cur.acked, undefined, WAITING_SCAN, 0, 0));
+    const count = `${w.scanned_to < tail ? "at least " : ""}${w.n} skipped`;
+    const skipped = cur.acked < pruned ? `selector or grants changed: ${count}; events past retention were also skipped` : `selector or grants changed: ${count}`;
+    const quiet = w.n === 0 && cur.acked >= pruned;
+    log(quiet ? "events: a reader's selector or grants changed; it skipped nothing, so it re-anchors at the tail" : "events: a reader's selector or grants changed; it starts at the tail", { reader: r.id });
     const live = await store.call<RangeRow | undefined>("range.live", { reader: r.id });
     if (live && live.state === "open") await store.call("range.set", { id: live.id, set: { state: "done", why: "selector or grants changed", at: now() } });
-    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), gap_at: now(), gap_why: "selector or grants changed", at: now() } });
+    const moved = await store.call<ReaderRow>("reader.put", { reader: r.id, set: { sel: r.hash, acked: Math.max(cur.acked, tail), at: now(), ...(quiet ? {} : { gap_at: now(), gap_why: skipped }) } });
     // The reset boundary is kept until the module advances past it, so a later call (a `sync()`'s reset, a retry) still fences the old cursor.
     await store.call("meta.set", { k: resetKey(r.id), v: moved.acked });
     return { row: moved, reset: true };

@@ -110,9 +110,10 @@ writes by subscribers, runs two delivery paths, and drops under bursts.
   A schedule longer than the log's retention is refused at compile (its reader would gap). Code services always read live.
   Most subscribers are scheduled, which keeps runs flat however busy the sources are.
 - **Where a new reader starts.** At the live tail by default (quiet start). A reader may ask for retained history (up to 3
-  days). A reader that has acknowledged a page and then falls past retention, or whose selector or grants change, shows as a
-  gap in `GET /v1/events/readers` and fleet status; recovery beyond 3 days is the source's reconciliation (below), not a longer
-  log. A reader row that only ever existed (created at the tail, never acknowledged a page) loses nothing when retention
+  days). A reader that has acknowledged a page and then falls past retention shows as a gap in `GET /v1/events/readers` and
+  fleet status; so does a selector or grants change, but only when the jump to the tail skipped events the new reader would
+  have read, and its gap carries the count (at least the count when the scan window cut it short). Recovery beyond 3 days is
+  the source's reconciliation (below), not a longer log. A reader row that only ever existed (created at the tail, never acknowledged a page) loses nothing when retention
   passes it: no gap, and `read: false` in `GET /v1/events/readers`. A row an upgrade found but could not classify (the old
   schema could not tell "never read" from "read, then fell behind") keeps its existing gap report — `unknown: true`, not
   `read: false` — until its first read or the 24-hour gap tidy, so a real legacy loss is not silenced.
