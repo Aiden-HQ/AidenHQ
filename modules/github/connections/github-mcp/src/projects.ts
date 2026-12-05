@@ -1,6 +1,7 @@
 // GitHub as the owner for what github.ts doesn't cover: org Projects (v2) boards (one fixed GraphQL query), the src_github sync and product issues. All calls go through the owner's client (client.ts) so its rate limiter and typed needs apply.
 import type { GitHubAccess } from "./client.js";
 import { withFooter } from "@aidenhq/sdk/attribution";
+import { errorDetail } from "./github.js";
 import { scrubProblems, scrubText } from "./scrub.js";
 
 const NAME = /^[A-Za-z0-9_.-]{1,100}$/;
@@ -190,11 +191,7 @@ export class Projects {
       return json;
     }
     const r = await this.access.rest(method, path, body, { background: true, ...(o.deadline !== undefined ? { deadline: o.deadline } : {}) });
-    if (r.status >= 300) {
-      // A 422's reason is in `errors[].message` ("Validation Failed" alone names nothing).
-      const why = (Array.isArray(r.body?.errors) ? r.body.errors : []).map((e: any) => e?.message ?? e?.code).filter(Boolean).join("; ");
-      throw new Error(`GitHub ${method} ${path.split("?")[0]} failed (${r.status}): ${JSON.stringify(r.body?.message ?? "").slice(0, 250)}${why ? ` ${JSON.stringify(why).slice(0, 300)}` : ""}`);
-    }
+    if (r.status >= 300) throw new Error(`GitHub ${method} ${path.split("?")[0]} failed (${r.status}): ${errorDetail(r.body)}`);
     return r.body;
   }
 

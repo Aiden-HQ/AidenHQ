@@ -228,7 +228,7 @@ function splitRepo(repo: string): { owner: string; name: string } {
 type Fetch = typeof fetch;
 
 /** GitHub's refusal, with the `errors[]` entries that name the rejected field (a 422 otherwise reads only "Validation Failed"). */
-function errorDetail(body: unknown): string {
+export function errorDetail(body: unknown): string {
   if (typeof body !== "object" || body === null) return JSON.stringify(body ?? "").slice(0, 200);
   const b = body as { message?: unknown; errors?: unknown };
   const message = typeof b.message === "string" ? b.message : "";
