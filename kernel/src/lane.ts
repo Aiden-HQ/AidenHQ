@@ -121,7 +121,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
       if (typeof task !== "string" || !task) throw fail(404, "not_found", `${agent} has no chat task (no chat: block)`);
       const job = `lane-${turn}`;
       if (answers && `${job}_${answers}`.length > 64) throw fail(400, "bad_request", "answers is too long for this turn");
-      const out: { task: string; owner?: string; agent?: string } = { task };
+      const out: { task: string; owner?: string; agent?: string; answered?: number } = { task };
       if (said) {
         out.owner = await ownerOnce(task, job, `[${via}] ${said}`);
         latency?.said(out.owner, "lane", task);
@@ -136,7 +136,7 @@ export function createLane({ latency, once, owner, postAsAgent, grantsFile, inta
       if (thread && posted && requests.length) {
         const i = intake();
         if (!i) throw fail(503, "unavailable", "the app intake isn't open yet");
-        i.answer(app, thread[1]!, requests, posted);
+        out.answered = (i.answer(app, thread[1]!, requests, posted) as { answered?: number } | undefined)?.answered;
       }
       const timed = answers || firstFor;
       if (!app && posted && timed && latency) {

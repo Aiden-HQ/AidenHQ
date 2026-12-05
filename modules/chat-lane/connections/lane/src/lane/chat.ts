@@ -23,7 +23,7 @@ export interface Chat {
   /** A reply, posted as the agent under `key` (once per key); `answers`: the id of the newest owner comment the turn read;
    * `firstFor`: the same id on an acknowledgement, which only times the first reply and is not the answer. On an app thread,
    * `answers` (a viewer's line) also answers that viewer's open asks up to that line. */
-  reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string, asks?: string[]): Promise<void>;
+  reply(agent: LaneAgent, key: string, text: string, answers?: string, firstFor?: string, asks?: string[]): Promise<number | void>;
 }
 
 type Kernel = (method: string, path: string, body?: unknown) => Promise<any>;
@@ -84,7 +84,8 @@ export function kernelChat(kernel: Kernel, handedOff: (request: string) => boole
     async reply(agent, key, text, answers, firstFor, named) {
       const t = agent.thread;
       const asks = named ?? (t && answers ? requests.get(answers)?.filter((r) => !handedOff(r)) : undefined);
-      await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
+      const r = await kernel("POST", "/v1/channel/exchange", { agent: agent.id, turn: t ? `a${t.viewer}-${key}` : key, reply: text, ...(answers ? { answers } : {}), ...(firstFor ? { first_for: firstFor } : {}), ...(t ? { app: t.app } : {}), ...(asks ? { requests: asks } : {}) });
+      if (named) return Number(r?.answered ?? 1); // how many of the named asks were still open
     },
   };
 }

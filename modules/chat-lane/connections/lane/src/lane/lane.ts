@@ -558,8 +558,8 @@ export function makeLane(d: LaneDeps) {
       if (!agent) return { ok: false, reason: `${request} is not an open ask in one of your apps` };
       const body = sanitizeToolText(beforeUnclosedArgument(text)).trim();
       if (!body) return { ok: false, reason: "that text is only tool-call markup: send the answer in words" };
-      await d.chat.reply(agent, `f${randomUUID()}`, body, undefined, undefined, [request]);
-      return { ok: true };
+      const n = await d.chat.reply(agent, `f${randomUUID()}`, body, undefined, undefined, [request]);
+      return n === 0 ? { ok: false, reason: `${request} was already answered or has expired` } : { ok: true };
     },
     /** On start, turns a restart cut off (last hour): an unanswered message gets its turn again; one already told "on it" is owed as a continuation (unless one is owed). */
     async resume(): Promise<void> {
