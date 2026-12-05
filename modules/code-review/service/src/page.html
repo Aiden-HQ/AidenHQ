@@ -1115,9 +1115,9 @@
     placeFixed();
   }
   addEventListener("keydown", (e) => { if (e.key === "Escape" && sheet && !document.querySelector(".mp-panel:popover-open")) closeSheet(); });
-  // The kit's start, saying this page keeps its place in the address (appCapabilities.navigate): the board then keeps the frame across route changes.
+  // The kit's start, saying this page keeps its place in the address (appCapabilities.navigate: the board then keeps the frame across route changes) and, with a kit that answers it, ui/flush.
   (async () => {
-    const init = await send("ui/initialize", { appInfo: { name: "code-review", version: "1" }, appCapabilities: { navigate: true }, protocolVersion: "2026-01-26" });
+    const init = await send("ui/initialize", { appInfo: { name: "code-review", version: "1" }, appCapabilities: { navigate: true, ...(typeof flush === "function" ? { flush: true } : {}) }, protocolVersion: "2026-01-26" });
     hostContext(init.hostContext);
     notify("ui/notifications/initialized", {});
     WHO = init.hostContext?.teammates?.[REVIEWER] ?? WHO;
