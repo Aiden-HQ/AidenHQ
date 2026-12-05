@@ -455,6 +455,18 @@ it("src_security: a retired target carries an out-of-scope reason (never resolve
   expect(rows.get(`${board}|bash|5.2|CVE-2024-0009`)).toMatchObject({ present: false, resolved_reason: null, out_of_scope_reason: null });
 });
 
+it("src_security: the upgrade backfill re-delivers historical retirements as a change (new seq and a change row)", () => {
+  // A plain UPDATE would leave seq unchanged and its change row absent, so Security Watch's cursor-based triage would never
+  // reach a task the old rule closed on a retirement.
+  const backfill = DDL.slice(DDL.indexOf("WITH backfilled AS"), DDL.indexOf("CREATE INDEX IF NOT EXISTS finding_present"));
+  expect(backfill).toContain("seq = nextval('src_meta.seq')");
+  expect(backfill).toContain("INSERT INTO src_security.change");
+  expect(backfill).toContain("RETURNING target, package, version, vuln_id, out_of_scope_reason, url");
+  expect(backfill).toContain("resolved_reason LIKE 'retired:%'");
+  expect(backfill).toContain("resolved_reason LIKE 'covered by replacement %'");
+  expect(backfill).toContain("resolved_reason LIKE 'gone: replacement %'");
+});
+
 it("src_security: DDL single-quoted literals stay closed (a bare apostrophe in the findings COMMENT breaks migrate())", () => {
   // A static check: is the text balanced as SQL? It has to read -- comments (which contain apostrophes) and '' escapes, and
   // must not split on ';' because the findings COMMENT contains one. An unterminated literal is reported at its opening

@@ -88,11 +88,14 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    targets, and passes a group once every row in it is judged. The per-target markers keep a re-read from filing twice (a
    fixed target's new finding files as step 5 says).
 2. **Resolved rows** (`present = false`): first split by `out_of_scope_reason`. A row with `out_of_scope_reason` set is
-   **not** resolved and never closes a fix task as fixed: find the task by the same markers (`task_search` for
-   `security:finding:<finding_id>`, then `security:target:<target>` and `security:private:<target>`); if it is open, yours
-   and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave the task open unless its
-   other findings are separately fixed. The finding and its change rows re-deliver together, so read the task's comments and
-   post that notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment
+   **not** resolved and never closes a fix task as fixed, whatever its other findings say: find the task by the same markers
+   (`task_search` for `security:finding:<finding_id>`, then `security:target:<target>` and `security:private:<target>`). If it
+   is open, yours and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave it open.
+   If it is closed but lists this finding and was closed as fixed, `task_comment` with `reopen: true` saying the finding is
+   back as out of scope — a retirement the old rules recorded as a fix is undone here, while a task closed on other evidence
+   of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
+   together (and a one-time upgrade backfill re-delivers historical retirements), so read the task's comments and post the
+   notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment
    "the scan no longer finds it on <date>", and set the task done only when every listed finding is `present = false` with
    `out_of_scope_reason` null (`warehouse_query` on `finding_id`): a row that is out of scope, or still present, keeps the
    task open.

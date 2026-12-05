@@ -31,9 +31,16 @@ ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss real;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS epss_percentile real;
 ALTER TABLE src_security.finding ADD COLUMN IF NOT EXISTS out_of_scope_reason text;
 -- Historical retired rows: only retireTarget writes these three resolved_reason shapes, so they are safely backfilled once.
-UPDATE src_security.finding SET out_of_scope_reason = resolved_reason
- WHERE out_of_scope_reason IS NULL AND present = false AND resolved_reason IS NOT NULL
-   AND (resolved_reason LIKE 'retired:%' OR resolved_reason LIKE 'covered by replacement %' OR resolved_reason LIKE 'gone: replacement %');
+-- The backfill re-delivers each row as a real change (new seq, one change row) so Security Watch's cursor-based triage reaches
+-- tasks it closed under the old rule; a plain UPDATE would leave seq unchanged and the correction invisible.
+WITH backfilled AS (
+  UPDATE src_security.finding SET out_of_scope_reason = resolved_reason, baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')
+   WHERE out_of_scope_reason IS NULL AND present = false AND resolved_reason IS NOT NULL
+     AND (resolved_reason LIKE 'retired:%' OR resolved_reason LIKE 'covered by replacement %' OR resolved_reason LIKE 'gone: replacement %')
+  RETURNING target, package, version, vuln_id, out_of_scope_reason, url
+)
+INSERT INTO src_security.change (entity, entity_id, scope, field, old_value, new_value, url)
+SELECT 'finding', target || '/' || package || '/' || version || '/' || vuln_id, target, 'out_of_scope_reason', NULL, out_of_scope_reason, url FROM backfilled;
 CREATE INDEX IF NOT EXISTS finding_present ON src_security.finding (target, tool) WHERE present;
 -- Security Watch's verdicts (apps-mcp finding_verdict writes them as the warehouse superuser). at_* is the finding as the
 -- verdict saw it: the view shows the verdict only while severity, fix and presence still match, so a changed finding is open again.
