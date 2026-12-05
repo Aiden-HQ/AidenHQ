@@ -26,6 +26,8 @@ type Tag = { id: string; pin: string };
 // inspect errors. Every `run` and `export` is logged, and a syft run writes the syft-json a real one would (its platform).
 const FAKE_DOCKER = String.raw`#!/usr/bin/env bash
 case "$1" in run|export) printf '%s\n' "$*" >> "$CALLS" ;; esac
+# With FAKE_UP, a scan is recorded as having seen that path still there.
+[ "$1" = run ] && [ -n "$FAKE_UP" ] && [ -e "$FAKE_UP" ] && echo up >> "$CALLS"
 case "$1" in
   version) printf 'linux/amd64\n' ;;
   ps) [ "$PS_FAILS" = 1 ] && { echo "Error response from daemon: cannot list containers" >&2; exit 1; }; cut -f1 "$CONTAINERS" ;;
@@ -44,6 +46,11 @@ case "$1" in
       shift 2; plat=""; file=""
       while [ "$#" -gt 1 ]; do case "$1" in --platform) plat="$2"; shift 2 ;; -o) file="$2"; shift 2 ;; *) shift ;; esac; done
       [ -n "$FAKE_SAVE_ERR" ] && { echo "$FAKE_SAVE_ERR" >&2; exit 1; }
+      # FAKE_SAVE_FAILS: how many saves fail as if the cap stopped them, for a save retried after the batch is reclaimed.
+      if [ -n "$FAKE_SAVE_FAILS" ]; then
+        n="$(cat "$SAVE_COUNT" 2>/dev/null || echo 0)"; n=$((n + 1)); echo "$n" > "$SAVE_COUNT"
+        [ "$n" -le "$FAKE_SAVE_FAILS" ] && { echo "File size limit exceeded" >&2; exit 1; }
+      fi
       printf '%s\n' "$plat" > "$file"; exit 0
     fi
     shift 2; plat=""
@@ -95,15 +102,21 @@ async function run(env: Record<string, string> = {}, {
   inspectErrors = {} as Record<string, string>,
   seed = undefined as ((data: string) => void) | undefined,
   scriptPath = undefined as string | undefined,
+  scriptEnv = {} as Record<string, string> | ((data: string) => Record<string, string>),
 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "security-sbom-"));
   mkdirSync(join(dir, "bin"), { recursive: true });
   // The Docker socket's group for `stat -c %g /var/run/docker.sock`; everything else is the real stat.
   writeFileSync(join(dir, "bin/stat"), "#!/usr/bin/env bash\nif [ \"$1\" = -c ] && [ \"$2\" = %g ]; then echo 0; exit 0; fi\nexec /usr/bin/stat \"$@\"\n");
-  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass under the floor.
-  writeFileSync(join(dir, "bin/df"), "#!/usr/bin/env bash\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' \"${FAKE_FREE_KB:-400000000}\"\n");
+  // `df -Pk <dir>`: the fake filesystem's free space in 1K blocks, so a test can put the pass under the floor. With
+  // FAKE_RECLAIM_CHECK and FAKE_RECLAIM_KB it also grows by that much once the path is gone, as a real disk does when the
+  // pass deletes the batch it replaces.
+  writeFileSync(join(dir, "bin/df"), "#!/usr/bin/env bash\nfree=${FAKE_FREE_KB:-400000000}\nif [ -n \"$FAKE_RECLAIM_CHECK\" ] && [ ! -e \"$FAKE_RECLAIM_CHECK\" ]; then free=$((free + ${FAKE_RECLAIM_KB:-0})); fi\nprintf 'Filesystem 1024-blocks Used Available Capacity Mounted on\\n/dev/md2 481000000 1 %s 1%% /\\n' \"$free\"\n");
+  // `du -sk <dir>` for the batch the pass replaces: FAKE_DU_KB is the size of a data/modules/security/sbom/current in a
+  // test, so the reclaim that keeps a pass above the floor is exact without writing gigabytes; every other read is real.
+  writeFileSync(join(dir, "bin/du"), "#!/usr/bin/env bash\nif [ -n \"$FAKE_DU_KB\" ] && [ \"${2%/}\" = \"$AIDENHQ_DATA_DIR/modules/security/sbom/current\" ]; then printf '%s\\t%s\\n' \"$FAKE_DU_KB\" \"$2\"; exit 0; fi\nexec /usr/bin/du \"$@\"\n");
   writeFileSync(join(dir, "bin/docker"), FAKE_DOCKER);
-  for (const f of ["stat", "df", "docker"]) chmodSync(join(dir, "bin", f), 0o755);
+  for (const f of ["stat", "df", "du", "docker"]) chmodSync(join(dir, "bin", f), 0o755);
   const files = { containers: join(dir, "containers"), tags: join(dir, "tags"), held: join(dir, "held"), errs: join(dir, "inspect-errors") };
   writeFileSync(files.containers, containers.map((c) => [c.id, c.image, c.config, c.label ?? "-", JSON.stringify(c.descriptor ?? null)].join("\t")).join("\n") + "\n");
   writeFileSync(files.tags, Object.entries(tags).map(([ref, t]) => `${ref}\t${t.id}\t${t.pin}`).join("\n") + "\n");
@@ -124,7 +137,8 @@ async function run(env: Record<string, string> = {}, {
       cwd: dirname(scriptPath_),
       env: {
         ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, CALLS: calls, AIDENHQ_DATA_DIR: data, AIDENHQ_INSTANCE_DIR: "",
-        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", ...env,
+        CONTAINERS: files.containers, TAGS: files.tags, HELD: files.held, INSPECT_ERR: files.errs, PS_FAILS: "", FAKE_SYFT_ARCH: "", FAKE_SAVE_ERR: "", SAVE_COUNT: join(dir, "save-count"),
+        ...(typeof scriptEnv === "function" ? scriptEnv(data) : scriptEnv), ...env,
       },
     }, (error, stdout, stderr) => resolve({ status: error ? error.code : 0, out: `${stdout}${stderr}` }));
   });
@@ -149,6 +163,13 @@ const seedPrevious = (data: string) => {
   const dir = join(data, "modules/security/sbom/current");
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "targets.tsv"), sentinel);
+};
+
+// A previous batch holding a scanned target and the file whose removal is watched: `du` reports it at FAKE_DU_KB, the room
+// a disk just under the floor does not have without it.
+const seedPreviousWithTree = (data: string) => {
+  seedPrevious(data);
+  writeFileSync(join(data, "modules/security/sbom/current/previous.json"), "{}\n");
 };
 
 test("security-sbom: each image is scanned by its id on the platform it runs, keyed so findings keep their names", { skip: NOT_LINUX }, async () => {
@@ -232,12 +253,19 @@ test("security-sbom: a container export that writes beneath its own symlink is a
 });
 
 test("security-sbom: under the free-space floor an image is a skipped line, and an image of another platform than the running one is a line", { skip: NOT_LINUX }, async () => {
-  const low = await run({ FAKE_FREE_KB: "25000000" });
+  // A container export that cannot fit above the floor is a skipped line, while a target that does fit still scans.
+  const low = await run({ CONTAINER_SIZE: String(200 * 1073741824) }, {
+    containers: [{ id: "c1", image: "sha256:gone", config: "sha256:gone", descriptor: { digest: "sha256:man1", platform: { architecture: "amd64", os: "linux" } } }],
+    tags: { "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    held: [],
+  });
   assert.equal(low.status, 0, low.out);
-  const line = low.targets.find((t) => t[0] === "image:aidenhq/board:local");
-  assert.ok(line && line[1] === "-" && /under the 30 GB floor/.test(line[2]!), rows(low.targets));
+  const line = low.targets.find((t) => t[0] === "image:sha256:gone");
+  assert.ok(line && line[1] === "-" && /does not fit above the 30 GB floor/.test(line[2]!), rows(low.targets));
   assert.ok(low.complete, "an error line is still a row");
-  assert.ok(!low.calls.some((c) => c.startsWith("run ")), "nothing was scanned");
+  assert.ok(!low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:")), "no image scan starts without the room");
+  assert.ok(low.calls.some((c) => c.startsWith("run ") && c.includes("--source-name host ")), "the target that fits still scans");
 
   // A save that fails (the image vanished, or it outgrew the capped write) is a line and leaves no archive behind.
   const gone = await run({ FAKE_SAVE_ERR: "Error response from daemon: No such image: sha256:idx1" });
@@ -248,6 +276,60 @@ test("security-sbom: under the free-space floor an image is a skipped line, and 
   const wrong = await run({ FAKE_SYFT_ARCH: "arm64" });
   const mismatch = wrong.targets.find((t) => t[0] === "image:aidenhq/board:local");
   assert.ok(mismatch && mismatch[1] === "-" && /not the running linux\/amd64/.test(mismatch[2]!), rows(wrong.targets));
+});
+
+test("security-sbom: the floor counts the batch the pass replaces, which is deleted only when a target needs its room", { skip: NOT_LINUX }, async () => {
+  // 29.7 GiB free (30,844,160 KiB) is under the 30 GB floor, but the 2 GiB batch in current/ becomes prev/ this pass
+  // removes: with it, the pass has room and scans rather than skipping every target and then deleting that batch. That
+  // batch is deleted only at the first target that needs the room, which is the scan the fake docker reports on.
+  let data = "";
+  const big = await run({ FAKE_FREE_KB: String(30 * 1048576 - 300 * 1024), FAKE_DU_KB: String(2048 * 1024) }, {
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current/previous.json"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+      FAKE_UP: join(d, "modules/security/sbom/current/previous.json"),
+    }),
+  });
+  assert.equal(big.status, 0, big.out);
+  assert.ok(!/under the 30 GB floor/.test(rows(big.targets)), `no target was skipped for room:\n${rows(big.targets)}`);
+  assert.ok(big.calls.some((c) => c.startsWith("run ") && c.includes("--source-name image:aidenhq/board:local")), `the image was scanned:\n${big.calls.join("\n")}`);
+  assert.ok(!big.calls.includes("up"), `the batch it replaced was gone before the scan that needed its room:\n${big.calls.join("\n")}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/current/previous.json")) && !existsSync(join(data, "modules/security/sbom/prev/previous.json")), "the batch it replaced was reclaimed");
+  assert.ok(big.targets.every((t) => t[1] !== "-" || /not the running/.test(t[2]!)), `every target scanned:\n${rows(big.targets)}`);
+});
+
+test("security-sbom: an image save the cap stops is retried once the batch it replaces is reclaimed", { skip: NOT_LINUX }, async () => {
+  // 31 GiB free leaves a 512 MiB cap, so the first save of the image is stopped by the cap; with the 2 GiB batch in current/
+  // reclaimed the cap (and the room) is enough, and the image is scanned instead of being a failed row.
+  let data = "";
+  const saved = await run({ FAKE_FREE_KB: String(31 * 1048576), FAKE_DU_KB: String(2048 * 1024), FAKE_SAVE_FAILS: "1" }, {
+    tags: { "aidenhq/board:local": { id: "sha256:idx1", pin: "sha256:man1" }, "aidenhq/computer-browser:h1": { id: "sha256:idxb", pin: "sha256:manb" } },
+    computers: { browser: "aidenhq/computer-browser:h1" },
+    seed: (d) => { data = d; seedPreviousWithTree(d); },
+    scriptEnv: (d) => ({
+      FAKE_RECLAIM_CHECK: join(d, "modules/security/sbom/current/previous.json"),
+      FAKE_RECLAIM_KB: String(2048 * 1024),
+    }),
+  });
+  assert.equal(saved.status, 0, saved.out);
+  const saves = (id: string) => saved.calls.filter((c) => c.startsWith("image save ") && c.endsWith(` ${id}`));
+  assert.equal(saves("sha256:idx1").length, 2, `the board image's save was tried again:\n${saved.calls.join("\n")}`);
+  assert.equal(saves("sha256:idxb").length, 1, `a save that fits is not retried:\n${saved.calls.join("\n")}`);
+  const row = saved.targets.find((t) => t[0] === "image:aidenhq/board:local");
+  assert.ok(row && row[1] !== "-", `the image has a scan:\n${rows(saved.targets)}`);
+  assert.ok(!existsSync(join(data, "modules/security/sbom/current/previous.json")), "the batch it replaced was reclaimed for the retry");
+});
+
+test("security-sbom: a pass where every target is skipped keeps the previous batch instead of swapping an error-only one in", { skip: NOT_LINUX }, async () => {
+  // No reclaimable batch, so every target is a skipped row: that is not an inventory, and swapping it would retire the
+  // last good batch for one that only says the disk was full.
+  const skipped = await run({ FAKE_FREE_KB: "25000000" }, { seed: seedPrevious });
+  assert.equal(skipped.status, 0, skipped.out);
+  assert.match(skipped.out, /no target scanned; keeping the previous batch/);
+  assert.equal(skipped.batchRaw, sentinel, "the previous batch is left exactly as it was");
+  assert.ok(!skipped.complete, "no complete marker is written for a pass that scanned nothing");
+  assert.ok(!skipped.calls.some((c) => c.startsWith("run ")), `nothing was scanned:\n${skipped.calls.join("\n")}`);
 });
 
 test("security-sbom: an enumeration the pass cannot trust, a held apply lock or a missing computers.json keeps the previous batch", { skip: NOT_LINUX }, async () => {
