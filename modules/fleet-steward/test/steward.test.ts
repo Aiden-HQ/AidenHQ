@@ -69,6 +69,54 @@ test("the last-three failing check treats a SIGTERM stop (failed, exit 143) as n
   assert.deepEqual(found.map((i) => i.key).sort(), ["a2:failing"]);
 });
 
+test("one agent's unreadable job ledger does not abort the run check: the other agents' recovered failing keys close, and the unread agent's key stays open with its stored reason", async () => {
+  const t = Date.parse("2026-11-20T12:00:00Z");
+  const done = (id) => [1, 2, 3].map((n) => ({ id: `${id}${n}`, agent: id, state: "done", steps: 4, has_final: true, started_at: ago(n), ended_at: ago(n) }));
+  const jobs = { a1: done("a1"), a2: done("a2") };
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : [{ id: "a1", name: "Agent 1", status: "idle" }, { id: "a2", name: "Agent 2", status: "idle" }, { id: "a3", name: "Agent 3", status: "idle" }]),
+    call: async (_m, p) => {
+      const id = decodeURIComponent(p.split("agent=")[1]);
+      if (id === "a3") throw new Error("malformed why: Unexpected token <");
+      return { jobs: jobs[id] ?? [] };
+    },
+  };
+  const kv = kvFrom(JSON.stringify({ open: Object.fromEntries(["a1", "a2", "a3"].map((id) => [`run:${id}:failing`, { reason: `${id}: its last 3 runs failed (failed, failed, failed)`, at: ago(20), fired: true }])), recovered: [] }));
+  const found = await checks({ kernel, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), now: () => t }).run();
+  // The read that failed contributes no incident; the two that succeeded have three done runs, so none either.
+  assert.deepEqual(found.map((i) => i.key).sort(), ["a3:failing"], "the throwing agent's key is held, never re-raised as new");
+  await tick(kv, { run: checks({ kernel, kv, apps: async () => [], alerts: async () => [], openKeys: () => Object.keys(detectorState(kv).open), now: () => t }).run }, async () => true, async () => {}, new Date(t), 0);
+  const { open, recovered } = detectorState(kv);
+  assert.deepEqual(Object.keys(open).sort(), ["run:a3:failing"], "a1 and a2 recovered");
+  assert.match(open["run:a3:failing"].reason, /its last 3 runs failed/, "the unread agent keeps its stored reason");
+  assert.deepEqual(recovered.map((r) => r.key).sort(), ["run:a1:failing", "run:a2:failing"]);
+});
+
+test("the routine and ping-pong checks do not clear an open key on a partial agent history: an agent's unreadable ledger holds their open keys instead", async () => {
+  const t = Date.parse("2026-11-20T12:00:00Z");
+  const ok = [{ id: "j1", agent: "a1", task: "t1", routine: "r1", state: "done", started_at: ago(1), ended_at: ago(1) }];
+  const kernel = {
+    read: async (p) => (p === "/api/companies" ? [{ id: "co" }] : p.endsWith("/agents") ? [{ id: "a1", name: "a1", status: "idle" }, { id: "a2", name: "a2", status: "idle" }] : p.endsWith("/routines") ? [{ id: "r1", title: "Daily brief", status: "active" }] : []),
+    call: async (_m, p) => {
+      if (p === "/v1/work?pauses=1") return { pauses: [] };
+      const id = decodeURIComponent(p.split("agent=")[1]);
+      if (id === "a2") throw new Error("malformed progress");
+      return { jobs: ok };
+    },
+  };
+  // A pause the Steward lifted is the authoritative pauses response's own evidence, so its key recovers even with a partial history.
+  const kv = kvFrom(JSON.stringify({ open: { "routine:r1": { reason: "routine Daily brief: its last 3 runs failed", at: ago(20), fired: true }, "routine:paused:routine:r2": { reason: "routine Other: paused by the Steward", at: ago(20), fired: true }, "pingpong:t1": { reason: "task WOR-T1: 2 runs in 12 hours alternated", at: ago(20), fired: true } }, recovered: [] }));
+  const openKeys = () => Object.keys(detectorState(kv).open);
+  const all = checks({ kernel, kv, apps: async () => [], alerts: async () => [], openKeys, now: () => t });
+  assert.deepEqual((await all.routine()).map((i) => [i.key, i.hold]), [["r1", true]], "the routine is not judged on a1 alone");
+  assert.deepEqual((await all.pingpong()).map((i) => [i.key, i.hold]), [["t1", true]], "no ping-pong conclusion from a partial history");
+  await tick(kv, { routine: all.routine, pingpong: all.pingpong }, async () => true, async () => {}, new Date(t), 0);
+  assert.deepEqual(openKeys().sort(), ["pingpong:t1", "routine:r1"], "held keys stay open, not recovered; the lifted pause is gone");
+  assert.deepEqual(detectorState(kv).recovered.map((r) => r.key), ["routine:paused:routine:r2"], "a partial history files no recovery of the held keys");
+  assert.match(detectorState(kv).open["routine:r1"].reason, /its last 3 runs failed/, "and keep their stored reason");
+  assert.equal(detectorState(kv).recovered.length, 1);
+});
+
 // One fake control plane and kernel for the stuck-work checks: tasks by id, jobs by agent, the kernel's records, comments by task.
 function world({ tasks, jobs = {}, records = [], work = {}, comments = {}, chatLabel = false, inReview = [], todo = [], prs = [], finals = {} }) {
   return {
