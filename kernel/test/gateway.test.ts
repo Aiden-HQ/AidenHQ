@@ -697,7 +697,7 @@ test("gateway: a key out of credit: one notice, the provider pauses, nothing mor
 });
 
 test("gateway: a rate limit caps only that model's calls in flight; a caller queues, successes lift the cap, other models never wait", async (t) => {
-  let hits = 0, limitNext = false, open = false;
+  let hits = 0, limitNext = false, open = false, retries = 0;
   const held: (() => void)[] = [];
   const upstream = await serve(async (req, res) => {
     const b = await read(req); hits++;
@@ -709,7 +709,7 @@ test("gateway: a rate limit caps only that model's calls in flight; a caller que
   const dir = mkdtempSync(join(tmpdir(), "gw-"));
   writeFileSync(join(dir, "grants.json"), "{}");
   writeFileSync(join(dir, "gateway.json"), "{}");
-  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], inBandRetry: { baseMs: 50, capMs: 50, max: 2 }, cooldownMs: [0, 0] });
+  const gw = gateway({ dbFile: join(dir, "usage.db"), grantsFile: join(dir, "grants.json"), settingsFile: join(dir, "gateway.json"), secret: (n) => ({ openrouter_key: "sk-real", gateway_job_secret: "job-secret" })[n] ?? "", upstream: upstream.url, modelsUrl, retryDelaysMs: [0, 0], log: (m) => { if (m === "upstream retry") retries++; }, inBandRetry: { baseMs: 50, capMs: 50, max: 2 }, cooldownMs: [0, 0] });
   const front = await serve((req, res) => gw.handle(req, res));
   t.after(() => { open = true; held.splice(0).forEach((f) => f()); upstream.s.closeAllConnections?.(); upstream.s.close(); front.s.close(); gw.close(); });
   const token = mintToken("job-secret", { kind: "check", component: "review:run7" });
@@ -723,6 +723,9 @@ test("gateway: a rate limit caps only that model's calls in flight; a caller que
   first.push(call("m"));
   await until(() => hits === 5);
   // Capped at half of the five in flight (the floor, 2): a sixth call queues and sends nothing, a call to another model goes through.
+  // The gateway logs its retry right after it lowers the cap: a call sent before that goes up uncapped.
+  await until(() => retries > 0);
+  assert.equal(hits, 5);
   const hitsBefore = hits;
   const queued = call("m");
   await new Promise((r) => setTimeout(r, 150));
