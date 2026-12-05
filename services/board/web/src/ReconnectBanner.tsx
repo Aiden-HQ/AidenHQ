@@ -30,13 +30,15 @@ export function ReconnectBanner({ can }: { can: Can }) {
   // the direct action waits for one owed connection; several go to Settings > Connections, which lists what needs you first.
   const single = rows.length + forms.length === 1;
   const only = rows[0];
+  // The Google account's own client decides whether its reconnect returns to the board or is pasted back (as on Settings > Connections).
+  const googleAccount = only ? new URL(only.verdict.action!.href, location.href).searchParams.get("account") : null;
   // Slack's tile title ("Slack: read as you") says the bot is separate; alone in the banner, say the same about its own sign-in.
   const slack = one && names[0] === bannerName("slack");
   const action =
     single && only?.row.signIn && can.signIn ? (
       <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: bannerName(only.row.name), signIn: only.row.signIn }} variant="primary" word="Reconnect" />
     ) : single && only?.row.google ? (
-      <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word="Reconnect" variant="primary" />
+      <GoogleButton account={googleAccount ?? undefined} web={only.row.google?.web} accountVia={googleAccount ? only.row.google?.clients?.[googleAccount] : undefined} word="Reconnect" variant="primary" />
     ) : single && forms[0] && can.signIn ? (
       <ConnectButton c={connectable(forms[0], listed!.signIns[forms[0].name])} variant="primary" word="Reconnect" />
     ) : (

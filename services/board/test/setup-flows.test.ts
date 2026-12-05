@@ -191,10 +191,14 @@ describe("setup flows", () => {
     expect(r.board_url).toBe("https://192.0.2.10");
     expect(r.named).toBeUndefined();
     const docs = r.flows.find((f: { module: string }) => f.module === "docs");
-    expect(docs).toMatchObject({ connect_url: "/google/connect", steps: expect.stringContaining("callback") });
+    // Its connect path's own connection sends the browser here: the board's own https callback for a user's own (Web) client —
+    // here the sign-in name, since the board is reached at an IPv4 address and Google refuses an IP redirect host.
+    expect(docs).toMatchObject({ connect_url: "/google/connect", redirect_url: "https://0-signin.192-0-2-10.sslip.io/google/callback", redirect_via: "callback", steps: expect.stringContaining("callback") });
     expect(docs.needs_name).toBeUndefined();
+    // Read over the board's loopback (a tunnel): the Web client's one registered redirect is the address the steps show, so the
+    // start uses it too — never the loopback one, which Google would refuse with redirect_uri_mismatch.
     expect((await admin("GET", "/google/connect")).status).toBe(302);
-    expect(googleStarts.at(-1)).toBe("http://localhost:3121/google/callback"); // a Desktop client returns to loopback, never the board's address
+    expect(googleStarts.at(-1)).toBe(docs.redirect_url);
   });
 
   it("Connect opens the setup flow while its secrets are missing, then signs in", async () => {

@@ -123,11 +123,38 @@ describe("reconnect from the board", () => {
     await expect(r.setPrimary("stranger@x.io")).rejects.toThrow(/isn't a connected account/);
   });
 
-  it("refuses unknown accounts and non-loopback redirects", () => {
+  it("refuses unknown accounts and redirects that are neither the board's https callback nor loopback", () => {
     const r = new Reconnect(credsFile());
     expect(() => r.start("stranger@x.io", redirect)).toThrow(/isn't a connected account/);
     expect(() => r.start("me@work.com", "https://evil.example/cb")).toThrow(/loopback/);
     expect(() => r.start("me@work.com", "http://aidenhq.local/google/callback")).toThrow(/loopback/);
+  });
+
+  it("accepts the board's own https callback (a Web client), still refusing another https host", () => {
+    const r = new Reconnect(credsFile());
+    const board = "https://aiden.tail1234.ts.net/google/callback";
+    process.env.BOARD_LAN_URL = "https://aiden.tail1234.ts.net";
+    try {
+      expect(() => r.start("me@work.com", board)).not.toThrow();
+      expect(new URL(r.start("me@work.com", board).url).searchParams.get("redirect_uri")).toBe(board);
+      expect(() => r.start("me@work.com", "https://aiden.tail1234.ts.net.google.example/google/callback")).toThrow(/loopback/);
+      expect(() => r.start("me@work.com", "https://aiden.tail1234.ts.net/google/callback?x=1")).toThrow(/loopback/);
+    } finally {
+      delete process.env.BOARD_LAN_URL;
+    }
+  });
+
+  it("accepts the sign-in name Caddy answers for a public board at an IP (Google refuses an IP redirect host)", () => {
+    const r = new Reconnect(credsFile());
+    process.env.BOARD_LAN_URL = "https://203.0.113.5";
+    try {
+      const signin = "https://0-signin.203-0-113-5.sslip.io/google/callback";
+      expect(() => r.start("me@work.com", signin)).not.toThrow();
+      // The board's own IP callback is not accepted: Google refuses it, so no start ever sends it.
+      expect(() => r.start("me@work.com", "https://203.0.113.5/google/callback")).toThrow(/loopback/);
+    } finally {
+      delete process.env.BOARD_LAN_URL;
+    }
   });
 
   it("stores the new refresh token for that account only, keeping the primary and the other accounts", async () => {
@@ -143,6 +170,20 @@ describe("reconnect from the board", () => {
     const exchange = new URLSearchParams(g.calls[0]!.body);
     expect(exchange.get("code_verifier")).toBeTruthy();
     expect(exchange.get("redirect_uri")).toBe(redirect);
+  });
+
+  it("exchanges a Web client's code with the board's own redirect it started with", async () => {
+    const path = credsFile();
+    const g = google("me@work.com");
+    const r = new Reconnect(path, g.impl);
+    const board = "https://aiden.tail1234.ts.net/google/callback";
+    process.env.BOARD_LAN_URL = "https://aiden.tail1234.ts.net";
+    try {
+      expect(await r.finish(stateOf(r.start("me@work.com", board).url), "code-1")).toEqual({ email: "me@work.com" });
+      expect(new URLSearchParams(g.calls[0]!.body).get("redirect_uri")).toBe(board);
+    } finally {
+      delete process.env.BOARD_LAN_URL;
+    }
   });
 
   it("saves the new refresh token through the kernel's state route, and a restart reads it back", async () => {

@@ -47,7 +47,7 @@ test("host serve: the gate's upstream is kept only while a module door is open",
   assert.deepEqual(strays(s, false).ports.map((p) => p.port), ["8447"]);
 });
 
-test("sign-in name: only the named_host callbacks, redirected to the board at the IP; no upstream, so no cookie or page", () => {
+test("sign-in name: only the listed callbacks, redirected to the board at the IP; no upstream, so no cookie or page", () => {
   const ip = "203.0.113.7", name = "https://0-signin.203-0-113-7.sslip.io";
   assert.doesNotMatch(caddyfile(ip), /0-signin/); // no named_host sign-in: no site
   const file = caddyfile(ip, undefined, "203-0-113-7.sslip.io", false, ["/slack/callback", "/hubspot/callback", "/my_vendor/callback"]);

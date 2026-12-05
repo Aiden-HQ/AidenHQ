@@ -2,11 +2,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { canSaveState, saveState, type StateOptions } from "@aidenhq/sdk/state-secrets";
+import { signinOrigin } from "@aidenhq/sdk/vendor/signin-host";
+import { isIP } from "node:net";
 import { type CredentialsFile, readCredentials } from "./accounts.js";
 import { SCOPES } from "./google.js";
 import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Redo } from "./google-errors.js";
 
-/** Connect or reconnect a Google account from the board. Same flow as src/auth.ts (PKCE, SCOPES, the client on file), except the board receives Google's redirect at its loopback address (a Desktop client) and hands the code back here. Only this service sees the refresh token. */
+/** Connect or reconnect a Google account from the board. Same flow as src/auth.ts (PKCE, SCOPES, the client on file), except the board receives Google's redirect (its own https callback for a Web client, or the loopback address for a Desktop one) and hands the code back here. Only this service sees the refresh token. */
 export class Reconnect {
   private readonly pending = new Map<string, { verifier: string; redirectUri: string; account?: string; clientId: string; clientSecret?: string; expires: number }>();
 
@@ -47,7 +49,7 @@ export class Reconnect {
     const own = account ? creds.accounts?.[account] : undefined;
     const clientId = own?.client_id ?? creds.client_id!;
     const clientSecret = own?.client_id ? own.client_secret : creds.client_secret;
-    if (!/^http:\/\/(127\.0\.0\.1|localhost)(:\d+)?\/[\w/-]*$/.test(redirectUri)) throw new ReconnectError("redirect must be a loopback address");
+    if (!acceptedRedirect(redirectUri)) throw new ReconnectError("redirect must be the board's own callback or a loopback address");
     const now = Date.now();
     for (const [k, p] of this.pending) if (p.expires < now) this.pending.delete(k);
     const verifier = randomBytes(48).toString("base64url");
@@ -172,6 +174,21 @@ export class Reconnect {
 }
 
 const DEFAULT = "default";
+
+/**
+ * The redirects a sign-in may start with: the loopback address a Desktop client returns to (pasted, or the board through a
+ * tunnel), or the board's own https callback a Web client was registered with (`BOARD_LAN_URL` + /google/callback; on a public
+ * install at an IPv4 address, the sign-in name Caddy answers, since Google refuses an IP redirect host). Anything else (another
+ * host, plain http off loopback) is refused, so a code can never be exchanged against an address this service did not send.
+ */
+const acceptedRedirect = (redirectUri: string, board = process.env.BOARD_LAN_URL): boolean => {
+  if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/[\w/-]*$/.test(redirectUri)) return true;
+  if (!board || !URL.canParse(board) || !URL.canParse(redirectUri)) return false;
+  // The board's own origin, and the sign-in name Caddy answers for it on a public install (signinOrigin): Google refuses an IP
+  // as a redirect host, so a Web client registers that name there.
+  const u = new URL(redirectUri);
+  return !u.search && !u.hash && u.pathname === "/google/callback" && [new URL(board).origin, signinOrigin(board)].some((o) => u.origin === o) && !isIP(u.hostname);
+};
 
 export class ReconnectError extends Error {
   constructor(message: string, readonly redo?: Redo) {

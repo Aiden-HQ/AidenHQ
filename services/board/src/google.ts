@@ -23,7 +23,7 @@ interface GoogleAccountStatus {
  * Google token.
  */
 export class GoogleAuth {
-  private cached: { at: number; accounts: GoogleAccountStatus[]; error?: string; client?: boolean } | undefined;
+  private cached: { at: number; accounts: GoogleAccountStatus[]; error?: string; client?: boolean; web?: boolean } | undefined;
   /** Bumped by forget(): a status read that started before it must not write its answer back after it. */
   private generation = 0;
 
@@ -42,14 +42,14 @@ export class GoogleAuth {
   }
 
   /** Sign-in state per account, at most a minute old. Undefined when the sidecar can't be asked. */
-  async status(maxAgeMs = 60_000): Promise<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean } | undefined> {
+  async status(maxAgeMs = 60_000): Promise<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean; web?: boolean } | undefined> {
     if (!this.cached || Date.now() - this.cached.at >= maxAgeMs) {
       const gen = this.generation;
       try {
-        const s = await this.call<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean }>("GET", "/auth/status");
+        const s = await this.call<{ accounts: GoogleAccountStatus[]; error?: string; client?: boolean; web?: boolean }>("GET", "/auth/status");
         // A read that started before a sign-in finished holds the state from before it: forget() bumped the generation, so this
         // answer is dropped rather than written back over the cache the sign-in cleared.
-        if (gen === this.generation) this.cached = { at: Date.now(), accounts: s.accounts ?? [], ...(s.error ? { error: s.error } : {}), ...(s.client !== undefined ? { client: s.client } : {}) };
+        if (gen === this.generation) this.cached = { at: Date.now(), accounts: s.accounts ?? [], ...(s.error ? { error: s.error } : {}), ...(s.client !== undefined ? { client: s.client } : {}), ...(s.web !== undefined ? { web: s.web } : {}) };
       } catch (err) {
         this.log?.warn({ err: String((err as Error).message).slice(0, 300) }, "Google sign-in state unavailable");
         this.forget();

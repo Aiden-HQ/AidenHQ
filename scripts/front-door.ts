@@ -34,7 +34,7 @@ function detectPublicIPv4() {
   return ip;
 }
 
-/** The Caddyfile for `ip` (plus the gate's app doors with `doorBase`, the module door's site with `moduleDoor`, the sign-in name for the named_host sign-ins' `callbacks`). Headers Caddy sets use `set` only: a header_up delete of a name it also sets runs after the set and removes it; deletes are for forwarding headers Caddy doesn't set. `directory`: another ACME directory (staging, for the exit check). */
+/** The Caddyfile for `ip` (plus the gate's app doors with `doorBase`, the module door's site with `moduleDoor`, the sign-in name for the `callbacks` of sign-ins that refuse an IP redirect host: named_host sign-ins, and Google's setup flow). Headers Caddy sets use `set` only: a header_up delete of a name it also sets runs after the set and removes it; deletes are for forwarding headers Caddy doesn't set. `directory`: another ACME directory (staging, for the exit check). */
 export function caddyfile(ip: string | undefined, directory?: string, doorBase?: string, moduleDoor = false, callbacks: string[] = []) {
   const problem = publicIPv4Problem(ip);
   if (problem) fail(problem);

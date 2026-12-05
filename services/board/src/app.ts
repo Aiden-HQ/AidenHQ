@@ -55,6 +55,7 @@ import { deviceRoutes } from "./device-signin.js";
 import { suggestAddress } from "./suggest.js";
 import { McpAuthFailed, SIGNIN_LOOPBACK, asksValues, pastedCallback, refusalWords, type McpAuth, type McpAuthStatus } from "./mcpauth.js";
 import { callbackOrigin, resolveRoute, type Redirect } from "./signin-route.js";
+import { isIP } from "node:net";
 import { appliedKey, organisationRoutes, type OrganisationPoint } from "./organisations.js";
 import { setupFlowRoutes, type SetupFlowPoint } from "./setup-flows.js";
 import type { SetupField } from "./config.js";
@@ -1841,6 +1842,37 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    * http off loopback never carries a sign-in.
    */
   const httpsBoard = mode === "lan" && !!opts.lan?.url.startsWith("https://") ? new URL(opts.lan!.url) : undefined;
+  /**
+   * Whether the Google client in place is a Web application (a redirect to the board's own https callback) or a Desktop one (a
+   * loopback redirect, pasted back). A client the organisation supplies is a Desktop app (modules/marketplace.json), the only
+   * kind that redirects to loopback; any other client is the owner's own, which setup asks for as a Web application. A pasted
+   * Desktop client made elsewhere can start the paste way (`via=paste`), which stays loopback.
+   */
+  const googleWebClient = () => !appliedOrganisation("google");
+  /**
+   * The client an account signed in with: "web" or "desktop", kept at its sign-in. An account keeps the client it signed in with
+   * on a reconnect (Reconnect.start), so its own memory decides the redirect; no record (a first sign-in, or one from before this
+   * was kept) falls back to the client in place.
+   */
+  const googleClientOf = (account: string | undefined) => (account ? store.meta(`google_client:${account}`) : undefined) as "web" | "desktop" | undefined;
+  /**
+   * How a Google sign-in started from `host` returns, by the one rule every board sign-in uses (signin-route.ts): a Web client
+   * registers the board's own callback as its one redirect (`named_host`: Google refuses an IP host, so a public board's sign-in
+   * name, signin-host.ts) and returns to it, even when the request reached the board over the tunnel; a Desktop client (the
+   * organisation's, or a pasted one) takes only loopback. `paste` asks for the loopback way explicitly (an existing instance whose
+   * pasted client is a Desktop app). The setup steps' {redirect_url} and Connect both read this same answer.
+   */
+  const googleRoute = (host: string, paste = false, account?: string) => {
+    const kind = googleClientOf(account);
+    const web = kind ? kind === "web" : googleWebClient();
+    const route = resolveRoute({ redirect: web ? "register" : "loopback", namedHost: true, board: httpsBoard, host, signedBefore: false, paste });
+    // A Web client registers exactly one redirect, the board's own callback (the setup steps show it): Google refuses any other
+    // with redirect_uri_mismatch. So a request that reached the board over the tunnel (its loopback address) still returns to that
+    // callback, not the loopback one it never registered — the same address the steps showed. The paste way stays loopback (a
+    // pasted Desktop client), and a board without an https name keeps the shared rule.
+    if (web && !paste && httpsBoard && route.via === "loopback") return { ...route, via: "callback" as const, origin: callbackOrigin(httpsBoard, true), why: "a Web client registers only the board's callback" };
+    return route;
+  };
   const vendorOrigin = (host: string): string | undefined => {
     const h = host.toLowerCase();
     if (loopbackPort(h)) return `http://${h}`;
@@ -2065,7 +2097,7 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       for (const [n, p] of results) if (p.ok) lastOk.set(n, p.checkedAt);
       probed = { at: Date.now(), probes: Object.fromEntries(results.map(([n, p]) => [n, { ...p, ...(lastOk.has(n) ? { lastOkAt: lastOk.get(n) } : {}) }])) };
     }
-    const [google, states, sources] = await Promise.all([
+    const [googleStatus, states, sources] = await Promise.all([
       opts.google?.status(),
       signInStates(fresh),
       appsApi<{ sources?: { source: string; last_ok: string | null; failing: boolean }[] }>("/internal/sources", { auth: true, timeoutMs: 5000 }).then(
@@ -2075,6 +2107,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     ]);
     // Its Connect: the picker first where the proxy offers a choice of scopes, and the per-install values first while it has none.
     const signIns = Object.fromEntries(states.map((s) => [s.id, s.status && { ...s.status, id: s.id, offer: s.offer, ...(s.mode === "device" || s.mode === "qr" ? { mode: s.mode } : {}), ...(s.disconnect ? { disconnect: true as const } : {}), ...signInFields(s) }] as const));
+    // Whether the Google sign-in returns to the board's own callback (a Web client on an https board) or to the loopback page
+    // pasted back (a Desktop client, or a board without https). The settings page and its dialog show it in words (Connect.tsx).
+    // Per account, its own client decides a reconnect's redirect, so the dialog says what the account's client does.
+    const google = googleStatus ? { ...googleStatus, web: googleWebClient() && Boolean(httpsBoard), clients: Object.fromEntries(googleStatus.accounts.flatMap((a) => { const k = googleClientOf(a.email); return k ? [[a.email, k === "web" ? "callback" : "loopback"] as const] : []; })) } : googleStatus;
     return connectionsView({ compiled, catalog, probes: probed.probes, signIns, google, sources });
   }
 
@@ -2200,7 +2236,15 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
         const { url: pasted } = parse(z.object({ url: z.string().max(8000) }).strict(), body);
         try {
           const back = pastedCallback(pasted, `${SIGNIN_LOOPBACK}/google/callback`);
-          const { email } = await opts.google.finish(back.state, back.code, back.code ? undefined : back.error);
+          const kind = store.meta(`google_client_by_state:${back.state}`) as "web" | "desktop" | undefined;
+          let email: string;
+          try {
+            ({ email } = await opts.google.finish(back.state, back.code, back.code ? undefined : back.error));
+          } finally {
+            if (kind) store.delMeta(`google_client_by_state:${back.state}`);
+          }
+          // The pasted way is the loopback one: keep that for the account's next reconnect too.
+          store.setMeta(`google_client:${email}`, kind ?? "desktop");
           log.info({ account: email }, "Google account connected");
         } catch (err) {
           log.warn({ err: String((err as Error).message ?? err).slice(0, 500) }, "Google sign-in failed");
@@ -3553,6 +3597,16 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       const origin = route.origin ?? redirectMemory(s, targetOf(status, {}), status) ?? httpsBoard?.origin ?? SIGNIN_LOOPBACK;
       return `${origin}${s.callback}`;
     },
+    // A connect-path flow (Google) that isn't a board.signins entry: the steps show a Web client the board's own callback to
+    // register (or the loopback address on a bare board), shown even while an organisation's Desktop app is applied and the owner
+    // is replacing it (the save clears the marker). `redirect_via` is the path of the client in place now; the page treats its own
+    // loopback browser as returning by itself too (SetupFlow.tsx).
+    connectRedirect: (path, host) => {
+      if (path !== "/google/connect") return undefined;
+      // The same answer the start gives from this host, so the steps never show a redirect the sign-in won't use.
+      const route = googleRoute(host);
+      return { url: `${route.origin ?? SIGNIN_LOOPBACK}/google/callback`, via: route.via === "callback" ? "callback" as const : "loopback" as const };
+    },
   }) : undefined;
   const hiring = createTeammates({
     pc, store, states: taskStates,
@@ -3838,24 +3892,34 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
 
   /**
    * Connect a Google account, or reconnect an expired one: /google/connect sends the browser to Google's
-   * consent screen, Google sends it back to the loopback address (the client is a Desktop app) at /google/callback, and
-   * google-workspace-mcp stores the token. A browser that isn't on the board's host pastes the address it ends on into the
-   * Connect dialog. The callback needs no session (a cookie isn't sent on Google's cross-site redirect): its single-use
-   * state, minted for the owner's session, is the proof.
+   * consent screen and gets it back at /google/callback, where google-workspace-mcp stores the token. A Web client (the owner's
+   * own, which setup asks for) returns to the board's own https callback by itself when the request reached it by that hostname;
+   * a Desktop client (the organisation's, or a pasted one) can only return to the loopback address, so its tab ends on a page that
+   * can't load and the address is pasted back, or a tunnel brings it here. `via=paste` asks for the loopback way explicitly (an
+   * existing instance whose pasted client is a Desktop app). The callback needs no session (a cookie isn't sent on Google's
+   * cross-site redirect): its single-use state, minted for the owner's session, is the proof.
    */
   async function handleGoogle(req: IncomingMessage, res: ServerResponse, url: URL) {
     if (!opts.google) throw new HttpError(404, "Google sign-in isn't set up on the board (the google module is off)");
-    // The sign-in ends on the board's loopback address, pasted back on the Connect dialog unless a tunnel brings it here.
-    const callback = `${SIGNIN_LOOPBACK}/google/callback`;
+    // The account this Connect reconnects (`account`), whose own client it keeps: the redirect follows that client, else the one in place.
+    const account = url.pathname === "/google/connect" ? url.searchParams.get("account") || undefined : undefined;
+    // The redirect the client can take, by the one route rule: the board's own https callback for a Web client reached by its
+    // hostname (the tab comes back and connects by itself), the loopback address otherwise (local, a tunnel request, the paste way).
+    const route = googleRoute(String(req.headers.host ?? ""), url.searchParams.get("via") === "paste", account);
+    const callback = `${route.origin ?? SIGNIN_LOOPBACK}/google/callback`;
     try {
       if (url.pathname === "/google/connect") {
-        const account = url.searchParams.get("account") || undefined;
         // From a link (a banner, an old page): the Connect dialog, which opens this again (`go`) and takes the pasted address.
         if (!url.searchParams.has("go") && loopbackPort(req.headers.host) !== Number(new URL(SIGNIN_LOOPBACK).port)) {
           res.writeHead(302, { ...SECURITY_HEADERS, location: `/#/settings/connections?connect=google_workspace${account ? `&account=${encodeURIComponent(account)}` : ""}`, "cache-control": "no-store" }).end();
           return;
         }
         const { url: consent } = await opts.google.start(account, callback);
+        // What this sign-in's client is, kept against its state until the callback lands: an attempt that is refused or abandoned
+        // leaves the account's recorded client as it was.
+        const kind = route.via === "callback" ? "web" : "desktop";
+        const state = URL.canParse(consent) ? new URL(consent).searchParams.get("state") : null;
+        if (state) store.setMeta(`google_client_by_state:${state}`, kind);
         log.info({ account: account ?? "(new)" }, "Google sign-in started");
         res.writeHead(302, { ...SECURITY_HEADERS, location: consent, "cache-control": "no-store" }).end();
         return;
@@ -3863,8 +3927,17 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
       if (url.pathname === "/google/callback") {
         const state = url.searchParams.get("state") ?? "";
         const code = url.searchParams.get("code") ?? undefined;
-        // Google's own error goes to the service, which explains it in words (the person refused, the project doesn't allow them).
-        const { email } = await opts.google.finish(state, code, code ? undefined : (url.searchParams.get("error") ?? "no_code").slice(0, 100));
+        // The client this attempt started with: kept for the account only once the sign-in lands, so an attempt that fails leaves
+        // the account's own client as it was; either way the state's record is spent.
+        const kind = store.meta(`google_client_by_state:${state}`) as "web" | "desktop" | undefined;
+        let email: string;
+        try {
+          // Google's own error goes to the service, which explains it in words (the person refused, the project doesn't allow them).
+          ({ email } = await opts.google.finish(state, code, code ? undefined : (url.searchParams.get("error") ?? "no_code").slice(0, 100)));
+        } finally {
+          if (kind) store.delMeta(`google_client_by_state:${state}`);
+        }
+        if (kind) store.setMeta(`google_client:${email}`, kind);
         log.info({ account: email }, "Google account connected");
         connected("google");
         res.writeHead(302, { ...SECURITY_HEADERS, location: "/#/settings/connections?connected=google_workspace", "cache-control": "no-store" }).end();
