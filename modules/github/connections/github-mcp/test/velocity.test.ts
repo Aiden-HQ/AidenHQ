@@ -1608,3 +1608,37 @@ it("velocity: commit stats refused at the window's start are recorded and bounde
   expect(s.cstats?.unread?.tries).toBe(1); // the refusal is recorded, not silently dropped
   expect(statsRefused).toBe(1); // tried once, then left for its wait rather than every pass
 });
+
+it("velocity: the re-read of a recorded commits hole lands as history, not news", async () => {
+  const { store, tables, scopes } = fake();
+  // The window's start page was recorded refused six hours ago. Its re-read fills the gap: every commit in it was pushed before that
+  // hole, so the rows are history (`baseline: true`), never events `source_new` would announce as new work.
+  scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: {
+    through: "2025-11-22T00:00:00Z", pushed: "2026-11-01T00:00:00Z",
+    unread: { "page:start": { at: "2026-11-21T00:00:00Z", error: "FORBIDDEN: Resource not accessible by integration", tries: 3 } } } }) });
+  const pass: any = {};
+  await syncVelocity(store, github({ pushed: "2026-11-01T00:00:00Z" }).gh, "o", { coverage: [], now: NOW, pass });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ baseline: true });
+  expect(tables.get("repo_commit")!.get("o/a/c2")).toMatchObject({ baseline: true });
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread).toBeUndefined(); // the hole is filled
+});
+
+it("velocity: a commits cursor that is rejected again after the one restart is recorded and walked past, not looped on", async () => {
+  const { store, scopes } = fake();
+  // GitHub answers the window's start with cursor `c1`, then rejects `c1`. The walk restarts once; the start's next cursor `c2` is
+  // rejected too, and the walk must stop asking rather than restart until the pass deadline holds every later repo up.
+  const g = github({});
+  const request = g.gh.request;
+  let asked = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("history(")) return request(org, method, path, body, o);
+    asked++;
+    if (/after:"c[12]"/.test(body.query)) return { errors: [{ type: "INVALID_CURSOR_ARGUMENTS", path: ["repository", "defaultBranchRef", "target", "history", "pageInfo"], message: "does not appear to be a valid cursor" }] };
+    const cursor = asked <= 1 ? "c1" : "c2";
+    return { data: { repository: { defaultBranchRef: { target: { history: { pageInfo: { hasNextPage: true, endCursor: cursor }, nodes: [] } } } } } };
+  };
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: [], now: NOW, pass });
+  expect(asked).toBeLessThanOrEqual(4); // start, c1, the restart's start, c2: never a loop
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).commits.unread["page:start"]).toBeDefined();
+});
