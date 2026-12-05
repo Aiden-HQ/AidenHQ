@@ -789,6 +789,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const walk = (s.prs ??= { from: iso(now - BASELINE_DAYS * DAY), began: iso(now) });
       /** This walk's outcome, for the coverage row: rows landed, or a window read whole with a real connection and none to land (empty). */
       let landed = false;
+      /** How many real PR nodes the first page of this read carried, whether or not each row wrote: a page with a refused node is not an
+       *  empty window, and its PR is still recorded for a retry, never reported as one the window doesn't have. */
+      let sawPr = false;
+      /** The pass ran out of time mid-walk (a later page), rather than GitHub refusing one: the coverage row says "in progress", not "refused". */
+      let unfinished = false;
       /** An item this walk couldn't read whole is kept in the repo's place (never silently skipped), and the walk goes on. */
       const record = (key: string, error: string, history = true) => remember((walk.unread ??= {}), key, error, { at: iso(now), history });
       /** A retried item that is still unread keeps its first attempt's time: a change since that read must still land as news when the issue
@@ -852,6 +857,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
           if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
           if (replaying) walk.done = true;
+          unfinished = true;
           await save(r);
           break;
         }
@@ -939,6 +945,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         if (res.data?.repository) answered.add(r.full);
         const conn = res.data.repository.pullRequests;
+        if (conn?.nodes?.length) sawPr = true;
         const bad = pageErrors(res.errors).items;
         let old = false;
         let replay = false;
@@ -987,13 +994,17 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           for (const k of Object.keys(walk.unread ?? {})) if (k.startsWith("after:")) delete walk.unread![k];
           delete walk.restarted; // the window was read from its start: a later baseline may restart again
         } else walk.after = conn.pageInfo.endCursor;
+        // The pass's budget is already gone as this page's cursor is saved: the next iteration's top-of-loop check cuts, but that happens
+        // after this outcome is written, so mark it here (an unfinished walk is "in progress", not a refusal).
+        if (!walk.done && over()) unfinished = true;
         // The window is whole here (a real connection answered, and no page was walked past). Nothing landing on a first walk is a genuinely
         // empty window, marked so a later reopen doesn't mistake it for the silent-done shape; a replay that lands nothing says so instead.
         if (walk.done && !Object.keys(walk.replay ?? {}).length) {
-          const have = landed || prsHaveRows.has(r.full.toLowerCase());
+          const have = landed || sawPr || prsHaveRows.has(r.full.toLowerCase());
           if (!have && fromStart) { walk.empty = iso(now); note(r, "prs", "empty: the window was read whole with a real connection, no PRs in it"); }
-          else note(r, "prs", landed ? "rows: the read landed PR rows" : (fromStart ? "rows: the window's PRs were already in the warehouse" : "current: pages before this replay already held the PRs"));
-        } else { delete walk.empty; note(r, "prs", "refused: the window is not whole; a page is kept for its replay"); }
+          else note(r, "prs", landed ? "rows: the read landed PR rows" : (sawPr ? "refused: the page carried PRs its read couldn't write; kept for a retry" : (fromStart ? "rows: the window's PRs were already in the warehouse" : "current: pages before this replay already held the PRs")));
+        } else if (unfinished) { note(r, "prs", "in progress: the pass ended before the walk finished; the next pass resumes it"); }
+        else { delete walk.empty; note(r, "prs", "refused: the window is not whole; a page is kept for its replay"); }
         await save(r);
       }
     });

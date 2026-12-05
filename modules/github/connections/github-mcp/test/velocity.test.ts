@@ -234,6 +234,47 @@ it("velocity: a repo whose commits stop at the window start with no rows is an o
   expect(s.commits.through).toBe("2026-11-21T09:30:00Z");
 });
 
+it("velocity: a baseline page whose only PR was refused is not reported as an empty window", async () => {
+  const { store, tables, scopes } = fake();
+  // GitHub answers the page with one PR but refuses its own row fields: nothing is safe to write, so no row lands. That is not an empty
+  // window (an empty window would be reopened never; this one is owed a retry), and the coverage row must say so rather than "empty".
+  const g = github({
+    walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }),
+    walkErrors: [{ type: "FORBIDDEN", path: ["repository", "pullRequests", "nodes", 0, "title"], message: "Resource not accessible by integration" }],
+  });
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  expect(tables.get("pr_stat")?.size ?? 0).toBe(0);
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.empty).toBeUndefined(); // never claimed empty
+  expect(s.prs.unread["69"]).toBeDefined(); // kept for a retry
+  expect(s.reads.prs).toContain("refused");
+  expect(tables.get("coverage_repo")!.get("o/a")!.prs_read).toContain("refused");
+});
+
+it("velocity: a pass that ends mid-walk reports the PR read in progress, not refused", async () => {
+  const { store, scopes } = fake();
+  // A first baseline with two pages: the pass's budget ends after page 1 read clean, before page 2. Nothing was refused and no page was kept
+  // for replay, so the coverage row must say the read is still in progress rather than inventing a refusal that never happened.
+  setSystemTime(NOW);
+  try {
+    const g = github({ walk: (after) => after === null
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(1, "2026-11-21T09:00:00Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [pr(2, "2026-11-20T09:00:00Z")] } });
+    const base = g.gh.request;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      const res = await base(org, method, path, body, o);
+      if (body?.query?.includes("pullRequests(first:") && !/after:/.test(body.query)) setSystemTime(NOW + BUDGET); // page 1 ends the pass
+      return res;
+    };
+    await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, deadline: NOW + BUDGET });
+  } finally { setSystemTime(); }
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBeFalsy(); // the walk resumes next pass
+  expect(s.reads.prs).toContain("in progress");
+  expect(s.reads.prs).not.toContain("refused");
+  expect(s.prs.replay).toBeUndefined(); // nothing was refused or kept for replay
+});
+
 it("velocity: a repo's first read lands 365 days as baseline rows, a replay writes nothing, and a changed PR is read live", async () => {
   const { store, tables, scopes, issues } = fake();
   const walk = () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z", { body: "Does x.\n\n🤖 Generated with [Claude Code](https://claude.com/claude-code)" }), pr(2, "2025-06-01T00:00:00Z")] }); // #2 is older than 365 days: not part of the baseline
