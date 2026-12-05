@@ -723,6 +723,9 @@ test("gateway: a rate limit caps only that model's calls in flight; a caller que
   first.push(call("m"));
   await until(() => hits === 5);
   // Capped at half of the five in flight (the floor, 2): a sixth call queues and sends nothing, a call to another model goes through.
+  // The 429 reaches the upstream before the gateway has read it and lowered the cap: a call sent in that gap goes up uncapped
+  // (the flake: 6 !== 5). Let the gateway take the 429 first.
+  await new Promise((r) => setTimeout(r, 100));
   const hitsBefore = hits;
   const queued = call("m");
   await new Promise((r) => setTimeout(r, 150));

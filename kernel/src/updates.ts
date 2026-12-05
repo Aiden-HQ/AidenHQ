@@ -229,7 +229,7 @@ async function stableReleases(d: Pick<Deps, "download">): Promise<Set<string>> {
 export const candidateMarked = (s: State, name: string, sha: string) => [s.ready, s.flight].some((r) => r?.release === name && r.candidate === sha);
 
 /** instance.yaml's text moved to a release (product: and release:, comments kept), dropping the obsolete `aidenhq` marketplace entry (and `marketplaces:` if it was the only one). */
-function pinText(text: string, file: Dict, name: string, sha: string): string {
+export function pinText(text: string, file: Dict, name: string, sha: string): string {
   const doc = YAML.parseDocument(text);
   const quoted = (s: string) => Object.assign(new Scalar(s), { type: Scalar.QUOTE_DOUBLE });
   doc.set("product", file.kernel);
