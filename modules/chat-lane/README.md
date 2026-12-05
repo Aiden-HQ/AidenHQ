@@ -17,7 +17,9 @@ The `chat_lane` connection:
 
 - Read: `wake_list` (the wakes you set with `wake_at`, which count toward its cap; a `task_wait`'s resume time is in its own result, not here).
 - Write: `wake_at` (wake yourself later, a reminder or follow-up) and `chat_send` (answer in your own lane chat from a
-  background run).
+  background run; with `request`, the answer to one open ask of an app viewer). A turn that spends every step on tools
+  files its ask as a task for the agent and says it started; on an app thread the viewer's request stays open and the job's
+  `chat_send` with that `request` answers it.
 
 ## New installs
 

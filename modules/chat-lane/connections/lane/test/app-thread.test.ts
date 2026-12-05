@@ -59,4 +59,49 @@ describe("app threads", () => {
     expect(exchanges).toEqual([{ agent: AGENT, turn: `a${ANN}-t1`, reply: "Nudged the reviewer on PR 7.", answers: "c3", app: "tracker", requests: ["req_000000000003"] }]);
     expect(telegram).toEqual([]);
   });
+
+  it("a viewer's turn that spends its steps files a task, keeps the request open, and the job's chat_send answers that request", async () => {
+    const REQ = "req_000000000003";
+    const comments = [{ id: "c3", body: `ann@example.com (member) in tracker, asking\nWho needs help this week?\n\n<!-- aidenhq:job=lane-v${ANN}-000000000003 kind=viewer -->`, authorAgentId: AGENT, createdAt: new Date(Date.now() - 5000).toISOString() }];
+    const exchanges: Record<string, unknown>[] = [];
+    const kernel = async (method: string, _path: string, body?: unknown) => {
+      if (method === "GET") return [...comments].reverse();
+      exchanges.push(body as Record<string, unknown>);
+      return {};
+    };
+    let modelCalls = 0;
+    const gw = await serve((req, res) => {
+      let b = "";
+      req.on("data", (d) => (b += d)).on("end", () => {
+        modelCalls++;
+        if (JSON.parse(b).tools) {
+          res.writeHead(200, { "content-type": "text/event-stream" });
+          for (const e of [{ type: "response.completed", response: { model: "m", output: [{ type: "function_call", call_id: "c1", name: "app_query", arguments: "{}" }], usage: { input_tokens: 1, output_tokens: 1 } } }]) res.write(`data: ${JSON.stringify(e)}\n\n`);
+          res.end();
+        } else say(res, "Partial.");
+      });
+    });
+    const tooled: LaneAgent = { ...base, tools: [{ connection: "apps", name: "app_query" }, { connection: "paperclip_tasks", name: "task_create" }] };
+    const threads = appThreads({ agents: () => ({ tracker: tooled }), list: async () => [{ agent: AGENT, app: "tracker", task: "app-task", viewer: ANN, open: [REQ] }] });
+    const [key] = await threads.refresh();
+    const filed: Record<string, any>[] = [];
+    const lane = makeLane({ memory: async () => "", store: openLaneStore(":memory:"), chat: kernelChat(kernel), agents: threads.all, gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: { info() {}, warn() {} },
+      tools: { defs: async () => [{ type: "function", function: { name: "app_query", parameters: { type: "object" } } }], call: async (_a, name, args) => { if (name === "task_create") { filed.push(args); return '{"identifier":"WOR-9"}'; } return "rows"; } }, telegram: async () => {} });
+    await lane.poke(key!);
+    expect(filed.length).toBe(1);
+    expect(filed[0]!.assignee).toBe("tracker");
+    expect(filed[0]!.marker).toBe(`lane-spent:${REQ}`);
+    expect(filed[0]!.deliverable).toEqual({ kind: "none" });
+    expect(filed[0]!.description).toContain("app_query");
+    expect(filed[0]!.description).toContain(REQ);
+    expect(exchanges).toEqual([{ agent: AGENT, turn: `a${ANN}-t1`, reply: "I've started on it; I'll post the answer here.", app: "tracker" }]); // no `answers`, no `requests`: the ask stays open
+    const calls = modelCalls;
+    await lane.poke(key!);
+    expect(modelCalls).toBe(calls); // the open request is not run again
+
+    expect(await lane.followUpRequest("someone-else", REQ, "x")).toEqual({ ok: false, reason: `${REQ} is not an open ask in one of your apps` });
+    expect(await lane.followUpRequest(AGENT, REQ, "Ann: two PRs are stuck.")).toEqual({ ok: true });
+    expect(exchanges.at(-1)).toMatchObject({ agent: AGENT, reply: "Ann: two PRs are stuck.", app: "tracker", requests: [REQ] });
+    expect(String(exchanges.at(-1)!.turn)).toStartWith(`a${ANN}-f`);
+  });
 });
