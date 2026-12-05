@@ -123,6 +123,22 @@ describe("the reconnect banner's rule", () => {
     expect(connectionStatus(ok, can).action).toEqual({ label: "Change access", href: "/lightdash/connect" });
     expect(connectRows({ compiled: true, connections: [ok], sources: [], sourcesError: false }, can)).toEqual([]);
   });
+  it("never makes up a route for a probe failure on a row with no sign-in of its own (github_official shares GitHub's)", () => {
+    const shared = (signIn: SignIn | null) => ({ ...row("github_official", signIn), module: "github", probe: { ok: false, state: "expired", detail: "Sign-in expired", checkedAt: since, lastOkAt: since } });
+    const none = connectionStatus(shared(null), can);
+    expect(none).toMatchObject({ status: "signed_out" });
+    expect(none.connect).toBeUndefined();
+    expect(none.action).toBeUndefined();
+    expect(rows(shared(null))).toEqual([]);
+    // With GitHub's device sign-in, the device exclusion holds: no banner and no action, never /github_official/connect.
+    const github = connectionStatus(shared({ id: "github", state: "ok", configured: true, since, mode: "device" }), can);
+    expect(github.connect).toBeUndefined();
+    expect(github.action).toBeUndefined();
+    expect(rows(shared({ id: "github", state: "ok", configured: true, since, mode: "device" }))).toEqual([]);
+    // A redirect sign-in shared by a module's connections reconnects through the sign-in's own route.
+    const sharedRedirect = shared({ id: "github", state: "ok", configured: true, since });
+    expect(connectionStatus(sharedRedirect, can)).toMatchObject({ status: "signed_out", connect: "Reconnect", action: { label: "Reconnect", href: "/github/connect" } });
+  });
   it("banners a probe that failed as a sign-in only when it worked before", () => {
     const probe = (lastOkAt?: string) => ({ ...row("lightdash", { state: "ok", configured: true, since }), probe: { ok: false, state: "expired", detail: "sign-in expired", checkedAt: since, lastOkAt } });
     const worked = connectionStatus(probe("2026-01-01T00:00:00.000Z"), can);

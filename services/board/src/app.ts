@@ -2088,9 +2088,12 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
    */
   const signInStates = (fresh = false) => Promise.all(allSignIns().map(async (x) => {
     const seen = await x.auth.status(fresh ? 0 : undefined);
-    // Its per-install values (its address) are saved but it holds no token: it was signed in and lost the token (a move to the
-    // shared connector keeps the address, not the token), so it reads as signed out, never as never connected.
-    const status = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
+    // Per-install values (its address) saved but no token: read as signed out only when the board saw a sign-in complete for it
+    // (signin_landed, set by the callback or a pasted address). A saved address alone could be an abandoned first Connect, which
+    // is never connected and must not banner; the landed record is what proves it worked before (an upgrade's move to the shared
+    // connector keeps the address, not the token).
+    const lapsed = seen?.state === "missing" && seen.configured && x.fields.length && (x.mode ?? "redirect") === "redirect" && Boolean(store.meta(`signin_landed:${x.id}`));
+    const status = lapsed ? { ...seen, state: "expired" as const, detail: "Sign in again so agents can use it." } : seen;
     return { ...x, status: status?.lines ? { ...status, lines: undismissed(x.id, status.lines) } : status, offer: await x.auth.offers() };
   }));
 

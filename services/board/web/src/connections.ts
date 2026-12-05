@@ -149,6 +149,8 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
   // `fields`); one without fields that isn't set up has a setup flow to make its client first. State "none": this connection
   // signs in to nothing (Grafana with grafana_source: local), so only its health counts.
   const s = row.signIn;
+  // A device or QR sign-in is a setup of its own: never a banner, and no Reconnect route made up for it (the device dialog does it).
+  const noBanner = s?.mode === "device" || s?.mode === "qr";
   if (s && !s.configured) return s.fields?.length ? { status: "not_connected", reason: notConnectedReason(row.name, "Not connected yet."), connect: "Connect", ...connect("Connect", `/${s.id ?? row.name}/connect`, canConnect.signIn) } : { status: "not_configured", reason: notConnectedReason(row.name, s.detail ?? "Not set up yet.") };
   if (s?.state === "missing") return { status: "not_connected", reason: notConnectedReason(row.name, "Not connected yet."), connect: "Connect", ...connect("Connect", `/${s.id ?? row.name}/connect`, canConnect.signIn) };
   if (s?.state === "expired") return { status: "signed_out", reason: `Sign-in stopped working (since ${day(s.since)})${s.detail ? `: ${s.detail}` : "."}`, connect: "Reconnect", ...connect("Reconnect", `/${s.id ?? row.name}/connect`, canConnect.signIn) };
@@ -166,7 +168,13 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
   if (p.ok) return { status: "connected", reason: p.detail ? `Answering; it notes: ${p.detail}` : "Answering its health check.", ...(s?.state === "ok" ? again(s) : {}) };
   const detail = p.detail ?? (p.status ? `health check answered HTTP ${p.status}` : "health check failed");
   if (/not set|not configured|no token|missing/i.test(detail) && !/sign/i.test(detail)) return { status: "not_configured", reason: detail };
-  if (p.state === "missing" || p.state === "expired" || /sign.?in|unauthori[sz]ed|expired|401/i.test(detail)) return { status: "signed_out", reason: detail, ...(p.lastOkAt ? { connect: "Reconnect" as const, ...connect("Reconnect", `/${s?.id ?? row.name}/connect`, canConnect.signIn) } : {}) };
+  if (p.state === "missing" || p.state === "expired" || /sign.?in|unauthori[sz]ed|expired|401/i.test(detail)) {
+    // A probe that worked once and now fails as a sign-in is a lapse, but only a row with a browser sign-in gets its Reconnect:
+    // github_official's probe fails with GitHub's sign-in, which is the shared `github` one (s.id), never a made-up
+    // /github_official/connect; a row with no sign-in at all has nothing to reconnect.
+    const lapse = Boolean(p.lastOkAt) && !noBanner && Boolean(s);
+    return { status: "signed_out", reason: detail, ...(lapse ? { connect: "Reconnect" as const, ...connect("Reconnect", `/${s!.id ?? row.name}/connect`, canConnect.signIn) } : {}) };
+  }
   return { status: "error", reason: detail.replace(/^unreachable: /, "Unreachable: ") };
 }
 
