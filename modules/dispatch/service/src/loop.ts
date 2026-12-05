@@ -190,8 +190,9 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
   const noticed = new Set<string>();
   // A wake the kernel handed back (no computer free, the launcher unreachable).
   const deferred = backoff(DEFER);
-  // A pass's own sequence, so two ticks in one millisecond never share a fact version (its id).
-  let passes = 0;
+  // A pass's own sequence, so two ticks in one millisecond never share a fact version (its id), and when the last one was
+  // recorded: an idle tick writes a fact only every few minutes, so a quiet instance doesn't fill the fact log by ticking.
+  let passes = 0, lastPassAt = 0;
 
   /**
    * After a run of an agent's task ends, whoever asked hears what it needs: a task left blocked, with the run's reply as the reason;
@@ -575,12 +576,6 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
       if (claimed.length) await follow().catch((e: Error) => log("follow after claim failed", { err: e.message }));
       // The pass as a fact (work.ts `waiting.last_pass`): its duration, what it took and the startable wakes it left (another
       // starter on the task, an agent no dispatcher runs), so a stall can name a slow pass rather than read one as no pass.
-      // Sent without waiting: a slow kernel write must not hold the wakes this pass just leased.
-      const ended = now();
-      void kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
-        duration_ms: ended - began, claimed: claimed.length, startable_left: pass.left.length,
-        left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length },
-      } }).catch((e: Error) => log("dispatch pass not recorded", { err: e.message }));
       const tick = { agents: new Map<string, Agent>(), redirected: new Set<string>() };
       for (const w of claimed) {
         // A wake refused for a reason a recompile clears waits out its backoff: left alone, its lease runs out and it comes back.
@@ -608,6 +603,18 @@ export function createDispatch({ kernel, db, owner, log = () => {}, now = Date.n
           }
           await gone();
         });
+      }
+      // The whole pass as a fact (work.ts `waiting.last_pass`): from the tick's start through handling its wakes, its duration,
+      // what it claimed and the startable wakes it left (another starter on the task, an agent no dispatcher runs). Sent without
+      // waiting, so a slow kernel write never delays the next tick. A tick with work, or one at least every five minutes, writes:
+      // a tick every few seconds would otherwise fill the fact log's retention on an instance doing nothing.
+      const ended = now(), elapsed = ended - began;
+      if (claimed.length || pass.left.length || ended - lastPassAt >= 5 * 60_000) {
+        lastPassAt = ended;
+        void kernel.fact({ type: "dispatch.pass", subject: "dispatch", version: `${ended}.${++passes}`, at: new Date(ended).toISOString(), data: {
+          duration_ms: elapsed, claimed: claimed.length, startable_left: pass.left.length,
+          left: { "task-started": pass.left.filter((w) => w.reason === "task-started").length, undispatched: pass.left.filter((w) => w.reason === "undispatched").length },
+        } }).catch((e: Error) => log("dispatch pass not recorded", { err: e.message }));
       }
     },
   };

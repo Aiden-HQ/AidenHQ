@@ -305,7 +305,8 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       })();
       // The newest dispatch pass (dispatch's `dispatch.pass` fact): how long it took, how much it took, and the startable wakes
       // it left (another starter on the task: a task's later wakes; an agent no dispatcher runs).
-      const pass = one("SELECT at, data FROM facts WHERE type = 'dispatch.pass' ORDER BY at DESC, seq DESC LIMIT 1");
+      // Only the real dispatcher's: any module may declare a fact type, and the actor is the kernel's stamp of who wrote it.
+      const pass = one("SELECT at, data FROM facts WHERE type = 'dispatch.pass' AND actor = 'module:dispatch' ORDER BY at DESC, seq DESC LIMIT 1");
       const last_pass = pass ? { at: pass.at as string, ...(JSON.parse(pass.data) as Record<string, unknown>) } : null;
       const waiting = { count: got.length, oldest_at: got.length ? iso(oldest!.at) : null, oldest_cause: (oldest?.cause as string | undefined) ?? null, oldest_unheld_at: iso(oldestUnheld?.at), reasons, last_pass };
       const last_started_at = iso(rows("SELECT MAX(at) AS at FROM jobs WHERE state != 'admitted' AND pid > 0")[0]?.at);
