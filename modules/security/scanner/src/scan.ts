@@ -56,7 +56,7 @@ CREATE OR REPLACE VIEW src_security.findings AS
     AND d.at_severity IS NOT DISTINCT FROM f.severity AND d.at_fixed_version IS NOT DISTINCT FROM f.fixed_version
     AND d.at_fix_state IS NOT DISTINCT FROM f.fix_state AND d.at_present IS NOT DISTINCT FROM f.present
     AND (d.verdict <> 'not-affected' OR d.decided_at > now() - interval '30 days');
-COMMENT ON VIEW src_security.findings IS 'Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM''s OS packages, kernel, Docker, Node), image:<ref> (a running container image), repo:product, repo:instance, app:<name> (an app''s deployed source). tool grype = a known CVE/GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec''s App Auditor vibe audit of an app repo (no fixed_version). finding_id = stable short id (use it in task markers). present false = no longer found by a scan of that same target or settled when the target was retired; out_of_scope_reason names why the target left the scan batch (retired with no replacement, covered by a replacement, or gone from a replacement) and such a row is NOT resolved even though present false; present false with out_of_scope_reason null is resolved (resolved_at set, resolved_reason null for a clean scan, or the replacement when retired); a target absent from a pass keeps present = true with an ingest_run row saying its findings are unverified, unless it is a retired image target in a batch that listed every running and configured image (then its ingest_run row says retired: settled against the replacement scanned this pass, or, when nothing runs it and no configured image names it, with no replacement). first_seen / last_seen = when our scans first and last saw it. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch''s review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. kev = CISA lists it as exploited in the wild (true, else null; kev_added = the date CISA added it); epss = FIRST''s probability (0 to 1) it is exploited in the next 30 days and epss_percentile its rank among all CVEs (both refresh daily; an epss of 0.1 or more is high). Both come from grype''s database; null on app-auditor rows. Changes (severity, fix, present, kev, out_of_scope_reason): src_security.changes.';
+COMMENT ON VIEW src_security.findings IS 'Vulnerabilities in what we run, one row per (target, package, version, vuln_id). target: host (the VM''s OS packages, kernel, Docker, Node), image:<ref> (a running container image), repo:product, repo:instance, app:<name> (an app''s deployed source). tool grype = a known CVE/GHSA matched against the inventory (severity critical|high|medium|low|negligible|unknown; fixed_version and fix_state fixed|not-fixed|wont-fix|unknown); tool app-auditor = AppSec''s App Auditor vibe audit of an app repo (no fixed_version). finding_id = stable short id (use it in task markers). present false = no longer found by a scan of that same target or settled when the target was retired; out_of_scope_reason names why the target left the scan batch (retired with no replacement, covered by a replacement, gone from a replacement, or product: a product target this install does not scan, since its fixes arrive by upgrading) and such a row is NOT resolved even though present false; present false with out_of_scope_reason null is resolved (resolved_at set, resolved_reason null for a clean scan, or the replacement when retired); a target absent from a pass keeps present = true with an ingest_run row saying its findings are unverified, unless it is a retired image target in a batch that listed every running and configured image (then its ingest_run row says retired: settled against the replacement scanned this pass, or, when nothing runs it and no configured image names it, with no replacement). first_seen / last_seen = when our scans first and last saw it. verdict (confirmed|not-affected, with verdict_reason, verdict_by, verdict_at) = Security Watch''s review of this finding as it stands now; null = not reviewed, or the finding changed since, or a not-affected verdict is over 30 days old. kev = CISA lists it as exploited in the wild (true, else null; kev_added = the date CISA added it); epss = FIRST''s probability (0 to 1) it is exploited in the next 30 days and epss_percentile its rank among all CVEs (both refresh daily; an epss of 0.1 or more is high). Both come from grype''s database; null on app-auditor rows. Changes (severity, fix, present, kev, out_of_scope_reason): src_security.changes.';
 CREATE OR REPLACE VIEW src_security.changes AS
   SELECT seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false AS baseline FROM src_security.change;
 COMMENT ON VIEW src_security.changes IS 'Finding changes after first sight: field severity, fixed_version, fix_state, kev, present (false = no longer present, true = back) or out_of_scope_reason (set = the target left the scan batch; consult present: a row with out_of_scope_reason is not resolved). scope = the target; entity_id = target/package/version/vuln_id.';
@@ -167,7 +167,7 @@ const RETIRED_TARGETS: Readonly<Record<string, string>> = {
 
 export interface Batch {
   finishedAt: Date | null; // null: no batch yet
-  targets: { target: string; file?: string; error?: string; commit?: string }[]; // commit: the checkout's git HEAD
+  targets: { target: string; file?: string; error?: string; commit?: string; outOfScope?: string }[]; // commit: the checkout's git HEAD; outOfScope: why the writer deliberately left it unscanned
   // True only for a batch whose writer listed every configured image as well as every running one: absence proves an image retired only then.
   imagesComplete?: boolean;
   // Its SBOM files' paths are valid only while this is open (readSbomBatch pins one generation); the pass closes it.
@@ -176,8 +176,8 @@ export interface Batch {
 
 export function parseTargets(text: string, dir: string, path = (f: string) => join(dir, f)): Batch["targets"] {
   return text.split("\n").filter(Boolean).map((line) => {
-    const [target = "", f = "", error = "", commit = ""] = line.split("\t");
-    return { target, ...(f && f !== "-" ? { file: path(f) } : {}), ...(error ? { error } : {}), ...(commit ? { commit } : {}) };
+    const [target = "", f = "", error = "", commit = "", outOfScope = ""] = line.split("\t");
+    return { target, ...(f && f !== "-" ? { file: path(f) } : {}), ...(error ? { error } : {}), ...(commit ? { commit } : {}), ...(outOfScope ? { outOfScope } : {}) };
   }).filter((t) => t.target);
 }
 
@@ -300,7 +300,7 @@ function mergeRow(a: Row, b: Row): Row {
  * the row written after them, so a target never reads as retired with findings still present; a failure rolls both back and the next pass retries.
  * The change log gets the present -> false entry the shared upsert would have written.
  */
-async function retireTarget(store: SourceStore, target: string, replacement: string | null, rows: Row[], now: Date): Promise<number> {
+async function retireTarget(store: SourceStore, target: string, replacement: string | null, rows: Row[], now: Date, retiredBecause = NO_REPLACEMENT_REASON): Promise<number> {
   const carried = new Set(rows.map((r) => `${r.package}|${r.version}|${r.vuln_id}`));
   const c = await store.pool.connect();
   try {
@@ -309,7 +309,7 @@ async function retireTarget(store: SourceStore, target: string, replacement: str
     const found = cur.rows as { package: string; version: string; vuln_id: string; url: string | null }[];
     for (const r of found) {
       const reason = replacement == null
-        ? NO_REPLACEMENT_REASON
+        ? retiredBecause
         : carried.has(`${r.package}|${r.version}|${r.vuln_id}`)
           ? `covered by replacement ${replacement}: it was scanned in this pass and reports the same package, version and vulnerability`
           : `gone: replacement ${replacement} was scanned in this pass and does not report it`;
@@ -371,6 +371,12 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   let written = 0;
   for (const [target, members] of groups) {
     if (now() - start > (d.deadlineMs ?? 50 * 60_000)) break;
+    // A target the writer left out of scope on purpose: its present findings retire with that reason, and nothing is scanned.
+    const outOfScope = members.find((t) => t.outOfScope)?.outOfScope;
+    if (outOfScope) {
+      written += await retireTarget(store, target, null, [], new Date(now()), outOfScope);
+      continue;
+    }
     try {
       written += await store.run("security", target, async () => {
         const byKey = new Map<string, Row>();

@@ -18,6 +18,14 @@ const MAX_DEPTH = 25;
 
 type Issue = { id: string; parentId?: string | null; description?: unknown; createdByAgentId?: string | null; assigneeAgentId?: string | null };
 
+/** Whether security work may push and open PRs on `repo`: its Maintainer entry's `security_prs`, else whether it is in an agents org. The security scan's scope (compile's config/security-scope.json) uses the same rule. */
+export function takesSecurityPrs(repo: string, listed: Record<string, boolean>, agentsOrgs: string[]): boolean {
+  const key = repoKey(repo);
+  if (!key) return false;
+  const entry = Object.entries(listed).find(([r]) => repoKey(r) === key);
+  return entry ? entry[1] === true : agentsOrgs.some((org) => key.startsWith(`${org.toLowerCase()}/`));
+}
+
 export function createSecurityPrs(o: {
   /** A task as the control plane reads it: undefined when it is gone (404); a failed read throws. */
   issue: (id: string) => Promise<Issue | undefined>;
@@ -26,12 +34,7 @@ export function createSecurityPrs(o: {
   listed: () => Record<string, boolean>;
   agentsOrgs: () => string[];
 }) {
-  const open = (repo: string) => {
-    const key = repoKey(repo);
-    if (!key) return false;
-    const entry = Object.entries(o.listed()).find(([r]) => repoKey(r) === key);
-    return entry ? entry[1] === true : o.agentsOrgs().some((org) => key.startsWith(`${org.toLowerCase()}/`));
-  };
+  const open = (repo: string) => takesSecurityPrs(repo, o.listed(), o.agentsOrgs());
   /** Whether the task, or a task above it, was created by or is held by the security agent. */
   async function security(task: string): Promise<boolean> {
     const agents = o.agents();

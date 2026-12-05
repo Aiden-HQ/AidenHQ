@@ -1064,7 +1064,7 @@ setupInputs() {
 }
 
 # The generated files: the staged copy must be exactly what the real compile wrote.
-GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json local-builds.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
+GENERATED=(paperclip.yaml apps.modules.yaml modules.json computers.json security-scope.json local-builds.json gateway.json jobcaps.json kernel/connections.json kernel/writes.json engines.json providers.json gate.json cloudflared.yml module-data.json Caddyfile module-door)
 sameAsStaged() {
   local f
   cmp -s compose.modules.next.yaml compose.modules.yaml || { echo "compose.modules.yaml differs from the validated one" >&2; return 1; }

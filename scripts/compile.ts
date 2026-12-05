@@ -159,6 +159,7 @@ writeFileSync(composeOut, dump(compose));
 writeFileSync(join(cfgOut, "modules.json"), JSON.stringify(out.catalog, null, 2) + "\n");
 syncFaces(join(cfgOut, "faces"), out.faces);
 writeFileSync(join(cfgOut, "computers.json"), JSON.stringify({ ...computers, ...hostDirs(repo) }, null, 2) + "\n");
+writeFileSync(join(cfgOut, "security-scope.json"), JSON.stringify(out.securityScope, null, 2) + "\n");
 writeFileSync(join(cfgOut, "local-builds.json"), JSON.stringify(out.localBuilds, null, 2) + "\n");
 writeFileSync(join(cfgOut, "gateway.json"), JSON.stringify(out.gateway, null, 2) + "\n");
 writeFileSync(join(cfgOut, "jobcaps.json"), JSON.stringify(out.jobcaps, null, 2) + "\n");
