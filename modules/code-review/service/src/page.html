@@ -513,7 +513,7 @@
     standard: "Everything the other rules don't catch.",
     sensitive: "Sensitive paths (auth, CI, Docker, lockfiles, config, migrations…), outsiders, big changes and critical repos. The strongest review.",
   };
-  const PRESET_HELP = { light: "The least spend: one cheap review per PR, two strong ones only on sensitive PRs.", standard: "One cheap review on small PRs, a cheap review plus one push review on most, two strong reviewers on sensitive ones.", thorough: "Stronger reviewers in every tier and more push reviews." };
+  const PRESET_HELP = { light: "The least spend: one cheap review per PR, two strong ones only on sensitive PRs.", standard: "One cheap review on small PRs, a cheap review plus one push review on most, one strong review on sensitive ones.", thorough: "Stronger reviewers in every tier and more push reviews." };
   const CLASS_HELP = { critical: "With the default rules every PR is sensitive.", standard: "The rules decide by what the PR changes.", sandbox: "With the default rules every PR is trivial, unless it touches a sensitive path or comes from an outsider." };
   // Each condition a rule can hold: its words, its kind of value, and its help.
   const COND = {

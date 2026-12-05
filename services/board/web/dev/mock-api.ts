@@ -659,7 +659,7 @@ const FLASH = "~deepseek/deepseek-flash-latest", SOL = "openai/gpt-6.2-sol", SON
 const NO = { on_open: [], on_push: [], push_rounds: 0 };
 const PRESETS = {
   light: { skip: NO, trivial: { on_open: [M("codex", FLASH, "low")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, sensitive: { on_open: [M("codex-native", SOL, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 } },
-  standard: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, sensitive: { on_open: [M("codex-native", SOL, "medium"), M("claude-code", SONNET, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 } },
+  standard: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, sensitive: { on_open: [M("codex-native", SOL, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 } },
   thorough: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, standard: { on_open: [M("codex-native", SOL, "medium"), M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 }, sensitive: { on_open: [M("codex-native", SOL, "high"), M("claude-code", SONNET, "high")], on_push: [M("codex-native", SOL, "medium")], push_rounds: 3 } },
 };
 const DEFAULT_RULES = [

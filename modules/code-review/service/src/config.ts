@@ -61,7 +61,7 @@ export const PRESETS = {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
     standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", SOL, "medium"), m("claude-code", "anthropic/claude-sonnet-5.5", "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
+    sensitive: { on_open: [m("codex-native", SOL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,

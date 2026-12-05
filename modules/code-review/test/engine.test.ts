@@ -690,14 +690,14 @@ test("risk tiers: each head runs its tier's reviewers; a pending head waits; a t
   assert.deepEqual([codes(w.engine.verdict(REPO, 2, sha("3"))), tierOf(sha("3")).state], [["not_started"], "pending"]);
   w.later(AGAIN_MS); await w.tick();
   assert.equal(tierOf(sha("3")).tier, "sensitive");
-  assert.deepEqual(w.started.slice(1).map((s) => [label(s), s.incremental_from]), [["codex-native/medium", null], ["claude-code/medium", null]], "both sensitive opening reviewers read the whole PR");
+  assert.deepEqual(w.started.slice(1).map((s) => [label(s), s.incremental_from]), [["codex-native/medium", null]], "the sensitive opening review reads the whole PR");
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["running"]);
-  w.finish(1, NONE); w.finish(2, NONE); await w.tick();
+  w.finish(1, NONE); await w.tick();
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("3")).verdict, w.engine.evidence(REPO, 2, sha("3")).kind], ["pass", "completed"]);
   // Trimmed back to trivial: its opening reviewer already reviewed the PR and trivial has no push review, so nothing runs again.
   w.snaps.files.delete(2);
   w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
-  assert.equal(w.started.length, 3);
+  assert.equal(w.started.length, 2);
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("4")).tier.tier, w.engine.verdict(REPO, 2, sha("4")).verdict], ["trivial", "pass"]);
 
   // A repo whose rules send small PRs to skip: nothing runs, and the verdict passes needing no review.
