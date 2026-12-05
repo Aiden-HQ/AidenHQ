@@ -166,7 +166,7 @@ export function connectionStatus(row: ConnectionRow, canConnect: { signIn: boole
   if (p.ok) return { status: "connected", reason: p.detail ? `Answering; it notes: ${p.detail}` : "Answering its health check.", ...(s?.state === "ok" ? again(s) : {}) };
   const detail = p.detail ?? (p.status ? `health check answered HTTP ${p.status}` : "health check failed");
   if (/not set|not configured|no token|missing/i.test(detail) && !/sign/i.test(detail)) return { status: "not_configured", reason: detail };
-  if (p.state === "missing" || p.state === "expired" || /sign.?in|unauthori[sz]ed|expired|401/i.test(detail)) return { status: "signed_out", reason: detail };
+  if (p.state === "missing" || p.state === "expired" || /sign.?in|unauthori[sz]ed|expired|401/i.test(detail)) return { status: "signed_out", reason: detail, ...(p.lastOkAt ? { connect: "Reconnect" as const, ...connect("Reconnect", `/${s?.id ?? row.name}/connect`, canConnect.signIn) } : {}) };
   return { status: "error", reason: detail.replace(/^unreachable: /, "Unreachable: ") };
 }
 
@@ -182,12 +182,12 @@ export const needsAttention = (d: ConnectionsData, can: { signIn: boolean }) =>
   d.connections.some((r) => ["signed_out", "error"].includes(connectionStatus(r, can).status)) || d.sources.some((s) => sourceStatus(s).status === "error");
 
 /**
- * What the board's banner asks to connect: each enabled connection whose browser sign-in is owed (the verdict's `connect`: never
- * connected, or worked and stopped), by the same rule Settings > Connections uses. A device or QR sign-in (Telegram, WhatsApp
- * accounts) is a setup of its own, not a banner.
+ * What the board's banner asks to reconnect: each connection that worked and stopped (the verdict's `connect` is Reconnect), by the
+ * same rule Settings > Connections uses. A never-connected connection is not a lapse and stays off the banner. A device or QR
+ * sign-in (Telegram, WhatsApp accounts) is a setup of its own, not a banner.
  */
 export function connectRows(d: ConnectionsData, can: { signIn: boolean }): { row: ConnectionRow; verdict: Verdict }[] {
-  return d.connections.map((row) => ({ row, verdict: connectionStatus(row, can) })).filter((x) => x.verdict.connect && x.row.signIn?.mode !== "device" && x.row.signIn?.mode !== "qr");
+  return d.connections.map((row) => ({ row, verdict: connectionStatus(row, can) })).filter((x) => x.verdict.connect === "Reconnect" && x.row.signIn?.mode !== "device" && x.row.signIn?.mode !== "qr");
 }
 
 /**

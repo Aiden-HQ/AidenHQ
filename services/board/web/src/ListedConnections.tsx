@@ -34,8 +34,8 @@ export const wordOf = (c: ListedConnection, s: SignInState | undefined): { tone:
   return { tone: "idle", word: "Checking" };
 };
 export const connectable = (c: ListedConnection, s: SignInState | undefined) => ({ id: c.name, label: c.label || displayName(c.name), signIn: s ? { state: s.state, offer: Boolean(s.offer) } : { state: "missing", offer: false }, connect: `/connections/${c.name}/connect` });
-/** The connections added from a form whose sign-in is owed (never done, or stopped, as the kernel reports it): the board's banner asks to connect them. */
-export const unconnectedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && ["missing", "expired"].includes(d.signIns[c.name]?.state ?? ""));
+/** The form-added connections whose sign-in worked and stopped (expired, as the kernel reports it): the board's banner asks to reconnect them. Never connected is not a lapse. */
+export const lapsedListed = (d: ListedView) => d.connections.filter((c) => c.origin === "form" && c.auth.mode === "oauth" && d.signIns[c.name]?.state === "expired");
 export const toolWords = (c: ListedConnection) => {
   const on = c.tools.filter((t) => t.on).length;
   return c.kind === "http" ? "Web API" : on ? `${on} tool${on === 1 ? "" : "s"} on` : "No tools on";

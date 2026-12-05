@@ -24,12 +24,12 @@ and type, grids that add columns, never a narrow column in the middle of a big s
 
 - **Top bar** (`TopNav`): Home (the Needs-you count) · Tasks · Apps · Team (a live dot while agents work) · Insight (today's
   spend, small), then Search ⌘K, **Ask Aiden** ⌘J and Settings. Brief and help live on their keys (`b`, `?`) and in ⌘K.
-  No sidebar frame (owner rule). There is no dot on the gear: an enabled connection whose sign-in is owed (never done, or worked
-  and stopped) is the **connect banner** (`ReconnectBanner.tsx`, above every page): "Lightdash isn't connected yet. Agents can't use
-  it until you connect it." with Connect, "Glean needs reconnecting" with Reconnect, and "Glean and Lightdash need connecting" with
-  one button to Settings > Connections (a single one has its own Connect). Device and QR sign-ins and optional extra access are not
-  banners, and names a connection by its short name ("Slack", never its `slack_live` tile title): the same short name twice is
-  printed once. It reads the Connections page's rule (`connections.ts` `connect`).
+  No sidebar frame (owner rule). There is no dot on the gear: a connection that worked and stopped (expired or failing) is the
+  **reconnect banner** (`ReconnectBanner.tsx`, above every page): "Glean needs reconnecting" with Reconnect, and "Glean and
+  Lightdash need reconnecting" with one button to Settings > Connections (a single one has its own Reconnect). It names a
+  connection by its short name ("Slack", never its `slack_live` tile title), the same short name printed once. A connection
+  never connected is not a banner: it shows as "Not connected" on Connections and Setup, where the owner chooses to add it. Device
+  and QR sign-ins and optional extra access are not banners either. It reads the Connections page's rule (`connections.ts` `connect`).
 - **A section of several pages lists them on its left** (`SubNav`): Tasks is Tasks, Scheduled and Sessions (only with the
   sessions module, [sessions.md](sessions.md)); Team is Teammates, All agents, Modules, Library, then the modules' pages; Insight is Costs,
   Flow, Decisions; Apps lists its pinned app panels when there are some. A teammate's own page has no list.

@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ListedDialog, toolWords, wordOf } from "../../web/src/ListedConnections";
+import { ListedDialog, lapsedListed, toolWords, wordOf } from "../../web/src/ListedConnections";
 import type { ListedConnection } from "../../src/listed-connections";
 import { stubGlobal, unstubAllGlobals } from "../stubs";
 
@@ -106,5 +106,18 @@ describe("a signed-in form connection with no tools", () => {
     await flush();
     const saved = sent.find((s) => s.path === "/api/connections/save")!;
     expect(saved.body).toMatchObject({ name: "aianalytics", revision: 3, grants: { a1: { access: "read" } }, tools: [{ name: "whoami", class: "read", on: false }] });
+  });
+});
+
+describe("a form connection's banner selection", () => {
+  const view = (states: Record<string, string>) => ({
+    ready: true,
+    agents: [],
+    connections: [connection({ name: "expired" }), connection({ name: "never" }), connection({ name: "key", auth: { mode: "header" } })],
+    signIns: Object.fromEntries(Object.entries(states).map(([n, state]) => [n, { state, configured: true, since: "2026-12-05T00:00:00.000Z" }])),
+  });
+  it("banners an expired sign-in, never one that was never done or needs no sign-in", () => {
+    expect(lapsedListed(view({ expired: "expired", never: "missing", key: "missing" }) as never).map((c) => c.name)).toEqual(["expired"]);
+    expect(lapsedListed(view({ expired: "missing", never: "missing" }) as never)).toEqual([]);
   });
 });
