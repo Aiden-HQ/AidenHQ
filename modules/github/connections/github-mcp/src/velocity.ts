@@ -559,19 +559,30 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const s = states.get(r.full)!;
     if ((s.walkRev ?? 0) < WALK_REV) continue; // the one-time reopen above already owns this place
     const name = r.full.toLowerCase();
-    const prReset = !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length && !s.prs.empty && !prsHaveRows.has(name) && (s.prs.reopens ?? 0) < MAX_REOPENS;
+    // An `empty` proof needs a verdict that actually read the window behind it. The walk that stamped wallet-playground's predates `prs_read`
+    // and wrote `empty` for a page GitHub answered with no connection; and a retry of one unread PR records `refused: ...` without reading the
+    // window at all. Only "empty" (the window read whole, none in it) or "rows" (it landed some) proves it; anything else is reopened.
+    const prProven = !!s.prs?.empty && /^(empty|rows):/.test(s.reads?.prs ?? "");
+    const prReset = !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length && !prProven && !prsHaveRows.has(name) && (s.prs.reopens ?? 0) < MAX_REOPENS;
     if (prReset && now - Date.parse(s.prs!.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY) {
       s.prs!.reopens = (s.prs!.reopens ?? 0) + 1;
       s.prs!.auditAt = iso(now);
+      // An unproven `empty` goes with the reopen: the read that follows earns its own verdict, and a replay that stops mid-window can't leave
+      // the old proof standing in place of one it never checked.
+      if (!prProven) delete s.prs!.empty;
       (s.prs!.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true };
     }
-    const commitReset = baselined(s) && !!s.commits?.through && !s.commits.empty && !s.commits.unread?.["page:start"] && !commitsHaveRows.has(name) && (s.commits.reopens ?? 0) < MAX_REOPENS;
+    // The commit window's `empty` needs the same proof behind it: an unrecorded or refused one came from the walk that read a missing history
+    // connection as the end of the window (bor-ghsa), or from a retry that never read the window.
+    const commitsProven = !!s.commits?.empty && /^(empty|rows):/.test(s.reads?.commits ?? "");
+    const commitReset = baselined(s) && !!s.commits?.through && !commitsProven && !s.commits.unread?.["page:start"] && !commitsHaveRows.has(name) && (s.commits.reopens ?? 0) < MAX_REOPENS;
     if (commitReset && now - Date.parse(s.commits!.auditAt ?? "1970-01-01T00:00:00Z") >= REOPEN_EVERY) {
       // The reopen is counted where it is spent (the read that consumes the hole), not here: counting both places spent a bounded reopen twice
       // and, worse, left `reopens` frozen at 1 whenever the hole it queued was refused again, so the window was retried every six hours forever.
       s.commits!.auditAt = iso(now);
       s.commits!.began ??= s.commits!.pushed ?? iso(now);
       s.commits!.holeSince = s.commits!.through;
+      if (!commitsProven) delete s.commits!.empty; // an unrecorded proof goes with the reopen; this read records its own
       (s.commits!.unread ??= {})["page:start"] = { at: iso(now - UNREAD_LATER), error: "the baseline completed empty; the window is read again", tries: UNREAD_TRIES + 1 };
     }
   }

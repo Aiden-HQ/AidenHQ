@@ -319,8 +319,10 @@ it("velocity: a window whose only PRs are older than it is empty, not refused", 
 
 it("velocity: a retried PR that lands updates the read verdict from refused to rows", async () => {
   const { store, tables, scopes } = fake();
-  // A baselined repo recorded PR 69 unread with a refused verdict; its retry succeeds on a later pass with no page replay due. The coverage
-  // row must stop reporting a refusal once the row landed, or it would read as failing forever.
+  // A baselined repo that already has PR rows recorded PR 69 unread with a refused verdict; its retry succeeds on a later pass with no page
+  // replay due. The coverage row must stop reporting a refusal once the row landed, or it would read as failing forever. (The other row keeps
+  // this out of the false-empty reopen, which is its own case below.)
+  tables.set("pr_stat", new Map([["o/a/5", { repo: "o/a", pr_number: 5 }]]));
   const t1 = new Date(NOW - 10 * 60_000).toISOString();
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
     rev: 3, walkRev: 1, reads: { prs: "refused: Resource not accessible by integration" },
@@ -2753,7 +2755,10 @@ it("velocity: a PR whose own read the early walk is refused leaves the pass fini
   // coverage. The owed walk now runs first, so its retry must behave the same instead of cutting every pass the refusal persists.
   const t1 = new Date(NOW - 7 * 3_600_000).toISOString();
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
-    rev: 3, walkRev: 1, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z",
+    // The empty proof carries the verdict this walk recorded with it: an unrecorded one is reopened (see the unproven-empty test), which would
+    // make this about the reopen rather than the retry.
+    rev: 3, walkRev: 1, reads: { prs: "empty: the window was read whole with a real connection, no PRs in it" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", empty: "2026-11-21T08:00:00Z",
       unread: { 300: { at: t1, error: "Resource not accessible by integration", tries: 4, history: false } } },
     commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
     x: { from: "2025-11-22T00:00:00Z", done: true },
@@ -2944,4 +2949,84 @@ it("velocity: an overlap read after a bounded exit does not claim the refused wi
   expect(s.commits.empty).toBeUndefined(); // the window was never read from its start
   expect(s.reads.commits).not.toContain("empty");
   expect(s.reads.commits).toContain("refused");
+});
+
+it("velocity: a PR baseline with an empty proof but no recorded verdict is reopened, not trusted", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground's live shape: the pre-verdict walk stamped `prs.done` AND `empty` off a page GitHub answered with no pullRequests
+  // connection, so 0 rows sit behind it and `prs_read` was never written. A place like this was skipped by `prReset` (which trusted `empty`)
+  // on every pass while its neighbour bpn-api was rewritten each time. It must be reopened, and the replay's own read must land its PRs.
+  const spent = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z"), pr(70, "2026-11-04T14:32:50Z")] }) });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true }); // the replay read the window for real
+  expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+  expect(s.reads.prs).toContain("rows"); // this read recorded its own verdict
+  expect(s.prs.empty).toBeUndefined(); // and the unproven proof is gone
+  expect(s.prs.reopens).toBe(1); // counted, so the reopen stays bounded
+  expect(pass).toMatchObject({ finished: true });
+});
+
+it("velocity: a PR baseline whose own empty-read replay lands nothing keeps the empty verdict and is not reopened again", async () => {
+  const { store, scopes } = fake();
+  // The other half of the same guard: once a reopened read covers the window from its start and records "empty", the proof is real, so the place
+  // is never reopened again. This is what keeps a genuinely empty repo from being re-read on every 12h tick forever.
+  const spent = new Date(NOW - 30 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1,
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", empty: "2026-11-21T08:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [] }) });
+  let reads = 0;
+  const base = g.gh.request;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (body?.query?.includes("pullRequests(first:")) reads++;
+    return base(org, method, path, body, o);
+  };
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW });
+  let s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.reads.prs).toContain("empty");
+  expect(s.prs.empty).toBeTruthy(); // this read proved it
+  expect(s.prs.reopens).toBe(1);
+  // A day and a half of 12h ticks later it is still not reopened: the recorded proof stands.
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW + 36 * 3_600_000 });
+  s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens).toBe(1);
+  expect(s.prs.empty).toBeTruthy();
+});
+
+it("velocity: a refused verdict on a false-empty PR baseline is not proof, so the window is still reopened", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground's shape after a retry: the false `empty` is still there, and the last thing recorded was a `refused:` verdict from one
+  // unread PR's retry — which never read the window. A refusal is not proof of an empty window, so the reopen must still queue and its read
+  // must land the missing PRs.
+  const spent = new Date(NOW - 30 * 3_600_000).toISOString();
+  const t1 = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, walkRev: 1, reads: { prs: "refused: GitHub GraphQL answered 502" },
+    prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T08:00:00Z", empty: "2026-11-21T08:00:00Z",
+      unread: { 300: { at: t1, error: "GitHub GraphQL answered 502", tries: 4, history: false } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z", began: "2025-11-22T00:00:00Z" },
+    releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] }), queue: { 300: pr(300, "2026-11-21T09:00:00Z") } });
+  const pass: any = {};
+  await syncVelocity(store, g.gh, "o", { coverage: ["o/a"], now: NOW, pass });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true }); // the window was read for real
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.reopens).toBe(1);
+  expect(s.reads.prs).toContain("rows");
 });
