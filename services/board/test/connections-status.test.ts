@@ -95,30 +95,27 @@ describe("the Google reconnect line", () => {
 
 describe("the reconnect banner's rule", () => {
   const rows = (...r: ConnectionRow[]) => connectRows({ compiled: true, connections: r, sources: [], sourcesError: false }, can).map((x) => x.row.name);
-  it("asks for a sign-in that is owed: never done or stopped, not one that works or needs none", () => {
-    expect(rows(row("glean", { state: "expired", configured: true, since }), row("jira", { state: "missing", configured: true, since }), row("slack", { state: "ok", configured: true, since }), row("grafana", { state: "none", configured: true, since }))).toEqual(["glean", "jira"]);
+  it("banners only one that worked and stopped: never connected is not a lapse", () => {
+    expect(rows(row("glean", { state: "expired", configured: true, since }), row("jira", { state: "missing", configured: true, since }), row("slack", { state: "ok", configured: true, since }), row("grafana", { state: "none", configured: true, since }))).toEqual(["glean"]);
+    expect(rows(row("glean", { state: "missing", configured: true, since }))).toEqual([]);
     expect(rows(row("glean", { state: "missing", configured: false, since }))).toEqual([]);
     expect(rows(row("whatsapp", { state: "missing", configured: true, since, mode: "qr" }))).toEqual([]);
+    expect(rows(row("telegram", { state: "expired", configured: true, since, mode: "device" }))).toEqual([]);
   });
-  it("says Connect for one never connected and Reconnect for one that stopped", () => {
+  it("says Connect on the tile for one never connected, but Reconnect for one that stopped", () => {
     expect(connectionStatus(row("jira", { state: "missing", configured: true, since }), can).connect).toBe("Connect");
     expect(connectionStatus(row("jira", { state: "expired", configured: true, since }), can).connect).toBe("Reconnect");
   });
   it("a connected sign-in carries Reconnect as its action, Change access where the service offers scopes, never a banner prompt", () => {
     const ok = { ...row("lightdash", { state: "ok", configured: true, since }), probe: { ok: true, checkedAt: since } };
-    // Connected: the entry point on its tile and page is Reconnect (or Change access), and `connect` stays unset so no banner.
     expect(connectionStatus(ok, can)).toMatchObject({ status: "connected", action: { label: "Reconnect", href: "/lightdash/connect" } });
     expect(connectionStatus(ok, can).connect).toBeUndefined();
     expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, offer: true } }, can)).toMatchObject({ status: "connected", action: { label: "Change access", href: "/lightdash/connect" } });
-    // An expired sign-in keeps Reconnect; one that can't connect from here still has no action.
     expect(connectionStatus(row("lightdash", { state: "expired", configured: true, since }), can).action).toEqual({ label: "Reconnect", href: "/lightdash/connect" });
     expect(connectionStatus(ok, { signIn: false }).action).toBeUndefined();
-    // Never connected is a Connect with its banner prompt, not Reconnect.
     expect(connectionStatus(row("lightdash", { state: "missing", configured: true, since }), can)).toMatchObject({ status: "not_connected", action: { label: "Connect" }, connect: "Connect" });
-    // A device or QR sign-in keeps today's behaviour: no Reconnect control on its tile or page.
     expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "device" } }, can).action).toBeUndefined();
     expect(connectionStatus({ ...ok, signIn: { ...ok.signIn!, mode: "qr", offer: true } }, can).action).toBeUndefined();
-    // Its reason still says it answers its health check: the action is added, nothing else changes.
     expect(connectionStatus(ok, can).reason).toBe("Answering its health check.");
   });
   it("connectRows still returns nothing for a connected sign-in: its Reconnect is not a banner", () => {
@@ -126,9 +123,43 @@ describe("the reconnect banner's rule", () => {
     expect(connectionStatus(ok, can).action).toEqual({ label: "Change access", href: "/lightdash/connect" });
     expect(connectRows({ compiled: true, connections: [ok], sources: [], sourcesError: false }, can)).toEqual([]);
   });
-  it("asks for Google with no account or a stopped one, never for extra access", () => {
+  it("never makes up a route for a probe failure on a row with no sign-in of its own (github_official shares GitHub's)", () => {
+    const shared = (signIn: SignIn | null) => ({ ...row("github_official", signIn), module: "github", probe: { ok: false, state: "expired", detail: "Sign-in expired", checkedAt: since, lastOkAt: since } });
+    const none = connectionStatus(shared(null), can);
+    expect(none).toMatchObject({ status: "signed_out" });
+    expect(none.connect).toBeUndefined();
+    expect(none.action).toBeUndefined();
+    expect(rows(shared(null))).toEqual([]);
+    // With GitHub's device sign-in, the device exclusion holds: no banner and no action, never /github_official/connect.
+    const github = connectionStatus(shared({ id: "github", state: "ok", configured: true, since, mode: "device" }), can);
+    expect(github.connect).toBeUndefined();
+    expect(github.action).toBeUndefined();
+    expect(rows(shared({ id: "github", state: "ok", configured: true, since, mode: "device" }))).toEqual([]);
+    // A redirect sign-in shared by a module's connections reconnects through the sign-in's own route.
+    const sharedRedirect = shared({ id: "github", state: "ok", configured: true, since });
+    expect(connectionStatus(sharedRedirect, can)).toMatchObject({ status: "signed_out", connect: "Reconnect", action: { label: "Reconnect", href: "/github/connect" } });
+  });
+  it("never asks a sign-in to nothing (local Grafana's Viewer token) to reconnect: its refused token is fixed where it lives", () => {
+    const local = { ...row("grafana", { state: "none", configured: true, since }), probe: { ok: false, status: 401, detail: "health check answered HTTP 401", checkedAt: since, lastOkAt: since } };
+    const v = connectionStatus(local, can);
+    expect(v).toMatchObject({ status: "signed_out" });
+    expect(v.connect).toBeUndefined();
+    expect(v.action).toBeUndefined();
+    expect(rows(local)).toEqual([]);
+  });
+  it("banners a probe that failed as a sign-in only when it worked before", () => {
+    const probe = (lastOkAt?: string) => ({ ...row("lightdash", { state: "ok", configured: true, since }), probe: { ok: false, state: "expired", detail: "sign-in expired", checkedAt: since, lastOkAt } });
+    const worked = connectionStatus(probe("2026-01-01T00:00:00.000Z"), can);
+    expect(worked).toMatchObject({ status: "signed_out", connect: "Reconnect" });
+    expect(connectRows({ compiled: true, connections: [probe("2026-01-01T00:00:00.000Z")], sources: [], sourcesError: false }, can).map((x) => x.row.name)).toEqual(["lightdash"]);
+    const never = connectionStatus(probe(), can);
+    expect(never).toMatchObject({ status: "signed_out" });
+    expect(never.connect).toBeUndefined();
+    expect(connectRows({ compiled: true, connections: [probe()], sources: [], sourcesError: false }, can)).toEqual([]);
+  });
+  it("asks Google to reconnect for a stopped account, never for no account or extra access", () => {
     const google = (accounts: { email: string; primary: boolean; state: string; since: string }[]) => ({ ...row("google_workspace", null), google: { accounts, client: true } });
-    expect(rows(google([]))).toEqual(["google_workspace"]);
+    expect(rows(google([]))).toEqual([]);
     expect(rows(google([{ email: "a@x.test", primary: true, state: "ok", since }]))).toEqual([]);
     expect(rows(google([{ email: "a@x.test", primary: true, state: "expired", since }]))).toEqual(["google_workspace"]);
   });
