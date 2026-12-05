@@ -13,7 +13,7 @@ Nothing to connect.
 
 The `paperclip_tasks` connection (22 read, 23 write).
 
-- Read: `task_current`, `task_get`, `task_search`, `task_list`, `task_team`, `task_comments`, `task_files`,
+- Read: `task_current`, `task_get`, `task_search`, `task_list`, `task_team`, `task_comments`, `task_files`, `task_file_read`,
   `task_approvals`, `fleet_status`, `fleet_costs`, `fleet_catalog`, `handbook_read`, `advisor_ask`, `fanout_map`,
   `memory_note` and more.
 - Reads keep a run's prompt small. `task_get`, `task_comments`, `fleet_status` (and the Fleet Steward's `fleet_generation_status`)
