@@ -591,6 +591,11 @@ export function createAccess(o: {
     const slot = read && background && caller !== "feed";
     if (slot && p.reading >= READ_SLOTS) await new Promise<void>((go) => p.readQueue.push(go));
     else if (slot) p.reading++;
+    // The token above was taken before the wait: another account signing in meanwhile must not have this read sent with the old one.
+    if (slot && signedInAt !== undefined && o.auth.signInCount?.() !== signedInAt) {
+      release(p);
+      throw new GitHubSignInChanged("the GitHub sign-in changed while a read waited for a slot");
+    }
     // A response that came in while this read waited may have used up the reserve or set a hold: the read is admitted again, not sent.
     if (slot && admissionUntil(p, resource, background, false)) {
       release(p);

@@ -568,6 +568,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   // `strict`: a read of one repo whose error would look like an empty answer (a null history or page) fails instead, so its place isn't saved past it.
   // `items`: a page whose errors name single nodes (`nodes[i]`, a field the sign-in can't read on one PR) is still usable: the page's other items land and the caller records each errored node.
   const gql = async (query: string, strict = false, items = false): Promise<any> => {
+    if (aborted) throw new GitHubSignInChanged("the GitHub sign-in changed during the pass");
     const res = await gh.request(org, "POST", "/graphql", { query }, { deadline, partial: true });
     if (Array.isArray(res?.errors) && res.errors.length) {
       const error = JSON.stringify(res.errors[0]).slice(0, 300);
