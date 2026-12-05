@@ -778,7 +778,11 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
   const owedCommits = (r: Repo) => {
     const c = states.get(r.full)!.commits;
     const hole = c?.unread?.["page:start"];
-    return !!(hole && now - Date.parse(hole.at) >= UNREAD_LATER);
+    if (hole && now - Date.parse(hole.at) >= UNREAD_LATER) return true;
+    // A hole replay that a budget cut left part-way: `page:start` is gone (reopening cleared it) and `through` with it, but `since`/`after`
+    // carry the place it reached. Section 2 would resume it, but only if a pass reaches section 2 with budget left, which is exactly what
+    // starved the hole; the same owed-first rule must keep it eligible until it completes.
+    return !!c && !c.through && !!c.since;
   };
   const owed = (r: Repo) => owedPrs(r) || owedCommits(r);
 
@@ -823,7 +827,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const mark = walk.unread?.[k];
             const historical = mark?.history !== false && !(mark?.at && n.updatedAt && Date.parse(n.updatedAt) > Date.parse(mark.at));
             const outcome = await writePr(r, n, history(r, "prs", n.updatedAt, historical), { record: recordKept, skip: err ? refusedTables(err.fields) : undefined });
-            if (outcome === "ok" && !err) delete walk.unread![k]; // read whole now; a later page that failed is recorded by writePr
+            if (outcome === "ok" && !err) { delete walk.unread![k]; note(r, "prs", "rows: a retried PR landed"); } // read whole now; a later page that failed is recorded by writePr
             else if (err) recordKept(k, err.text);
           }
           if (again.length) await save(r);
@@ -945,7 +949,6 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         }
         if (res.data?.repository) answered.add(r.full);
         const conn = res.data.repository.pullRequests;
-        if (conn?.nodes?.length) sawPr = true;
         const bad = pageErrors(res.errors).items;
         let old = false;
         let replay = false;
@@ -958,9 +961,12 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             skipped = true;
             continue;
           }
+          // A PR older than the window is outside it, not a row this read failed on: it neither counts as a PR the window holds nor as one
+          // refused (a window whose every PR is older is genuinely empty for this read).
+          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
+          sawPr = true; // an in-window PR the window holds, whether or not this read wrote its row
           // A field the row itself is made from came back refused: don't write nulls over a stored row; record it and go on.
           if (unread && !unread.rowSafe) { record(String(n.number), unread.text); continue; }
-          if (n.updatedAt && n.updatedAt < walk.from) { old = true; continue; }
           // A page replayed after the baseline finished is sorted by update, so a PR merged since can have shifted onto it: that one is
           // news, while the page's original rows stay history.
           const historical = !replaying || !walk.live || !n.updatedAt || Date.parse(n.updatedAt) <= Date.parse(walk.live);
