@@ -306,8 +306,8 @@ type State = {
   x?: { from: string; after?: string | null; done?: boolean; unread?: Record<string, Unread> };
   /** The commit stats walk over the baseline window. `unread` = the window's start page was refused (no cursor to drop): recorded and marked done so it can't hold every pass unfinished, and read again after its wait. */
   cstats?: { since?: string; after?: string | null; done?: boolean; unread?: Unread };
-  /** Workflow runs: `through` = the newest run created read (the next read starts just behind it), set by a repo's first read of its newest 100; `hist` = the 21-week walk behind that first read, part-way: the next page and when it began (runs created after it are news); `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
-  runs?: { through?: string; checked?: string; blocked?: string; hist?: { page: number; began: string } };
+  /** Workflow runs: `through` = the newest run created read (the next read starts just behind it), set by a repo's first read of its newest 100; `live` = a newest read part-way (next page, newest created so far); `hist` = the 21-week walk behind that first read, part-way: the next page and when it began (runs created after it are news); `blocked` = when GitHub refused (no Actions access): tried again after UNREAD_LATER. */
+  runs?: { through?: string; checked?: string; blocked?: string; hist?: { page: number; began: string }; live?: { page: number; top?: string } };
   /** The places a re-baseline started from: while its walk runs, a row created after its kind's place is news; one before it is history. */
   prior?: { prs?: string; commits?: string; releases?: string; deployments?: string };
 };
@@ -1274,8 +1274,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           for (const run of runs) {
             if (!run?.id || !run.created_at) continue;
             if (run.created_at < since) { stale = true; continue; }
-            // A first read of a repo is its history, not news; a walk's rows created after it began are news.
-            await put(WF_RUN, runRow(r.full, run), began ? run.created_at <= began : fresh);
+            // A first read of a repo is its history, not news; while its walk is pending, rows created after the walk began are news.
+            const edge = began ?? rs.hist?.began;
+            await put(WF_RUN, runRow(r.full, run), edge ? run.created_at <= edge : fresh);
             if (!top || run.created_at > top) top = run.created_at;
           }
           return { count: runs.length, old: stale, top };
@@ -1283,21 +1284,32 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
         if (phase === "newest") {
           const began = iso(now);
           const since = rs.through ? iso(Math.max(Date.parse(windowStart), Date.parse(rs.through) - RUN_OVERLAP)) : windowStart;
-          let top: string | null = null;
+          let top: string | null = rs.live?.top ?? null;
           let more = false;
           let whole = true;
-          for (let page = 1; ; page++) {
+          const fold = (got: { top: string | null }) => void (got.top && (!top || got.top > top) && (top = got.top));
+          const resumeAt = rs.live?.page ?? 1;
+          if (resumeAt > 1) fold(await take(1, since, null)); // the newest runs moved on while the read was paused
+          for (let page = resumeAt; ; page++) {
             const got = await take(page, since, null);
-            if (got.top && (!top || got.top > top)) top = got.top;
+            fold(got);
             if (got.old || got.count < 100) break;
             if (fresh) { more = true; break; } // the walk behind re-reads from page 1
-            if (over()) { cut = true; whole = false; break; }
+            if (over()) {
+              // The next page is the place to resume from: a busy repo's catch-up spans passes instead of starting over.
+              rs.live = { page: page + 1, ...(top ? { top } : {}) };
+              await save(r);
+              cut = true;
+              whole = false;
+              break;
+            }
           }
           // A list cut part-way leaves the place where it was: the pages skipped are read again.
           if (whole) {
             rs.through = top && (!rs.through || top > rs.through) ? top : rs.through ?? began;
             rs.checked = iso(now);
             delete rs.blocked;
+            delete rs.live;
             if (fresh && more) rs.hist = { page: 1, began }; // from page 1 again: a run listed late behind the newest 100 is covered by the walk
           }
         } else {
