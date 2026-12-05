@@ -188,7 +188,7 @@ function failingRoutines(jobs: JobRow[], since: Record<string, string> = {}): { 
 }
 
 /** `critical`: an outage or a critical alert, which wakes Fleet Ops at once; the rest wait for the next quiet-gap fire. */
-export interface Incident { key: string; reason: string; critical?: boolean; /** The evidence changes while the flag stays open (a total): each poll replaces the stored reason. */ refresh?: boolean; /** The task the flag is about, when its key names a card rather than a task. */ task?: string }
+export interface Incident { key: string; reason: string; critical?: boolean; /** The evidence changes while the flag stays open (a total): each poll replaces the stored reason. */ refresh?: boolean; /** The task the flag is about, when its key names a card rather than a task. */ task?: string; /** This pass could not evaluate the key: an already-open one stays open with its stored reason, and no incident is opened. */ hold?: boolean }
 /** `told`: the owner was told the Steward is unreachable (unfiled a day); `jammed`: the Steward got a check task for the gate that stayed jammed (open two hours). Each once, apart. */
 interface Open { reason: string; at: string; fired: boolean; told?: boolean; jammed?: boolean; critical?: boolean; task?: string; /** When the gate's activity lookup first failed while the gate was past its two hours. */ lookup_failed_at?: string; /** The newest activity observed for this flag, kept so a later lookup that finds none, or fails, doesn't rewind the clock. */ last_activity?: string }
 interface State { open: Record<string, Open>; recovered: { key: string; reason: string; at: string; fired: boolean }[] }
@@ -294,6 +294,8 @@ export async function tick(kv: Kv, checks: Record<string, Check>, file: (body: {
     const tripped = new Map(found.map((i) => [`${group}:${i.key}`, i]));
     for (const [key, i] of tripped) {
       const open = s.open[key];
+      // Hold only guards a flag this pass could not evaluate: it never opens one, and an open one keeps its stored reason.
+      if (i.hold) { if (open && i.refresh) open.reason = i.reason; continue; }
       if (!open) s.open[key] = { reason: i.reason, at, fired: false, ...(i.critical ? { critical: true } : {}), ...(i.task ? { task: i.task } : {}) };
       else {
         if (i.task) open.task = i.task;
@@ -716,6 +718,16 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     return jobs;
   };
   let explained = new Set<string>();
+  /** Every agent's jobs for a check that fans out over all of them, and whether any agent's read failed: a partial history
+   * cannot confirm an open key recovered, so it holds the open keys rather than clearing them on missing evidence. */
+  const allJobs = async (): Promise<{ jobs: JobRow[]; failed: boolean }> => {
+    // ignore: a failed read reads as none
+    const reads = await Promise.allSettled((await agents()).map((a) => jobsOf(a.id)));
+    return { jobs: reads.flatMap((r) => (r.status === "fulfilled" ? r.value : [])), failed: reads.some((r) => r.status === "rejected") };
+  };
+  /** An open key an incomplete pass cannot confirm recovered: it stays open with its stored reason, never opened here. */
+  const held = (prefix: string, found: Incident[]): Incident[] =>
+    d.openKeys().filter((k) => k.startsWith(`${prefix}:`) && !found.some((i) => `${prefix}:${i.key}` === k)).map((k) => ({ key: k.slice(prefix.length + 1), reason: "", hold: true }));
   // A notice per incident (a Steward check task, main.ts toSteward), recorded as told only once it went out: a failed send is tried again on the next check, and
   // forgotten when the incident is gone, so its next occurrence is told again.
   const told = (): string[] => JSON.parse(d.kv.get("owner_told") ?? "[]");
@@ -783,8 +795,17 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const t = now();
       const out: Incident[] = [];
       const live = lookup();
+      const open = new Set(d.openKeys());
       for (const a of await agents()) {
-        const mine = await jobsOf(a.id);
+        // One agent's ledger read failing says nothing about the other agents (nor about this one's runs): it must not abort
+        // the group and freeze every `run:` key. This agent's own open keys stay open with their stored reasons; the rest of the
+        // agents are still evaluated, so a recovered key is deleted and reported.
+        // ignore: a failed read reads as none
+        const mine = await jobsOf(a.id).catch(() => undefined);
+        if (!mine) {
+          for (const key of open) if (key.startsWith(`run:${a.id}:`)) out.push({ key: key.slice("run:".length), reason: "", hold: true });
+          continue;
+        }
         const timeout = Number(a.adapterConfig?.timeoutSec) * 1000;
         const limit = timeout > 0 ? 2 * timeout : STUCK_DEFAULT_MS;
         // A session job is deadline-free on purpose (`profile: "session"`, jobs.ts): an idle session alive for hours is not stuck.
@@ -812,10 +833,14 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
     async routine() {
       const t = now();
       const rows = await routines();
-      const jobs = (await Promise.all((await agents()).map((a) => jobsOf(a.id)))).flat();
+      // One agent's unreadable ledger leaves only its own runs out of this pass: the routines are still judged on every other
+      // agent's jobs, rather than the group failing to complete and holding its keys.
+      const { jobs, failed } = await allJobs();
       const since: Record<string, string> = JSON.parse(d.kv.get("routine_paused_at") ?? "{}");
       const out: Incident[] = [];
-      for (const { routine, failures } of failingRoutines(jobs, since)) {
+      // With an agent's runs missing, a routine's history is partial: a reassigned routine's newer success could be the run that
+      // isn't there, so none is judged to fail (its open key is held below); a paused one still records its resume start.
+      for (const { routine, failures } of failed ? [] : failingRoutines(jobs, since)) {
         const row = rows.find((r) => r.id === routine);
         if (!row || row.status === "archived") continue;
         if (row.status === "paused") { since[routine] = new Date(t).toISOString(); d.kv.set("routine_paused_at", JSON.stringify(since)); continue; }
@@ -823,6 +848,9 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       }
       const pauses = ((await d.kernel.call("GET", "/v1/work?pauses=1")).pauses ?? []) as { target: string; kind: string; name?: string; at: string }[];
       for (const p of pauses) out.push({ key: `paused:${p.target}`, reason: `${p.kind} ${plain(p.name ?? p.target)}: paused by the Steward since ${p.at}; resume it once its cause is fixed` });
+      // A failed agent's jobs are missing from this pass: an already-open routine key it might have kept open stays open. The
+      // `paused:` keys are the pauses response's own evidence, so they are not held.
+      if (failed) out.push(...held("routine", out).filter((i) => !i.key.startsWith("paused:")));
       return out;
     },
     async missed() {
@@ -1003,7 +1031,10 @@ export function checks(d: { kernel: KernelClient; kv: Kv; apps: <T>(path: string
       const t = now();
       const out: Incident[] = [];
       const live = lookup();
-      const jobs = (await Promise.all((await agents()).map((a) => jobsOf(a.id)))).flat();
+      const { jobs, failed } = await allJobs();
+      // An alternation needs the whole history: with an agent's runs missing, a partial one can look like a loop that is not
+      // there (or hide one that is), so no new conclusion is drawn, and an already-open key it might have kept open stays open.
+      if (failed) return held("pingpong", out);
       for (const p of pingPong(jobs, t)) {
         const task = await live(p.task);
         if (task && !out.some((o) => o.key === slug(task))) out.push({ key: slug(task), reason: `task ${task}: ${p.n} runs in 12 hours alternated between two agents (${p.agents.map(slug).join(", ")})` });
