@@ -90,8 +90,8 @@ type FeedOptions = {
   started?: (repo: string, prs: number[], head: string, at: string) => void;
   /** One src_meta.ingest_run (SourceStore.run): `fn` answers the rows or throws the run's failure. */
   record?: (scope: string, fn: () => Promise<number>) => Promise<unknown>;
-  /** Background jobs on the same scheduler, each every 15 minutes after `first` ms: never awaited by a repo's pass. */
-  background?: { name: string; first: number; run: () => Promise<void> }[];
+  /** Background jobs on the same scheduler, each every 15 minutes after `first` ms: never awaited by a repo's pass. A job that answers true is due again at once. */
+  background?: { name: string; first: number; run: () => Promise<boolean | void> }[];
   now?: () => number; log?: (msg: string, f?: Record<string, unknown>) => void;
 };
 
@@ -605,7 +605,7 @@ export function createFeed(o: FeedOptions) {
       if ((timers.bg.get(b.name) ?? 0) <= t && !running.has(b.name)) {
         running.add(b.name);
         timers.bg.set(b.name, t + BACKGROUND_MS);
-        void b.run().catch((e) => log(`feed: ${b.name} failed`, { err: String((e as Error).message ?? e).slice(0, 300) })).finally(() => running.delete(b.name));
+        void b.run().then((again) => { if (again === true) timers.bg.set(b.name, now()); }, (e) => log(`feed: ${b.name} failed`, { err: String((e as Error).message ?? e).slice(0, 300) })).finally(() => running.delete(b.name));
       }
     }
     // The watched set lists the fleet org through the reserve: it never holds up a repo's pass.

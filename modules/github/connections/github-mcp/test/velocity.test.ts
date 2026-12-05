@@ -1,5 +1,5 @@
 import { expect, it, setSystemTime } from "bun:test";
-import { exhaustBackfillAllowance, pageErrors, PR_SUBPAGE, resetBackfillAllowance, syncVelocity } from "../src/velocity.js";
+import { pageErrors, PR_SUBPAGE, syncVelocity } from "../src/velocity.js";
 import { GitHubSignInChanged } from "../src/client.js";
 import type { SourceStore } from "@aidenhq/sdk/source-store";
 
@@ -1302,7 +1302,6 @@ const laterTimeline = [
 const rename = (path: string) => (path.includes("/pulls/1/files") ? [{ filename: "src/new.ts", previous_filename: "src/old.ts" }] : undefined);
 
 it("velocity: comments (no bodies), threads, files with old paths and later timeline kinds land with a PR read, and a push drops its removed files", async () => {
-  resetBackfillAllowance();
   const { store, tables, issues } = fake();
   const base = pr(1, "2026-11-21T09:00:00Z");
   base.timelineItems.nodes.push(...laterTimeline);
@@ -1328,27 +1327,18 @@ it("velocity: comments (no bodies), threads, files with old paths and later time
   expect([...tables.get("pr_comment")!.keys()].filter((k) => k.endsWith("IC2"))).toEqual([]); // a comment deleted on GitHub goes too
 });
 
-it("velocity: PRs read before the details existed get them from the details walk, under the hourly allowance", async () => {
-  resetBackfillAllowance();
+it("velocity: PRs read before the details existed get them from the details walk", async () => {
   const { store, tables, scopes } = fake();
   const old = { number: 1, updatedAt: "2026-11-21T09:00:00Z", headRefOid: "head1", timelineItems: { pageInfo: { hasNextPage: false }, nodes: laterTimeline }, ...reviewDetails };
   const page = (after: string | null) => (after ? { pageInfo: { hasNextPage: false }, nodes: [{ ...old, number: 2 }] } : { pageInfo: { hasNextPage: true, endCursor: "P2" }, nodes: [old] });
-  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }), details: page, rest: rename, cost: 498 });
+  const { gh } = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(1, "2026-11-21T09:00:00Z"), pr(2, "2026-11-21T08:00:00Z")] }), details: page, rest: rename });
   await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
   expect(tables.get("pr_comment")).toBeUndefined(); // a new repo's baseline carries the details in its own reads; nothing to walk back over
 
   // The saved place of a repo read before this existed: no details place.
   const place = (done?: boolean) => { const sc = scopes.get("velocity:o/a")!; const c = JSON.parse(sc.cursor!); if (done === undefined) delete c.x; else c.x.done = done; scopes.set("velocity:o/a", { ...sc, cursor: JSON.stringify(c) }); return c; };
   place();
-  const pass: any = {};
-  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000, pass });
-  // The first page's cost (498) and its rename lookup used the whole allowance (500): the walk stops where it is, and the next hour finishes it.
-  expect(tables.get("pr_comment")!.get("o/a/RC1")).toMatchObject({ baseline: true });
-  expect(tables.get("pr_file")!.has("o/a/2/src/a.ts")).toBe(false);
-  expect(place(false).x).toMatchObject({ after: "P2" });
-  expect(pass.finished).toBe(false);
-  resetBackfillAllowance();
-  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 7_200_000 });
+  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 3_600_000 });
   expect(tables.get("pr_file")!.has("o/a/2/src/a.ts")).toBe(true);
   expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).x.done).toBe(true);
   expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
@@ -1356,7 +1346,6 @@ it("velocity: PRs read before the details existed get them from the details walk
 });
 
 it("velocity: workflow runs and their jobs, once per attempt; commit stats; and a repo GitHub won't give runs for doesn't fail the pass", async () => {
-  resetBackfillAllowance();
   const { store, tables } = fake();
   const run = (attempt: number) => ({ id: 501, name: "CI", event: "pull_request", head_sha: "head1", head_branch: "feat", pull_requests: [{ number: 1 }], run_attempt: attempt, status: "completed", conclusion: "success", created_at: "2026-11-21T23:30:00Z", run_started_at: "2026-11-21T23:30:05Z", updated_at: "2026-11-21T23:40:00Z" });
   let attempt = 1;
@@ -1392,26 +1381,24 @@ it("velocity: workflow runs and their jobs, once per attempt; commit stats; and 
   expect(pass.finished).toBe(true);
 });
 
-it("velocity: a repo seen for the first time gets its newest runs read in that pass without the history allowance; the history walk follows", async () => {
-  resetBackfillAllowance();
-  exhaustBackfillAllowance();
+it("velocity: every repo's newest runs are read before the pull request baseline walk, so a pass that runs out of time still shows this week's CI", async () => {
   const { store, tables } = fake();
-  const asked: string[] = [];
-  const rest = (path: string) => {
-    if (!path.includes("/actions/runs?")) return undefined;
-    asked.push(path);
-    const page = Number(/&page=(\d+)/.exec(path)![1]);
-    return { workflow_runs: page === 1 ? Array.from({ length: 100 }, (_, i) => ({ id: 1000 + i, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-21T23:30:00Z", updated_at: "2026-11-21T23:40:00Z" })) : [{ id: 7, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-01T00:00:00Z", updated_at: "2026-11-01T00:10:00Z" }] };
-  };
-  const { gh } = github({ rest });
-  await syncVelocity(store, gh, "o", { coverage: [], now: NOW });
-  expect(asked.every((p) => p.endsWith("page=1"))).toBe(true);
-  expect(tables.get("wf_run")!.get("o/a/1000")).toBeDefined();
-  expect(tables.get("wf_run")!.get("o/a/7")).toBeUndefined();
-  resetBackfillAllowance();
-  await syncVelocity(store, gh, "o", { coverage: [], now: NOW + 60_000 });
-  expect(asked.some((p) => p.endsWith("page=2"))).toBe(true);
-  expect(tables.get("wf_run")!.get("o/a/7")).toBeDefined();
+  const real = Date.now;
+  let clock = real();
+  Date.now = () => clock;
+  try {
+    const deadline = clock + 60_000;
+    const rest = (path: string) => {
+      if (!path.includes("/actions/runs?")) return undefined;
+      clock = deadline; // the pass's time runs out right after the first runs read
+      return { workflow_runs: [{ id: 1000, name: "CI", event: "push", head_sha: "h", head_branch: "main", run_attempt: 1, status: "in_progress", created_at: "2026-11-21T23:30:00Z", updated_at: "2026-11-21T23:40:00Z" }] };
+    };
+    const pass: any = {};
+    await syncVelocity(store, github({ rest }).gh, "o", { coverage: [], now: NOW, deadline, pass });
+    expect(tables.get("wf_run")!.get("o/a/1000")).toBeDefined();
+    expect(tables.get("pr_stat")).toBeUndefined();
+    expect(pass).toMatchObject({ finished: false, timedOut: true });
+  } finally { Date.now = real; }
 });
 
 it("velocity: a commit pushed after a dead commits cursor restarts the read stays news, not history", async () => {
@@ -1673,7 +1660,6 @@ it("velocity: a page that failed once and then reads keeps no stale failure reco
 });
 
 it("velocity: commit stats refused at the window's start are recorded and bounded, so the repo still baselines", async () => {
-  resetBackfillAllowance();
   const { store, scopes } = fake();
   // A window read by an older version that didn't ask for stats: its commits landed, but their additions/deletions are still missing, so
   // the stats walk reads the window again. Every pass refuses that read. Without a bound it would run forever and leave every pass
@@ -2014,7 +2000,6 @@ it("velocity: a commits page with no history connection is recorded, not read as
 });
 
 it("velocity: a details page with no pullRequests connection is recorded, and clears once the page reads", async () => {
-  resetBackfillAllowance();
   const { store, tables, scopes } = fake();
   // A baselined repo's details backfill gets a repository answer with no PR connection. The old code read that as the end of the window
   // (`details_done` true on nothing); it must stay recorded as a gap and clear only when the page reads for real.
@@ -2037,7 +2022,6 @@ it("velocity: a details page with no pullRequests connection is recorded, and cl
   expect(x.unread["page:start"]).toMatchObject({ error: expect.stringContaining("pullRequests connection") });
   expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: false });
   refused = false;
-  resetBackfillAllowance();
   await syncVelocity(store, g.gh, "o", { now: NOW + 3_600_000 });
   const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   expect(back.unread).toBeUndefined(); // the record cleared once the page read
@@ -2046,7 +2030,6 @@ it("velocity: a details page with no pullRequests connection is recorded, and cl
 });
 
 it("velocity: a details page that never connects is parked with its position, and a recovery resumes past it", async () => {
-  resetBackfillAllowance();
   const { store, tables, scopes } = fake();
   // The details page returns no connection on every pass. Past its tries it must be parked with the position it needs, not marked done
   // without one, and its recovery must read the rest of the window (the page has a next one) rather than stopping at the recovered page.
@@ -2065,13 +2048,12 @@ it("velocity: a details page that never connects is parked with its position, an
     if (refused) return { data: { repository: { pullRequests: null } } };
     return request(org, method, path, body, o);
   };
-  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  for (const at of [0, 900_000, 1_800_000]) { await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
   const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
-  expect(parked.done).toBe(true); // parked, not left stalling every later release of the allowance
+  expect(parked.done).toBe(true); // parked, not left stalling every later pass
   // Every try from the start records at `page:start`, and the position it must be read from survives each re-record.
   expect(Object.values(parked.unread).every((u: any) => u.after === null)).toBe(true);
   refused = false;
-  resetBackfillAllowance();
   await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 });
   const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   expect(back.unread).toBeUndefined();
@@ -2082,11 +2064,10 @@ it("velocity: a details page that never connects is parked with its position, an
 });
 
 it("velocity: a parked details page whose connection recovers with a null node clears its page refusal instead of reopening every pass", async () => {
-  resetBackfillAllowance();
   const { store, tables, scopes } = fake();
   // The page is refused long enough to be parked at `page:start`. It then answers with a connection that holds a null node: the null node
   // keeps its own record and replay position, but the whole-page refusal must be cleared, or every pass reopens the parked page and spends
-  // the allowance on it forever.
+  // the pass's time on it forever.
   scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
     rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
     commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
@@ -2100,13 +2081,12 @@ it("velocity: a parked details page whose connection recovers with a null node c
     if (refused) return { data: { repository: { pullRequests: null } } };
     return request(org, method, path, body, o);
   };
-  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  for (const at of [0, 900_000, 1_800_000]) { await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
   const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   expect(parked.done).toBe(true);
   expect(parked.unread["page:start"]).toBeDefined();
 
   refused = false;
-  resetBackfillAllowance();
   await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 });
   const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   // The connection answered: the whole-page refusal is gone, and only the null node's own record is left to replay.
@@ -2116,7 +2096,6 @@ it("velocity: a parked details page whose connection recovers with a null node c
 });
 
 it("velocity: a details page that recovers on its own retry resumes the walk from its end instead of stopping there", async () => {
-  resetBackfillAllowance();
   const { store, tables, scopes } = fake();
   // The page is refused on its third pass, so it is parked and then retried inside that same pass. The retry succeeds with a next page:
   // the walk must continue from that page's end cursor, not leave the later pages unread behind a done window.
@@ -2136,7 +2115,7 @@ it("velocity: a details page that recovers on its own retry resumes the walk fro
     if (reads++ < 3) return { data: { repository: { pullRequests: null } } };
     return request(org, method, path, body, o);
   };
-  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  for (const at of [0, 900_000, 1_800_000]) { await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
   const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   expect(back.unread).toBeUndefined();
   expect(back.done).toBe(true);
@@ -2146,7 +2125,6 @@ it("velocity: a details page that recovers on its own retry resumes the walk fro
 });
 
 it("velocity: a recovered details page that reaches past the window's start ends it instead of reading the pages after it", async () => {
-  resetBackfillAllowance();
   const { store, tables, scopes } = fake();
   // A parked page recovers with a PR older than `x.from` and a next page. The window is over at that point, exactly as it would be in the
   // main walk: the pages after it hold nothing in the window, so reading them would walk past `x.from`.
@@ -2163,7 +2141,7 @@ it("velocity: a recovered details page that reaches past the window's start ends
     if (reads++ < 3) return { data: { repository: { pullRequests: null } } };
     return request(org, method, path, body, o);
   };
-  for (const at of [0, 900_000, 1_800_000]) { resetBackfillAllowance(); await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
+  for (const at of [0, 900_000, 1_800_000]) { await syncVelocity(store, g.gh, "o", { now: NOW + at }); }
   const back = JSON.parse(scopes.get("velocity:o/a")!.cursor!).x;
   expect(back.unread).toBeUndefined();
   expect(back.done).toBe(true);
