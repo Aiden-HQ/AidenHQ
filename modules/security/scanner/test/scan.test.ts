@@ -401,16 +401,17 @@ it("src_security: a batch is read from one generation, even after the writer swa
   rmSync(root, { recursive: true, force: true });
 });
 
-it("src_security: a grouped SBOM's later members stop at the scan's total budget, and every grype call gets only the time left", async () => {
+it("src_security: a grouped SBOM is scanned to completion as one inventory, and every member stays in the merge", async () => {
   const { store, runs } = fakeStore();
-  // Three SBOMs under one image target: the grouped work every SBOM (and each grype call) of one target does.
+  // Three SBOMs under one image target: the grouped work every SBOM (each on its own generated file, swapped each pass) of
+  // one target is. They must all be reconciled together: a member left out would let syncTarget resolve its findings as gone.
   const sboms: Record<string, unknown> = {
     "a.json": { matches: [match("a", "1", "CVE-2024-0001", "/a")] },
     "b.json": { matches: [match("b", "1", "CVE-2024-0002", "/b")] },
     "c.json": { matches: [match("c", "1", "CVE-2024-0003", "/c")] },
   };
   let now = 0;
-  const calls: number[] = [];
+  const seen: string[] = [];
   const deps = {
     dbUpdate: async () => undefined,
     readBatch: async (): Promise<Batch> => ({
@@ -418,17 +419,14 @@ it("src_security: a grouped SBOM's later members stop at the scan's total budget
       targets: parseTargets(["a", "b", "c"].map((f) => `image:x:local\t${f}.json\t\t`).join("\n"), "/sbom"),
       imagesComplete: true,
     }),
-    // Each call consumes an hour of the pass: the third would run past the 70-minute total, and its given timeout shrinks.
-    grype: async (f: string, timeoutMs?: number) => { calls.push(timeoutMs ?? -1); now += 60 * 60_000; return sboms[f.split("/").pop()!]; },
+    // Each call takes an hour: past the old 70-minute budget, which must no longer cut a group short.
+    grype: async (f: string) => { seen.push(f.split("/").pop()!); now += 60 * 60_000; return sboms[f.split("/").pop()!]; },
     now: () => now,
   };
-  expect(await scanPass(store, deps)).toBe(0); // nothing wrote: the group stopped before a second member reconciled
-  // One target's group: the first member scanned, then the pass ended at its total budget rather than running the third.
-  expect(runs.filter((r) => r.scope === "image:x:local").map((r) => r.error ?? "ok")).toEqual([expect.stringMatching(/ran past its 70-minute budget/)]);
-  // Every call was handed the time left to the 70-minute total, never a flat 45 minutes.
-  expect(calls).toHaveLength(2);
-  expect(calls.every((ms) => ms > 0 && ms <= 70 * 60_000)).toBe(true);
-  expect(calls[1]!).toBeLessThan(calls[0]!);
+  expect(await scanPass(store, deps)).toBe(3); // every member's finding was written in the one reconciliation
+  expect(seen).toEqual(["a.json", "b.json", "c.json"]); // the whole group ran; no member is left unverified
+  // The target's own run recorded one clean pass, not a Skip, so it is not repeated ahead of the rest.
+  expect(runs.filter((r) => r.scope === "image:x:local").map((r) => r.error ?? "ok")).toEqual(["ok"]);
 });
 
 it("src_security: a retired target carries an out-of-scope reason (never resolved) while a clean scan's absence is resolved, and the change feed records the transition", async () => {

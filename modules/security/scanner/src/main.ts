@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { auditorClient, auditorPass } from "./auditor.js";
-import { DDL, readSbomBatch, scanPass, type Batch } from "./scan.js";
+import { DDL, readSbomBatch, passMeta, scanPass, type Batch } from "./scan.js";
 import { drainLoop, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { serveStatus, type LastPass } from "./mcp.js";
@@ -72,6 +72,7 @@ async function pass(store: SourceStore): Promise<void> {
       grype,
       log,
     }),
+    passMeta(),
   );
   const clientId = file("AUDITOR_CF_ID_FILE");
   const clientSecret = file("AUDITOR_CF_SECRET_FILE");

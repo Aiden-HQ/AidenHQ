@@ -194,6 +194,19 @@ test("run: a start row whose warehouse call never answers is abandoned at a clie
   assert.match(said.join("\n"), /start row not written for src_x\/all: ingest_run start row for src_x\/all had no answer within/);
 });
 
+test("run: a finish row that answers slower than the old 10 s bound does not report a successful pass as failed", async () => {
+  // The finish row's bound sits above the pool's statement timeout, unlike the start marker's 10 s: a warehouse merely slow to
+  // take the row must not turn a pass that did its work into a failure.
+  const written: Query[] = [];
+  const store = fake(async (text, values) => {
+    written.push({ text: String(text), values });
+    if (!/status/.test(String(text))) await new Promise((r) => setTimeout(r, 110));
+    return { rows: [] };
+  });
+  assert.equal(await store.run("src_x", "all", async (p: Pass) => (p.finished = true, 2)), 2);
+  assert.deepEqual(pass(finishes(written)[0]!), { total: null, fetched: null, finished: true, error: null, status: null });
+});
+
 test("run: a timed-out pass cannot write a stale result after its retry, because its warehouse use is fenced out", async () => {
   const written: Query[] = [];
   const store = fake(async (text, values) => {
@@ -225,6 +238,31 @@ test("run: the abandoned pass stopping at a fenced call does not escape as an un
     /ran past its 0 s deadline/,
   );
   await new Promise((r) => setTimeout(r, 100));
+});
+
+test("run: a client checked out before the deadline is refused its next query after it, not only the checkout", async () => {
+  // `upsert` holds a client across statements; the pool's checkout happened before the deadline, so fencing only `connect`
+  // would let the abandoned pass write through the client it already has. The client itself is fenced too.
+  const written: Query[] = [];
+  let client: { query: (q: string) => Promise<unknown>; release: () => void } | undefined;
+  const store = new SourceStore("src_x", {
+    query: async () => ({ rows: [] }),
+    connect: async () => {
+      client = { query: async (q) => (written.push({ text: q, values: [] }), { rows: [] }), release: () => undefined };
+      return client;
+    },
+  } as unknown as pg.Pool);
+  await assert.rejects(
+    store.run("src_x", "board", async () => {
+      const c = (await store.pool.connect()) as unknown as typeof client;
+      await new Promise((r) => setTimeout(r, 40));
+      // The pass resumes on the client it acquired before its deadline: the write is refused.
+      await assert.rejects(async () => c!.query("INSERT INTO src_x.t VALUES (1)"), /abandoned at its deadline/);
+      return 1;
+    }, { deadlineMs: 15 }),
+    /ran past its 0 s deadline/,
+  );
+  assert.equal(written.filter((q) => q.text.includes("INSERT INTO src_x.t")).length, 0);
 });
 
 test("run: a pass run inside an abandoned pass is fenced too, but still records its own outcome", async () => {

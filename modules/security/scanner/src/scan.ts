@@ -255,7 +255,6 @@ function existsAt(fd: number, name: string): boolean {
 export interface PassDeps {
   dbUpdate: () => Promise<void>;
   readBatch: () => Promise<Batch>;
-  /** `timeoutMs`: the pass's remaining budget, so one call cannot carry the pass past it (the scan's own total). */
   grype: (file: string, timeoutMs?: number) => Promise<unknown>;
   now?: () => number;
   deadlineMs?: number; // the pass stops starting targets after this long (the rest go first next time)
@@ -267,10 +266,20 @@ export class Skip extends Error {}
 
 const NO_REPLACEMENT_REASON = "retired: no container runs this image and no configured image names it";
 
-/** The scan's own total budget, measured from the pass's start. It keeps every pass under the store's 100-minute default even
- * when a batch groups many SBOMs under one target: the 20-minute DB update plus 70 minutes of scanning, where the target loop
- * stops starting groups after 50 minutes and a grype call only ever gets the time left to 70. */
-const SCAN_DEADLINE_MS = 70 * 60_000;
+/** The security pass's own deadline, measured from its start: the 20-minute DB update, the 50-minute start cutoff, and a grouped
+ * SBOM's members scanned back to back (a group is reconciled as one inventory, so it must finish whole). It sits above the
+ * store's 100-minute default, which assumes one grype call per target; without it a valid grouped scan could be recorded failed
+ * before it reconciles. `deadlineMs` reaches this writer only once its `@aidenhq/sdk` pin carries the store's per-pass deadline,
+ * so on an older pinned SDK the store ignores it and the pass is unbounded, as it was before. */
+export const PASS_DEADLINE_MS = 180 * 60_000;
+
+/** The `run` meta with a deadline. The pinned SDK may predate `deadlineMs` (a newer one honours it and an older one ignores it):
+ * typing it through the installed signature keeps this module compiling against either pin. */
+type RunMeta = Parameters<SourceStore["run"]>[3];
+const runMeta = (base: { commit?: string | null }, deadlineMs: number): RunMeta => ({ ...base, deadlineMs }) as RunMeta;
+
+/** The outer security pass's `run` meta: its own deadline, above the store's default, so a grouped scan is not cut off. */
+export const passMeta = (): RunMeta => runMeta({}, PASS_DEADLINE_MS);
 
 /** The repository an `image:` target names: the reference with its platform suffix (`@linux/arm64/v8`), digest and tag removed. Null for a bare image id, which names no repository and can never be a replacement. */
 function imageRepository(target: string): string | null {
@@ -348,7 +357,7 @@ async function retireTarget(store: SourceStore, target: string, replacement: str
 
 export async function scanPass(store: SourceStore, d: PassDeps): Promise<number> {
   const now = d.now ?? Date.now;
-  const start = now();
+  const start = now(); // the pass's clock: the store deadline and the scan's budgets are measured from here, DB update included
   await store.migrate(DDL);
   await d.dbUpdate(); // offline or a broken DB download: transient, the whole pass fails and runs again later
   const batch = await d.readBatch();
@@ -375,9 +384,9 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
   const groups = new Map<string, Batch["targets"]>();
   for (const t of order) groups.set(t.target, [...(groups.get(t.target) ?? []), t]);
   let written = 0;
-  // The budget bounds starting work; a group is started as one unit, and a member that would start past it is left unverified
-  // for the next pass. Every grype call is given only the time left, so a batch that groups many SBOMs under one target still
-  // ends the scan by SCAN_DEADLINE_MS and cannot be cut off by the store's deadline.
+  // The budget bounds starting work; a group starts as one unit and must run to completion, because a partial inventory would
+  // resolve findings the missing member still reports. Every grype call gets only the time left to the pass deadline, so a
+  // grouped scan cannot be carried past it, and a member that cannot fit ends the group (recorded failed, retried whole).
   const cutoff = Math.min(d.deadlineMs ?? 50 * 60_000, 50 * 60_000);
   for (const [target, members] of groups) {
     if (now() - start > cutoff) break;
@@ -390,17 +399,17 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
     try {
       written += await store.run("security", target, async () => {
         const byKey = new Map<string, Row>();
-        let scannedMembers = 0;
         for (const t of members) {
-          if (scannedMembers && now() - start >= SCAN_DEADLINE_MS) throw new Skip(`SBOM group for ${target} ran past its ${Math.round(SCAN_DEADLINE_MS / 60_000)}-minute budget; the rest of it is scanned next pass`);
           if (t.error || !t.file) throw new Skip(`host could not inventory ${target}: ${t.error ?? "no SBOM"}`);
+          // The whole group must fit: a call started with too little left would be cut off and its members discarded.
+          const left = PASS_DEADLINE_MS - (now() - start);
+          if (left < 1_000) throw new Skip(`SBOM group for ${target} ran past the pass's ${Math.round(PASS_DEADLINE_MS / 60_000)}-minute deadline; not reconciled, so it is retried whole next pass`);
           let rows: Row[];
           try {
-            rows = parseGrype(target, await d.grype(t.file, Math.max(1_000, SCAN_DEADLINE_MS - (now() - start))));
+            rows = parseGrype(target, await d.grype(t.file, Math.min(45 * 60_000, left)));
           } catch (err) {
             throw new Skip(`grype on ${target}: ${String((err as Error).message ?? err).slice(0, 300)}`);
           }
-          scannedMembers++;
           for (const r of rows) {
             const k = `${r.package}|${r.version}|${r.vuln_id}`;
             const prev = byKey.get(k);
@@ -411,7 +420,7 @@ async function scanBatch(store: SourceStore, d: PassDeps, batch: Batch, now: () 
         const n = await syncTarget(store, target, "grype", rows, new Date(now()), fresh);
         clean.set(target, rows);
         return n;
-      }, { commit: members.find((t) => t.commit)?.commit });
+      }, runMeta({ commit: members.find((t) => t.commit)?.commit }, Math.max(1_000, PASS_DEADLINE_MS - (now() - start))));
       await store.saveScope(target, new Date(now()).toISOString(), true);
     } catch (err) {
       if (!(err instanceof Skip)) throw err;

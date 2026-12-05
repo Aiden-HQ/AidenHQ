@@ -8,16 +8,19 @@ import pg from "pg";
 const TEXT_CAP = 4096;
 
 /** How long one ingest pass may run before `run` ends it. The pool already bounds each SQL statement, so the unbounded part is
- * an outbound call. The default sits above a velocity backfill and the security scanner's longest pass (a 20-minute DB update
- * plus a 70-minute scan) and below the 105-minute stretch a hung writer was observed to take. A writer with an even longer
- * legitimate pass passes its own budget (`deadlineMs`). */
+ * an outbound call. The default sits above a velocity backfill and below the 105-minute stretch a hung writer was observed to
+ * take. A writer whose longest pass is longer passes its own budget (`deadlineMs`), as the security scanner does for a grouped
+ * SBOM scan. */
 const PASS_DEADLINE_MS = 100 * 60_000;
 
-/** How long a warehouse write that `run` awaits may go unanswered. The pool's server-side `statement_timeout` does not bound a
- * connection that stopped answering, and an awaited start or finish row that never returns would keep the writer's timer from
- * re-arming. The writes are observation only, so waiting longer than this buys nothing. A caller's own shorter `deadlineMs`
- * caps it. */
-const WRITE_BOUND_MS = 10_000;
+/** How long the start row `run` awaits may go unanswered. The pool's server-side `statement_timeout` does not bound a
+ * connection that stopped answering, and an awaited start row that never returns would keep the writer's timer from re-arming.
+ * The row is observation only, so waiting longer than this buys nothing. A caller's own shorter `deadlineMs` caps it. */
+const START_BOUND_MS = 10_000;
+
+/** How long the finish row may go unanswered. It is written after the pass ended, and must not keep the writer stopped either,
+ * but a bound shorter than the pool's own 60 s `statement_timeout` would report a pass that did its work as failed. */
+const FINISH_BOUND_MS = 65_000;
 
 /** A start marker's `status`: a pass is running, not a completed or failed one. Readers leave it out of `last_ok` and of the
  * latest-result check, as they do `gap`, so a pass that is still running neither counts as a good pass nor clears a failure;
@@ -35,22 +38,47 @@ function abandonedRun(): PassRun | undefined {
   return undefined;
 }
 
+/** Whether this pass may still write: false once its deadline fired, so a query or connection it starts after that is refused. */
+function refused(): never {
+  const dead = abandonedRun();
+  throw new Error(`ingest pass ${dead?.source}/${dead?.scope} was abandoned at its deadline; its warehouse use is refused`);
+}
+
+/** A pool client with the same fence: a client handed out before the deadline is still refused its next query after it, so a
+ * pass that was waiting for a connection (or between statements on one) cannot write its stale result once abandoned. The
+ * rest of the client (release, escape) is its own, bound to it as `pg` sets them on the client. */
+function fencedClient(c: pg.PoolClient): pg.PoolClient {
+  return new Proxy(c, {
+    get(target, prop) {
+      const v = Reflect.get(target, prop) as unknown;
+      if (typeof v !== "function") return v;
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      return (v as (...a: unknown[]) => unknown).bind(target);
+    },
+  });
+}
+
 /** The pool with one extra rule: a query or connection from an abandoned pass throws instead of reaching the warehouse, so the
  * pass stops at its next call however it awaits the result (`pool.query(...)`, `.rows`, or a pool client in `upsert`, whose
- * `finally` still releases it). That throw lands in the pass promise `run` has already abandoned, which handles its rejection.
- * Everything else (end, on, the fields) is the pool's own. */
+ * `finally` still releases it). A client acquired before the deadline is fenced too, so it cannot write afterwards. That throw
+ * lands in the pass promise `run` has already abandoned, which handles its rejection. Everything else (end, on, the fields) is
+ * the pool's own. */
 function fencedPool(pool: pg.Pool): pg.Pool {
-  const fenced = (fn: (...args: unknown[]) => unknown) => (...args: unknown[]) => {
-    const dead = abandonedRun();
-    if (dead) throw new Error(`ingest pass ${dead.source}/${dead.scope} was abandoned at its deadline; its warehouse use is refused`);
-    return fn.apply(pool, args);
-  };
   return new Proxy(pool, {
     get(target, prop) {
       const v = Reflect.get(target, prop) as unknown;
       if (typeof v !== "function") return v;
+      if (prop === "query") return (...args: unknown[]) => (abandonedRun() ? refused() : (v as (...a: unknown[]) => unknown).apply(target, args));
+      if (prop === "connect")
+        return (...args: unknown[]) => {
+          if (abandonedRun()) return refused();
+          const got = (v as (...a: unknown[]) => unknown).apply(target, args);
+          // `connect()` with a callback returns nothing (the callback gets the client); otherwise it returns the pool's promise.
+          if (!got) return got;
+          return typeof (got as Promise<pg.PoolClient>).then === "function" ? (got as Promise<pg.PoolClient>).then(fencedClient) : fencedClient(got as pg.PoolClient);
+        };
         // `on` keeps the pool as `this`: an EventEmitter's registration calls its listener with it.
-      return prop === "query" || prop === "connect" ? fenced(v as (...args: unknown[]) => unknown) : (v as (...args: unknown[]) => unknown).bind(target);
+      return (v as (...args: unknown[]) => unknown).bind(target);
     },
   });
 }
@@ -270,13 +298,14 @@ export class SourceStore {
    * The deadline ends this pass and fences the work it started: the work keeps running, but any warehouse query or connection
    * it makes afterwards never reaches the warehouse, so it cannot write a stale result over the retry that replaced it. A writer
    * whose legitimate pass is longer than the default passes `deadlineMs` (the security scanner does). The start and finish rows
-   * are bounded client-side too, so a warehouse that stops answering them cannot keep the writer stopped.
+   * are bounded client-side too (10 s, and just above the pool's statement timeout), so a warehouse that stops answering them
+   * neither keeps the writer stopped nor records a pass that did its work as failed.
    */
   async run(source: string, scope: string, fn: (pass: Pass) => Promise<number>, meta: { commit?: string | null; deadlineMs?: number } = {}): Promise<number> {
     const started = new Date();
     const deadlineMs = meta.deadlineMs ?? PASS_DEADLINE_MS;
     // The marker and finish rows are observation only; a warehouse that stops answering them must not keep the writer stopped.
-    const writeBound = Math.min(WRITE_BOUND_MS, deadlineMs);
+    const startBound = Math.min(START_BOUND_MS, deadlineMs);
     let rows = 0;
     let error: string | null = null;
     const pass: Pass = {};
@@ -287,7 +316,7 @@ export class SourceStore {
     try {
       const marker = write(`INSERT INTO src_meta.ingest_run (source, scope, started_at, rows, error, status) VALUES ($1, $2, $3, 0, NULL, $4)`, [source, scope, started, RUNNING_STATUS]);
       // The marker is observation only: a pass whose start row is lost or unanswered still runs and still writes its finish row.
-      await withTimeout(marker, writeBound, `ingest_run start row for ${source}/${scope}`).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
+      await withTimeout(marker, startBound, `ingest_run start row for ${source}/${scope}`).catch((err) => console.warn(`ingest_run start row not written for ${source}/${scope}: ${why(err)}`));
       rows = await passRuns.run(state, () => withDeadline(fn(pass), { ms: deadlineMs, source, scope, started, state }));
       return rows;
     } catch (err) {
@@ -306,7 +335,7 @@ export class SourceStore {
         // statement it accepts. Any other insert error is not the column order's to fix.
         for (const [i, [q, v]] of statements.entries()) {
           try {
-            await withTimeout(write(q, v), writeBound, `ingest_run finish row for ${source}/${scope}`);
+            await withTimeout(write(q, v), FINISH_BOUND_MS, `ingest_run finish row for ${source}/${scope}`);
             break;
           } catch (err) {
             if ((err as { code?: string }).code !== "42703" || i === statements.length - 1) throw err;
@@ -314,8 +343,9 @@ export class SourceStore {
         }
       } catch (insert) {
         const why = String((insert as Error)?.message ?? insert).slice(0, 300);
-        // A failed insert never masks the pass's own error; a pass that succeeded reports it instead of its history being lost.
-        if (error !== null) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
+        // A failed insert never masks the pass's own error. A pass that succeeded throws it, except when the warehouse simply
+        // did not answer the row: the pass did its work, so a lost finish row is logged and the writer carries on.
+        if (error !== null || (insert as { timedOut?: boolean }).timedOut) console.warn(`ingest_run row not written for ${source}/${scope}: ${why}`);
         else throw insert;
       }
     }
@@ -354,7 +384,7 @@ const why = (err: unknown) => String((err as Error)?.message ?? err).slice(0, 30
 async function withTimeout<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`)), ms);
+    timer = setTimeout(() => reject(Object.assign(new Error(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`), { timedOut: true })), ms);
     timer.unref?.();
   });
   work.catch(() => undefined); // ignore: the race below handles it while it is still the winner
