@@ -1792,43 +1792,42 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
-    // The first look is the feed pass's (the watch list and every repo's whole read): a tick before it, or while it is in flight,
-    // reconciles nothing, exactly as when the feed was this tick's first statement. A failed first pass is asked again next tick.
-    if (after === undefined) {
-      if (!feeding) await feedTick();
-      if (after === undefined) return;
-    }
+    // The first look is the feed pass's (the watch list and every repo's whole read): until it lands, this tick does only what doesn't
+    // depend on the feed, exactly as when the feed led the tick. A failed first pass is asked again next tick.
+    if (after === undefined && !feeding) await feedTick();
     // The feed may have admitted a fleet repo or queued a bootstrap since the last tick.
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
-    // Take the entry out before reading the repo, so a resync the feed adds while the read runs survives and is done next tick.
-    for (const r of [...boot]) {
-      const cfg = repos.get(r);
-      if (!cfg) { boot.delete(r); continue; }
-      boot.delete(r);
-      try { await bootstrap(cfg); errors.delete(r); } catch (e) { boot.add(r); said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
+    if (after !== undefined) {
+      // Take the entry out before reading the repo, so a resync the feed adds while the read runs survives and is done next tick.
+      for (const r of [...boot]) {
+        const cfg = repos.get(r);
+        if (!cfg) { boot.delete(r); continue; }
+        boot.delete(r);
+        try { await bootstrap(cfg); errors.delete(r); } catch (e) { boot.add(r); said(r, String((e as Error).message).slice(0, 200), "repo not read; the next tick asks again", { repo: r }); }
+      }
+      // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
+      for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
+        // The feed may have admitted the repo since the map was built: its live entry, never "unwatched", decides a command's fate.
+        const cfg = repos.get(x.repo) ?? d.config().repos.find((e) => e.repo === x.repo), c = JSON.parse(x.json) as PrComment;
+        if (cfg && boot.has(cfg.repo)) continue;
+        // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
+        // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
+        if (!cfg) { if (listed) run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); continue; }
+        try { await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
+      }
+      for (const k of [...claimsDue]) {
+        const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
+        if (cfg) await claims(cfg, Number(k.slice(k.lastIndexOf("#") + 1)));
+        else claimsDue.delete(k);
+      }
+      const full = now() - fullAt >= RECONCILE_MS;
+      if (full) fullAt = now();
+      for (const [r, cfg] of repos) {
+        if (boot.has(r) || (!full && (hot.get(r) ?? 0) < now())) continue;
+        try { await reconcile(cfg, full); errors.delete(`open:${r}`); } catch (e) { said(`open:${r}`, String((e as Error).message).slice(0, 200), "open pull requests not reconciled; the next tick asks again", { repo: r }); hot.set(r, now() + HOT_MS); }
+      }
+      for (const [r, until] of hot) if (until < now()) hot.delete(r);
     }
-    // Kept until handled: one on a repo still to be read whole, or whose handling failed, is retried each tick.
-    for (const x of all<{ repo: string; comment: string; json: string }>("SELECT * FROM due")) {
-      // The feed may have admitted the repo since the map was built: its live entry, never "unwatched", decides a command's fate.
-      const cfg = repos.get(x.repo) ?? d.config().repos.find((e) => e.repo === x.repo), c = JSON.parse(x.json) as PrComment;
-      if (cfg && boot.has(cfg.repo)) continue;
-      // No entry: the repo isn't watched now. Keep the command until the watch list has been read whole (a failed fleet discovery may
-      // have left it short): a later listing that brings the repo in handles it. Only a confirmed-unwatched repo's command is dropped.
-      if (!cfg) { if (listed) run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); continue; }
-      try { await comment(cfg, c); run("DELETE FROM due WHERE repo = ? AND comment = ?", x.repo, x.comment); } catch (e) { log("review command not handled; tried again next tick", { repo: x.repo, pr: c.number, err: String((e as Error).message).slice(0, 200) }); }
-    }
-    for (const k of [...claimsDue]) {
-      const r = k.slice(0, k.lastIndexOf("#")), cfg = repos.get(r);
-      if (cfg) await claims(cfg, Number(k.slice(k.lastIndexOf("#") + 1)));
-      else claimsDue.delete(k);
-    }
-    const full = now() - fullAt >= RECONCILE_MS;
-    if (full) fullAt = now();
-    for (const [r, cfg] of repos) {
-      if (boot.has(r) || (!full && (hot.get(r) ?? 0) < now())) continue;
-      try { await reconcile(cfg, full); errors.delete(`open:${r}`); } catch (e) { said(`open:${r}`, String((e as Error).message).slice(0, 200), "open pull requests not reconciled; the next tick asks again", { repo: r }); hot.set(r, now() + HOT_MS); }
-    }
-    for (const [r, until] of hot) if (until < now()) hot.delete(r);
     await replies();
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'pending' AND write_id IS NOT NULL")) await settle(r);
     for (const r of all<RunRow>("SELECT * FROM runs WHERE posted = 'retry' AND (post_due IS NULL OR post_due <= ?)", now())) await repost(r);

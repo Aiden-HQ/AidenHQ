@@ -72,6 +72,7 @@ function world(settings = {}) {
     emit: (f) => facts.push(f),
     // The change feed's log: what a test queues (`w.events`), and a resync of every watched repo on a tick that reads GitHub.
     feed: async (after) => {
+      if (w.feedDown) throw new Error("the kernel is unavailable");
       if (feedHold) await feedHold;
       feedReads.push(after);
       if (after === undefined) return { events: [], next: seq, gap: false };
@@ -91,7 +92,7 @@ function world(settings = {}) {
   let said = 0;
   const say = (n, author, body) => feedQueue.push({ resource: REPO, id: `comment:${++said}`, kind: "issue_comment.created", author, text: body, data: { number: n, pr: true, created_at: new Date(t).toISOString() } });
   const w = { db, engine, stops, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
-    feedReads,
+    feedReads, feedDown: false,
     // Holds every code-host read (source.open) until the returned release is called.
     holdOpen() { let release; const held = new Promise((r) => { release = r; }); openHold = held; return () => { openHold = undefined; release(); }; },
     // Holds the feed read until the returned release is called.
@@ -521,6 +522,16 @@ test("the feed acknowledges events on its own pass: a hung code-host read holds 
   assert.equal(w.events.length, 0, "the page was read exactly once");
   release();
   await held;
+});
+
+test("a first feed pass that fails still lets finished reviews settle and post: only the feed's own work waits", async () => {
+  const w = world();
+  await w.tick(); w.later(1000); w.pr(2, sha("2")); await w.tick();
+  w.finish(0, NONE); // its check is done and waiting to be posted
+  w.restart(); // a fresh service: the feed's first pass is still owed
+  w.feedDown = true; // and it can't be read
+  await w.tick();
+  assert.equal(w.posted.length, 1, "the finished review posts while the feed's first pass is failing");
 });
 
 // ---- mandatory combos: coverage, the finding lifecycle and the merge verdict -------------------------------------------------
