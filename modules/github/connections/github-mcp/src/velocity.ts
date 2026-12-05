@@ -58,6 +58,13 @@ export const velocityTablesDdl = (schema: string) => [
 ].join("\n");
 /** Bumped when rows must be read again to fill a new column: a repo whose saved place is older starts its 365-day baseline over (upserts; no change log). Rev 3: the baseline grew from 90 to 365 days. */
 const READ_REV = 3;
+/**
+ * The baseline walk generation: bumped when a saved place may claim a baseline part is complete without the rows behind it. Rev 1 places were
+ * written before a connection-less page stopped counting as the end of the window (wallet-playground's PRs, bor-ghsa's commits), and a `done`
+ * place never re-enters the walk on its own. A repo at an older value is reopened once, so the fixed walk reads it for real (a genuine empty
+ * repo is reopened once too, then left alone).
+ */
+const WALK_REV = 1;
 
 const DAY = 86_400_000;
 export const BASELINE_DAYS = 365;
@@ -279,6 +286,8 @@ type State = {
   rev?: number;
   /** GitHub answered "no such repository" for it: it stays covered but doesn't count as fetched until a read of it answers again. */
   goneTries?: number;
+  /** The baseline walk generation that wrote this place: a place from an older walk may say a part is complete with none of its rows read, and is reopened once (see `WALK_REV`). */
+  walkRev?: number;
   // `replay`: pages the walk went past with an item it couldn't read, by page position, read again once their wait has passed.
   // `history`: a skipped baseline page's rows are history when they land; a skipped live page's are news.
   prs?: { from: string; began?: string; after?: string | null; done?: boolean; live?: string; /** a restart at a dead page cursor already tried this baseline: a page that fails again is walked past instead of restarting forever */ restarted?: boolean; unread?: Record<string, Unread>; replay?: Record<string, { after: string | null; at: string; history?: boolean; /** the page size a replay reads with, once a heavy page was split */ size?: number }>; /** the page size the walk reads with: halved when GitHub refuses a page whole (a query too heavy for its edge, which names no item) */ size?: number };
@@ -467,6 +476,50 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
     const s = states.get(r.full)!;
     s.x ??= { from: iso(now - BASELINE_DAYS * DAY), ...(s.prs ? {} : { done: true }) };
   }
+  // A saved baseline part can say it is complete with none of its rows written: an older walk read a page that answered the repository but no
+  // connection as the end of the window (wallet-playground's PRs, bor-ghsa's commits), and a `done` place never re-enters the walk by itself.
+  // Each is reopened once, as a replay of its window's start that is due now, so the fixed walk reads it for real instead of the place standing
+  // until something else makes it due. A repo with nothing in the warehouse is reopened once too, then stamped and left alone.
+  {
+    // The two parts are judged separately: a PR baseline kept for replay must not stop the commits part from being checked (and stamped).
+    // Individual unread items are not a reason to skip the reopen: they clear on a later pass, after `save` has already stamped this place
+    // with `WALK_REV`, so the missing PRs would never be re-read. The retry runs first; the replay then lands the rest of the window.
+    const maybePrs = (s: State) => !!s.prs?.done && !Object.keys(s.prs.replay ?? {}).length;
+    const maybeCommits = (s: State) => !!s.commits?.through && !s.commits.unread?.["page:start"];
+    const stale = repos.filter((r) => {
+      const s = states.get(r.full)!;
+      // Only a place an older walk wrote can be in this shape: a repo read by this walk is stamped at save and left alone.
+      return (s.walkRev ?? 0) < WALK_REV && (maybePrs(s) || maybeCommits(s));
+    });
+    if (stale.length) {
+      const names = stale.map((r) => r.full.toLowerCase());
+      const hasRows = async (table: string) => new Set(((await store.pool.query(`SELECT DISTINCT lower(repo) AS repo FROM src_github.${table} WHERE lower(repo) = ANY($1)`, [names])).rows as any[]).map((x) => String(x.repo).toLowerCase()));
+      const prs = await hasRows("pr_stat");
+      const commits = await hasRows("repo_commit");
+      for (const r of stale) {
+        const s = states.get(r.full)!;
+        const name = r.full.toLowerCase();
+        // The place stays done and baselined while the replay is owed: this is a re-read of a window already counted, not a new baseline that
+        // should drop the repo out of `fetched`. `prPageGap` keeps the repo visibly incomplete until the replay lands its rows.
+        // A `done` PR window with no `pr_stat` rows is the silent-done shape, whatever its commits: a repo with none either may genuinely
+        // have no PRs, and the one extra page it reads is spent once because the place is stamped below.
+        if (maybePrs(s) && !prs.has(name)) {
+          (s.prs!.replay ??= {})["page:start"] = { after: null, at: iso(now - UNREAD_LATER), history: true };
+        }
+        // A window whose commits table is empty is the other shape: a real read of a window with commits always writes rows. The existing
+        // hole path reopens it: it clears `through` and reads the window from its own start.
+        if (maybeCommits(s) && !commits.has(name)) {
+          // The news boundary is the saved place's own last-known push, never the window's start (which would make a year of commits look
+          // new to `source_new`) and never a fresh timestamp (which would hide a commit pushed since the false baseline as history). An
+          // existing `began` is the walk's original boundary and is kept.
+          s.commits!.began ??= s.commits!.pushed ?? iso(now);
+          s.commits!.holeSince = s.commits!.through;
+          (s.commits!.unread ??= {})["page:start"] = { at: iso(now - UNREAD_LATER), error: "the baseline completed without its commits; the window is read again", tries: UNREAD_TRIES + 1 };
+        }
+        s.walkRev = WALK_REV;
+      }
+    }
+  }
   let written = 0;
   const put = async (table: Table, row: Row, baseline: boolean) => void ((await store.upsert(table, row, { baseline })) !== "same" && written++);
   /**
@@ -540,6 +593,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
 
   const save = async (r: Repo) => {
     const s = states.get(r.full)!;
+    s.walkRev = WALK_REV;
     // A repo GitHub answered "no such repository" for is not baselined until a read of it answers again: the kept cursors still say
     // the window was read, but monitoring must see the gap rather than a repo counted as fetched.
     const base = baselined(s) && !s.goneTries;
@@ -1177,7 +1231,15 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
       const replayKey = replaying ? due[0]![0] : undefined;
       if (walk.done) { walk.done = false; walk.after = due[0]![1].after; }
       while (!walk.done) {
-        if (over()) { cut = true; if (replaying) walk.done = true; break; }
+        if (over()) {
+          cut = true;
+          // A replay keeps the page it reached, so a window longer than a pass's budget still finishes over several passes instead of
+          // restarting at its first page each time. The walk is marked done again (the baseline stays complete between passes).
+          if (replaying && replayKey && walk.replay?.[replayKey]) walk.replay![replayKey] = { ...walk.replay![replayKey]!, after: walk.after ?? null };
+          if (replaying) walk.done = true;
+          await save(r);
+          break;
+        }
         // A page GitHub refuses whole (its edge answers an error that names no item) is read in smaller pages, down to WALK_PAGE_MIN,
         // before it is counted as a failed page: the heavy read is the likeliest to be refused, and splitting it lands rows instead of
         // replaying a page that will never read. A replay keeps its own size, so a page skipped before the split shrinks on its replay.
@@ -1247,7 +1309,7 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             const entry = replayKey ? walk.replay?.[replayKey] : undefined;
             // A rejected cursor is replayed from the baseline's start: the entry moves with it, so a reread cut short (a deadline or a
             // transient error) still leaves the gap recorded for the next pass.
-            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; delete walk.replay![replayKey!]; await save(r); continue; }
+            if (entry && rejectedCursor(err)) { walk.after = null; walk.replay![`page:start`] = { ...entry, after: null, at: iso(now) }; if (replayKey !== "page:start") delete walk.replay![replayKey!]; await save(r); continue; }
             if (replayKey && entry) walk.replay![replayKey] = { ...entry, at: iso(now) };
             // The baseline is still done, whatever the replay found (a repo that momentarily doesn't resolve included): live reads must
             // not stop, and a repo that recovers reads the kept page as a replay, not as its never-finished baseline.
@@ -1284,7 +1346,9 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
           // A sub-page field GitHub refused: the row wrote from the fields it gave, so the refusal is recorded, and the page goes on.
           if (unread && outcome === "ok") record(String(n.number), unread.text);
         }
-        if (replay) { await save(r); break; } // the same page is read again next pass
+        // The same page is read again next pass as the replay it is: leaving the window not-done would make that pass a first baseline walk,
+        // writing a PR updated since the original baseline as history instead of news.
+        if (replay) { if (replaying) walk.done = true; await save(r); break; }
         const last = `page:${walk.after ?? "start"}`;
         // This page's own unread records are done unless an item on it was walked past; a whole page clears them (and its replay).
         if (!skipped) {

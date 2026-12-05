@@ -31,6 +31,13 @@ function fake() {
           return { rows: issues.filter((i) => i.kind === "pr" && (params[0] as string[]).includes(i.repo.toLowerCase()) && i.source_updated_at >= params[1]
             && !((stat.get(`${i.repo}/${i.number}`)?.source_updated_at ?? "") >= i.source_updated_at)).sort((a, b) => b.source_updated_at.localeCompare(a.source_updated_at)) };
         }
+        // The one-time baseline re-check: which of these repos have at least one row in the part's table.
+        const have = /^SELECT DISTINCT lower\(repo\) AS repo FROM src_github\.(\w+) /.exec(sql);
+        if (have) {
+          const names = params[0] as string[];
+          const repos = new Set([...(tables.get(have[1]!)?.values() ?? [])].map((r) => String(r.repo).toLowerCase()));
+          return { rows: names.filter((n) => repos.has(n)).map((repo) => ({ repo })) };
+        }
         if (sql.startsWith("DELETE FROM src_github.scope")) { scopes.delete(params[0] as string); return { rows: [] }; }
         if (sql.startsWith("UPDATE src_github.scope SET baselined_at = NULL")) { const sc = scopes.get(params[0] as string); if (sc) sc.baselined = false; return { rows: [] }; }
         if (sql.startsWith("DELETE FROM src_github.coverage_repo")) { return { rows: [] }; }
@@ -1660,7 +1667,7 @@ it("velocity: a page that failed once and then reads keeps no stale failure reco
 });
 
 it("velocity: commit stats refused at the window's start are recorded and bounded, so the repo still baselines", async () => {
-  const { store, scopes } = fake();
+  const { store, tables, scopes } = fake();
   // A window read by an older version that didn't ask for stats: its commits landed, but their additions/deletions are still missing, so
   // the stats walk reads the window again. Every pass refuses that read. Without a bound it would run forever and leave every pass
   // unfinished; with one its refusal is recorded and read again after its wait.
@@ -1668,6 +1675,8 @@ it("velocity: commit stats refused at the window's start are recorded and bounde
     prs: { from: "2025-11-22T00:00:00Z", began: "2026-11-21T08:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
     commits: { began: "2026-11-21T08:00:00Z", through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z", stats: false },
     releases: { through: "2026-11-21T09:05:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" } }) });
+  // The window's commit rows are behind that saved place (an empty table would be the silent-done shape the re-check reopens).
+  tables.set("repo_commit", new Map([["o/a/c0", { repo: "o/a", sha: "c0" }]]));
   const g = github({ pushed: "2026-11-01T00:00:00Z" });
   const request = g.gh.request;
   let statsRefused = 0;
@@ -1823,6 +1832,8 @@ it("velocity: a hole recorded for an older place keeps its news boundary, so a c
   // A place written before `began` existed (a `through` and no `began`) has its start page refused three times: the hole's news boundary
   // is that saved place, so a push after it must land as news, not as history.
   scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z" } }) });
+  // That window's rows exist (an empty table is the silent-done shape the re-check reopens, a different case).
+  tables.set("repo_commit", new Map([["o/a/c0", { repo: "o/a", sha: "c0" }]]));
   let refuse = true;
   let pushed = "2026-11-21T10:00:00Z"; // the newer tip that opens the walk on the stored place
   const g = github({ pushed });
@@ -2147,6 +2158,148 @@ it("velocity: a recovered details page that reaches past the window's start ends
   expect(back.done).toBe(true);
   expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ details_done: true });
   expect(g.queries.some((q) => q.includes('after:"x2"'))).toBe(false); // the window ended at the recovered page
+});
+
+it("velocity: a baseline an older walk marked done with no rows is reopened once, and its PRs land on the replay", async () => {
+  const { store, tables, scopes } = fake();
+  // wallet-playground at 45825485: saved by the old `old = !conn` walk, `prs.done` true and no `page:start` replay, so the fixed walk's
+  // page-failure path is never entered and the row re-saves `prs_done=true` with 0 pr_stat rows. Commits landed (so the repo is not
+  // empty), and the place predates WALK_REV. It must be reopened and #69/#70 land from real reads.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("repo_commit", new Map([["o/a/c1", { repo: "o/a", sha: "c1" }]]));
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z"), pr(70, "2026-11-04T14:32:50Z")] }) });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(tables.get("pr_stat")!.get("o/a/69")).toMatchObject({ state: "merged", baseline: true });
+  expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true);
+  expect(s.prs.replay).toBeUndefined();
+  expect(scopes.get("velocity:o/a")!.baselined).toBe(true); // the re-read never dropped it out of fetched
+  expect(tables.get("coverage_repo")!.get("o/a")).toMatchObject({ baselined: true, prs_done: true, details_done: true });
+});
+
+it("velocity: a baseline whose commits stop at the window start with no rows is reopened by the commits hole path", async () => {
+  const { store, tables, scopes } = fake();
+  // bor-ghsa's shape: `commits_through` exactly at the 365-day window start and no commit rows (an old walk read a history-less page as an
+  // empty window). It must be reopened so the history read lands its commits, or records a real refusal, rather than standing forever.
+  const through = new Date(NOW - 365 * 86_400_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through, pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2025-11-21T09:00:00Z" }, deployments: { through: "2025-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("pr_stat", new Map([["o/a/69", { repo: "o/a", pr_number: 69 }]]));
+  const g = github({});
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ sha: "c1", baseline: true }); // a re-read of history, not news
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.commits.through).toBe("2026-11-21T09:30:00Z"); // the read reached the newest commit, not the window start
+  expect(s.commits.unread).toBeUndefined();
+});
+
+it("velocity: a reopened baseline replay keeps the page it reached when the pass budget ends, so a long window finishes over passes", async () => {
+  const { store, tables, scopes } = fake();
+  // The reopened replay walks a window longer than one pass's budget: page 1 lands, then the budget ends. The replay entry must keep the
+  // cursor it reached, so the next pass continues at page 2 instead of restarting at page 1 forever.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("repo_commit", new Map([["o/a/c1", { repo: "o/a", sha: "c1" }]]));
+  setSystemTime(NOW);
+  try {
+    const g = github({ walk: (after) => after === null
+      ? { pageInfo: { hasNextPage: true, endCursor: "p2" }, nodes: [pr(70, "2026-11-04T14:32:50Z")] }
+      : { pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z")] } });
+    const request = g.gh.request;
+    g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+      if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+      const res = await request(org, method, path, body, o);
+      setSystemTime(NOW + 60_000); // the pass's budget ends as page 1 is read
+      return res;
+    };
+    const cut: any = {};
+    await syncVelocity(store, g.gh, "o", { now: NOW, deadline: NOW + 1_000, pass: cut });
+    const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+    expect(parked.prs.done).toBe(true);
+    expect(parked.prs.replay["page:start"]).toMatchObject({ after: "p2" }); // the replay keeps the page it reached
+    expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: true });
+    expect(cut).toMatchObject({ fetched: 1, finished: false }); // still counted, pass unfinished while the replay is owed
+  } finally { setSystemTime(); }
+});
+
+it("velocity: a stale place with an unread item still reopens its empty PR baseline, so the other PRs are read", async () => {
+  const { store, tables, scopes } = fake();
+  // An older falsely completed baseline has no `pr_stat` rows but carries one unread item. Skipping the reopen because of that item would stamp
+  // the place with WALK_REV, so clearing the item later never re-reads the rest of the window and its PRs stay missing for good.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z",
+      unread: { 69: { at: new Date(NOW - 60_000).toISOString(), error: "FORBIDDEN", tries: 1 } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("repo_commit", new Map([["o/a/c1", { repo: "o/a", sha: "c1" }]]));
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(69, "2026-11-02T12:19:17Z"), pr(70, "2026-11-04T14:32:50Z")] }), queue: { 69: pr(69, "2026-11-02T12:19:17Z") } });
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  expect([...tables.get("pr_stat")!.keys()].sort()).toEqual(["o/a/69", "o/a/70"]); // the retried item and the window's other PRs
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true);
+  expect(s.prs.replay).toBeUndefined();
+  expect(s.prs.unread?.[69]).toBeUndefined();
+  expect(s.walkRev).toBe(1); // stamped only after the full-window replay ran
+});
+
+it("velocity: a reopened replay whose page holds an unread node stays a replay, so a later update lands as news", async () => {
+  const { store, tables, scopes } = fake();
+  // The reopened baseline's page has a null node, so it is read again next pass. If the window were left `done:false` that pass would be read as
+  // a first baseline walk, and a PR updated since the original baseline would be written as history rather than news.
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z" },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  tables.set("repo_commit", new Map([["o/a/c1", { repo: "o/a", sha: "c1" }]]));
+  const nullPage = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [null] }), walkErrors: [{ path: ["repository", "pullRequests", "nodes", 0], message: "FORBIDDEN" }] });
+  await syncVelocity(store, nullPage.gh, "o", { now: NOW });
+  const parked = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(parked.prs.done).toBe(true); // still a replay, not a first baseline walk
+  expect(parked.prs.replay["page:start"]).toMatchObject({ after: null });
+
+  const g = github({ walk: () => ({ pageInfo: { hasNextPage: false }, nodes: [pr(70, "2026-11-21T23:00:00Z")] }) });
+  await syncVelocity(store, g.gh, "o", { now: NOW + 7 * 3_600_000 });
+  expect(tables.get("pr_stat")!.get("o/a/70")).toMatchObject({ state: "merged", baseline: false }); // updated after `live`: news
+  expect(JSON.parse(scopes.get("velocity:o/a")!.cursor!).prs.replay).toBeUndefined();
+});
+
+it("velocity: a reopened replay whose saved cursor is rejected keeps its start replay, so the window is not lost", async () => {
+  const { store, scopes } = fake();
+  // The reopened baseline spans passes and GitHub rejects the cursor it parked. Moving the replay to `page:start` and then deleting that same key
+  // (because it was the original key) would save the place done with no replay; the restarted read then failing leaves the window unread for good.
+  const at = new Date(NOW - 7 * 3_600_000).toISOString();
+  scopes.set("velocity:o/a", { baselined: true, cursor: JSON.stringify({
+    rev: 3, prs: { from: "2025-11-22T00:00:00Z", began: "2025-11-22T00:00:00Z", done: true, live: "2026-11-21T00:00:00Z", replay: { "page:start": { after: "p2", at, history: true } } },
+    commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-21T10:00:00Z" }, releases: { through: "2026-11-21T09:00:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" },
+    x: { from: "2025-11-22T00:00:00Z", done: true },
+  }) });
+  const g = github({});
+  const request = g.gh.request;
+  let reads = 0;
+  g.gh.request = async (org: string, method: string, path: string, body: any, o: any) => {
+    if (!body?.query?.includes("pullRequests(first:")) return request(org, method, path, body, o);
+    reads++;
+    if (reads === 1) throw new Error("INVALID_CURSOR_ARGUMENTS: cursor does not appear to be a valid cursor");
+    throw new Error("GitHub GraphQL answered 504");
+  };
+  await syncVelocity(store, g.gh, "o", { now: NOW });
+  const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
+  expect(s.prs.done).toBe(true);
+  // The rejected cursor was replayed from the window's start; that restart failing keeps the start replay for the next pass.
+  expect(s.prs.replay["page:start"]).toMatchObject({ after: null });
 });
 
 it("velocity: a page with no pullRequests connection is recorded and retried, never read as the end of the baseline", async () => {
