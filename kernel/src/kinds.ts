@@ -3,7 +3,7 @@
 // fleet-ops.ts). Their args schemas are strict.
 import type { Card } from "./records.ts";
 import { FLEET_OP, FLEET_OP_KIND } from "./fleet-ops.ts";
-import { LISTED_KIND, LISTED_KIND_DECL } from "./listed-connections.ts";
+import { LISTED_KIND, LISTED_KIND_DECL, SWITCH_KIND_DECL, SWITCH_TOOLS } from "./listed-connections.ts";
 import type { Kind, Schema } from "./writes.ts";
 import { NAME as RELEASE_NAME } from "../../scripts/compiler/release.ts";
 
@@ -79,6 +79,9 @@ export const KERNEL_KINDS: Record<string, Kind> = {
   [FLEET_OP]: FLEET_OP_KIND,
   // The owner's own change to a connection added from the form (listed-connections.ts): his save is his approval.
   [LISTED_KIND]: LISTED_KIND_DECL,
+  // An agent's switch of a listed connection's tools (change_settings `connection_tools`): its card names each tool and class,
+  // and its tier is the class's (listed-connections.ts switchTier), never owner-only.
+  [SWITCH_TOOLS]: SWITCH_KIND_DECL,
   // A summoned teammate's reply in the owner's chat (summon.ts): planned and posted by the kernel, read by the AI reviewer first.
   [SUMMON_REPLY]: { module: "kernel", floor: 1, tools: ["conversation.conversation_reply"], args: obj({ text: { type: "string", minLength: 1, maxLength: 4000 } }, ["text"]) },
 };
