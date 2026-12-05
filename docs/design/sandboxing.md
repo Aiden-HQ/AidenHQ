@@ -39,7 +39,7 @@ with `computer: true` gets the handbook section about its computer. No repo code
   gateway port. Boxes keep the public Internet.
 - **Mounts.** The task workspace, an out folder, the per-task Codex home, read-only guard hooks, the engine module
   (read-only) and the npm cache every job box shares (`npm_config_cache`: npm's content-addressed store, each package
-  checked against its integrity hash on read; a job's own `node_modules` and build output stay in its task folder). The
+  checked against its integrity hash on read; a job's own `node_modules`, build output and Bun cache stay in its task folder). The
   shared cache is writable by every job box, so one task's box could plant metadata another task's lockfile-less
   `npm install` reads: the same trust as the agents themselves (own agents are trusted; the box is the boundary). `repo-checkout` is mounted only for a job whose roles include `kernel.repo-checkout`. A check box gets only its snapshot (no
   `.git`, no credentials; read-only when the recipe says so) and its out folder.

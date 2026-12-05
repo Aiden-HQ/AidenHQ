@@ -98,8 +98,10 @@ exit 0
 test("one run caps the cache at the disk-sized ceiling, prunes images with the rollback retention, and sweeps one-offs", () => {
   const r = fakeDocker().run();
   assert.equal(r.status, 0, r.out);
-  // 15% of the stubbed 267 GB disk.
-  assert.match(r.calls, /^builder prune -af --max-used-space 40GB$/m, r.calls);
+  // 15% of the stubbed 267 GB disk is 40 GB; the ceiling stops at 35.
+  assert.match(r.calls, /^builder prune -af --max-used-space 35GB$/m, r.calls);
+  // Records unused for a week go whatever the ceiling.
+  assert.match(r.calls, /^builder prune -af --filter until=168h$/m, r.calls);
   assert.match(r.calls, /^image prune -af --filter until=48h --filter label!=aidenhq\.keep=true$/m, r.calls);
   assert.match(r.calls, /^ps -aq --filter label=aidenhq\.oneoff=1$/m, r.calls);
   assert.doesNotMatch(r.calls, /--volumes|volume prune|system prune|container prune/);
@@ -108,7 +110,7 @@ test("one run caps the cache at the disk-sized ceiling, prunes images with the r
 test("every step runs whatever the ones before it did, and a failing step fails the run", () => {
   // The first builder form is refused (an older CLI): the second is tried, and the run is still clean.
   let r = fakeDocker({ failing: ["form1"] }).run();
-  assert.match(r.calls, /--keep-storage 40GB/, r.calls);
+  assert.match(r.calls, /--keep-storage 35GB/, r.calls);
   assert.equal(r.status, 0, r.out);
   for (const step of ["builder", "image", "ps"]) {
     r = fakeDocker({ failing: [step], containers: [{ id: "old", running: "false", finished: "30", oneoff: true }] }).run();
@@ -158,9 +160,10 @@ test("a one-off whose state cannot be read, or that cannot be removed, fails the
 
 test("a builder prune that exits 0 but leaves the cache far over the ceiling with reclaimable bytes fails the run", () => {
   assert.equal(fakeDocker({ cache: "104.2GB", reclaimable: "90GB" }).run().status, 1);
-  // Cache in use by a build (nothing reclaimable), or within the shared-record headroom (40 + 20 GB), is not a failed prune.
+  // Cache in use by a build (nothing reclaimable), or within the shared-record headroom (35 + 10 GB), is not a failed prune.
   assert.equal(fakeDocker({ cache: "104.2GB", reclaimable: "0B" }).run().status, 0);
-  assert.equal(fakeDocker({ cache: "59GB", reclaimable: "20GB" }).run().status, 0);
+  assert.equal(fakeDocker({ cache: "44GB", reclaimable: "20GB" }).run().status, 0);
+  assert.equal(fakeDocker({ cache: "50GB", reclaimable: "20GB" }).run().status, 1);
 });
 
 test("a one-off that is restarted between the check and the removal is kept", () => {

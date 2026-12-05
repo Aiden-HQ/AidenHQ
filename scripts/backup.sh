@@ -31,10 +31,17 @@ paperclip_running=no; echo "$running" | grep -qx paperclip && paperclip_running=
 
 # Volumes to copy. A Postgres cluster (PG_VERSION in the volume) a running container uses is skipped when its app's <project>_backups volume has a non-empty *.dump from the last two days; otherwise it is copied (not consistent), recorded in `unrecoverable`, and the script exits 1.
 unrecoverable=()
+warehouse_live=no
 vols=()
 app_vols="$(docker volume ls -q --filter name='^app-')"
 for v in $app_vols; do
   if [ -n "$(docker ps -q --filter volume="$v")" ] && [ -n "$(docker run --rm -v "$v:/v:ro" "$IMG" find /v -name PG_VERSION -print -quit)" ]; then
+    # Nothing dumps the warehouse on a schedule: a running one is dumped below, once the free-space check has passed.
+    if [ "$v" = app-warehouse_pgdata ]; then
+      echo "  volume $v: a live Postgres cluster, skipped (warehouse.dump carries it)"
+      warehouse_live=yes
+      continue
+    fi
     bv="$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$v")_backups"
     if docker volume inspect "$bv" >/dev/null 2>&1 \
       && docker run --rm -v "$bv:/b:ro" "$IMG" sh -c "find /b -name '*.dump' -size +0 -mtime -2 | grep -q ." 2>/dev/null; then
@@ -46,6 +53,10 @@ for v in $app_vols; do
   fi
   vols+=("$v")
 done
+# The warehouse's retired dump volume: a fresh warehouse.dump replaces it, but only once that dump exists, so it stays in
+# the space estimate (a conservative over-estimate) and is dropped below only after the dump succeeded.
+warehouse_backups_vol=app-warehouse_backups
+docker volume inspect "$warehouse_backups_vol" >/dev/null 2>&1 || warehouse_backups_vol=
 
 size_kb() { docker run --rm -v "$1:/d:ro" "$IMG" du -sk "${@:2}" /d 2>/dev/null | cut -f1; }
 need_kb=0
@@ -54,13 +65,44 @@ else need_kb=$((need_kb + $(size_kb "$data"))); fi
 [ -d "$state" ] && need_kb=$((need_kb + $(size_kb "$state")))
 for v in "${vols[@]}"; do need_kb=$((need_kb + $(size_kb "$v")))
 done
+# The warehouse dump is written later, at most about the size of the cluster it comes from.
+[ "$warehouse_live" = no ] || need_kb=$((need_kb + $(size_kb app-warehouse_pgdata)))
+# Paperclip's dump is written into the data dir, about the size of the live database the data part leaves out.
+paperclip_dump_kb=0
+if [ "$paperclip_running" = yes ]; then
+  paperclip_dump_kb="$(docker run --rm -v "$data:/d:ro" "$IMG" sh -c 'du -sck /d/paperclip/instances/*/db 2>/dev/null | tail -1 | cut -f1')" || paperclip_dump_kb=""
+  case "$paperclip_dump_kb" in
+    ''|*[!0-9]*) echo "error: could not measure Paperclip's live database in $data; refusing to plan a dump without its size" >&2; exit 1 ;;
+    0) echo "error: Paperclip's live database in $data measured 0 KB; refusing to plan a dump without its size" >&2; exit 1 ;;
+  esac
+fi
+need_kb=$((need_kb + paperclip_dump_kb))
 need_kb=$((need_kb * 12 / 10 + 20 * 1024 * 1024))
 free_kb="$(df -Pk "$out_dir" | awk 'NR==2 {print $4}')"
 echo "Needs $((need_kb / 1048576)) GB free in $out_dir, has $((free_kb / 1048576)) GB"
 [ "$free_kb" -ge "$need_kb" ] || { echo "error: not enough free space in $out_dir; free some or pass another output dir" >&2; exit 1; }
+# The Paperclip dump is written into the data filesystem before it is archived, so that disk needs room for it too.
+data_need_kb=$((paperclip_dump_kb * 12 / 10 + 1024 * 1024))
+data_free_kb="$(df -Pk "$data" | awk 'NR==2 {print $4}')"
+[ "$paperclip_dump_kb" = 0 ] || [ "$data_free_kb" -ge "$data_need_kb" ] || {
+  echo "error: not enough free space in $data for Paperclip's dump (needs $((data_need_kb / 1048576)) GB, has $((data_free_kb / 1048576)) GB); free some and run again" >&2
+  exit 1
+}
 
 umask 077
 mkdir "$work"
+if [ "$warehouse_live" = yes ]; then
+  # ops/warehouse-dump.sh's own file, apart from the apply's safety dump.
+  AIDENHQ_DATA_DIR="$data" AIDENHQ_SECRETS_DIR="${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}" ops/warehouse-dump.sh take "$work/warehouse.dump" \
+    || { echo "  WARNING: the warehouse dump failed" >&2; unrecoverable+=("app-warehouse_pgdata"); }
+fi
+# Only a dump that exists replaces the retired volume: on a failed take, its old dumps are the only warehouse copy left.
+if [ -n "$warehouse_backups_vol" ] && [ -s "$work/warehouse.dump" ]; then
+  kept=()
+  for v in "${vols[@]}"; do [ "$v" = "$warehouse_backups_vol" ] || kept+=("$v"); done
+  vols=("${kept[@]}")
+  echo "  volume $warehouse_backups_vol: retired dumps, skipped (warehouse.dump carries the warehouse)"
+fi
 echo "Backing up to $final"
 
 # tar in a container, to stdout. A live tree changes while it is read: GNU tar exits 1 for "file changed as we read it",
@@ -116,11 +158,18 @@ if [ -n "$primer_db" ]; then
   echo "  Primer is running: its database is dumped to primer.sql$ext"
 fi
 if [ "$paperclip_running" = yes ]; then
+  # Paperclip's scheduler is off: its own dump API writes one now, into the data dir the snapshot below reads. Only a dump
+  # written after this mark counts, so yesterday's never stands in for a failed one.
+  : >"$work/.paperclip-mark"
+  key="$(cat "${AIDENHQ_SECRETS_DIR:-$HOME/.config/aidenhq}/paperclip_board_key" 2>/dev/null || true)"
+  [ -z "$key" ] || KEY="$key" docker compose --env-file "$env_file" exec -T -e KEY paperclip node -e 'fetch("http://localhost:3100/api/instance/database-backups", { method: "POST", headers: { authorization: `Bearer ${process.env.KEY}` } }).then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))' >/dev/null 2>&1 \
+    || echo "  WARNING: Paperclip could not be asked for a database dump" >&2
   snapshot data "$data" ${skip[@]+"${skip[@]}"}
-  latest_dump="$(find "$data"/paperclip/instances/*/data/backups -type f -size +0 -mtime -2 2>/dev/null | head -1 || true)"
+  latest_dump="$(find "$data"/paperclip/instances/*/data/backups -type f -size +0 -newer "$work/.paperclip-mark" 2>/dev/null | head -1 || true)"
+  rm -f "$work/.paperclip-mark"
   if [ -n "$latest_dump" ]; then echo "  Paperclip is running: its database comes from dump $(basename "$latest_dump")"
   else
-    echo "  WARNING: Paperclip is running and has no fresh DB dump (under two days old); its database is not in this backup (stop the stack for a full one)" >&2
+    echo "  WARNING: Paperclip is running and could not be dumped just now; its database is not in this backup (stop the stack for a full one)" >&2
     unrecoverable+=("paperclip")
   fi
 else

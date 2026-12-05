@@ -107,22 +107,23 @@ export interface WarehouseDeps {
  * org dropped from the source's configured list) is in neither list. Its last failure would otherwise stay "latest" for up
  * to 8 days while nothing syncs it; a re-added scope whose latest pass is normal again returns by itself.
  *
- * A `status = 'gap'` row is not a pass: the feed may have missed records, but it neither succeeded nor failed. So gap rows are
- * left out of every list here — the newest non-gap row is what a scope's failing/short state is read from, gap rows are never
- * one of the "last two finished passes", and a scope with only gap rows (a writer naming a source it has no pass for) is in
- * neither list.
+ * A `status = 'gap'` row is not a pass: the feed may have missed records, but it neither succeeded nor failed. A `status =
+ * 'running'` row is not a pass either: it is the start marker a writer writes before its pass runs, so it neither refreshes
+ * `last_ok` nor poses as the scope's latest pass while the pass is still going. Both are left out of every list here — the
+ * newest finished row is what a scope's failing/short state is read from, neither is one of the "last two finished passes", and
+ * a scope with only such rows (a writer naming a source it has no pass for) is in neither list.
  */
 export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ failing: Record<string, unknown>[]; short: Record<string, unknown>[] }> {
-  // Each scope's newest row that is not a gap: a gap is not a pass, so it neither makes nor clears an incident (a failed feed
-  // stays failed through a gap). A scope whose only rows are gaps has no row here, so it is in neither list. A retired newest
-  // pass drops the scope from both lists below.
-  const pass = `pass AS (SELECT DISTINCT ON (source, scope) source, scope, error, status, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' ORDER BY source, scope, finished_at DESC)`;
+  // Each scope's newest row that is not a marker: a gap or a running start row is not a pass, so it neither makes nor clears an
+  // incident (a failed feed stays failed through a gap, and a stuck pass stays a failure while it runs). A scope whose only rows
+  // are markers has no row here, so it is in neither list. A retired newest pass drops the scope from both lists below.
+  const pass = `pass AS (SELECT DISTINCT ON (source, scope) source, scope, error, status, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running' ORDER BY source, scope, finished_at DESC)`;
   // A retirement is a cutoff for the scope's history: a re-added scope starts fresh, so failures or completed passes from
   // before its retirement never reopen its key or shorten its pass list (the owner's re-add is a new sync, not an old one).
   const since = `since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)`;
-  // A retired or gap row has no error, but it is a marker, not a good pass: it must not count as the scope's last good pass.
+  // A retired, gap or running row has no error, but it is a marker, not a good pass: it must not count as the scope's last good pass.
   const f = await d.pool.query(
-    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
+    `WITH ${since}, ok AS (SELECT i.source, i.scope, max(i.finished_at) AS last_ok FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity') GROUP BY i.source, i.scope),
           fails AS (SELECT i.source, i.scope, count(*) AS n, min(i.finished_at) AS first FROM src_meta.ingest_run i LEFT JOIN since s USING (source, scope) LEFT JOIN ok USING (source, scope) WHERE i.error IS NOT NULL AND i.finished_at > GREATEST(COALESCE(ok.last_ok, '-infinity'), COALESCE(s.at, '-infinity')) GROUP BY i.source, i.scope), ${pass}
      SELECT p.source, p.scope, left(p.error, 500) AS error, ok.last_ok AS since, f.n AS passes
      FROM pass p JOIN fails f USING (source, scope) LEFT JOIN ok USING (source, scope)
@@ -135,7 +136,7 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
      SELECT t.source, t.scope, (array_agg(t.total ORDER BY t.finished_at DESC))[1] AS total, (array_agg(t.fetched ORDER BY t.finished_at DESC))[1] AS fetched
      FROM (SELECT i.source, i.scope, i.total, i.fetched, i.finished_at, row_number() OVER (PARTITION BY i.source, i.scope ORDER BY i.finished_at DESC) AS n
            FROM src_meta.ingest_run i JOIN pass p USING (source, scope) LEFT JOIN since s USING (source, scope)
-           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity')) t
+           WHERE i.error IS NULL AND i.finished IS TRUE AND i.total IS NOT NULL AND p.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) t
      WHERE t.n <= 2
      GROUP BY t.source, t.scope
      HAVING count(*) = 2 AND bool_and(t.fetched < t.total) AND max(t.finished_at) > now() - interval '8 days'
@@ -151,15 +152,16 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
  * A re-added scope's last good pass is counted from its re-add (the retirement cut its history), so a success from before it
  * left the config never delays the alert on its new failures.
  *
- * A `status = 'gap'` row is left out the same way: it is not a pass, so it may neither refresh `last_ok` (a gap masking a
- * genuinely dead feed) nor pose as the latest pass (its NULL error would report a failed feed as healthy). A source whose only
- * rows are gap markers has no scope left and drops out, which is what a marker-only name like the phantom `gmail_feed` is.
+ * A `status = 'gap'` or `status = 'running'` row is left out the same way: neither is a pass, so neither may refresh `last_ok`
+ * (a gap or a pass still running masking a genuinely dead feed) nor pose as the latest pass (their NULL error would report a
+ * failed feed as healthy). A source whose only rows are markers has no scope left and drops out, which is what a marker-only
+ * name like the phantom `gmail_feed` is.
  */
 export async function sourceHealth(d: Pick<WarehouseDeps, "pool">): Promise<Record<string, unknown>[]> {
   const r = await d.pool.query(
-    `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status, error, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' ORDER BY source, scope, finished_at DESC),
+    `WITH latest AS (SELECT DISTINCT ON (source, scope) source, scope, status, error, finished_at FROM src_meta.ingest_run WHERE status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running' ORDER BY source, scope, finished_at DESC),
           since AS (SELECT source, scope, max(finished_at) AS at FROM src_meta.ingest_run WHERE status = 'retired' GROUP BY source, scope)
-     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
+     SELECT i.source, max(i.finished_at) FILTER (WHERE i.error IS NULL AND i.status IS DISTINCT FROM 'retired' AND i.status IS DISTINCT FROM 'gap' AND i.status IS DISTINCT FROM 'running' AND i.finished_at > COALESCE(s.at, '-infinity')) AS last_ok,
             (array_agg(l.error IS NOT NULL ORDER BY l.finished_at DESC))[1] AS failing
      FROM src_meta.ingest_run i JOIN latest l USING (source, scope) LEFT JOIN since s USING (source, scope)
      WHERE l.status IS DISTINCT FROM 'retired'

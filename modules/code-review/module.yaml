@@ -9,7 +9,7 @@ requires:
   - board # contributes.board.pages
 contributes:
   board.pages:
-    - { id: code-review, title: Reviews, icon: reviews, order: 5, connection: code_review, view: "ui://code-review/page", tools: [ code_review_overview, code_review_run_detail, code_review_report, code_review_catalog, code_review_available, code_review_run, code_review_dismiss, code_review_configure ], settings: [ code_review ] }
+    - { id: code-review, title: Code review, icon: reviews, order: 5, connection: code_review, view: "ui://code-review/page", tools: [ code_review_overview, code_review_run_detail, code_review_report, code_review_catalog, code_review_available, code_review_run, code_review_dismiss, code_review_configure ], settings: [ code_review ] }
 roles:
   # kernel.wake, kernel.owner-notice: a one-off ask's summary goes to the asking task's agent, or to the owner for a board ask.
   requests: [ kernel.checks, kernel.facts, kernel.tasks, kernel.settings, kernel.wake, kernel.owner-notice ]

@@ -36,13 +36,17 @@ function world(settings = {}) {
   const cfg = readConfig(JSON.stringify({ ...rest, repos: (rest.repos ?? [{ repo: REPO }]).map(tiered) }));
   if (cfg.errors.length) throw new Error(cfg.errors.join("; "));
   const db = settings.db ?? new DatabaseSync(":memory:");
+  // A code-host read the test can hold (`w.holdOpen()`): a review tick stays on it while the feed carries on.
+  let openHold;
+  // A feed read itself held (`w.holdFeed()`): the next pass must not start while one is in flight.
+  let feedHold;
   const deps = {
     db,
     config: () => cfg,
     fleet: settings.fleet?.(cfg),
     now: () => t,
     source: {
-      open: async () => [...prs.values()].filter((p) => p.open),
+      open: async () => { if (openHold) await openHold; return [...prs.values()].filter((p) => p.open); },
       get: async (_r, n) => { const f = readsDown.shift(); if (f) throw Object.assign(new Error(`github-mcp pr: ${f}`), { status: f }); return prs.get(n); },
       // A PR's own change for its risk tier: five lines in a.ts by a member (trivial) unless the test sets its files.
       snapshot: async (_r, n) => { if (snaps.down) return void snaps.down--, { moved: true }; const p = prs.get(n); const f = snaps.files.get(n) ?? [{ path: "a.ts", additions: 5, deletions: 0 }]; return { pr: { association: "MEMBER", ...p }, changed_files: f.length, files: f }; },
@@ -68,13 +72,16 @@ function world(settings = {}) {
     emit: (f) => facts.push(f),
     // The change feed's log: what a test queues (`w.events`), and a resync of every watched repo on a tick that reads GitHub.
     feed: async (after) => {
+      if (w.feedDown) throw new Error("the kernel is unavailable");
+      if (feedHold) await feedHold;
+      feedReads.push(after);
       if (after === undefined) return { events: [], next: seq, gap: false };
       const events = feedQueue.splice(0).map((e) => ({ seq: ++seq, ...e }));
       return { events, next: seq, gap: false };
     },
   };
   let seq = 0;
-  const feedQueue = [];
+  const feedQueue = [], feedReads = [];
   const engine = createEngine(deps);
   const review = (s, o = {}) => ({ version: 1, repo: REPO, pr: s.number, base: s.merge_base, head: s.head, ...s.combo, incremental_from: s.incremental_from, full: s.full,
     coverage: { reviewed: ["a.ts"], excluded: [], incomplete: null }, findings: [{ id: "f1", severity: "important", path: "a.ts", line: 3, title: "t", why: "w", evidence: "e", fix_brief: "b" }],
@@ -85,8 +92,13 @@ function world(settings = {}) {
   let said = 0;
   const say = (n, author, body) => feedQueue.push({ resource: REPO, id: `comment:${++said}`, kind: "issue_comment.created", author, text: body, data: { number: n, pr: true, created_at: new Date(t).toISOString() } });
   const w = { db, engine, stops, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
-    // A tick reads every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
-    tick: (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
+    feedReads, feedDown: false,
+    // Holds every code-host read (source.open) until the returned release is called.
+    holdOpen() { let release; const held = new Promise((r) => { release = r; }); openHold = held; return () => { openHold = undefined; release(); }; },
+    // Holds the feed read until the returned release is called.
+    holdFeed() { let release; const held = new Promise((r) => { release = r; }); feedHold = held; return () => { feedHold = undefined; release(); }; },
+    // A tick reads the feed, then every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
+    tick: async (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); await w.engine.feedTick(); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
   // `w` is returned after createEngine's deps, so the fake's ack can read acksDown from it.
   return w;
 }
@@ -484,6 +496,58 @@ test("a one-off batch whose run the install's spend limit holds is told now, wit
   assert.match(w.notes[0].text, /spend_day_usd or spend_month_usd/);
 });
 
+test("the feed acknowledges events on its own pass: a hung code-host read holds the review tick, not the cursor", async () => {
+  const w = world();
+  await w.tick(); // first look: the watermark, then every watched repo read whole
+  assert.equal(w.feedReads.length, 2, "the pass read the log after its watermark");
+  w.later(1000);
+  // One pass at a time: a second asks nothing while the first is still in flight.
+  const resume = w.holdFeed();
+  const first = w.engine.feedTick();
+  await new Promise((r) => setImmediate(r));
+  await w.engine.feedTick();
+  assert.equal(w.feedReads.length, 2, "a second pass didn't read while one was in flight");
+  resume();
+  await first;
+  assert.equal(w.feedReads.length, 3);
+
+  // A code-host read that never resolves holds the tick's whole read of every watched repo.
+  const release = w.holdOpen();
+  const held = w.tick({ github: false }); // the resync queues the bootstrap; the tick stalls on source.open
+  await new Promise((r) => setImmediate(r));
+  // A change lands while the tick is held: its own pass acknowledges it without waiting for the tick.
+  w.say(2, "alice", "@aiden review");
+  await w.engine.feedTick();
+  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM due").get().n, 1, "the command was read and queued, its cursor advanced, while the review tick is still held");
+  assert.equal(w.events.length, 0, "the page was read exactly once");
+  release();
+  await held;
+});
+
+test("a first feed pass that fails still lets finished reviews settle and post: only the feed's own work waits", async () => {
+  const w = world();
+  await w.tick(); w.later(1000); w.pr(2, sha("2")); await w.tick();
+  w.finish(0, NONE); // its check is done and waiting to be posted
+  w.restart(); // a fresh service: the feed's first pass is still owed
+  w.feedDown = true; // and it can't be read
+  await w.tick();
+  assert.equal(w.posted.length, 1, "the finished review posts while the feed's first pass is failing");
+});
+
+test("the review tick never starts the feed's first pass: a held feed read stalls only the feed timer, and finished reviews still settle", async () => {
+  const w = world();
+  await w.tick(); w.later(1000); w.pr(2, sha("2")); await w.tick();
+  w.finish(0, NONE); // its check is done and waiting to be posted
+  w.restart(); // a fresh service: the feed's first pass is still owed
+  const resume = w.holdFeed();
+  const held = w.engine.feedTick(); // the feed's own pass holds on its read
+  await new Promise((r) => setImmediate(r));
+  await w.engine.tick(); // the review tick doesn't queue behind it
+  assert.equal(w.posted.length, 1, "the finished review posts while the feed's first pass is held");
+  resume();
+  await held;
+});
+
 // ---- mandatory combos: coverage, the finding lifecycle and the merge verdict -------------------------------------------------
 
 const MUST = { ...CODEX, mandatory: true };
@@ -491,6 +555,28 @@ const MUST_PUSH = { ...CODEX, effort: "low", mandatory: true };
 const NONE = { findings: [] };
 const gatedWorld = (o = {}) => world({ repos: [{ repo: REPO, on_open: [MUST], on_push: [MUST_PUSH], ...o }] });
 async function opened(w, n, head) { await w.tick(); w.later(1000); w.pr(n, head); await w.tick(); }
+
+test("no review starts until the feed's first pass has looked: a queued run for a head that moved meanwhile is skipped, never started", async () => {
+  const w = gatedWorld();
+  await opened(w, 2, sha("2"));
+  w.finish(0, NONE); await w.tick();
+  w.pr(2, sha("3")); await w.tick(); w.later(5_000 + 1); await w.tick();
+  w.finish(1, NONE); await w.tick();
+  // A new head queues a push review whose start can't get GitHub's merge base, so it waits as queued.
+  w.fails.push(503); w.pr(2, sha("4")); await w.tick();
+  const queued = w.db.prepare("SELECT id, head, status FROM runs WHERE number = 2 ORDER BY created DESC LIMIT 1").get();
+  assert.deepEqual([queued.head, queued.status], [sha("4"), "queued"]);
+  w.later(61_000); w.restart(); // a fresh service, its first feed pass still owed
+  // While the service was down the PR moved on to head 5, which only the feed's first pass can learn.
+  w.pr(2, sha("5"));
+  const before = w.started.length;
+  await w.engine.tick(); // nothing starts from the persisted rows before the look
+  assert.deepEqual([w.engine.run(queued.id).run.status, w.started.length], ["queued", before], "the head-4 run didn't start before the look");
+  await w.engine.feedTick(); // the look lands and its snapshot moves the row to head 5
+  await w.engine.tick();
+  assert.deepEqual(w.started.slice(before).map((s) => s.head), [sha("5")], "only the head the PR is really on is reviewed");
+});
+
 const codes = (v) => v.reasons.map((r) => r.code);
 
 test("single-commit PR: on_open mandatory combos done, nothing open → pass; a non-mandatory combo still running doesn't hold it", async () => {
@@ -690,14 +776,14 @@ test("risk tiers: each head runs its tier's reviewers; a pending head waits; a t
   assert.deepEqual([codes(w.engine.verdict(REPO, 2, sha("3"))), tierOf(sha("3")).state], [["not_started"], "pending"]);
   w.later(AGAIN_MS); await w.tick();
   assert.equal(tierOf(sha("3")).tier, "sensitive");
-  assert.deepEqual(w.started.slice(1).map((s) => [label(s), s.incremental_from]), [["codex-native/medium", null], ["claude-code/medium", null]], "both sensitive opening reviewers read the whole PR");
+  assert.deepEqual(w.started.slice(1).map((s) => [label(s), s.incremental_from]), [["codex-native/medium", null]], "the sensitive opening review reads the whole PR");
   assert.deepEqual(codes(w.engine.verdict(REPO, 2, sha("3"))), ["running"]);
-  w.finish(1, NONE); w.finish(2, NONE); await w.tick();
+  w.finish(1, NONE); await w.tick();
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("3")).verdict, w.engine.evidence(REPO, 2, sha("3")).kind], ["pass", "completed"]);
   // Trimmed back to trivial: its opening reviewer already reviewed the PR and trivial has no push review, so nothing runs again.
   w.snaps.files.delete(2);
   w.pr(2, sha("4")); await w.tick(); w.later(5_000 + 1); await w.tick();
-  assert.equal(w.started.length, 3);
+  assert.equal(w.started.length, 2);
   assert.deepEqual([w.engine.verdict(REPO, 2, sha("4")).tier.tier, w.engine.verdict(REPO, 2, sha("4")).verdict], ["trivial", "pass"]);
 
   // A repo whose rules send small PRs to skip: nothing runs, and the verdict passes needing no review.

@@ -17,7 +17,8 @@ const read = (f: string) => YAML.parse(readFileSync(f, "utf8")) ?? {};
 
 /** Every image this checkout builds, as chains in build order: `[{ name, context, base? }]` (base: the name it builds FROM). */
 export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modules")) {
-  const one = (name: string, context: string): Build[] => [{ name, context }];
+  // A chain of one image, on the service base when its Dockerfile declares it.
+  const one = (name: string, context: string, dockerfile?: string): Build[] => [{ name, context, ...(dockerfile ? { dockerfile } : {}), ...(buildsOnServiceBase(context, dockerfile) ? { base: "service-base" } : {}) }];
   // The node services' shared runtime image first: the services on it name it as their `base` (built on its digest), and the release builds it before them.
   const chains: Build[][] = [[{ name: "service-base", context: join(kernelDir, SERVICE_BASE), shared: true }]];
   for (const s of Object.values<Service>(read(join(kernelDir, "compose.yaml")).services ?? {})) {
@@ -28,11 +29,11 @@ export function buildable(kernelDir: string, modulesDir = join(kernelDir, "modul
     const f = join(modulesDir, mod, "module.yaml");
     if (!existsSync(f)) continue;
     for (const [svc, s] of Object.entries<Service | undefined>(read(f).services?.run ?? {})) {
-      if (typeof s?.build === "string") { const context = resolve(modulesDir, mod, s.build as string); chains.push([{ name: composeKey(mod, svc), context, ...(buildsOnServiceBase(context) ? { base: "service-base" } : {}) }]); }
+      if (typeof s?.build === "string") chains.push(one(composeKey(mod, svc), resolve(modulesDir, mod, s.build as string)));
     }
   }
   // The hosted kernel (deploy/helm/aidenhq): the whole checkout, its Dockerfile in kernel/.
-  chains.push([{ name: "kernel", context: kernelDir, dockerfile: "kernel/Dockerfile" }]);
+  chains.push(one("kernel", kernelDir, "kernel/Dockerfile"));
   // The gate (scripts/edge.ts compiles its service; a hosted chart runs it as the instance's ingress target).
   chains.push(one("gate", join(kernelDir, "modules/apps-platform/gate")));
   // The connector image the core connections module runs (compose key connections-connector): the product's services/remote-mcp, never built from a module.

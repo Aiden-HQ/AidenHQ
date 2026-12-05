@@ -143,6 +143,7 @@ export function configTools(d: {
   raw: () => Dict;
   repos: () => unknown;
   needs: () => unknown[];
+  stats: () => unknown;
   file: (changes: Dict[], assertion: string) => Promise<unknown>;
   /** The service's own one-off review of a PR and repo review, with the calling agent and its task (verified by the service) so a PR review's one summary reaches them; the owner's own call has none, so he hears it. */
   oneoff: (body: Dict, asker?: { requester: string; task?: string }) => Promise<unknown>;
@@ -242,7 +243,7 @@ export function configTools(d: {
       name: "code_review_configure",
       roles: ["reviewer-manager"],
       description:
-        "Change code review's setting in one reviewed settings change on your task (the kernel writes instance.yaml; the AI reviewer approves it; it applies within minutes). watch: repos to watch or change. Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). A repo starts from a preset (standard by default: trivial one cheap review, standard a cheap review and one push review, sensitive two strong reviewers), and by_tier changes a tier's fields over it (combos given whole). unwatch: repos to stop watching. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review: the owner changes those there. Reviewing forks or drafts automatically, a repo in a new org, any change to rules, repo_class, preset or by_tier (combos, push_rounds, a combo's mandatory: they decide what merges unattended), or a repo's ignore globs is the owner's to approve. Refused whole when the result wouldn't validate.",
+        "Change code review's setting in one reviewed settings change on your task (the kernel writes instance.yaml; the AI reviewer approves it; it applies within minutes). watch: repos to watch or change. Each PR head gets a risk tier (skip, trivial, standard, sensitive) from the repo's rules; each tier runs its own combos when a PR opens or enters it (on_open) and on each push (on_push, up to push_rounds). A repo starts from a preset (standard by default: trivial one cheap review, standard a cheap review and one push review, sensitive one Sol review), and by_tier changes a tier's fields over it (combos given whole). unwatch: repos to stop watching. A deeper look at one PR is code_review_run with the combos wanted, never a setting. Spend is bounded by the install-wide spend limits in Settings, not by code review: the owner changes those there. Reviewing forks or drafts automatically, a repo in a new org, any change to rules, repo_class, preset or by_tier (combos, push_rounds, a combo's mandatory: they decide what merges unattended), or a repo's ignore globs is the owner's to approve. Refused whole when the result wouldn't validate.",
       inputSchema: {
         type: "object",
         properties: {
@@ -252,6 +253,8 @@ export function configTools(d: {
         additionalProperties: false,
       },
       run: async (a, caller) => {
+        // The owner's page sends nothing to put every edit back: the board's proposal is cleared.
+        if (caller.kind === "owner" && !(a as Change).watch?.length && !(a as Change).unwatch?.length) return { changes: [], _aidenhq: { settings_change: [] } };
         const { value, summary } = applyChange(d.raw(), a as Change);
         const changes = [{ kind: "setting", key: "code_review", value }];
         // The owner's own call (the Reviews page) only proposes: the board shows it and files it on his Save.
@@ -261,9 +264,9 @@ export function configTools(d: {
     },
     {
       name: "code_review_overview",
-      description: "The Reviews page's first read: the recent PR runs, the repo reviews, the watched repos (as run, with today's spend and their open PRs' tiers), what waits on the owner (needs: a held merge with its open finding, a fork PR nobody asked to review), the engines a combo may name, the active model provider, the presets and default tier rules, the setting and any problem with it.",
+      description: "The Reviews page's first read: the recent PR runs, the repo reviews, the watched repos (as run, with today's spend and their open PRs' tiers), what waits on the owner (needs: a held merge with its open finding, a fork PR nobody asked to review), the week's figures and what each reviewer costs (stats), the engines a combo may name, the active model provider, the presets and default tier rules, the setting and any problem with it.",
       inputSchema: { type: "object", properties: {}, additionalProperties: false },
-      run: async () => ({ runs: d.runs({ target: "pr", limit: 300 }), batches: d.batches({ limit: 100 }), repos: d.repos(), needs: d.needs(), engines: ENGINES, provider: d.provider(), presets: PRESETS, default_rules: DEFAULT_RULES, setting: d.raw(), problems: readConfig(JSON.stringify(d.raw())).errors }),
+      run: async () => ({ runs: d.runs({ target: "pr", limit: 300 }), batches: d.batches({ limit: 100 }), repos: d.repos(), needs: d.needs(), stats: d.stats(), engines: ENGINES, provider: d.provider(), presets: PRESETS, default_rules: DEFAULT_RULES, setting: d.raw(), problems: readConfig(JSON.stringify(d.raw())).errors }),
     },
     {
       name: "code_review_run_detail",

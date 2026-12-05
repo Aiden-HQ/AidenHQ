@@ -75,6 +75,18 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   whose only rows are gap markers (a feed with no warehouse source of its own) is not reported at all. A scope left behind by a
   rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
   last good pass, so one failure with nothing after it is not "every pass has failed".
+  A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
+  the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
+  its pass runs. Neither leaves a gap row in `last_ok` either.
+  `SourceStore.run` ends a pass that runs past its deadline (100 minutes by default; `deadlineMs` for a writer whose longest pass
+  is longer) as a failed pass naming the source, scope and elapsed time, so the writer's timer re-arms instead of stopping on a
+  wedged outbound call. Work the timed-out pass still has running is fenced: its later warehouse queries and connections are
+  refused, so it cannot write a stale result over the retry that replaced it, and a connection it still held is destroyed at the
+  deadline (rolled back and removed, not returned to the pool), so the retry cannot inherit its open transaction and a statement
+  that never settles cannot keep the connection checked out. The start and finish rows are
+  bounded client-side too, and a connection that does not answer one is destroyed rather than returned to the pool, so one wedged
+  connection cannot hold a slot through the whole pass; a finish row that times out on a pass that succeeded is logged rather than
+  failing that pass.
   A writer records on every pass the counters it measured (`SourceStore.run`'s `pass.total`/`pass.fetched`; HubSpot first)
   and whether the pass ran from the scope's start to its end (`pass.finished`); a pass that stopped early (budget, a resume
   inside a bulk edit) still records its counters with `finished` false. The Fleet Steward flags a scope whose last two

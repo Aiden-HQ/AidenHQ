@@ -21,19 +21,23 @@ apps-mcp's `sql/sources.sql` (idempotent; it runs it from each source module's `
   only as metadata + a cheap summary + the link.
 - `src_meta`: `ingest_run` (one row per ingest pass: source, scope, rows, error, commit for a repo target, the
   `total`/`fetched` counters the pass measured with `finished` saying whether it read the scope from its start to its
-  end, and status for a non-error marker such as a retired security target), `cursor` (each consumer agent's position per view, written
-  by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
+  end, and status for a non-error marker such as a retired security target, a gap or a running pass's start), `cursor` (each
+  consumer agent's position per view, written by apps-mcp), `seq`, and people: `person`, `person_identity` (source user ids linked to a
   person, proposed by apps-mcp on an exact email match only; the librarian approves) and the view `people_identities`.
 - `app_<app>`: data owned by an app.
 - Expose data through curated views with a `COMMENT ON VIEW`.
 
 ## Backups
-- Nightly at 02:00 UTC `pg_dump -Fc` to the Docker volume `app-warehouse_backups` as `warehouse-YYYY-MM-DD.dump`.
-  After a restart it dumps promptly when there is no dump for the current UTC day, waits for Postgres to accept
-  connections, and retries a failed dump instead of exiting. Keeps about 7 days (a successful dump removes files older
-  than 6 days). Fetch one on the host: `docker run --rm -v app-warehouse_backups:/b:ro -v "$PWD":/out postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f cp /b/warehouse-YYYY-MM-DD.dump /out/` (list them with `ls /b` the same way).
-- Restore (stateful; needs the owner's "apply"). Dump first, then:
-  `docker compose -f modules/warehouse/apps/warehouse/compose.yaml exec backup pg_restore -h postgres -U warehouse -d warehouse --clean --if-exists /backups/<file>.dump`
+- No scheduled dumps. `ops/warehouse-dump.sh` takes a `pg_dump -Fc` from the host: before every apply that moves the product
+  (the copy its migrations stand behind: `data/dumps/warehouse*.dump`, only the newest kept) and into every `scripts/backup.sh`
+  backup as `warehouse.dump`.
+- A warehouse deployed before the scheduled dumps were removed keeps its `backup` container until its next approved redeploy.
+  Take a fresh dump first (`ops/warehouse-dump.sh`; confirm its file is in `data/dumps/`), then
+  `docker rm -f app-warehouse-backup-1` stops it and `docker volume rm app-warehouse_backups` frees its old dumps.
+- Restore (stateful; needs the owner's "apply"). Dump first, then from the checkout:
+  first start the warehouse once on the new host (init creates the base roles) and let apps-mcp's first tick run, so each
+  source's writer and each app's login exist (a dump carries no cluster roles), then
+  `docker run --rm -i --network host -e PGPASSWORD="$(cat <secrets dir>/apps/warehouse/POSTGRES_PASSWORD)" postgres:17@sha256:ff87138949ad9a46f32ff23bd6852b52ce024a13dffe9b4087be98292cdd3b4f pg_restore -h 127.0.0.1 -p 5433 -U warehouse -d warehouse --clean --if-exists --exit-on-error < <dump file>`
 
 ## Upgrades
 - Patch and digest bumps: normal deploy.

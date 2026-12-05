@@ -100,17 +100,17 @@ settings:
 
 
 /** The kernel's side over a world: the check runs in-process at `now`; filing and records are fakes the test reads and sets. */
-export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY } = {}) {
+export function kernelSide(w, { lines = [], filed = [], closed = [], now = DAY, failFile = 0 } = {}) {
   w.records = {};
-  let n = 0, due = false;
+  let n = 0, due = false, later = 0;
   const u = createUpdates({
     db: new DatabaseSync(":memory:"), dir: w.d.dir, board: w.d.board, inst: w.d.inst, generations: w.d.generations, ownerLine: (t, kind) => lines.push({ text: t, kind }),
     check: async (asked) => void (await check({ ...w.d, now: () => now }, asked)),
     main: async (to) => { const m = await verifyMain(w.d, git(w.d.inst, "show", "origin/main:instance.yaml"), to); return { sha: m.sha, compare: m.compare }; },
-    file: async (r) => { const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
+    file: async (r) => { if (failFile-- > 0) throw new Error("fetch failed"); const record = `rec-${++n}`; filed.push({ ...r, record }); w.records[record] = { state: "review" }; return { record, task: `task-${n}` }; },
     record: (id) => w.records[id], close: async (task, body, status) => { closed.push({ task, body, status }); },
     // A pass checks only when an hour has gone by (or Update now): the test moves the clock on with checkNow().
-    now: () => (due ? (due = false, Date.now() + 10 * 3_600_000 * ++n) : Date.now()),
+    now: () => (due ? (due = false, Date.now() + 10 * 3_600_000 * ++n) : Date.now() + later),
   });
-  return Object.assign(u, { checkNow: () => { due = true; } });
+  return Object.assign(u, { checkNow: () => { due = true; }, wait: (ms) => { later += ms; } });
 }

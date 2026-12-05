@@ -1,4 +1,5 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
+ARG BASE=aidenhq/service-base
 FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS build
 COPY --from=oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18 /usr/local/bin/bun /usr/local/bin/bun
 WORKDIR /app
@@ -22,41 +23,8 @@ RUN CGO_ENABLED=0 go build -trimpath -tags e2e \
       -ldflags "-w -X github.com/docker/compose/v5/internal.Version=v5.7.1" \
       -o /usr/local/bin/docker-compose github.com/docker/compose/v5/cmd
 
-FROM node:24.22.3-bookworm-slim@sha256:873f586f3794f52281bd039bf02c048a0be08fde619338f9941bad1eb6b34530 AS node
-# No npm at run time (the service runs node alone): drop the bundled npm, npx and corepack. Node's npm carries advisories in
-# undici, brace-expansion and tar 7.x (fixed only in tar 8, which npm 11 cannot load), and no npm release fixes them.
-RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/lib/node_modules/corepack \
-      /usr/local/bin/npm /usr/local/bin/npx /usr/local/bin/corepack
-
-FROM debian:sid-slim@sha256:221cb1673dc474811ff69c5d40750ad1c7043b45df553072709a58328b6a156e
-# Debian sid, not bookworm: Debian 12 has no fix for pam CVE-2025-6020 or zlib CVE-2026-85091, and Debian 13's node image
-# still carries zlib CVE-2026-85091 (fixed in 13, not yet in the image: image-scan fails it). Node and npm come from the node
-# stage above, as services/computer/image does; this base has no `node` account, so it is re-created.
-# glibc 2.43-8 (uploaded 2026-11-28) fixes CVE-2026-84243 (gettext LANGUAGE path traversal, high), which this base's
-# layer carries at 2.43-7. Naming a package is what upgrades it; libc-gconv-modules-extra follows libc6's exact Depends.
-# 2.43-8 is a floor, not an exact pin: once sid drops 2.43-8 from its pool the exact install fails, so a failed exact
-# install falls back to upgrading both packages, and the check then still fails the build below 2.43-8 (a stale or
-# partial mirror) rather than ship 2.43-7.
-# apt-source: debian sid
-RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 libc-bin=2.43-8 \
-      || apt-get upgrade -y libc6 libc-bin; } \
- && for p in libc6 libc-bin libc-gconv-modules-extra; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.43-8 \
-        || { echo "glibc: $p is ${v:-not installed}, need >= 2.43-8" >&2; exit 1; }; \
-    done \
- && rm -rf /var/lib/apt/lists/*
-# openssl 3.6.5-2 (uploaded 2026-12-02) fixes the ten high CVEs the base layer's 3.6.5-1 carries (CVE-2026-107493, -107494,
-# -107496, -120667, -121482, -124709, -84786, -88823, -95691, -95692). Naming the installed packages is what upgrades them; the
-# check fails the build below 3.6.5-2 rather than ship a stale mirror's copy.
-RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 openssl openssl-provider-legacy \
- && for p in libssl3t64 openssl openssl-provider-legacy; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 3.6.5-2 \
-        || { echo "openssl: $p is ${v:-not installed}, need >= 3.6.5-2" >&2; exit 1; }; \
-    done \
- && rm -rf /var/lib/apt/lists/*
-COPY --from=node /usr/local /usr/local
-RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --create-home --shell /bin/bash node
-ENV NODE_ENV=production HOME=/tmp
+FROM ${BASE}
+ENV HOME=/tmp
 # The krb5 packages are named so apt upgrades them from the base image's 1.22.1-3 to sid's 1.22.3-1.
 RUN apt-get update && apt-get install -y --no-install-recommends git openssh-client ca-certificates \
       libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 \

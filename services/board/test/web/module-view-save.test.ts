@@ -371,3 +371,28 @@ test("Save saves nothing when a different write tool's first call is the refused
   expect(saved).toEqual([]);
   expect(el.textContent).toContain("refused");
 });
+
+// A page that says it navigates keeps its frame when the route changes (the board tells it), and moves the address itself; any other page starts over.
+test("a navigating page is told of a route change in place and moves the address with ui/navigate", async () => {
+  stubGlobal("fetch", vi.fn(async (path: string) => {
+    if (path === "/api/settings/changes") return ok({ changes: [] });
+    if (path === "/api/agents/roster") return ok({ roster: [] });
+    if (path.startsWith("/api/pages/m-test/secrets")) return ok({ maps: [] });
+    throw new Error(`unexpected ${path}`);
+  }));
+  const el = document.createElement("div");
+  document.body.append(el);
+  root = createRoot(el);
+  await act(async () => root!.render(createElement(ModuleView, { page, sub: "repos", onSignIn: () => {} })));
+  const frame = el.querySelector("iframe") as HTMLIFrameElement;
+  const fake = fakeFrame();
+  Object.defineProperty(frame, "contentWindow", { configurable: true, get: () => fake.win });
+  const fromFrame = (data: unknown) => window.dispatchEvent(new MessageEvent("message", { data, source: fake.win as unknown as Window }));
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { navigate: true } } }));
+  await settle();
+  await act(async () => fromFrame({ jsonrpc: "2.0", id: 2, method: "ui/navigate", params: { route: "repos/acme/web" } }));
+  expect(window.location.hash).toBe("#/team/m/m-test/repos/acme/web");
+  await act(async () => root!.render(createElement(ModuleView, { page, sub: "prs", onSignIn: () => {} })));
+  expect(el.querySelector("iframe")).toBe(frame);
+  expect(fake.posts.some((m) => m.method === "ui/notifications/host-context-changed" && m.params.route === "prs")).toBe(true);
+});

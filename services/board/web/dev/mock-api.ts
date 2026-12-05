@@ -157,7 +157,7 @@ let views = [
 // mcp.ts pageHtml serves its page.html, and its two tools, as the kernel would relay them.
 const kitFile = (f: string) => readFileSync(new URL(`../../../../kernel/sdk/assets/${f}`, import.meta.url), "utf8");
 const exampleView = () => readFileSync(new URL("./example-view.html", import.meta.url), "utf8").replace("/*kit:css*/", () => kitFile("page-kit.css")).replace("/*kit:js*/", () => kitFile("page-kit.js"));
-const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example", write_tools: ["example_configure"] }, { id: "code-review", title: "Reviews", icon: "reviews", order: 5, module: "code-review", write_tools: ["code_review_configure"] }];
+const PAGES = [{ id: "notes", title: "Notes", icon: "list", order: 10, module: "example", write_tools: ["example_configure"] }, { id: "code-review", title: "Code review", icon: "reviews", order: 5, module: "code-review", write_tools: ["code_review_configure"] }];
 // The Notes page's last Save stays "applying" for 8 seconds, then lands (the Save-while-applying state).
 let savedAt = 0, savedId = "WOR-901";
 const notesChange = () => (savedAt ? [{ identifier: savedId, title: "Keep notes", createdAt: new Date(savedAt).toISOString(), items: [{ kind: "setting", key: "example_limit", value: 30 }, { kind: "setting", key: "code_review", value: {} }], stage: Date.now() - savedAt < 8_000 ? "applying" : "applied" }] : []);
@@ -659,7 +659,7 @@ const FLASH = "~deepseek/deepseek-flash-latest", SOL = "openai/gpt-6.2-sol", SON
 const NO = { on_open: [], on_push: [], push_rounds: 0 };
 const PRESETS = {
   light: { skip: NO, trivial: { on_open: [M("codex", FLASH, "low")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, sensitive: { on_open: [M("codex-native", SOL, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 } },
-  standard: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, sensitive: { on_open: [M("codex-native", SOL, "medium"), M("claude-code", SONNET, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 } },
+  standard: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [], push_rounds: 0 }, standard: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, sensitive: { on_open: [M("codex-native", SOL, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 } },
   thorough: { skip: NO, trivial: { on_open: [M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 1 }, standard: { on_open: [M("codex-native", SOL, "medium"), M("codex", FLASH, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 2 }, sensitive: { on_open: [M("codex-native", SOL, "high"), M("claude-code", SONNET, "high")], on_push: [M("codex-native", SOL, "medium")], push_rounds: 3 } },
 };
 const DEFAULT_RULES = [
@@ -674,9 +674,17 @@ const DEFAULT_RULES = [
   { tier: "standard" },
 ];
 const SETTING = { repos: [
-  { repo: "acme/payments", preset: "standard", by_tier: { sensitive: { on_open: [M("codex-native", SOL, "high"), M("claude-code", SONNET, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 3 } }, max_nits: 5, ignore: ["**/*.lock"] },
+  { repo: "acme/payments", preset: "standard", by_tier: { trivial: { on_open: [M("claude-code", "anthropic/claude-haiku-5.5", "medium")] }, standard: { on_open: [M("claude-code", "anthropic/claude-haiku-5.5", "medium")] }, sensitive: { on_open: [M("codex-native", SOL, "high"), M("claude-code", SONNET, "medium")], on_push: [M("codex-native", SOL, "low")], push_rounds: 3 } }, max_nits: 5, ignore: ["**/*.lock"] },
   { repo: "acme/web", preset: "light", repo_class: "sandbox", rules: [{ when: { base: ["release/*"] }, tier: "sensitive" }, { when: { lines_max: 3 }, tier: "skip" }, { tier: "trivial" }], drafts: true, forks: "auto", max_nits: 3 },
+  { repo: "acme/docs" }, { repo: "acme/infra" }, { repo: "acme/mobile" },
 ] };
+const NEEDS = [
+  { kind: "held", repo: "acme/payments", number: 42, title: "Retry failed charges", since: ago(2), run: "cr-000000000001", findings: [{ id: "f1", path: "src/billing/charge.ts", line: 88, title: "A retried charge can post twice" }, { id: "f9", path: "src/auth/session.ts", line: 12, title: "The old key is never revoked" }] },
+  { kind: "fork", repo: "acme/web", number: 11, title: "Add a dark footer", since: ago(8), run: "cr-000000000003" },
+];
+const cost = (engine: string, model: string, effort: string, moment: string, usd: number) => ({ engine, model, effort, moment, n: 9, usd });
+const STATS = { prs: 121, reviewed: 119, findings: 409, usd: 50.51, repos: [{ repo: "acme/payments", usd: 46.2 }, { repo: "acme/web", usd: 3.1 }, { repo: "acme/docs", usd: 0.86 }, { repo: "acme/infra", usd: 0.21 }, { repo: "acme/mobile", usd: 0 }],
+  costs: [cost("codex", FLASH, "medium", "open", 0.05), cost("codex-native", SOL, "medium", "open", 0.42), cost("codex-native", SOL, "low", "push", 0.12), cost("claude-code", SONNET, "medium", "open", 0.31), cost("claude-code", "anthropic/claude-haiku-5.5", "medium", "open", 0.06), cost("claude-code", "anthropic/claude-haiku-5.5", "low", "push", 0.03)] };
 let watched: any[] = [
   { ...SETTING.repos[0], preset: "standard", repo_class: "standard", rules: DEFAULT_RULES, custom: false, drafts: false, forks: "manual", day_spent_usd: 3.2, error: null, identity: "owner", prs: [
     { number: 44, title: "Rotate the session signing key", head: "f".repeat(40), tier: "sensitive", rule: 2, why: "touches src/auth/session.ts", facts: { lines: 84, files: 3, author: "member" } },
@@ -686,18 +694,19 @@ let watched: any[] = [
     { number: 40, title: "Docs: explain refunds", head: "d".repeat(40), tier: null },
   ] },
   { ...SETTING.repos[1], custom: true, ignore: [], day_spent_usd: 0.8, error: null, identity: "app", prs: [{ number: 9, title: "Fix a typo in the footer", head: "e".repeat(40), tier: "skip", rule: 1, why: "1 line", facts: { lines: 1, files: 1, author: "member" } }] },
+  ...["acme/docs", "acme/infra", "acme/mobile"].map((repo) => ({ repo, preset: "standard", repo_class: "standard", rules: DEFAULT_RULES, custom: false, drafts: false, forks: "manual", day_spent_usd: 0, error: null, identity: "app", prs: [] })),
 ];
 function reviewCall(name: string, a: any): any {
   const sc = (v: unknown) => ({ result: { content: [{ type: "text", text: "ok" }], structuredContent: v } });
   switch (name) {
-    case "code_review_overview": return sc({ runs: mock.empty ? [] : reviewRuns(), batches: mock.empty ? [] : reviewBatches(), repos: { day_spent_usd: 4, errors: [], repos: mock.empty ? [] : watched }, engines: ENGINES, presets: PRESETS, default_rules: DEFAULT_RULES, setting: mock.empty ? { repos: [] } : SETTING, problems: [] });
+    case "code_review_overview": return sc({ runs: mock.empty ? [] : reviewRuns(), batches: mock.empty ? [] : reviewBatches(), repos: { day_spent_usd: 4, errors: [], repos: mock.empty ? [] : watched }, engines: ENGINES, presets: PRESETS, default_rules: DEFAULT_RULES, setting: mock.empty ? { repos: [] } : SETTING, needs: mock.empty ? [] : NEEDS, stats: mock.empty ? { prs: 0, reviewed: 0, findings: 0, usd: 0, repos: [], costs: [] } : STATS, problems: [] });
     case "code_review_run_detail": return sc(runDetail(a.id));
     case "code_review_report": return sc({ markdown: REPORT });
     case "code_review_catalog": return sc({ repo: a.repo, ...catalog() });
     case "code_review_available": return sc({ repos: [{ repo: "acme/payments", private: true }, { repo: "acme/web", private: true }, { repo: "acme/docs", private: false }].filter((x) => x.repo.includes(a.q ?? "")) });
     case "code_review_run": return sc(a.repo ? { batch: "b-000000000003", repo: a.repo, sha: a.commit, options: a.options, runs: [] } : { runs: [{ ...reviewRuns()[1], id: "cr-000000000009" }] });
     case "code_review_dismiss": dismissed = true; return sc({ dismissed: a.id });
-    case "code_review_configure": return sc({ changes: [...(a.watch ?? []).map((w: any) => `${w.repo} updated`), ...(a.unwatch ?? []).map((r: string) => `stopped watching ${r}`)], _aidenhq: { settings_change: [{ kind: "setting", key: "code_review", value: { repos: a.watch ?? [] } }] } });
+    case "code_review_configure": if (!a.watch?.length && !a.unwatch?.length) return sc({ changes: [], _aidenhq: { settings_change: [] } }); return sc({ changes: [...(a.watch ?? []).map((w: any) => `${w.repo} updated`), ...(a.unwatch ?? []).map((r: string) => `stopped watching ${r}`)], _aidenhq: { settings_change: [{ kind: "setting", key: "code_review", value: { repos: a.watch ?? [] } }] } });
   }
   return undefined;
 };

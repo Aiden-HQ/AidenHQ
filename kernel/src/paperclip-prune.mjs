@@ -7,7 +7,9 @@
 //   - a nullable NO ACTION reference (activity_log.run_id, cost_events.heartbeat_run_id, ...) is set to NULL: the row outlives its run;
 //   - a NOT NULL reference (decisions, native results, ...) keeps its run: a run something still depends on is never deleted;
 //   - ON DELETE CASCADE / SET NULL are the database's own;
-//   - a run still owed its cost accounting, or holding a lease that is not released or expired (teardown or recovery pending), stays.
+//   - a run holding a lease that is not released or expired (teardown or recovery pending) stays. A run owed its cost accounting is
+//     pruned like any other once it is RUN_DAYS old: the kernel gateway settles accounting within minutes, so one still pending
+//     after that is a run that predates the gateway and will never settle.
 // Then the execution workspaces nothing references any more. One pass at a time (an advisory lock), bounded in time (DEADLINE_MIN)
 // and per statement.
 import { createRequire } from "node:module";
@@ -60,7 +62,6 @@ const strict = (r) => !OWNED.has(bare(r.table)) && (r.del === "a" || r.del === "
 const nulls = runRefs.filter((r) => strict(r) && !r.notNull);
 const kept = [
   ...runRefs.filter((r) => strict(r) && r.notNull).map((b) => `NOT EXISTS (SELECT 1 FROM ${b.table} x WHERE x.${q(b.col)} = r.id)`),
-  "r.cost_accounting_pending IS NOT TRUE",
   "NOT EXISTS (SELECT 1 FROM environment_leases l WHERE l.heartbeat_run_id = r.id AND l.status NOT IN ('released', 'expired'))",
 ].join(" AND ");
 const runWhere = `r.status NOT IN ('queued', 'running') AND r.finished_at < now() - make_interval(days => $1) AND ${kept}`;

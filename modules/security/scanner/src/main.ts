@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { promisify } from "node:util";
 import YAML from "yaml";
 import { auditorClient, auditorPass } from "./auditor.js";
-import { DDL, readSbomBatch, scanPass, type Batch } from "./scan.js";
+import { DDL, readSbomBatch, passMeta, scanPass, type Batch } from "./scan.js";
 import { drainLoop, kernelEvents } from "@aidenhq/sdk/event-send";
 import { SourceStore } from "@aidenhq/sdk/source-store";
 import { serveStatus, type LastPass } from "./mcp.js";
@@ -36,8 +36,8 @@ async function readBatch(): Promise<Batch> {
   return readSbomBatch(SBOM);
 }
 
-async function grype(sbomFile: string): Promise<unknown> {
-  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json", "-q"], { env: GRYPE_ENV, timeout: 45 * 60_000, maxBuffer: 512 * 1024 * 1024 });
+async function grype(sbomFile: string, timeoutMs = 45 * 60_000): Promise<unknown> {
+  const { stdout } = await run("grype", [`sbom:${sbomFile}`, "-o", "json", "-q"], { env: GRYPE_ENV, timeout: Math.min(timeoutMs, 45 * 60_000), maxBuffer: 512 * 1024 * 1024 });
   return JSON.parse(stdout);
 }
 
@@ -72,6 +72,7 @@ async function pass(store: SourceStore): Promise<void> {
       grype,
       log,
     }),
+    passMeta(),
   );
   const clientId = file("AUDITOR_CF_ID_FILE");
   const clientSecret = file("AUDITOR_CF_SECRET_FILE");

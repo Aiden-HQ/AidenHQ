@@ -112,8 +112,15 @@ heartbeat run, check them with `warehouse_query`:
 ```sql
 SELECT source, max(finished_at) FILTER (WHERE error IS NULL) AS last_ok,
        (array_agg(error ORDER BY finished_at DESC))[1] AS last_error
-FROM src_meta.ingest_run GROUP BY source
+FROM src_meta.ingest_run
+WHERE status IS DISTINCT FROM 'gap' AND status IS DISTINCT FROM 'running' AND status IS DISTINCT FROM 'retired'
+GROUP BY source
 ```
+
+`status = 'gap'` (the feed missed a stretch), `status = 'running'` (a pass has started but not ended) and `status = 'retired'`
+(a scope deliberately stopped, e.g. a disconnected workspace) are not passes: the `WHERE` leaves them out before grouping, so a
+stuck or just-started pass cannot read as a fresh good one, hide the last real failure behind a pass still going, or report a
+marker-only source with a null `last_ok` as stuck, and a retirement row with `error NULL` does not read as a success.
 
 Leave out `security` and `app-auditor` (watched by `security-watch`). A source whose `last_ok` is over an hour old (or null)
 is a stuck item: one comment on the "Fleet issues" task, as in "Heartbeats" (key `ingest · src_<source> · stale`), with
