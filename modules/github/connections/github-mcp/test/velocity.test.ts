@@ -1667,7 +1667,7 @@ it("velocity: a page that failed once and then reads keeps no stale failure reco
 });
 
 it("velocity: commit stats refused at the window's start are recorded and bounded, so the repo still baselines", async () => {
-  const { store, scopes } = fake();
+  const { store, tables, scopes } = fake();
   // A window read by an older version that didn't ask for stats: its commits landed, but their additions/deletions are still missing, so
   // the stats walk reads the window again. Every pass refuses that read. Without a bound it would run forever and leave every pass
   // unfinished; with one its refusal is recorded and read again after its wait.
@@ -1675,6 +1675,8 @@ it("velocity: commit stats refused at the window's start are recorded and bounde
     prs: { from: "2025-11-22T00:00:00Z", began: "2026-11-21T08:00:00Z", done: true, live: "2026-11-21T08:00:00Z" },
     commits: { began: "2026-11-21T08:00:00Z", through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z", stats: false },
     releases: { through: "2026-11-21T09:05:00Z" }, deployments: { through: "2026-11-21T09:10:00Z" } }) });
+  // The window's commit rows are behind that saved place (an empty table would be the silent-done shape the re-check reopens).
+  tables.set("repo_commit", new Map([["o/a/c0", { repo: "o/a", sha: "c0" }]]));
   const g = github({ pushed: "2026-11-01T00:00:00Z" });
   const request = g.gh.request;
   let statsRefused = 0;
@@ -1830,6 +1832,8 @@ it("velocity: a hole recorded for an older place keeps its news boundary, so a c
   // A place written before `began` existed (a `through` and no `began`) has its start page refused three times: the hole's news boundary
   // is that saved place, so a push after it must land as news, not as history.
   scopes.set("velocity:o/a", { baselined: false, cursor: JSON.stringify({ rev: 3, commits: { through: "2026-11-21T09:30:00Z", pushed: "2026-11-01T00:00:00Z" } }) });
+  // That window's rows exist (an empty table is the silent-done shape the re-check reopens, a different case).
+  tables.set("repo_commit", new Map([["o/a/c0", { repo: "o/a", sha: "c0" }]]));
   let refuse = true;
   let pushed = "2026-11-21T10:00:00Z"; // the newer tip that opens the walk on the stored place
   const g = github({ pushed });
@@ -2191,7 +2195,7 @@ it("velocity: a baseline whose commits stop at the window start with no rows is 
   tables.set("pr_stat", new Map([["o/a/69", { repo: "o/a", pr_number: 69 }]]));
   const g = github({});
   await syncVelocity(store, g.gh, "o", { now: NOW });
-  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ sha: "c1" });
+  expect(tables.get("repo_commit")!.get("o/a/c1")).toMatchObject({ sha: "c1", baseline: true }); // a re-read of history, not news
   const s = JSON.parse(scopes.get("velocity:o/a")!.cursor!);
   expect(s.commits.through).toBe("2026-11-21T09:30:00Z"); // the read reached the newest commit, not the window start
   expect(s.commits.unread).toBeUndefined();
