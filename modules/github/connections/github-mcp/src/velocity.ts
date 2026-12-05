@@ -1379,48 +1379,55 @@ export async function syncVelocity(store: SourceStore, gh: Gh, org: string, o: O
             record(String(n.number), "the backfill allowance was used up");
           }
         }
-        if (!gap) {
-          for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
-          delete x.unread?.[key]; // the page's own refusal (if any) is done with now that it read
-          if (x.unread && !Object.keys(x.unread).length) delete x.unread;
-        }
+        // The page's own refusal is done with as soon as its connection answers, whatever the page held: a null node keeps its own
+        // record (with the position to replay), but leaving the whole-page one behind would reopen this page every pass.
+        delete x.unread?.[key];
+        if (!gap) for (const k of Object.keys(x.unread ?? {})) if (k.startsWith(`${key}#`)) delete x.unread![k];
+        if (x.unread && !Object.keys(x.unread).length) delete x.unread;
         return { conn, old, exhausted, refused: false as const, key };
       };
       try {
+        // A page kept for a later read can recover inside the same pass: the walk then resumes after it, so `details_done` is not
+        // set while the pages after a recovered one were never read.
         for (;;) {
-          // A page parked after its tries (see below) is read again once its wait has passed; the walk resumes from its end when it
-          // reads, so the details after that page are not lost.
-          if (x.done) {
-            const parked = Object.entries(x.unread ?? {}).find(([k, u]) => !k.includes("#") && u.after !== undefined && retry(u, now));
-            if (!parked) break;
-            x.after = parked[1].after ?? null;
-            x.done = false;
-          }
-          if (over() || !backfillLeft()) { cut = true; break details; }
-          const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
-          // A missing connection read nothing: it stays recorded at this page's position and this repo's details window stays open, but
-          // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
-          // the waited replay above reads it again rather than dropping it.
-          if (refused) {
-            cut = true;
-            x.unread![key]!.after = x.after ?? null;
-            if ((tries ?? 0) >= UNREAD_TRIES) x.done = true;
+          for (;;) {
+            // A page parked after its tries (see below) is read again once its wait has passed; the walk resumes from its end when it
+            // reads, so the details after that page are not lost.
+            if (x.done) {
+              const parked = Object.entries(x.unread ?? {}).find(([k, u]) => !k.includes("#") && u.after !== undefined && retry(u, now));
+              if (!parked) break;
+              x.after = parked[1].after ?? null;
+              x.done = false;
+            }
+            if (over() || !backfillLeft()) { cut = true; break details; }
+            const { conn, old, exhausted, refused, key, tries } = await readPage(x.after) as { conn: any; old: boolean; exhausted: boolean; refused: boolean; key: string; tries?: number };
+            // A missing connection read nothing: it stays recorded at this page's position and this repo's details window stays open, but
+            // the pass goes on to the other repos instead of abandoning them. Past its tries the page is parked with its position kept, so
+            // the waited replay below reads it again rather than dropping it.
+            if (refused) {
+              cut = true;
+              x.unread![key]!.after = x.after ?? null;
+              if ((tries ?? 0) >= UNREAD_TRIES) x.done = true;
+              await save(r);
+              break;
+            }
+            if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
+            else x.after = conn.pageInfo.endCursor;
             await save(r);
-            break;
+            if (exhausted) { cut = true; break details; }
           }
-          if (old || !conn?.pageInfo?.hasNextPage) x.done = true;
-          else x.after = conn.pageInfo.endCursor;
-          await save(r);
-          if (exhausted) { cut = true; break details; }
-        }
-        // A page that held a null node is read again from its own cursor, once its wait has passed.
-        const page = Object.entries(x.unread ?? {}).find(([, u]) => u.error && u.after !== undefined && retry(u, now));
-        if (page) {
+          // A page that held a null node is read again from its own cursor, once its wait has passed.
+          const page = Object.entries(x.unread ?? {}).find(([, u]) => u.error && u.after !== undefined && retry(u, now));
+          if (!page) break;
           if (over() || !backfillLeft()) { cut = true; break details; }
           const replayed = await readPage(page[1].after);
           // A page still refused on this retry keeps the position it was read from, so it is not lost for good.
-          if (replayed.refused) x.unread![replayed.key]!.after = page[1].after ?? null;
+          if (replayed.refused) { x.unread![replayed.key]!.after = page[1].after ?? null; await save(r); break; }
           await save(r);
+          // A recovered page with later ones resumes the walk from its end cursor instead of leaving them unread behind a done window.
+          if (!replayed.conn?.pageInfo?.hasNextPage) break;
+          x.after = replayed.conn.pageInfo.endCursor;
+          x.done = false;
         }
         const retries = again();
         if (retries.length) {
