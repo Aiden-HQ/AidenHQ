@@ -24,15 +24,19 @@ describe("reconnect routes", () => {
   const base = { paperclip: {} as Paperclip, store, log: pino({ level: "silent" }), staticDir: "/nonexistent", timezone: "UTC", google, session };
   const local = createApp({ ...base, allowedHosts: ["localhost:3121", "127.0.0.1:3121", "board.example.ts.net"], mode: "lan" });
   const lan = createApp({ ...base, allowedHosts: ["aidenhq.local"], mode: "lan", lan: { url: "http://aidenhq.local" } });
+  // A board with its own https address (BOARD_LAN_URL): a Web client returns to it, a Desktop one to loopback.
+  const https = createApp({ ...base, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" } });
   let localBase = "";
   let lanBase = "";
+  let httpsBase = "";
   beforeAll(async () => {
-    for (const s of [local, lan]) await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
+    for (const s of [local, lan, https]) await new Promise<void>((r) => s.listen(0, "127.0.0.1", r));
     localBase = `http://127.0.0.1:${(local.address() as AddressInfo).port}`;
     lanBase = `http://127.0.0.1:${(lan.address() as AddressInfo).port}`;
+    httpsBase = `http://127.0.0.1:${(https.address() as AddressInfo).port}`;
   });
   afterAll(() => {
-    for (const s of [local, lan]) s.close();
+    for (const s of [local, lan, https]) s.close();
   });
   const get = async (url: string, host: string, owner = true) => {
     const { request } = await import("node:http");
@@ -56,6 +60,38 @@ describe("reconnect routes", () => {
     expect((await get(`${localBase}/google/connect`, "evil.example")).status).toBe(403);
   });
 
+  it("a user's own (Web) client on the board's https address starts at the board's own /google/callback", async () => {
+    const go = await get(`${httpsBase}/google/connect?go=1`, "board.example.ts.net");
+    expect(go.status).toBe(302);
+    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "https://board.example.ts.net/google/callback" } });
+    // A tunnel request (the loopback board) from the same Web client still asks for loopback.
+    const tunnel = await get(`${localBase}/google/connect?go=1`, "localhost:3121");
+    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+    // And the paste way asks for loopback even on the https board (an existing instance with a pasted Desktop client).
+    const paste = await get(`${httpsBase}/google/connect?go=1&via=paste`, "board.example.ts.net");
+    expect(paste.status).toBe(302);
+    expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+  });
+
+  it("with the organisation's Desktop app applied, even an https board keeps the loopback redirect", async () => {
+    const orgStore = new Store(":memory:");
+    orgStore.setMeta("organisation_client:google", "acme");
+    const org = createApp({
+      ...base, store: orgStore, allowedHosts: ["board.example.ts.net"], mode: "lan", lan: { url: "https://board.example.ts.net" },
+      organisations: [{ id: "acme", name: "Acme", domains: [], clients: [] }],
+    });
+    await new Promise<void>((r) => org.listen(0, "127.0.0.1", r));
+    const base64 = `http://127.0.0.1:${(org.address() as AddressInfo).port}`;
+    try {
+      const go = await get(`${base64}/google/connect?go=1`, "board.example.ts.net");
+      expect(go.status).toBe(302);
+      expect(seen.at(-1)).toMatchObject({ path: "/auth/start", body: { redirect_uri: "http://localhost:3121/google/callback" } });
+    } finally {
+      org.close();
+    }
+  });
+
+
   it("finishes the sign-in and returns to the board, or to its page with why not", async () => {
     const ok = await get(`${localBase}/google/callback?state=s&code=good`, "127.0.0.1:3121");
     expect(ok).toMatchObject({ status: 302, location: "/#/settings/connections?connected=google_workspace" });
@@ -65,6 +101,11 @@ describe("reconnect routes", () => {
     expect(new URLSearchParams(bad.location!.split("?")[1]).get("error")).toContain("signed in as <b>x@y.z</b>"); // the page shows it as text
     const denied = await get(`${localBase}/google/callback?state=s&error=access_denied`, "127.0.0.1:3121");
     expect(denied).toMatchObject({ status: 302, location: expect.stringContaining("access_denied") });
+  });
+
+  it("finishes a Web client's sign-in landed on the board's own /google/callback", async () => {
+    const ok = await get(`${httpsBase}/google/callback?state=s&code=good`, "board.example.ts.net");
+    expect(ok).toMatchObject({ status: 302, location: "/#/settings/connections?connected=google_workspace" });
   });
 
 });

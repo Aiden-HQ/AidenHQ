@@ -189,11 +189,15 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
   // One primary Connect when the organisation's app matches the email: nothing to choose, nothing to paste.
   const quick = Boolean(ways && orgMatch && flow.connect_url === "/google/connect" && !flow.signin && !flow.signedIn && !more && !requestedStep() && (launched || !fields.every((f) => flow.present[f.secret])));
   const viaOrg = org !== null && !ownApp && fields.length > 0 && secretsDone;
+  // Whether the sign-in returns to the board and finishes by itself: a Web client's callback (the flow's own `redirect_via` says
+  // so), or when this browser is the board's loopback, where even the loopback redirect lands on the board. A Desktop client's
+  // loopback redirect elsewhere ends on a page that can't load and is pasted back.
+  const returnsHere = flow.redirect_via === "callback" || loopbackBrowser();
   const fill = (text: string) =>
     text
       .split("{board_url}").join(board.url)
       .split("{redirect_url}").join(flow.redirect_url ?? "")
-      .split("{callback_note}").join(loopbackBrowser() ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE)
+      .split("{callback_note}").join(returnsHere ? SIGNIN_RETURNS_TO_BOARD : SIGNIN_LOOPBACK_PAGE)
       .split("{scopes}").join((flow.console_scopes ?? []).map((s) => `\`${s}\``).join("\n   "));
   // What happens after Allow, in the open before Connect: its first paragraph; error repairs stay under "Having trouble?".
   const before = flow.before_connect ? beforeConnect(flow.before_connect) : null;
@@ -233,7 +237,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
               {waiting ? (
                 <p className="setup-hint" role="status">Finishing connection…</p>
               ) : (
-              <GoogleButton word={`Connect ${flow.title}`} variant="primary" before={async () => {
+              <GoogleButton word={`Connect ${flow.title}`} web={flow.redirect_via === "callback"} variant="primary" before={async () => {
                 setError("");
                 const r = await api.organisationApply(orgMatch!.id, flow.module).catch((e: unknown) => (fail(e), null));
                 const failed = r?.results.find((x) => !x.ok);
@@ -329,7 +333,7 @@ function FlowBody({ flow, change, waiting, board, reload, onDone, onSignIn, inli
                 flow.signin ? (
                   <ConnectButton c={{ id: flow.signin, label: flow.title, signIn: { state: "missing", offer: flow.scopes, mode: flow.signin_mode } }} variant="primary" />
                 ) : connect === "/google/connect" ? (
-                  <GoogleButton word={`Connect ${flow.title}`} variant="primary" />
+                  <GoogleButton word={`Connect ${flow.title}`} web={flow.redirect_via === "callback"} variant="primary" />
                 ) : (
                   <a className="btn primary" href={connect}>Connect {flow.title}</a>
                 )

@@ -523,7 +523,7 @@ an `ops/setup.sh` host.
 
 | Account | How |
 |---|---|
-| Google (Calendar, Drive, Gmail) | Open its setup on the board (`#/setup/google`): paste a Desktop-app OAuth client's id and secret, then press Connect Google. Add further accounts, make one primary or reconnect an expired one under Settings, Connections, Google Workspace. |
+| Google (Calendar, Drive, Gmail) | Open its setup on the board (`#/setup/google`): paste an OAuth client's id and secret, then press Connect Google. Your own app is a **Web application** whose redirect is the board's `/google/callback`; your organisation's app is a **Desktop app** (loopback, pasted back). Add further accounts, make one primary or reconnect an expired one under Settings, Connections, Google Workspace. |
 | Slack (read) | Open its setup on the board (`#/setup/slack`): paste the Slack app's Client ID and press Connect. |
 | GitHub | Open its setup on the board (`#/setup/github`), press Connect GitHub and type the code at github.com/login/device. Pushes, PRs and merges use the same sign-in (step 8). |
 | Glean, Lightdash, Jira, Grafana, ClickHouse, Primer | Press Connect on the board (Settings, Connections, or the module's page). Jira, Glean, Lightdash, Grafana and an organization's Primer (`primer_mode: connect`) ask for their own address in the same dialog, prefilled from your email's company where the address follows a pattern (`https://<company>.lightdash.cloud/api/v1/mcp` and the like); ClickHouse asks for nothing. Grafana with `grafana_source: local` and the self-hosted Primer (the default) need no sign-in. |
@@ -539,7 +539,7 @@ isn't subject to a company's domain allowlist. If a company blocks the board's h
 **Use the paste way** starts the loopback sign-in instead. The address holds a one-time code that is good for about ten minutes
 and only with this sign-in. Through the tunnel below the page loads and the sign-in finishes by itself.
 
-`BOARD_LAN_URL` is set by `ops/setup.sh` to the tailnet name, the public front door or the Cloudflare name. Slack signs in with PKCE (no secret): its app lists the board's https callback beside loopback, so a new sign-in from a named board finishes there, and an app made before keeps loopback; Google uses a Desktop client, so it also returns to loopback and is pasted back. A vendor
+`BOARD_LAN_URL` is set by `ops/setup.sh` to the tailnet name, the public front door or the Cloudflare name. Slack signs in with PKCE (no secret): its app lists the board's https callback beside loopback, so a new sign-in from a named board finishes there, and an app made before keeps loopback; Google's own Web client returns to its `/google/callback` the same way, and the organisation's Desktop client returns to loopback and is pasted back. A vendor
 that needs a client you make by hand (HubSpot) shows its exact redirect URL, with a copy button, on its setup page. A
 board without an https address (local exposure with no Tailscale) signs every sign-in, Google included, in through a tunnel: on your laptop run
 `ssh -N -L 3121:127.0.0.1:3121 -L 3120:127.0.0.1:3120 <you>@<host>`, sign in at `http://localhost:3120`, open

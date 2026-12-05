@@ -36,7 +36,7 @@ export function ReconnectBanner({ can }: { can: Can }) {
     single && only?.row.signIn && can.signIn ? (
       <ConnectButton c={{ id: only.row.signIn.id ?? only.row.name, label: bannerName(only.row.name), signIn: only.row.signIn }} variant="primary" word="Reconnect" />
     ) : single && only?.row.google ? (
-      <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} word="Reconnect" variant="primary" />
+      <GoogleButton account={new URL(only.verdict.action!.href, location.href).searchParams.get("account") ?? undefined} web={only.row.google?.web} word="Reconnect" variant="primary" />
     ) : single && forms[0] && can.signIn ? (
       <ConnectButton c={connectable(forms[0], listed!.signIns[forms[0].name])} variant="primary" word="Reconnect" />
     ) : (

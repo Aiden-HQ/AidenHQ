@@ -8,10 +8,11 @@ Drive metadata also lands in the warehouse as `src_docs`.
 
 ## Connect
 
-Board, Settings, Google (`#/setup/google`), about 5 minutes in the Google Cloud console. Create a Desktop-app OAuth
-client, paste its client id and secret (`google_client_id`, `google_client_secret`), then press Connect Google from the
-board's loopback address (or paste the redirected address back). Google only accepts a named address or `127.0.0.1` for
-sign-in.
+Board, Settings, Google (`#/setup/google`), about 5 minutes in the Google Cloud console. Create an OAuth client and paste
+its client id and secret (`google_client_id`, `google_client_secret`), then press Connect Google. Your own client is a
+**Web application** whose *Authorized redirect URI* is the board's `/google/callback` (the setup page shows it), so the tab
+returns to the board by itself. Your organisation's client is a **Desktop app**: Google returns a Desktop client only to
+`127.0.0.1`/localhost, so press Connect from the board's loopback address or paste the redirected address back.
 
 ## What agents get
 

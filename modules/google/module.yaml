@@ -8,10 +8,11 @@ contributes:
   # Intake settles mail: a Drive file change (kind drive_file) is read by the routines that subscribe to it, never judged as mail; `?`: Google never needs Intake.
   "intake.rules?":
     - { match: { connection: google_workspace, kind: [drive_file] }, action: leave }
-  # One Google app (a Desktop-app OAuth client) per Workspace, pasted on the board (#/setup/google): the owner's organisation's (modules/marketplace.json organisations fill the two fields),
+  # One Google app (an OAuth client) per Workspace, pasted on the board (#/setup/google): the owner's organisation's (modules/marketplace.json organisations fill the two fields),
   # a colleague's, or a new one. Connect Google is the board's own route (/google/connect), not a board.signins entry, so the flow names it as `connect_url` with `status_url` (via the kernel's
-  # /v1/signin/google); the board marks the flow done once an account is connected. A Desktop client takes a loopback redirect only: Connect runs on the board's loopback address, or the person pastes
-  # the redirected address back, so a bare-IP board works too. Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor).
+  # /v1/signin/google); the board marks the flow done once an account is connected. The owner's own client is a Web application whose redirect is the board's own https callback (app.ts, the
+  # flow's {redirect_url}), so the sign-in returns to the board by itself; the organisation's app is a Desktop one, which takes a loopback redirect only, so Connect runs on the board's loopback
+  # address or the person pastes the redirected address back (a bare-IP board works that way too). Steps carry ids (`{#enable}`): the connection's errors name the one to redo (google-errors.ts redoFor).
   # `console_scopes` is the one place the steps' scopes are listed (keep equal to SCOPES in connections/google-workspace-mcp/src/google.ts).
   board.setup_flows:
     - order: 40
@@ -49,7 +50,7 @@ contributes:
           effort: about a minute
           paste: true
           steps: |
-            1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Desktop app**.
+            1. {#client} Ask your colleague (or your Workspace admin) for the Google app's **Client ID** and **Client secret**. They find both in the [Google Cloud console, Clients](https://console.cloud.google.com/auth/clients): open the client and copy them. Its type must be **Web application**, with this redirect address listed under **Authorized redirect URIs**: `{redirect_url}`
             2. {#paste} Enter both under **Paste the details**, then press **Connect**.
         - id: create
           title: Create one
@@ -62,7 +63,7 @@ contributes:
             3. {#audience} Open [Google Auth Platform](https://console.cloud.google.com/auth/overview) and press **Get started**. App name `AidenHQ`, your email as the support email. Audience: **Internal** (only your organisation can sign in, Google needs no review, sign-ins never expire; your Workspace admin may need to allow it). Your email again as the contact, accept the policy, **Create**.
             4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
-            5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
+            5. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
             6. {#paste} Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
         - id: personal
           title: Personal Gmail
@@ -76,7 +77,7 @@ contributes:
             4. {#scopes} On [Data access](https://console.cloud.google.com/auth/scopes) press **Add or remove scopes**, paste these into *Manually add scopes* (one per line), then **Add to table**, **Update**, **Save**:
                {scopes}
             5. {#audience} On [Audience](https://console.cloud.google.com/auth/audience) add your Gmail address under **Test users**, then press **Publish app** and confirm. Publishing keeps your sign-in from expiring every 7 days. You do not need to submit the app for verification.
-            6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Desktop app**, name `AidenHQ`, **Create**.
+            6. {#client} Open [Clients](https://console.cloud.google.com/auth/clients/create): type **Web application**, name `AidenHQ`, add this under **Authorized redirect URIs**, then **Create**: `{redirect_url}`
             7. {#paste} Copy the **Client ID** and **Client secret** it shows and enter them under **Paste the details**, then press **Connect**.
   board.reach:
     - { id: google_address, label: Email, kind: address, setting: google_agent_addresses }
@@ -91,7 +92,7 @@ contributes:
         - { name: changes, time: observed_at, project: scope }
 connections:
   google_workspace:
-    setup: "Follow the steps at #/setup/google on the board (one Desktop-app client per Workspace), then press Connect Google (from the board's loopback address, http://127.0.0.1:3121, or paste the redirected address back)."
+    setup: "Follow the steps at #/setup/google on the board (one OAuth client per Workspace: a Web application for your own, the organisation's Desktop app otherwise), then press Connect Google. Your own Web client returns to the board by itself; the organisation's Desktop client signs in from the board's loopback address (http://127.0.0.1:3121) or you paste the redirected address back."
     guide: "Google Drive, Docs, Sheets, Calendar and Gmail directly: a document's full current text, a spreadsheet's tabs and cell ranges, events, threads; and, when granted, calendar changes, Gmail drafts, sends and labels, marking a thread read or unread, archive and trash (including a permanent delete), and untrash (restore a trashed thread to the Inbox), uploads of a file's bytes to Drive (converted by Google to a Doc or kept as they are), Docs, Sheets and Slides edits as the owner, and shares of files the app created. Glean finds Drive documents faster; read them here when you need the exact current text."
     url: http://google-workspace-mcp:8081/mcp
     auth: google_service_key
@@ -174,6 +175,7 @@ services:
       state: /state
       env:
         AIDENHQ_KERNEL_URL: http://10.231.0.1:3130
+        BOARD_LAN_URL: "${BOARD_LAN_URL:-}" # the board's own https callback a Web client returns to (Reconnect.start accepts it)
         GOOGLE_CREDENTIALS_FILE: /state/google_oauth.json
         GOOGLE_CLIENT_ID_FILE: ${secrets.google_client_id}
         GOOGLE_CLIENT_SECRET_FILE: ${secrets.google_client_secret}

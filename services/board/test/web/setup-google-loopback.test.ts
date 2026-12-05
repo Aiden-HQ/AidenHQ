@@ -114,4 +114,22 @@ describe("the Google step's loopback instruction before Connect", () => {
     expect(shown).toContain("comes back to this board");
     expect(shown).not.toContain("page that can't load");
   });
+
+  it("says the tab comes back to the board on a Web client's path (its redirect is the board's https callback)", async () => {
+    const el = await mount(googleFlow({ redirect_url: "https://board.acme.example.com/google/callback", redirect_via: "callback" }), "https://board.acme.example.com", noApp);
+    const connect = card(el, "Connect");
+    const shown = visible(connect!);
+    expect(shown).toContain("comes back to this board");
+    expect(shown).not.toContain("page that can't load");
+  });
+
+  it("keeps the paste-back warning on the Desktop path (no board callback in the flow's redirect)", async () => {
+    // The organisation's Desktop app: its redirect is loopback (`redirect_via: "loopback"`), and this browser is not the board's loopback.
+    const el = await mount(googleFlow({ redirect_url: "http://localhost:3121/google/callback", redirect_via: "loopback" }), "https://board.acme.example.com", withOrg);
+    const connect = card(el, "Connect Google");
+    const shown = visible(connect!);
+    expect(shown).toContain("page that can't load");
+    expect(shown).toContain("paste it into the box");
+    expect(shown).not.toContain("comes back to this board");
+  });
 });

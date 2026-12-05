@@ -572,22 +572,32 @@ export function loopbackBrowser(): boolean {
   return /^(?:localhost|127\.0\.0\.1):3121$/i.test(location.host);
 }
 
+/** Whether a Google sign-in returns to the board by itself: a Web client on the board's https address, or this browser at its loopback. */
+const googleReturnsHere = (web?: boolean) => Boolean(web) || loopbackBrowser();
+
+/** The Google Connect dialog's start path: the loopback way when the owner asks for it (a pasted Desktop client elsewhere), else the default. */
+const googlePath = (account?: string | null, paste = false) => `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}${paste ? "&via=paste" : ""}`;
+
 /**
- * Google with a Desktop client: its sign-in ends on a loopback address that doesn't load (Google sends a Desktop client back
- * only there). The tab opens Google's consent; the person pastes the address it ended on.
+ * Google Connect. A Web client (the owner's own) returns to the board's https callback and connects by itself; a Desktop client
+ * (the organisation's, or a pasted one) ends on a loopback address that doesn't load, and the person pastes the address it ended
+ * on. "Use the paste way" starts the loopback way for an existing instance whose pasted client is a Desktop app. `web`: whether
+ * the client on file is a Web one (the board sends it with the connection list).
  */
-export function GoogleConnect({ account, error, redo: redoFrom, started, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; started?: Started; onClose: () => void }) {
+export function GoogleConnect({ account, error, redo: redoFrom, started, web, onClose }: { account?: string | null; error?: string | null; redo?: Redo | null; started?: Started; web?: boolean; onClose: () => void }) {
   const [opened, setOpened] = useState(Boolean(started));
   const [redo, setRedo] = useState<Redo | null>(redoFrom ?? null);
   const [pasted, setPasted] = useState("");
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState(error ? error.replace(/^Couldn't connect Google: /, "") : "");
+  // The paste way: the sign-in restarted on the loopback redirect (a pasted Desktop client this instance signed in with).
+  const [paste, setPaste] = useState(false);
   // Through a tunnel the sign-in lands on the board itself and the accounts change: the dialog closes then, nothing to paste.
   const accountsNow = useRef<string | undefined>(undefined);
   const looked = () => api.connections().then((d) => JSON.stringify(d.connections.find((r) => r.google)?.google?.accounts ?? []), () => undefined);
   useEffect(() => void looked().then((k) => (accountsNow.current = k)), []);
   useEvents(["connections"], () => void looked().then((k) => k !== undefined && accountsNow.current !== undefined && k !== accountsNow.current && onClose()));
-  const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
+  const path = googlePath(account, paste);
   // The browser refused the tab: the same sign-in as a link, which opens one on a click.
   const [link, setLink] = useState<string | null>(started === "link" ? abs(path) : null);
   const open = () => {
@@ -610,9 +620,18 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
       setBusy(false);
     }
   };
-  // Through the tunnel the board itself answers the callback, so the tab returns and connects by itself; the field below
-  // stays as the way back if it doesn't.
-  const back = loopbackBrowser();
+  // A Web client, or this browser at the board's loopback, returns and connects by itself; the field below stays as the way back
+  // if it doesn't. The paste way always ends on the loopback page.
+  const back = !paste && googleReturnsHere(web);
+  // The paste way restarts the sign-in on the loopback redirect: a fresh tab, the same account.
+  const sharePasteWay = () => {
+    setPaste(true);
+    setProblem("");
+    setPasted("");
+    const w = newTab();
+    if (w) w.location.href = abs(googlePath(account, true));
+    else setLink(abs(googlePath(account, true)));
+  };
   return (
     <Dialog
       open
@@ -629,7 +648,14 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
         </>
       }
     >
-      {problem && <Banner tone="danger">{problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}</Banner>}
+      {problem && (
+        <Banner
+          tone="danger"
+          action={back ? <Button size="sm" variant="quiet" onClick={sharePasteWay}>Use the paste way</Button> : undefined}
+        >
+          {problem}{redo && <RedoLinks redo={redo} onGo={onClose} />}
+        </Banner>
+      )}
       <ol className="connect-steps">
         <li>Sign in to Google in {link ? <a href={link} target="_blank" rel="noopener noreferrer">its sign-in page</a> : "the tab that opens"} and allow access. If Google says <strong>hasn't verified this app</strong>, press <strong>Advanced</strong>, then <strong>Go to AidenHQ (unsafe)</strong>.</li>
         {back ? (
@@ -638,6 +664,11 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
           <li>Google then sends you to a page that can't load (your browser says it can't connect to 127.0.0.1 or localhost). That is expected: copy the page's full address and paste it below.</li>
         )}
       </ol>
+      {back && (
+        <p className="connect-alt">
+          An existing Desktop client pasted here? <Button size="sm" variant="quiet" onClick={sharePasteWay}>Use the paste way</Button>
+        </p>
+      )}
       <label className="ui-field">
         <span className="ui-field-label">{back ? "Address of that page (only if it didn't come back)" : "Address of that page"}</span>
         <input className="ui-input" type="url" inputMode="url" spellCheck={false} autoComplete="off" placeholder="http://localhost:3121/google/callback?…" value={pasted} onChange={(e) => setPasted(e.target.value)} onKeyDown={(e) => e.key === "Enter" && void finish()} />
@@ -651,13 +682,13 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, onClose
  * Connect or reconnect a Google account in one press: Google's consent opens in a new tab in the click itself, and the dialog
  * waits for the address it ends on (GoogleConnect). `account`: the one to reconnect.
  */
-export function GoogleButton({ account, word, variant, size, before }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm"; before?: () => Promise<void> }) {
+export function GoogleButton({ account, word, variant, size, web, before }: { account?: string; word: string; variant?: ButtonVariant; size?: "sm"; web?: boolean; before?: () => Promise<void> }) {
   const [started, setStarted] = useState<Started | undefined>();
   const [busy, setBusy] = useState(false);
   // `before`: what must be in place first (the organisation's app applied); the tab is opened in the click, then sent on.
   const press = async () => {
     const w = newTab();
-    const path = `/google/connect?go=1${account ? `&account=${encodeURIComponent(account)}` : ""}`;
+    const path = googlePath(account);
     if (before) {
       setBusy(true);
       try {
@@ -675,7 +706,7 @@ export function GoogleButton({ account, word, variant, size, before }: { account
   return (
     <>
       <Button variant={variant} size={size} disabled={busy} onClick={() => void press()}>{busy ? "Working…" : word}</Button>
-      {started && <GoogleConnect account={account} started={started} onClose={() => setStarted(undefined)} />}
+      {started && <GoogleConnect account={account} started={started} web={web} onClose={() => setStarted(undefined)} />}
     </>
   );
 }

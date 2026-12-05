@@ -186,6 +186,8 @@ export interface SetupFlowView {
   console_url?: string;
   /** The exact redirect its sign-in sends (the steps' {redirect_url}): what a hand-made client must list. */
   redirect_url?: string;
+  /** A connect-path flow's return (`callback`: the tab comes back to the board by itself; `loopback`: pasted back). */
+  redirect_via?: "callback" | "loopback";
   present: Record<string, boolean>;
   signedIn: boolean;
   /** A sign-in just landed here and the page is waiting for its next read to say so: a pending step, never the Connect prompt. */

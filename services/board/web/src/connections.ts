@@ -57,6 +57,8 @@ interface GoogleState {
   error?: string;
   /** Whether a Google app (OAuth client) is set up; false sends the owner to its setup. */
   client?: boolean;
+  /** Whether the client is a Web application (its sign-in returns to the board's own callback) rather than a Desktop one (pasted back). */
+  web?: boolean;
 }
 export interface ConnectionRow {
   name: string;
