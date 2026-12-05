@@ -329,6 +329,25 @@ it("a non-idempotent write answered 502 is not retried: it may already have land
   expect(fetches).toBe(1);
 });
 
+it("a read's 502 is not retried once a different account has signed in during the backoff", async () => {
+  const time = fakeTime();
+  let n = 0;
+  let fetches = 0;
+  const a = { ...auth(), headers: async () => ({ authorization: `Bearer ${n === 0 ? "gho_old" : "gho_new"}` }), signInCount: () => n };
+  const access = createAccess({
+    auth: a, now: time.now,
+    // The backoff's sleep is where the new sign-in lands.
+    sleep: async (ms) => { await time.sleep(ms); n = 1; },
+    fetchImpl: async () => {
+      fetches++;
+      return n === 0 ? answer(502, { message: "Bad Gateway" }) : answer(200, { private: "the new account's" });
+    },
+  });
+  const err = await access.graphql("query", { org: "acme" }, { background: true }).catch((e) => e);
+  expect(err.message).toContain("502");
+  expect(fetches).toBe(1);
+});
+
 it("repo reads go as the App where its installation holds the permission; a write goes as the actor the chooser picks", async () => {
   const sent: string[] = [];
   const access = createAccess({
