@@ -1774,7 +1774,16 @@ export function createEngine(d: EngineDeps) {
   const tried = new Map<string, { key: string; at: number }>();
   /** Last full reconcile of every repo. */
   let fullAt = 0;
-  /** One tick (every TICK_SECONDS, main.ts): feed, reconcile, kernel answers (checks, posts, due runs), status mirror. */
+  /** One feed pass at a time: a slow read (a page, a fleet discovery) holds this, never a review tick. */
+  let feeding = false;
+  /** Reads the feed on its own timer (main.ts): it acknowledges events whatever a reconcile or bootstrap is doing, and it is the only
+   *  path that fills `after`, `boot`, `hot`, `closes`, `claimsDue` and `due`. A tick still does the bootstraps it is handed. */
+  async function feedTick() {
+    if (feeding) return;
+    feeding = true;
+    try { await feed(); errors.delete("feed"); } catch (e) { said("feed", String((e as Error).message).slice(0, 200), "the feed's log not read; the next pass asks again", {}); } finally { feeding = false; }
+  }
+  /** One tick (every TICK_SECONDS, main.ts): the bootstraps the feed handed over, reconcile, kernel answers (checks, posts, due runs), status mirror. */
   async function tick() {
     try {
       await tickWork();
@@ -1783,8 +1792,7 @@ export function createEngine(d: EngineDeps) {
     }
   }
   async function tickWork() {
-    try { await feed(); errors.delete("feed"); } catch (e) { said("feed", String((e as Error).message).slice(0, 200), "the feed's log not read; the next tick asks again", {}); }
-    // After the feed: it may have admitted a fleet repo this tick.
+    // The feed may have admitted a fleet repo or queued a bootstrap since the last tick.
     const repos = new Map(d.config().repos.map((c) => [c.repo, c]));
     for (const r of [...boot]) {
       const cfg = repos.get(r);
@@ -2211,6 +2219,7 @@ export function createEngine(d: EngineDeps) {
 
   return {
     tick,
+    feedTick,
     verdict,
     evidence,
     dismiss,

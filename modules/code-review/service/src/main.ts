@@ -89,8 +89,16 @@ const engine = createEngine({
   log,
 });
 
-// One tick every TICK_SECONDS, one at a time: the change feed's events (the kernel's log), then what the kernel answers (finished
-// checks, filed posts, due runs) and the status mirror, so a review posts seconds after its check ends. No GitHub timer.
+// The change feed's events (the kernel's log) on their own timer: one pass at a time, and never behind a tick's reconcile or bootstrap,
+// so a slow code host delays reviews but not the acknowledgement. The detector's lag window is minutes; a pass is usually one call.
+const FEED_SECONDS = 2;
+setInterval(async () => {
+  if (!token()) return;
+  try { await engine.feedTick(); } catch (e) { log("WARNING: feed pass failed", { err: String((e as Error).message).slice(0, 300) }); }
+}, FEED_SECONDS * 1000);
+
+// One tick every TICK_SECONDS, one at a time: what the kernel answers (finished checks, filed posts, due runs), the bootstraps the feed
+// handed over and the status mirror, so a review posts seconds after its check ends. No GitHub timer.
 const TICK_SECONDS = 2; // a due run starts and a finished check posts on a tick, so this is on every review's way (a tick asks only the kernel)
 let busy = false;
 setInterval(async () => {

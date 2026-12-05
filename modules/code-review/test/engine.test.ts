@@ -36,13 +36,17 @@ function world(settings = {}) {
   const cfg = readConfig(JSON.stringify({ ...rest, repos: (rest.repos ?? [{ repo: REPO }]).map(tiered) }));
   if (cfg.errors.length) throw new Error(cfg.errors.join("; "));
   const db = settings.db ?? new DatabaseSync(":memory:");
+  // A code-host read the test can hold (`w.holdOpen()`): a review tick stays on it while the feed carries on.
+  let openHold;
+  // A feed read itself held (`w.holdFeed()`): the next pass must not start while one is in flight.
+  let feedHold;
   const deps = {
     db,
     config: () => cfg,
     fleet: settings.fleet?.(cfg),
     now: () => t,
     source: {
-      open: async () => [...prs.values()].filter((p) => p.open),
+      open: async () => { if (openHold) await openHold; return [...prs.values()].filter((p) => p.open); },
       get: async (_r, n) => { const f = readsDown.shift(); if (f) throw Object.assign(new Error(`github-mcp pr: ${f}`), { status: f }); return prs.get(n); },
       // A PR's own change for its risk tier: five lines in a.ts by a member (trivial) unless the test sets its files.
       snapshot: async (_r, n) => { if (snaps.down) return void snaps.down--, { moved: true }; const p = prs.get(n); const f = snaps.files.get(n) ?? [{ path: "a.ts", additions: 5, deletions: 0 }]; return { pr: { association: "MEMBER", ...p }, changed_files: f.length, files: f }; },
@@ -68,13 +72,15 @@ function world(settings = {}) {
     emit: (f) => facts.push(f),
     // The change feed's log: what a test queues (`w.events`), and a resync of every watched repo on a tick that reads GitHub.
     feed: async (after) => {
+      if (feedHold) await feedHold;
+      feedReads.push(after);
       if (after === undefined) return { events: [], next: seq, gap: false };
       const events = feedQueue.splice(0).map((e) => ({ seq: ++seq, ...e }));
       return { events, next: seq, gap: false };
     },
   };
   let seq = 0;
-  const feedQueue = [];
+  const feedQueue = [], feedReads = [];
   const engine = createEngine(deps);
   const review = (s, o = {}) => ({ version: 1, repo: REPO, pr: s.number, base: s.merge_base, head: s.head, ...s.combo, incremental_from: s.incremental_from, full: s.full,
     coverage: { reviewed: ["a.ts"], excluded: [], incomplete: null }, findings: [{ id: "f1", severity: "important", path: "a.ts", line: 3, title: "t", why: "w", evidence: "e", fix_brief: "b" }],
@@ -85,8 +91,13 @@ function world(settings = {}) {
   let said = 0;
   const say = (n, author, body) => feedQueue.push({ resource: REPO, id: `comment:${++said}`, kind: "issue_comment.created", author, text: body, data: { number: n, pr: true, created_at: new Date(t).toISOString() } });
   const w = { db, engine, stops, posts, snaps, statuses, threads, commits, patches, bases, fails, rewritten, closed, outcomes, refusals, perms, prs, pr, say, started, posted, replied, acks, classifieds, facts, notes, finish, results, readsDown, acksDown: 0, ackErr: "", ackStatus: 0, ackPending: "", ackId: 0, later: (ms) => (t += ms), now: () => t, events: feedQueue,
-    // A tick reads every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
-    tick: (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
+    feedReads,
+    // Holds every code-host read (source.open) until the returned release is called.
+    holdOpen() { let release; const held = new Promise((r) => { release = r; }); openHold = held; return () => { openHold = undefined; release(); }; },
+    // Holds the feed read until the returned release is called.
+    holdFeed() { let release; const held = new Promise((r) => { release = r; }); feedHold = held; return () => { feedHold = undefined; release(); }; },
+    // A tick reads the feed, then every watched repo whole (the feed's resync), as GitHub changes in a test aren't announced; `{ github: false }`: only what the feed holds.
+    tick: async (o) => { if (o?.github !== false) for (const r of cfg.repos) feedQueue.push({ resource: r.repo, id: `resync:${seq}`, kind: "github.resync" }); await w.engine.feedTick(); return w.engine.tick(); }, restart: () => { w.engine = createEngine({ ...deps, now: () => t }); } };
   // `w` is returned after createEngine's deps, so the fake's ack can read acksDown from it.
   return w;
 }
@@ -482,6 +493,34 @@ test("a one-off batch whose run the install's spend limit holds is told now, wit
   assert.equal(w.notes[0].task, undefined);
   assert.match(w.notes[0].text, /skipped for the spend limit/);
   assert.match(w.notes[0].text, /spend_day_usd or spend_month_usd/);
+});
+
+test("the feed acknowledges events on its own pass: a hung code-host read holds the review tick, not the cursor", async () => {
+  const w = world();
+  await w.tick(); // first look: the watermark, then every watched repo read whole
+  assert.equal(w.feedReads.length, 2, "the pass read the log after its watermark");
+  w.later(1000);
+  // One pass at a time: a second asks nothing while the first is still in flight.
+  const resume = w.holdFeed();
+  const first = w.engine.feedTick();
+  await new Promise((r) => setImmediate(r));
+  await w.engine.feedTick();
+  assert.equal(w.feedReads.length, 2, "a second pass didn't read while one was in flight");
+  resume();
+  await first;
+  assert.equal(w.feedReads.length, 3);
+
+  // A code-host read that never resolves holds the tick's whole read of every watched repo.
+  const release = w.holdOpen();
+  const held = w.tick({ github: false }); // the resync queues the bootstrap; the tick stalls on source.open
+  await new Promise((r) => setImmediate(r));
+  // A change lands while the tick is held: its own pass acknowledges it without waiting for the tick.
+  w.say(2, "alice", "@aiden review");
+  await w.engine.feedTick();
+  assert.equal(w.db.prepare("SELECT COUNT(*) n FROM due").get().n, 1, "the command was read and queued, its cursor advanced, while the review tick is still held");
+  assert.equal(w.events.length, 0, "the page was read exactly once");
+  release();
+  await held;
 });
 
 // ---- mandatory combos: coverage, the finding lifecycle and the merge verdict -------------------------------------------------
