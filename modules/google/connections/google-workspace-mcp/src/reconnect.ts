@@ -2,6 +2,8 @@ import { createHash, randomBytes } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { basename } from "node:path";
 import { canSaveState, saveState, type StateOptions } from "@aidenhq/sdk/state-secrets";
+import { signinOrigin } from "@aidenhq/sdk/vendor/signin-host";
+import { isIP } from "node:net";
 import { type CredentialsFile, readCredentials } from "./accounts.js";
 import { SCOPES } from "./google.js";
 import { enableRedo, explainApi, explainGoogle, apiNotEnabled, redoFor, type Redo } from "./google-errors.js";
@@ -174,15 +176,18 @@ export class Reconnect {
 const DEFAULT = "default";
 
 /**
- * The redirects Google's code exchange may name back: the loopback address a Desktop client returns to (pasted, or the board
- * through a tunnel), or the board's own https callback a Web client was registered with (`BOARD_LAN_URL` + /google/callback).
- * Anything else (another host, plain http off loopback) is refused, so a code can never be exchanged against an address this
- * service did not send to Google.
+ * The redirects a sign-in may start with: the loopback address a Desktop client returns to (pasted, or the board through a
+ * tunnel), or the board's own https callback a Web client was registered with (`BOARD_LAN_URL` + /google/callback; on a public
+ * install at an IPv4 address, the sign-in name Caddy answers, since Google refuses an IP redirect host). Anything else (another
+ * host, plain http off loopback) is refused, so a code can never be exchanged against an address this service did not send.
  */
 const acceptedRedirect = (redirectUri: string, board = process.env.BOARD_LAN_URL): boolean => {
   if (/^http:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\/[\w/-]*$/.test(redirectUri)) return true;
   if (!board || !URL.canParse(board) || !URL.canParse(redirectUri)) return false;
-  return redirectUri === `${new URL(board).origin}/google/callback`;
+  // The board's own origin, and the sign-in name Caddy answers for it on a public install (signinOrigin): Google refuses an IP
+  // as a redirect host, so a Web client registers that name there.
+  const u = new URL(redirectUri);
+  return !u.search && !u.hash && u.pathname === "/google/callback" && [new URL(board).origin, signinOrigin(board)].some((o) => u.origin === o) && !isIP(u.hostname);
 };
 
 export class ReconnectError extends Error {

@@ -144,6 +144,19 @@ describe("reconnect from the board", () => {
     }
   });
 
+  it("accepts the sign-in name Caddy answers for a public board at an IP (Google refuses an IP redirect host)", () => {
+    const r = new Reconnect(credsFile());
+    process.env.BOARD_LAN_URL = "https://203.0.113.5";
+    try {
+      const signin = "https://0-signin.203-0-113-5.sslip.io/google/callback";
+      expect(() => r.start("me@work.com", signin)).not.toThrow();
+      // The board's own IP callback is not accepted: Google refuses it, so no start ever sends it.
+      expect(() => r.start("me@work.com", "https://203.0.113.5/google/callback")).toThrow(/loopback/);
+    } finally {
+      delete process.env.BOARD_LAN_URL;
+    }
+  });
+
   it("stores the new refresh token for that account only, keeping the primary and the other accounts", async () => {
     const path = credsFile();
     const g = google("me@work.com");

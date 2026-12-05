@@ -626,6 +626,7 @@ export function GoogleConnect({ account, error, redo: redoFrom, started, web, on
   // The paste way restarts the sign-in on the loopback redirect: a fresh tab, the same account.
   const sharePasteWay = () => {
     setPaste(true);
+    setOpened(true);
     setProblem("");
     setPasted("");
     const w = newTab();
