@@ -284,7 +284,7 @@
       // A poll answers late: if the owner has since started typing or editing, the data is kept and the page is drawn at the next change, not over his input.
       if (polled && editing()) return;
       // Opened at an address (#/team/m/code-review/<route>): the host says which, once; later changes come as host-context updates.
-      if (ctx) applyRoute(ctx.route);
+      if (ctx) applyRoute(laterRoute ?? ctx.route);
       render();
     } catch (e) { fail(e); }
   }
@@ -562,7 +562,7 @@
       return { key, repo: newest.repo, number: newest.number, title: newest.title, runs, newest, cur, done, important, nits, rounds, tone, word, sig, at: ts(newest) || Date.parse(when(newest)), pr: openPrs.get(key), hasFindings: done.some((r) => r.important || r.nit || r.pre_existing), bad: !done.length && cur.some((r) => r.status === "skipped" || r.status === "failed"), passedFirst: first.length > 0 && first.every((r) => !r.important) };
     }
   }
-  const waits = (g) => ((ov.needs ?? []).some((n) => n.repo === g.repo && n.number === g.number) ? 1 : 0);
+  const waits = (g) => ((ov.needs ?? []).some((n) => n.kind === "held" && n.repo === g.repo && n.number === g.number) ? 1 : 0);
   const inPeriod = (g) => g.cur.some(live) || pinned.has(g.key) || g.at >= Date.now() - days * DAY;
   async function reveal(key, runId) {
     if (!groups.some((g) => g.key === key) && runId) { try { pinned.set(key, [(await tool("code_review_run_detail", { id: runId })).run]); } catch (e) { return fail(e); } }
@@ -576,11 +576,13 @@
     if (have && have.sig === g.sig && have.loading) return void xp.replaceChildren(t("div", "soft", "Reading the findings…"));
     if (have && have.sig === g.sig) { fillPanel(g, xp, have); if (Date.now() - have.at < 30000) return; }
     if (!(have && have.sig === g.sig)) xp.replaceChildren(t("div", "soft", "Reading the findings…"));
-    if (!g.done.length && g.cur.some(live)) return fillPanel(g, xp, { sig: g.sig, at: Date.now(), items: [], gate: null, reviews: [] });
+    const heldRun = (ov.needs ?? []).find((n) => n.kind === "held" && n.repo === g.repo && n.number === g.number)?.run;
+    if (!g.done.length && g.cur.some(live) && !heldRun) return fillPanel(g, xp, { sig: g.sig, at: Date.now(), items: [], gate: null, reviews: [] });
     const token = {};
     if (!have || have.sig !== g.sig) details.set(g.key, { sig: g.sig, token, loading: true, at: Date.now(), items: [], gate: null, reviews: [] }); else details.set(g.key, { ...have, token });
     try {
-      const picked = g.done.length ? g.done : [g.newest], got = await Promise.all(picked.map((r) => tool("code_review_run_detail", { id: r.id })));
+      // A new review under way still leaves the earlier head's open findings holding the merge: they are read from the run the page says holds it.
+      const picked = g.done.length ? g.done : heldRun ? [{ id: heldRun }] : [g.newest], got = await Promise.all(picked.map((r) => tool("code_review_run_detail", { id: r.id })));
       const merged = new Map();
       for (const d of got) {
         const outcome = new Map(d.findings.map((f) => [f.id, f.outcome]));
@@ -653,9 +655,13 @@
   const globWords = (g) => (g.length <= 2 ? g.join(" and ") : `${g.slice(0, 2).join(", ")} and ${g.length - 2} more`);
   const ruleSentence = (when) => `A PR that ${Object.entries(when).map(([k, v]) => (RULE_PHRASE[k] ? RULE_PHRASE[k](v) : k)).join(" and ")}`;
   const comboList = (list) => (list.length ? list.map((c) => `${comboLabel(c)}${c.mandatory ? " (mandatory)" : ""}`).join(" + ") : "no review");
+  // A field's edit runs just after its blur: one that comes after Discard is dropped.
+  let draftGen = 0;
+  const deferEdit = (fn) => { const g = draftGen; soon(() => g === draftGen && fn()); };
+
   /* -------------------------------------------------------------------------------- the address */
   // The part after the page's own: repos | repos/defaults | repos/<owner>/<name> | prs | checks | r/<run> | b/<batch>. The board keeps it in the URL and tells the page when it changes (Back included).
-  let curRoute = null;
+  let curRoute = null, laterRoute;   // laterRoute: the route the board sent while the first read was under way
   const tabPath = () => (tab === "repos" ? (sheet ? `repos/${sheet}` : "repos") : tab);
   function applyRoute(s) {
     const p = String(s ?? "").replace(/^\/+|\/+$/g, "");
@@ -680,7 +686,7 @@
   };
   const back = () => h("div", { className: "bar back" }, btn("← Code review", () => go({ page: "list" })));
   // The board tells the page its route when it changes (Back included), and where the frame is shown when that moves (the kit's own listener takes the latter).
-  addEventListener("message", (e) => { const c = e.source === parent && e.data?.method === "ui/notifications/host-context-changed" ? e.data.params : null; if (!c || !ov) return; if (c.route !== undefined && c.route !== curRoute) { applyRoute(c.route); render(); } placeFixed(); });
+  addEventListener("message", (e) => { const c = e.source === parent && e.data?.method === "ui/notifications/host-context-changed" ? e.data.params : null; if (!c) return; if (!ov) { if (c.route !== undefined) laterRoute = c.route; return; } if (c.route !== undefined && c.route !== curRoute) { applyRoute(c.route); render(); } placeFixed(); });
 
   /* -------------------------------------------------------------------------------- names, defaults, differences */
   // A model id in plain words: its family (Sol, Terra, Flash, Haiku, Sonnet…), else its name as the vendor gives it.
@@ -694,6 +700,10 @@
     return known ? cap(known) : tok.map(cap).join(" ");
   };
   const DEF = () => ov.presets.standard;                       // what a repo without its own settings runs
+  // What runs on this install's model provider: a reviewer it can't run is swapped for Codex on the checker model (as the service does); the sheet's lists keep what is configured.
+  const fitCombo = (c) => { const p = ov.provider ?? "openrouter", e = ov.engines[c.engine]; if (e && (!e.providers || e.providers.includes(p)) && modelUsable(c.model)) return c; return { engine: "codex", model: p === "openrouter" ? "~deepseek/deepseek-flash-latest" : "role:checker", effort: ov.engines.codex.efforts.includes(c.effort) ? c.effort : "medium", mandatory: c.mandatory }; };
+  const fitList = (list) => { const out = []; for (const c of list.map(fitCombo)) { const same = out.find((x) => x.engine === c.engine && x.model === c.model && x.effort === c.effort); if (!same) out.push({ ...c }); else if (c.mandatory) same.mandatory = true; } return out; };
+  const fitTiers = (tiers) => Object.fromEntries(Object.entries(tiers).map(([k, t]) => [k, { ...t, on_open: fitList(t.on_open), on_push: fitList(t.on_push) }]));
   const OPT_DEFAULTS = { repo_class: "standard", drafts: false, forks: "manual", max_nits: 5 };
   const key1 = (list) => JSON.stringify(list.map((c) => [c.engine, c.model, c.effort, !!c.mandatory]));
   const sameOpen = (a, b) => key1(a.on_open) === key1(b.on_open);
@@ -708,7 +718,7 @@
     const own = (t) => ("by_tier" in p && t in p.by_tier ? p.by_tier[t] : raw.by_tier?.[t]) ?? null;
     const tiers = Object.fromEntries(TIERS.map(([t]) => [t, { ...ov.presets[preset][t], ...(own(t) ?? {}) }]));
     const pick1 = (k) => (k in p ? p[k] : raw[k] ?? (k === "ignore" ? [] : OPT_DEFAULTS[k]));
-    return { preset, repo_class: pick1("repo_class"), rules, custom: "rules" in p ? p.rules !== null : !!raw.rules, tiers, own, drafts: !!pick1("drafts"), forks: pick1("forks"), ignore: pick1("ignore"), max_nits: pick1("max_nits") };
+    return { preset, shown: fitTiers(tiers), repo_class: pick1("repo_class"), rules, custom: "rules" in p ? p.rules !== null : !!raw.rules, tiers, own, drafts: !!pick1("drafts"), forks: pick1("forks"), ignore: pick1("ignore"), max_nits: pick1("max_nits") };
   }
   /** Whether the repo has settings of its own: any difference from the defaults. */
   function isOwn(repo, draft = true) {
@@ -716,6 +726,8 @@
     return e.preset !== "standard" || JSON.stringify(e.rules) !== JSON.stringify(ov.default_rules) || e.repo_class !== "standard" || e.drafts !== false || e.forks !== "manual" || e.max_nits !== 5 || e.ignore.length > 0
       || ["trivial", "standard", "sensitive"].some((t) => !sameOpen(e.tiers[t], d[t]) || !samePush(e.tiers[t], d[t]));
   }
+  /** A repo with an entry of its own in the setting (or one added here): the fleet's repos are reviewed without one, and can't be stopped. */
+  const explicit = (repo) => (ov.setting?.repos ?? []).some((x) => String(x.repo).toLowerCase() === repo.toLowerCase()) || Object.keys(pending.watch).some((k) => k.toLowerCase() === repo.toLowerCase());
   const gates = (t) => [...t.on_open, ...t.on_push].some((c) => c.mandatory);
   const dirty = () => Object.keys(pending.watch).length > 0 || pending.unwatch.length > 0;
   const edit = (repo, fields) => {
@@ -731,7 +743,7 @@
 
   /* -------------------------------------------------------------------------------- what a review costs (from the runs the service has billed) */
   const costOf = (c, moment) => {
-    const rows = (ov.stats?.costs ?? []).filter((x) => x.engine === c.engine && x.effort === c.effort && modelName(x.model) === modelName(c.model));
+    const rows = (ov.stats?.costs ?? []).filter((x) => x.engine === c.engine && x.effort === c.effort && x.model === c.model);
     const use = rows.some((x) => x.moment === moment) ? rows.filter((x) => x.moment === moment) : rows.filter((x) => x.moment == null);
     const n = use.reduce((a, x) => a + x.n, 0);
     return n ? use.reduce((a, x) => a + x.usd * x.n, 0) / n : null;
@@ -746,7 +758,7 @@
   const pushesLine = (tc, own, label = true) => h("div", { className: `ln${own ? " own-ln" : ""}` }, label ? h("span", { className: "k", textContent: "Pushes" }) : null,
     h("span", { className: "v" }, ...(tc.on_push.length ? [...reviewerNodes(tc.on_push), h("span", { className: "e", textContent: pushWords(tc) })] : [h("span", { className: "nr", textContent: "No review" })])));
   const levelCell = (e, tier, defaults) => {
-    const tc = e.tiers[tier], d = defaults[tier], td = h("td", { className: `rc t-${tier}` }, opensLine(tc, defaults !== e.tiers && !sameOpen(tc, d)), pushesLine(tc, defaults !== e.tiers && !samePush(tc, d)));
+    const cfg = e.tiers[tier], tc = (e.shown ?? e.tiers)[tier], d = defaults[tier], td = h("td", { className: `rc t-${tier}` }, opensLine(tc, defaults !== e.tiers && !sameOpen(cfg, d)), pushesLine(tc, defaults !== e.tiers && !samePush(cfg, d)));
     td.dataset.l = TIER_NAME[tier];
     return td;
   };
@@ -799,7 +811,7 @@
     const body = h("tbody");
     const open = (tr, r) => { tr.tabIndex = 0; tr.setAttribute("role", "link"); tr.dataset.repo = r; tr.addEventListener("click", () => openSheet(r)); tr.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openSheet(r); } }); if (sheet && sheet.toLowerCase() === r.toLowerCase()) tr.classList.add("sel"); return tr; };
     const name = (text, sub) => h("td", { className: "rn" }, h("div", { className: "rname", title: text, textContent: text }), sub);
-    body.append(open(h("tr", { className: "defrow", ariaLabel: "Defaults" }, name("Defaults", h("div", { className: "rsub", textContent: "For repos without their own settings" })), ...["trivial", "standard", "sensitive"].map((t2) => levelCell({ tiers: defaults }, t2, defaults)), money(null), h("td", { className: "chev", textContent: "›" })), "defaults"));
+    body.append(open(h("tr", { className: "defrow", ariaLabel: "Defaults" }, name("Defaults", h("div", { className: "rsub", textContent: "For repos without their own settings" })), ...["trivial", "standard", "sensitive"].map((t2) => levelCell({ tiers: defaults, shown: fitTiers(defaults) }, t2, defaults)), money(null), h("td", { className: "chev", textContent: "›" })), "defaults"));
     body.append(h("tr", { className: "grp" }, h("td", { colSpan: 6 }, "Repos", h("span", { textContent: String(rows.length) }))));
     for (const r of rows) {
       const display = [...ov.repos.repos.map((x) => x.repo), ...Object.keys(pending.watch)].find((x) => x.toLowerCase() === r) ?? r;
@@ -844,10 +856,10 @@
     const head = h("div", { className: "sheet-h" }, h("div", { className: "row1" }, h("h2", { textContent: isDef ? "Defaults" : repo }), btn("×", closeSheet, "xbtn", { ariaLabel: "Close" })), h("div", { className: "sub", textContent: sub }), problem ? t("div", "problem", `Can't read this repo: ${problem}`) : null);
     const bodyEl = h("div", { className: "sheet-b" });
     if (known) {
-      const e = isDef ? { ...eff("\u0000"), tiers: DEF(), rules: ov.default_rules, preset: "standard" } : eff(repo);
+      const e = isDef ? { ...eff("\u0000"), tiers: DEF(), shown: fitTiers(DEF()), rules: ov.default_rules, preset: "standard" } : eff(repo);
       bodyEl.append(reviewersSection(repo, e, isDef), rulesSection(repo, e, isDef), isDef ? h("span") : optionsSection(repo, e));
       if (!isDef) bodyEl.append(h("div", { className: "stop" }, own ? h("button", { type: "button", className: "linkish", textContent: "Use the defaults for this repo", onclick: () => edit(repo, { preset: "standard", repo_class: "standard", rules: null, by_tier: Object.fromEntries(TIERS.map(([k]) => [k, null])), drafts: false, forks: "manual", ignore: [], max_nits: 5 }) }) : h("span"),
-        h("button", { type: "button", className: "linkish bad", textContent: "Stop reviewing this repo", onclick: () => { if (repo in pending.watch && !(ov.setting?.repos ?? []).some((x) => String(x.repo).toLowerCase() === repo.toLowerCase())) delete pending.watch[repo]; else (delete pending.watch[repo], pending.unwatch.push(repo)); closeSheet(); changed(); } })));
+        (explicit(repo) ? h("button", { type: "button", className: "linkish bad", textContent: "Stop reviewing this repo", onclick: () => { if (repo in pending.watch && !(ov.setting?.repos ?? []).some((x) => String(x.repo).toLowerCase() === repo.toLowerCase())) delete pending.watch[repo]; else (delete pending.watch[repo], pending.unwatch.push(repo)); closeSheet(); changed(); } }) : t("span", "soft", "The fleet's own repos are always reviewed."))));
     } else bodyEl.append(t("div", "empty", "This repo isn't in the list."));
     const f = footer(true);
     const el = h("aside", { className: "sheet", role: "dialog", ariaLabel: `${isDef ? "Defaults" : repo} review settings` }, head, bodyEl, ...(f ? [f] : []));
@@ -857,20 +869,21 @@
     const defaults = DEF(), table = h("table", { className: "rv" }, h("thead", {}, h("tr", {}, ...["Risk level", "When a PR opens", "After a push", "Merge waits", ""].map((x) => h("th", { textContent: x })))));
     const body = h("tbody");
     for (const [tier] of [...TIERS.slice(1), TIERS[0]]) {
-      const tc = e.tiers[tier], k = `${repo}|${tier}`;
+      const tc = e.tiers[tier], shown = (e.shown ?? e.tiers)[tier], k = `${repo}|${tier}`;
       if (tier === "skip") { body.append(h("tr", {}, h("td", {}, tierTag(tier)), h("td", { colSpan: 3, className: "soft", textContent: "No review. These PRs merge without one." }), h("td"))); continue; }
       const oo = !ro && !sameOpen(tc, defaults[tier]), po = !ro && !samePush(tc, defaults[tier]);
       const editing = !ro && tierOpen.has(k);
-      const cellO = h("td", { className: "", ariaLabel: "" }, opensLine(tc, false, false), oo ? ownTag() : null), cellP = h("td", {}, pushesLine(tc, false, false), po ? ownTag() : null);
+      const cellO = h("td", {}, opensLine(shown, false, false), oo ? ownTag() : null), cellP = h("td", {}, pushesLine(shown, false, false), po ? ownTag() : null);
       cellO.dataset.l = "When a PR opens"; cellP.dataset.l = "After a push";
-      const all = [...tc.on_open, ...tc.on_push], req = all.length && all.every((c) => c.mandatory) ? "Yes" : all.some((c) => c.mandatory) ? "Some" : "No";
+      const all = [...shown.on_open, ...shown.on_push], req = all.length && all.every((c) => c.mandatory) ? "Yes" : all.some((c) => c.mandatory) ? "Some" : "No";
       const wait = h("td", { textContent: all.length ? req : "No" }); wait.dataset.l = "Merge waits";
       const act = h("td", { className: "act" }, ro ? null : btn(editing ? "Done" : "Edit", () => { editing ? tierOpen.delete(k) : tierOpen.add(k); render(); }, "sm", { ariaLabel: `${editing ? "Close" : "Edit"} the ${TIER_NAME[tier]} reviewers` }));
       if (!editing) body.append(h("tr", {}, h("td", {}, tierTag(tier)), cellO, cellP, wait, act));
       else body.append(h("tr", { className: "editing" }, h("td", {}, tierTag(tier)), h("td", { colSpan: 3, textContent: `Choose who reviews ${TIER_NAME[tier].toLowerCase()} PRs` }), act), h("tr", { className: "edit-body" }, h("td", { colSpan: 5, className: "edit-all" }, tierEditor(repo, e, tier))));
     }
     table.append(body);
-    return h("div", { className: "sec", style: "border-bottom:0;padding-bottom:6px" }, h("h3", { textContent: "Reviewers" }), table);
+    const swapped = JSON.stringify(e.shown ?? e.tiers) !== JSON.stringify(e.tiers);
+    return h("div", { className: "sec", style: "border-bottom:0;padding-bottom:6px" }, h("h3", { textContent: "Reviewers" }), swapped ? h("p", { className: "hint", style: "margin:0" }, "On this install's model plan, a reviewer it can't run is swapped for Codex on the checker model. The table shows what runs; Edit shows what is set.") : null, table);
   }
   /** One level edited in place: a line per reviewer, then the push reviewers and how many pushes they cover. */
   function tierEditor(repo, e, tier) {
@@ -892,12 +905,13 @@
       });
       return [h("div", { className: "edit-h", textContent: label }), ...kids, ...(list.length < 4 ? [h("div", { className: "edit-row" }, btn("Add reviewer", () => set([...list, { engine: "codex", model: offered(ov.engines.codex.models)[0], effort: "medium" }]), "sm"))] : [])];
     };
-    const rounds = [1, 2, 3, 4, 5, 10].concat(tc.push_rounds != null && ![1, 2, 3, 4, 5, 10].includes(tc.push_rounds) ? [tc.push_rounds] : []).sort((a, b) => a - b);
-    const roundsSel = select([...rounds.map((n) => [String(n), plural(n, "push", "pushes")]), ["", "every push"]], tc.push_rounds == null ? "" : String(tc.push_rounds), (v) => put({ push_rounds: v === "" ? null : Number(v) }), `${TIER_NAME[tier]} pushes reviewed`);
+    const roundsIn = h("input", { type: "text", value: tc.push_rounds == null ? "" : String(tc.push_rounds), placeholder: "every", size: 5, inputMode: "numeric", ariaLabel: `${TIER_NAME[tier]} pushes reviewed` });
+    roundsIn.addEventListener("change", () => { const v = roundsIn.value.trim(); if (v !== "" && !(/^\d{1,3}$/.test(v) && Number(v) <= 100)) return say("Pushes reviewed is a number from 0 to 100, or empty for every push.", true); deferEdit(() => put({ push_rounds: v === "" ? null : Number(v) })); });
     const differs = !sameOpen(tc, DEF()[tier]) || !samePush(tc, DEF()[tier]);
+    // The default for a level is the Standard preset's: a repo on that preset just drops its own fields, any other takes the default's.
     return h("div", {}, ...lines1("open", tc.on_open, "When a PR opens"), ...lines1("push", tc.on_push, "After a push"),
-      tc.on_push.length ? h("div", { className: "edit-row" }, "Push reviewers cover the first", roundsSel) : null,
-      differs || own ? h("div", { className: "edit-row" }, h("button", { type: "button", className: "linkish", textContent: "Use the default for this level", onclick: () => edit(repo, { by_tier: { [tier]: null } }) })) : null);
+      tc.on_push.length ? h("div", { className: "edit-row" }, "Push reviewers cover the first", roundsIn, "pushes (empty: every push)") : null,
+      differs ? h("div", { className: "edit-row" }, h("button", { type: "button", className: "linkish", textContent: "Use the default for this level", onclick: () => edit(repo, { by_tier: { [tier]: e.preset === "standard" ? null : structuredClone(DEF()[tier]) } }) })) : null);
   }
 
   /* -- sorting rules */
@@ -929,7 +943,7 @@
       const del = btn("×", () => { if (Object.keys(rule.when).length < 2) return say("A rule needs at least one condition: remove the rule instead.", true); delete rule.when[k]; set(list); }, "xx", { ariaLabel: `Remove ${name} from rule ${i + 1}` });
       const put = (val) => { rule.when[k] = val; set(list); };
       let ctl;
-      if (kind === "num") { ctl = h("input", { type: "text", value: String(v), inputMode: "numeric", size: Math.max(2, String(v).length), ariaLabel: `${name}, rule ${i + 1}` }); ctl.addEventListener("change", () => { if (!/^\d{1,7}$/.test(ctl.value.trim())) return say(`${name} is a whole number.`, true); soon(() => put(Number(ctl.value.trim()))); }); }
+      if (kind === "num") { ctl = h("input", { type: "text", value: String(v), inputMode: "numeric", size: Math.max(2, String(v).length), ariaLabel: `${name}, rule ${i + 1}` }); ctl.addEventListener("change", () => { if (!/^\d{1,7}$/.test(ctl.value.trim())) return say(`${name} is a whole number.`, true); deferEdit(() => put(Number(ctl.value.trim()))); }); }
       else if (kind === "author") ctl = select([["member", "a member"], ["bot", "a bot"], ["outsider", "an outsider"]], v, put, `${name}, rule ${i + 1}`);
       else if (kind === "class") ctl = select([["critical", "critical"], ["standard", "standard"], ["sandbox", "sandbox"]], v, put, `${name}, rule ${i + 1}`);
       else { const gk = `${repo}|${i}|${k}`; ctl = btn(v.length <= 2 ? v.join(", ") : `${v.slice(0, 2).join(", ")} +${v.length - 2}`, () => { globsOpen.has(gk) ? globsOpen.delete(gk) : globsOpen.add(gk); render(); }, "gl", { title: v.join("\n"), ariaExpanded: String(globsOpen.has(gk)) }); }
@@ -938,7 +952,7 @@
     if (free.length) { const s = select([["", "+ Condition"], ...free.map((k) => [k, COND_NAME[k]])], "", (k) => { if (!k) return; when[k] = COND[k][1] === "num" ? 10 : COND[k][1] === "globs" ? ["src/**"] : COND[k][1] === "author" ? "member" : "standard"; set(list); }, `Add a condition to rule ${i + 1}`); s.className = "addc"; chips.push(s); }
     const globs = Object.entries(when).filter(([k]) => COND[k][1] === "globs" && globsOpen.has(`${repo}|${i}|${k}`)).map(([k, v]) => {
       const ta = h("textarea", { value: v.join("\n"), rows: Math.min(8, Math.max(2, v.length)), spellcheck: false, ariaLabel: `${COND[k][0]} patterns, rule ${i + 1}` });
-      ta.addEventListener("change", () => { const g = lines(ta.value); if (!g.length) return say("A pattern list needs at least one pattern; remove the condition instead.", true); soon(() => { when[k] = g; set(list); }); });
+      ta.addEventListener("change", () => { const g = lines(ta.value); if (!g.length) return say("A pattern list needs at least one pattern; remove the condition instead.", true); deferEdit(() => { when[k] = g; set(list); }); });
       return h("div", { className: "globs" }, t("small", "soft", `${COND[k][0]}: one pattern per line`), ta);
     });
     const move = (d) => { ruleOpen.clear(); const j = i + d; [list[i], list[j]] = [list[j], list[i]]; set(list); };
@@ -950,7 +964,7 @@
   /* -- review options */
   function optionsSection(repo, e) {
     const nits = h("input", { type: "text", value: String(e.max_nits), ariaLabel: "Minor comments per review", inputMode: "numeric", size: 3 });
-    nits.addEventListener("change", () => { const v = nits.value.trim(); if (!/^\d{1,2}$/.test(v)) return say("Minor comments per review is a number.", true); soon(() => edit(repo, { max_nits: Number(v) })); });
+    nits.addEventListener("change", () => { const v = nits.value.trim(); if (!/^\d{1,2}$/.test(v)) return say("Minor comments per review is a number.", true); deferEdit(() => edit(repo, { max_nits: Number(v) })); });
     const add = h("input", { type: "text", placeholder: "Add a pattern, like **/*.lock", ariaLabel: "Add a file pattern", autocomplete: "off", spellcheck: false });
     add.addEventListener("keydown", (ev) => { if (ev.key === "Enter") { ev.preventDefault(); const v = add.value.trim(); if (v && v.length <= 200 && !e.ignore.includes(v)) edit(repo, { ignore: [...e.ignore, v] }); } });
     const chips = h("div", { className: "chips2" }, ...e.ignore.map((g) => h("span", { className: "chip2" }, g, btn("×", () => edit(repo, { ignore: e.ignore.filter((x) => x !== g) }), "", { ariaLabel: `Remove ${g}` }))), add);
@@ -1018,17 +1032,21 @@
     return h("div", { className: `foot${inSheet ? "" : " bar-page"}`, role: "region", ariaLabel: "Unsaved changes" }, preview, btn("Discard", discard, "ghost"), btn(onBar ? "Proposed" : "Save changes", () => propose(), onBar ? "" : "primary", { disabled: onBar }));
   }
   function discard() {
-    const had = onBar;
+    const had = onBar; draftGen++;
     pending = { watch: {}, unwatch: [] }; accepted = { watch: {}, unwatch: [] }; onBar = false;
     render();
     // Everything put back clears the board's bar too.
-    if (had) inOrder(async () => { try { await tool("code_review_configure", {}); say(""); } catch (e) { fail(e); } });
+    if (had) tool("code_review_configure", {}).then(() => say(""), fail);
   }
   async function propose() {
     const watch = Object.entries(pending.watch).map(([repo, f]) => ({ repo, ...f })), unwatch = [...pending.unwatch], draft = structuredClone(pending);
     if (!watch.length && !unwatch.length) return discard();
     onBar = true; render();
-    await inOrder(async () => { try { const r = await tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }); accepted = draft; proposed(r); } catch (e) { if (JSON.stringify(pending) !== JSON.stringify(draft)) return say(e.message, true); pending = structuredClone(accepted); onBar = dirty(); render(); say(`${e.message} The sheet is back to the last accepted proposal, the one Save applies.`, true); } });
+    // Each edit goes to the board at once (it numbers the calls, keeps the newest answer and makes Save wait for every call), so a Save pressed right after an edit carries it.
+    const same = () => JSON.stringify(pending) === JSON.stringify(draft);
+    {
+      try { const r = await tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }); if (same()) { accepted = draft; proposed(r); } } catch (e) { if (!same()) return say(e.message, true); pending = structuredClone(accepted); onBar = dirty(); render(); say(`${e.message} The sheet is back to the last accepted proposal, the one Save applies.`, true); }
+    }
   }
 
   /* -------------------------------------------------------------------------------- Pull requests tab */

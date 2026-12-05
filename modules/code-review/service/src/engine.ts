@@ -473,9 +473,9 @@ export function createEngine(d: EngineDeps) {
   const live = new Map<string, number>();
   const waiting = new Set<string>();
 
-  /** Spent today (the owner's day), real money only: ended runs' billed cost plus what running ones have spent so far, for one repo or the whole instance. */
-  function spent(repo?: string) {
-    const tz = ownerZone(), from = new Date(dayStart(ownerDay(now(), tz), tz)).toISOString();
+  /** Spent since a time (default: the start of the owner's day), real money only: ended runs' billed cost plus what running ones have spent so far, for one repo or the whole instance. */
+  function spent(repo?: string, since?: string) {
+    const tz = ownerZone(), from = since ?? new Date(dayStart(ownerDay(now(), tz), tz)).toISOString();
     const where = repo ? " AND repo = ?" : "";
     const ended = one<{ s: number }>(`SELECT COALESCE(SUM(cost_usd), 0) s FROM runs WHERE ended >= ?${where}`, from, ...(repo ? [repo] : []))!.s;
     const running = all<RunRow>(`SELECT * FROM runs WHERE status = 'running'${where}`, ...(repo ? [repo] : []));
@@ -2271,9 +2271,9 @@ export function createEngine(d: EngineDeps) {
      * engine, model, effort and moment (the mean over finished, billed PR runs of the last 90 days: carried runs bill nothing and repo reviews are another thing). */
     stats() {
       const from = new Date(now() - 7 * 86_400_000).toISOString(), longer = new Date(now() - 90 * 86_400_000).toISOString();
-      const t = one<{ prs: number; reviewed: number; findings: number }>("SELECT COUNT(DISTINCT repo || '#' || number) prs, COUNT(DISTINCT CASE WHEN status = 'done' THEN repo || '#' || number END) reviewed, COALESCE(SUM(important + nit), 0) findings FROM runs WHERE target = 'pr' AND COALESCE(ended, started) >= ?", from)!;
-      const usd = one<{ usd: number }>("SELECT COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE COALESCE(ended, started) >= ?", from)!.usd;
-      const repos = all<{ repo: string; usd: number }>("SELECT repo, COALESCE(SUM(cost_usd), 0) usd FROM runs WHERE COALESCE(ended, started) >= ? GROUP BY repo", from).map((r) => ({ repo: r.repo, usd: round(r.usd) }));
+      const t = one<{ prs: number; reviewed: number; findings: number }>("SELECT COUNT(DISTINCT repo || '#' || number) prs, COUNT(DISTINCT CASE WHEN status = 'done' AND COALESCE(posted, '') != 'carried' THEN repo || '#' || number END) reviewed, COALESCE(SUM(important + nit), 0) findings FROM runs WHERE target = 'pr' AND COALESCE(ended, started) >= ?", from)!;
+      // The same accounting as today's spend (a retry waiting on its limit has spent what it was billed), over the week.
+      const usd = spent(undefined, from), repos = all<{ repo: string }>("SELECT DISTINCT repo FROM runs WHERE COALESCE(ended, started) >= ?", from).map((r) => ({ repo: r.repo, usd: round(spent(r.repo, from)) }));
       const costs = all<{ engine: string; model: string; effort: string; moment: string | null; n: number; usd: number }>("SELECT engine, model, effort, moment, COUNT(*) n, AVG(cost_usd) usd FROM runs WHERE target = 'pr' AND status = 'done' AND cost_usd > 0 AND carried IS NULL AND ended >= ? GROUP BY engine, model, effort, moment", longer).map((c) => ({ ...c, usd: round(c.usd) }));
       return { prs: t.prs, reviewed: t.reviewed, findings: t.findings, usd: round(usd), repos, costs };
     },

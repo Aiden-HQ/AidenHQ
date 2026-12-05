@@ -141,7 +141,7 @@ export function ModuleView({ page, sub, onSignIn }: { page: PageRow | undefined;
     subNow.current = sub;
     if (seenSub.current === sub) return;
     seenSub.current = sub;
-    if (!navigable.current) return void (newest.current = undefined, setProposal(null), setAttempt((a) => a + 1));
+    if (!navigable.current) return void (newest.current = undefined, setProposal(null), setBroken(""), setAttempt((a) => a + 1));
     frame.current?.contentWindow?.postMessage({ jsonrpc: "2.0", method: "ui/notifications/host-context-changed", params: { ...hostContext(frame.current), route: sub ?? "" } }, "*");
   }, [sub]);
   function loaded() {
