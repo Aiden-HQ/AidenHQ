@@ -137,6 +137,20 @@ describe("fast chat lane", () => {
     expect(JSON.stringify(last[1].input)).toContain("no events on Monday");
   });
 
+  it("a turn that spends every step on tools files the ask as a task for the agent and says it started", async () => {
+    const gw = await serve((req, res) => { let b = ""; req.on("data", (x) => (b += x)).on("end", () => (JSON.parse(b).tools ? callOf(res, "calendar_list_events", "{}") : say(res, "Partial."))); });
+    const m = memChat();
+    const filed: Record<string, any>[] = [];
+    const tooled = { ...agent, tools: [...agent.tools, { connection: "paperclip_tasks", name: "task_create" }] };
+    const lane = makeLane({ memory: async () => "", store: openLaneStore(":memory:"), chat: m.chat, agents: () => ({ aria: tooled }), gatewayUrl: gw, laneSecret: "s", timezone: "UTC", ownerName: "Sam", log: quiet, tools: { defs: async () => [{ type: "function", function: { name: "calendar_list_events", parameters: { type: "object" } } }], call: async (_a, name, args) => { if (name === "task_create") { filed.push(args); return '{"identifier":"WOR-9"}'; } return "events"; } }, telegram: async () => {} });
+    m.owner("who needs help this week?");
+    await lane.poke("aria");
+    expect(filed.length).toBe(1);
+    expect(filed[0]!.assignee).toBe("aria");
+    expect(filed[0]!.description).toContain("who needs help this week?");
+    expect(m.texts().at(-1)).toBe("I've started on it; I'll post the answer here.");
+  });
+
   it("a reply that can't be posted pauses the agent's turns, so no model call spins", async () => {
     let n = 0;
     const gw = await serve((_req, res) => { n++; say(res, "Here."); });

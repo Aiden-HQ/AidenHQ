@@ -44,7 +44,7 @@ export async function runLoop(o: {
   clean?: (raw: string) => string;
   signal?: AbortSignal;
   onText?: (piece: string) => void;
-}): Promise<{ text: string; steps: number; tools: string[]; incomplete?: string }> {
+}): Promise<{ text: string; steps: number; tools: string[]; incomplete?: string; spent?: boolean }> {
   const used: string[] = [];
   const max = o.maxSteps ?? 12;
   const clean = o.clean ?? ((t: string) => t.trim());
@@ -66,7 +66,7 @@ export async function runLoop(o: {
       r = !clean(again.text) && !again.incomplete && r.incomplete ? { ...again, incomplete: r.incomplete } : again;
     }
     if (r.incomplete) return { text: r.text.trim(), steps: step, tools: used, incomplete: r.incomplete };
-    if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used };
+    if (!r.calls.length || last) return { text: r.text.trim(), steps: step, tools: used, ...(last && used.length ? { spent: true } : {}) };
     const results = await Promise.all(r.calls.map(async (c) => {
       o.signal?.throwIfAborted(); // an expired turn starts no more tools
       used.push(c.name);
@@ -76,5 +76,5 @@ export async function runLoop(o: {
     }));
     input = [...input, ...r.output, ...results];
   }
-  return { text: "", steps: max, tools: used };
+  return { text: "", steps: max, tools: used, spent: true };
 }
