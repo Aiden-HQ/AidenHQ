@@ -17,7 +17,7 @@ const LAYOUT = () => {
   const targets = [...document.querySelectorAll("a[href],button,input:not([type=hidden]),select,textarea,[role=button],[role=tab],[role=option]")].filter(visible).map((e) => { const r = e.getBoundingClientRect(); return { h: Math.round(r.height), w: Math.round(r.width), inline: e.tagName === "A" && getComputedStyle(e).display === "inline" }; });
   const small = targets.filter((t) => !t.inline && t.h >= 24 && t.h < 44 && t.w >= 24).length;
   const tiny = [...document.querySelectorAll("body *")].filter((e) => visible(e) && [...e.childNodes].some((n) => n.nodeType === 3 && n.textContent!.trim()) && parseFloat(getComputedStyle(e).fontSize) < 12).slice(0, 5).map(sel);
-  const failed = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((r) => r.responseStatus >= 400).map((r) => { let name = r.name.split(/[?#]/)[0]!; try { const u = new URL(r.name); name = u.origin + u.pathname; } catch { /* a name that isn't a URL keeps its path part */ } return r.responseStatus + " " + name; }).slice(0, 5); // no query, fragment or credentials: a signed URL's token never reaches a report
+  const failed = (performance.getEntriesByType("resource") as PerformanceResourceTiming[]).filter((r) => r.responseStatus >= 400).map((r) => r.responseStatus + " " + (URL.canParse(r.name) ? new URL(r.name).origin + new URL(r.name).pathname : r.name.split(/[?#]/)[0])).slice(0, 5); // no query, fragment or credentials: a signed URL's token never reaches a report
   const u = (window as unknown as { __uiReview?: { lcp: number; cls: number } }).__uiReview;
   return { overflow: Math.max(0, overflow), wide, small, tiny, failed, lcp: u?.lcp ?? 0, cls: u?.cls ?? 0 };
 };
